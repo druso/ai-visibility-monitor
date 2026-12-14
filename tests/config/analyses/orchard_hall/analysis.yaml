@@ -1,0 +1,30 @@
+description: Test analysis (fictional brand Orchard Hall) - prominence, sentiment, risks, 5 values.
+applies_to: [answer, page]
+trigger:                             # run when all of these hold (or `trigger: always`)
+  brands: [Orchard Hall]              # any of these brands found (names in the `brands` table)
+# stopper:                           # ...unless any of these holds (same kinds as trigger)
+#   brands: [The Gatehouse]
+models:                              # optional; default config.TASKS["analyse_<item type>"]
+  batch: [gpt-4.1-mini-global-batch]
+  sync: [gpt-4.1-mini-global-standard]
+quote_fields: [risks.quote, values.*.quote]
+false_match_field: false_matches     # an alert: confirmed by hand on Data quality, then status `false_match`
+message:
+  answer: |
+    Content: AI answer to the question "{{question}}" ({{engine}})
+
+    <<<
+    {{content}}
+    >>>
+
+    Brands found by our text search: {{brands_found}}.
+    List in `missed_brands` any other brands the content names.
+  page: |
+    Content: web page {{url}} ("{{title}}", {{published}})
+
+    <<<
+    {{content}}
+    >>>
+
+    Brands found by our text search: {{brands_found}}.
+    List in `missed_brands` any other brands the content names.

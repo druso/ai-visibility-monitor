@@ -1,0 +1,60 @@
+"""What Claude reads to choose a tool and explain a figure: the server's instructions and each tool's description.
+The metric and term texts come from dashboard/definitions.py, so they are the dashboard's."""
+from dashboard import definitions
+from dashboard.queries import metrics as m
+
+
+def _metrics():
+    return "\n".join(f"- {k}: {d.short} (numerator: {d.numerator}; denominator: {d.denominator}; prompts: "
+                     f"{d.prompts})" for k, d in sorted(definitions.METRICS.items()) if k in m.METRICS)
+
+
+INSTRUCTIONS = f"""Read-only access to this instance's AI visibility tracking data: AI answers (ChatGPT, Gemini, Google AI Overview,
+Google AI Mode) to a fixed set of prompts, collected weekly, with the brands they name, the sources they cite and LLM
+analyses of them. The figures are the tracking dashboard's own, computed with its definitions.
+
+How to read the figures:
+- {definitions.TERMS['window'].short} Every window tool says the window and filters it used: state them.
+- {definitions.TERMS['wilson'].short} `lo`/`hi` are that interval; `k` of `n` the counts. It treats answers as
+  independent, so it is narrower than the true uncertainty. Share of voice and citation share have none (null) and
+  no `change`: they count several units per answer.
+- {definitions.TERMS['change'].short} `change` is 'up'/'down' only then; `small` = {definitions.TERMS['small_n'].short}
+- Headline figures leave out branded prompts (those naming one of our brands) and answers without an AI answer
+  (status `no_answer`, Google showed no AI Overview).
+- LLM analysis fields say whether they were evaluated; 'not yet evaluated' means their accuracy is unknown.
+- "Our brands" (us) = any of our brands, counted once per answer.
+
+Start with get_overview; use get_definitions for the full text of a metric or term; get_examples and get_answer show
+the answers behind a figure. Don't present a figure with a small n or a wide interval as a finding."""
+
+TOOLS = {
+    "get_overview": "What is tracked and collected: prompts, our brands and competitors, engines, providers with "
+                    "their first and last run, the default window, the last and next collection. Call first.",
+    "list_prompts": "The tracked prompts: id, number, text, group, branded (names one of our brands), active, intent.",
+    "list_brands": "The tracked brands: name, kind (own, own_property = ours; competitor; other) and the text "
+                   "patterns that match them in answers.",
+    "get_metric": "One dashboard metric over the window. mode compare (default): the window against the previous "
+                  "one, with the significance-tested `change`; window: just this window, optionally by week; trend: "
+                  "per week, rolled over the window's length. Rows have k, n, rate and its 95% interval lo/hi; the "
+                  "brand metrics have a row per brand. Metrics:\n" + _metrics(),
+    "get_sources": "Who supplies the answers: top_domains and top_pages (by answers using them, with owner: ours / "
+                   "competitor / third party, label group and page type), mix (per engine, the share of cited sites "
+                   "by owner and type), gap_matrix (top third-party pages × the brands they name). Use get_page for "
+                   "one page.",
+    "get_page": "One cited page: its URL, fetched text (cut at max_chars), brands it names, links to us, the answers "
+                "citing it with quotes, and its LLM results.",
+    "get_analysis": "An LLM analysis of the answers (default: the main analysis, named by get_overview). Without "
+                    "`field`: its fields with kinds, values, explanation, evaluation and coverage. With `field`: the share of analysed answers per value (k of n, interval) and, for "
+                    "lists, the quotes.",
+    "get_examples": "The answers (or pages) behind a figure: kind brand (answers naming a brand, naming it first, or "
+                    "not naming it), field (items where an LLM field has a value, with quotes), citation (answers "
+                    "citing our sites, competitors', a domain or a page). Follow with get_answer.",
+    "search_answers": "Full-text search of the answers in the window: response id, date, engine, prompt, snippet.",
+    "get_answer": "One answer in full: text (cut at max_chars), prompt, brands named in order (false matches "
+                  "flagged), sources by type with owner and quotes, Google organic results, LLM results, and the "
+                  "previous answer to the same prompt and engine.",
+    "get_actions": "The dashboard's recommended actions for the window (pages to get onto, competitors to displace, "
+                   "sources to own, …), best score first, with the rule each comes from and its evidence.",
+    "get_definitions": "Definitions: every metric, term and action rule in full (numerator, denominator, prompts), "
+                       "and each LLM analysis's field explanations. With `key`, one of them.",
+}

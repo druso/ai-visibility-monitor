@@ -1,0 +1,362 @@
+# Development
+
+How the code is organised and the rules it relies on, for anyone changing it. What the pipeline does is in
+[overview.md](overview.md); the tables in [database.md](database.md); the services and the tick in
+[deployment.md](deployment.md); the scraping and LLM services in [providers.md](providers.md); running the tests in
+[testing.md](testing.md).
+
+## Code layout
+
+`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `rebuild`, `scraper`, `llm_analysis`,
+`export`, `mcp_server`; `streamlit run src/app.py`), `config.py` (the settings we choose), `jobqueue.py` (the queue)
+and one package per layer.
+
+| Package | What it holds |
+|---|---|
+| `connectors/` | One module per external service: `oxylabs` (AI-engine jobs and page scrapes), `brightdata`, `azure_openai`, `web` (the direct route: SSRF guard, robots.txt, throttle), `retry`. Auth, endpoints, retries, prices; no database. |
+| `collection/` | Collection runs (`runs.py`: plan, submit, poll, store), one adapter per provider, `derived.py` (re-derivation after a version change). |
+| `extraction/` | Raw reply → answer, sources, URL variants, quotes, organic results (`store.py`), through one parser per provider (`parsers/`, each with its extractor versions). |
+| `analysis/` | Rebuildable analyses of extracted data: brand mentions, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
+| `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`); no database (worker threads). |
+| `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
+| `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables, spend estimates, the tick lock, logs, rejected-key alerts, export / restore / replay. |
+| `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
+| `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
+| `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
+
+- **Imports are absolute** from `src/` (`from storage import db`), never relative. Package modules are imported,
+  never run: none has `if __name__ == "__main__"`. A script's folder goes first on `sys.path`, so a runnable module
+  inside a package could shadow the standard library.
+- **No package named like a stdlib module** (`queue`, `http`, `email`, `html`, `json`) or `app` (clashes with
+  `app.py`). That is why the queue is `jobqueue.py` and the MCP package `mcpserver`, never `mcp` (the SDK's name).
+- **Imports go one way.** Entry scripts may import anything; nothing imports an entry script.
+
+  | Layer | May import |
+  |---|---|
+  | `config` | nothing |
+  | `common` | `config` |
+  | `connectors` | `common`, `config` |
+  | `storage` | `connectors` (prices, for spend), `config` |
+  | `jobqueue` | `storage`, `config` |
+  | `extraction.parsers` | `common` (pure) |
+  | `extraction`, `analysis` | `storage`, `common`, `config` (`extraction` also its parsers) |
+  | `scraping` | `connectors`, `common`, `config` |
+  | `collection` | `extraction`, `analysis`, `connectors`, `storage`, `common`, `config` |
+  | `llm` | `common`, `config` (pure: no connection) |
+  | `tasks` | `jobqueue`, `llm`, `scraping`, `analysis`, `connectors`, `storage`, `common`, `config` |
+  | `dashboard` | `llm` (to validate an analysis edited in the app), `storage`, `common`, `config` |
+  | `mcpserver` | `dashboard` (queries, definitions, statistics), `storage`, `config` |
+
+  `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `dashboard/queries/`, `stats.py` and
+  `definitions.py` never import Streamlit. When it fails, move the code to the right layer; don't widen the rule.
+- **Adding a provider** = a connector, a collection adapter and a parser, one line in each of
+  `connectors.PROVIDERS`, `collection.runs.PROVIDERS` and `extraction.parsers.PARSERS`, and its budget in
+  `config.PROVIDERS`. **Adding an engine** = its name in `config.ENGINES` (a provider collects only the engines in
+  both that list and its connector's `ENGINES`); per provider, its endpoint or dataset and payload in the connector's
+  `ENGINES` and its price in `PRICES`, its branch in the provider's parser (`parse()`) with an entry in that module's
+  `VERSION` dict, and fixtures in `tests/fixtures/`; its source types in [database.md](database.md#source-types);
+  its name and colour in the dashboard (`ENGINE_NAMES` in `views/home.py` and `views/actions.py`, `ENGINE_COLORS` in
+  `views/common.py`). **Adding a queue task** = a module in `tasks/`, its import line in `tasks/__init__.py`, its
+  rules in `config.TASKS`.
+
+## Conventions
+
+- **Where a setting goes:**
+  - Facts about a service (base URLs, endpoints and payloads per engine, datasets, prices and billing unit, retry
+    policy, the name of its key): its connector module.
+  - Our tunable choices: `config.py` (`ENGINES`, `LOCATIONS`, `MAX_ATTEMPTS`, `SCHEDULE`, `TICK`, `TASKS`,
+    `SCRAPER`, `LLM_MODELS`, `LLM_BATCH`). Per provider only `budget` and `spent_outside_db`.
+  - Constants of one stage: that module (`POLL_EVERY_S`, `POLL_TIMEOUT_S` in `collection/runs.py`, `BATCH` in
+    `collection/brightdata.py`, each task's `TASK` and `VERSION`, the parsers' `VERSION`s).
+- **Terms.** A *source* is a row of `sources`, of any type; *cited* means only the `cited` type
+  ([database.md](database.md#source-types)). A *mention* is a tracked brand named in a text, never a link.
+  `page_versions.links` are a page's outbound links, not sources.
+- **Nothing brand- or industry-specific in code or views.** The brands, prompts and labels are configuration; one
+  deployment tracks one brand set.
+- **Configuration lives in the database** (`storage/config_tables.py`): brands, prompts, domain labels, settings,
+  annotations, every change logged in `config_changes`. `brands.json`, `prompts.csv`, `domain_types.csv` and
+  `analyses/<name>/report.yaml` only seed empty tables: editing a file changes nothing in a database that has rows.
+  The app downloads the tables in those formats, to commit as the seed. A reworded prompt is a new row, never an edit.
+  The Docker image holds no configuration folder ([configuration.md](configuration.md)): an instance builds `FROM`
+  it and copies its own into `/app/config`, or mounts one there.
+- **A configuration change** moves `config_tables.config_version()`; the tick (or `rebuild.py`) then runs
+  `analysis.apply_config()`: answer and page mentions, `prompts.branded`, light analyses. The dashboard writes only
+  configuration tables (through `config_tables`, after `common.editor_form()`); rebuilds and backfills are the tick's.
+- **Secrets** come from `.env` locally and from the service's variables when hosted (`config.secret()`; list in
+  `.env.example`). Never print or commit them.
+
+## Database code
+
+- **One code path for both engines** (`storage/db.py`): `DATABASE_URL` set → Postgres through `PgConnection`, which
+  takes SQLite-style SQL (`?` placeholders, rewritten to `%s`; a literal `%` is escaped for you); otherwise SQLite at
+  `config.DB_PATH`, created if missing. `DATABASE_URL=` (empty) forces SQLite: tests use it.
+  `GEO_DATA_DIR` / `GEO_DB` override the data folder and the SQLite path.
+- **SQL both accept:** `?` placeholders, `ON CONFLICT`, `RETURNING`, `md5()` (registered on SQLite). No
+  `INSERT OR IGNORE`, no `lastrowid`, no SQLite date functions (compute dates in Python).
+- **Never `INSERT OR REPLACE`:** it deletes and re-inserts, giving a new id and breaking references. Upsert with
+  `ON CONFLICT … DO UPDATE … RETURNING id`, then delete the rows whose id wasn't returned.
+- `db.savepoint(con)` runs a block whose writes are rolled back alone if it raises (used for per-item guards).
+  `db.pipeline(con)` batches many writes into few round trips on Postgres.
+- **The schema** is applied idempotently on the first connect of each process. `schema.sql`, `schema_pg.sql` and
+  [database.md](database.md) change together; `tests/test_schema.py` checks the two schemas have the same tables,
+  columns and views.
+- **A new column on an existing table:** add it to the `CREATE TABLE` in both schemas, to `db.ADDED_COLUMNS` (SQLite
+  has no `ADD COLUMN IF NOT EXISTS`, so `db.py` adds missing ones) and as `ALTER TABLE … ADD COLUMN IF NOT EXISTS` in
+  `schema_pg.sql`. `CREATE TABLE IF NOT EXISTS` alone adds new tables, never columns.
+- A view the Postgres schema recreates loses its grants: re-grant it in `schema_pg.sql`
+  ([mcp.md](mcp.md#the-database-roles)).
+- A database with a `citations` table has an older schema and is refused: [replay its export](#replaying-old-data).
+- Values from a DataFrame row are numpy types: cast them (`int()`, `float()`) before passing them as SQL parameters.
+
+## Collection
+
+`collection/runs.py`, CLI `collect.py`; the tick calls the same functions ([deployment.md](deployment.md#the-tick)).
+
+- **One run per provider per day.** A finished day is skipped, an interrupted one resumed, and a day's run lacking
+  jobs for newly added engines or prompts is topped up (budget-checked). A provider without a key, or whose estimated
+  spend would pass its budget, is skipped.
+- **Polling:** up to `POLL_TIMEOUT_S` (4 h) per call, every `POLL_EVERY_S`; every call also polls pending jobs of
+  earlier runs. A job that answers "still running" has no limit. Only poll *errors* have a grace period: a job whose
+  polls keep failing (network, 429/5xx) for `config.POLL_ERROR_GRACE_S` (2 h) after submission is failed
+  `unanswered: …` and sent again by the retry.
+- **`--retry-failed`** re-queues the failed jobs of each provider's latest run (any date) while
+  `responses.attempts < config.MAX_ATTEMPTS`, resumes that run, and never starts a new one. It skips a failed response
+  that has a reply (error `parse: …`): that one is re-extracted after a parser fix, never bought again.
+- **Adapters** (`collection/oxylabs.py`, `collection/brightdata.py`) give each provider the same shape:
+  `submit(rows) -> [(response_id, request_id, error)]` and `fetch(request_id, rows) -> None` while running, else
+  `[(response_id, raw reply, error)]`. Oxylabs: one job per row, 8 in parallel. Bright Data: one snapshot per engine
+  per `BATCH` prompts.
+- **Failures stay with their item:** `store_result()` commits the raw reply before extracting, so a parser exception
+  fails only that answer (`parse: …`). An unreachable provider leaves rows `queued`/`pending` without using an
+  attempt. A rejected key: the first submit goes alone, so the others aren't sent; the provider is skipped for the
+  rest of the tick, its rows untouched, and `storage/alerts.py` records it for the Pipeline page until a call works.
+- `store_result()` is the one place collection calls extraction and analysis: `extract()`, then mentions and light
+  analyses for that answer.
+- **Spend** is estimated by `storage.spend.spent()` from the connectors' `PRICES` and the database, against
+  `config.PROVIDERS[...]["budget"]`: how it counts, [deployment.md](deployment.md#spending). A retried job overwrites
+  `request_id`, so its failed first attempt drops out of the estimate.
+
+## Connectors
+
+- One module per service: auth, endpoints, payloads, retries, prices. They know no database and no pipeline.
+- **`retry.py`** retries 429/5xx and network errors with backoff, a POST only when it never connected (a resent job
+  could be paid twice); `transient()` says whether an error is worth waiting out; 401/403 raise `KeyRejected`.
+  Numbers: [providers.md](providers.md#retries).
+- Collection polls retry once (the next round polls again). Page scrapes are one attempt (`retries=0`): the
+  scraper's route escalation and the sweep do the retrying.
+- The per-run Oxylabs allowance for page fetches and "key rejected, stop" are pipeline policy, in
+  `scraping.fetch.OxylabsRoute`, not in the connector.
+- `azure_openai.py` is the only LLM client and knows nothing of tasks or jobs. Another LLM vendor needs its own
+  connector.
+- Every direct request goes through `connectors.web.unsafe()` (see [Page scraper](#page-scraper)).
+
+## Extraction
+
+`extraction/`: `parsers.parse(provider, engine, raw)`, one module per provider (`parsers/oxylabs.py`,
+`parsers/brightdata.py`), shared helpers in `parsers/common.py`. Parsers are pure and return the sources by type
+(`cited`, `inline`, `listed`; [database.md](database.md#source-types)) plus `organic`.
+
+- **Extraction is not analysis.** `store.extract()` runs once per answer: it merges each list per page (`url_key`)
+  into `sources`, with `source_urls` and `quotes`, adds new pages to `pages` (never deleted or rewritten: the
+  scraper's state hangs off it), and writes Google organic results to `organic_results` (SEO, never in `sources`).
+  `analysis/` never writes extracted rows.
+- **Rows keep their ids:** every row is upserted on its natural key. `extracted_hash` is the first 16 hex characters
+  of the sha1 of the canonical JSON of the whole extraction; an unchanged re-extraction only updates
+  `extractor_version` and writes nothing else.
+- **After changing a parser,** bump its engine's number in that parser module's `VERSION` (or `parsers/common.py`'s
+  `VERSION` for shared code). `extractor_version` is `c<common>.e<engine>`. Then:
+  1. `python src/rebuild.py extract --dry-run`: re-extracts the stale answers and rolls back, printing how many are
+     unchanged, changed and failed, sources added and removed, and analysed answers that would be analysed again;
+  2. `python src/rebuild.py extract` (or let the tick do it: `collection/derived.py`). Only that version's answers
+     are re-read; those whose answer text changed are analysed again by the LLM analyses (a sources-only change
+     isn't). One answer that fails is marked `parse: …` and the others go on.
+- **Parser bugs are the biggest accuracy risk:** keep fixtures per engine (`tests/fixtures/`) and bump the version
+  with every fix.
+- **`url_key()`** (`common/urls.py`) must stay stable ([database.md](database.md#tables)). It raises `ValueError` on an unreadable URL (bad port, broken IPv6 brackets); the parsers drop such
+  URLs.
+- Provider-specific reply quirks are in [providers.md](providers.md); how Google answer text is read in
+  [database.md](database.md#google-answer-text-oxylabs).
+
+## Light analyses
+
+`analysis/light.py` (`domains.py`, `pages.py`, `text.py`); what they compute is in
+[database.md](database.md#light-analyses).
+
+- **Where they run:** `light.answer()` from `collection.runs.store_result()`, `light.page()` after each page fetch,
+  `light.rebuild()` in full (`rebuild.py light`, the tick after a version change, `apply_config()`).
+- **Version** = `light.VERSION` + a hash of the `brands` and `domain_labels` tables. Bump `VERSION` after changing a
+  rule (in any of the four modules); the tick then rebuilds. Mentions have their own `analysis/mentions.VERSION`
+  (bump after changing a matching rule, there or in `common/brands.py`).
+- Pure functions take plain values; only `light.py` and `domains.sync()` touch the database.
+- `analysis` may not import `scraping`: helpers both need (`in_domains()`) live in `common/`.
+- **The owner rule exists twice:** in `domains.owner()` and in SQL in the `source_details` view. A test checks they
+  agree; change both.
+- Incremental results must equal a full rebuild (tested): after storing answers and pages one by one,
+  `rebuild.py light` changes no row.
+- **Brand patterns** are matched on `common.brands.squeeze(text)` (every run of whitespace as one space, offsets
+  mapped back), so patterns are written with plain spaces, not `\s+`: Python look-behinds must be fixed-width.
+- Labelling domains: [database.md](database.md#domain-types) (`rebuild.py domains --unclassified`).
+
+## Job queue
+
+`jobqueue.py`, table `jobs`; tasks register themselves from `tasks/`, their rules in `config.TASKS` (documented
+there). The module docstring describes the cycle; the rules a task must respect:
+
+- **Jobs are unique per (task, `item_key`, version).** A task's `version(con)` may return several current versions
+  (the LLM tasks: one per analysis); queued jobs of an old version are skipped *before* items are listed.
+- **Sweeps** list the items that qualify and have no job; filter with `jobqueue.not_queued()` (skipped jobs don't
+  count). Follow-ups need no hook: each sweep reads what other tasks produced. Analysis names are SQL literals in the
+  sweep: `llm.definitions.NAME` keeps them `[a-z0-9_]`. The sweeps' correlated SQL is fine at today's volume; check
+  the Postgres plans when it grows.
+- **Claims:** `running` + `locked_until` (now + `TICK["lease_s"]`) + an attempt counted; `FOR UPDATE SKIP LOCKED` on
+  Postgres. A job left `running` by a tick that died is queued again once its lock expires (at the start of `work()`).
+- **Exceptions:**
+  - one of the task's declared `errors`: retried with backoff up to `max_attempts`, then `failed`;
+  - `Permanent`: fails at once;
+  - `Stop` (configuration problem, e.g. a rejected key): released without using an attempt, the task stops for the
+    run;
+  - `Defer` (a batch task out of room: Azure's token limit, or Azure unreachable at submit): what was submitted
+    stays, the rest of the claim is released without an attempt, the task stops claiming for the run;
+  - `Busy` (a sync call still refused for the rate limit after its waits): that job is released without an
+    attempt and the pool halves;
+  - anything else is a bug: in sync mode that job fails; in batch mode the whole claim is released without an
+    attempt; either way the task stops for the run, so a bug can't burn every job's attempts.
+- **Modes per version:** a task's `modes(con)` gives the versions not on its mode (an LLM analysis with only `sync`
+  models); `work()` works the batch versions, then the sync ones through `work_pool()`.
+- **The sync pool** (`work_pool()`): the task registers `prepare` (main thread), `call` (a worker thread: never the
+  database; it gets the deadline and a thread-safe `note()` to count events) and `finish` (main thread). Only the
+  main thread touches the connection (tested with a connection that asserts its thread).
+- **Batch tasks guard each item:** `jobqueue.item_failed(con, job, stage, e)` inside a `db.savepoint()` fails only
+  that job (`<stage>: …`). A declared error in a poll leaves that batch waiting. LLM batches also commit
+  request-build failures at once, and a reply that fails to store keeps its token usage on the job.
+
+## Page scraper
+
+Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/`, the direct route in
+`connectors/web.py`, settings in `config.SCRAPER`, CLI `scraper.py`.
+
+- **The scrape list:** pages `cited` or `inline` (not only `listed`) in answers from runs on or after
+  `SCRAPER["since"]`, not aliases. A new kind of page to fetch is its own explicit rule there. One job per page and
+  due date (`<page id>:new` / `<page id>:<next_fetch>`), ordered round-robin by domain (`scatter()`).
+- **A fetched page is done:** nothing refetches on a schedule. `refetch()` (`scraper.py --refetch-page <id or url>`,
+  an alias refetches its target) makes it due; unchanged text reuses the version, changed text is a new version,
+  analysed again. `scraper.py --versions <page>` prints a page's versions and how each differs from the previous.
+- **Per page:** skip rules (social hosts in `skip_hosts`, PDFs and other files, `skipped:*`) → SSRF check →
+  robots.txt → routes.
+- **Routes** escalate `direct` → `oxylabs` → `oxylabs_js`. Blocked (401/403/429, a challenge page) or failed →
+  the next route. Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no
+  route does better. 404/410 → `gone`. A domain where direct was blocked twice starts at the route that worked
+  (`domains.route`); `SCRAPER["domain_routes"]` presets some. Oxylabs routes run within the run's allowance
+  (`max_oxylabs_per_run`, `fetch_page`'s monthly budget, Oxylabs' total budget).
+- **Challenge pages** count as blocked: on an error status, a challenge pattern anywhere in the page's start; on a
+  200, only in its `<title>` (real pages mention captchas).
+- **Retries:** a failed or blocked page is retried by the sweep after 1, 3, 7 days (`retry_after_days`), then given
+  up. Fetch errors are stored on the page and never raise. Queue retries (`max_attempts` 2) are only for crashes.
+- **Direct route limits:** 15 s timeout, ≤5 redirects followed by hand, 4 tries (network errors, 5xx, 429/503 with
+  `Retry-After` up to 60 s, longer gives up), 5 MB (`skipped:too_large`), browser-like headers from a small pool of
+  user agents, at least 1.5 s between requests to one host (slot reserved under a lock), 5 workers, 40 pages per claim.
+- **SSRF guard** (`web.unsafe()`): the URLs come from AI answers and the cron service shares a private network with
+  Postgres. http/https only, ports 80/443, no credentials, no `localhost`/`*.internal`/`*.local`, and no loopback,
+  private, link-local, CGNAT, multicast or ULA address. Checked on every redirect hop and on every route (so all
+  routes refuse the same URLs); the connection goes to the checked IP (SNI and certificate checked against the
+  host). Keep it that way.
+- **robots.txt** is obeyed on every route: `*` rules, cached per host. A disallowed page is `skipped:robots` and never
+  goes through Oxylabs either (so Reddit is skipped).
+- **Aliases:** a redirect, or a `rel=canonical` on the same domain, makes the page an alias of the target page
+  (created if new), which gets the content. A canonical that switches the path's language segment (`/en/` → `/it/`)
+  or points to another domain is ignored.
+- **Extraction** (`scraping/extract.py`): trafilatura's main text as Markdown (tables kept), falling back to the
+  page's visible text; metadata, structured-data types, outbound links, brand mentions, and `content_hash` of the
+  normalised text (a new version only when it changes).
+- **No headless browser:** `oxylabs_js` covers JavaScript pages and challenges; Chromium would add ~400 MB to the
+  image.
+- **Workers never touch the database** (SQLite connections are per thread): `scraping.fetch.fetch_page()` returns an
+  outcome, `store()` writes it in the main thread, then runs the quote checks and the page's light analyses.
+- **Bump `tasks.fetch_page.VERSION` after fixing a fetch bug:** the sweep counts only this version's jobs, so pages
+  whose job the bug failed are queued again. A change to what `store()` keeps needs no bump: pages fetched before
+  keep NULL in the new field, so rules reading it must accept NULL.
+
+## LLM analyses
+
+How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). The code:
+
+- `llm/` is pure: `definitions.py` (read and validate an analysis folder; version = hash of the parsed YAML + prompt
+  + schema), `templates.py`, `checks.py` (schema, quotes), `flatten.py`, `triggers.py` (trigger and stopper as SQL),
+  `evaluate.py` (eval cases: load, build the request as production does, score, report).
+- `tasks/analyse.py`: the tasks `analyse_answer` and `analyse_page` (sweep, request, check, store).
+  `tasks/llm.py`: the queue machinery every LLM task shares (requests, sync calls, batch files, reply validation,
+  tokens, the enqueued-token limit). `connectors/azure_openai.py`: the client.
+- `tasks/evaluate.py` runs the eval cases with production's request body, sync call, checks and retry, and never
+  opens the database (`llm_analysis.py --eval` writes its results to a folder).
+- Request parameters per model family are in `config.LLM_MODELS`: a parameter a model doesn't accept fails every
+  request ([providers.md](providers.md#azure-openai)).
+
+## Dashboard
+
+`src/app.py` (password, sidebar filters, `st.navigation`) and `dashboard/`.
+
+- **Pages** are modules in `dashboard/views/`, each with `render(filters)`; `views/home.py` is the landing page.
+  Configuration (`views/configuration.py`) reads through `queries/configuration.py` and writes only through
+  `config_tables` (logged) after `common.editor_form()`.
+- **Reads** are in `dashboard/queries/` (plain pandas, no Streamlit: a test checks). `metrics.py` holds every metric
+  definition and `Filters` (the window); `stats.py` the statistics; `definitions.py` the tooltip and Methodology
+  texts (a metric without an entry fails a test); `analyses/<name>/explain.yaml` what an LLM field and its values
+  mean (setting `explain.<name>`, seeded like `report.yaml`).
+- **Views call queries through `views.common.q()` / `q_compare()` / `q_trend()`:** a fresh connection per call (read
+  with `frame()`, not `pd.read_sql_query`), results cached 10 minutes. Never cache a connection: Streamlit reruns on
+  other threads.
+- **Perspective:** `Filters.perspective` and `metrics.with_perspective()` make "us" one brand of ours with its own
+  branded prompts. Label "us" with `metrics.us(f)`, never `metrics.US`. LLM figures show only under a perspective the
+  analysis is about (`metrics.analysis_applies()`). "Names us" on the Sources page detail and the SEO page reads
+  `page_facts.names_ours` (all our brands, no perspective).
+- **Comparisons:** `metrics.compare()` lists every brand of either window in both. Share of voice and citation
+  share have no interval or arrow (`metrics.NO_INTERVAL`).
+- **Actions:** one function per rule in `queries/actions.py` (`RULES`, with `STEPS`), texts in
+  `definitions.RULES`, levers in `config_tables.ACTION_DEFAULTS`: a test checks all four agree. Rules reading an LLM
+  analysis switch off under a perspective it is not about.
+- **Examples:** `views/examples.py` and `queries/evidence.py` list the items behind a figure; other pages open it
+  preset with `common.examples_button()`.
+- **Display gotchas:** a delta leads with its sign (`views.common.delta_text()`): Streamlit colours only a leading
+  `-`. Brand colours are fixed per brand (ours first, then the most named competitors), never by rank. Altair bars on a
+  categorical axis need `height=alt.Step(n)`: a fixed height is ignored.
+
+## Logs
+
+- The tick and the CLI scripts (`collect`, `scraper`, `llm_analysis`, `rebuild`) run inside
+  `storage.logs.capture(source)`: everything printed goes to stdout and to a `logs` row, saved every 20 s on Postgres
+  (a killed tick keeps what it printed) and at the end on SQLite (a second writer would wait for the pipeline's lock).
+  The copy uses its own connection and a failure to save never stops the run.
+- Every Azure batch is an `llm_batches` row with its request and result lines (gzip).
+- The logs zip (`storage/export.py`) writes rows one at a time (a batch's lines can be MBs).
+
+## MCP server
+
+`src/mcp_server.py`, `mcpserver/`; usage and roles in [mcp.md](mcp.md).
+
+- Tools call `dashboard/queries` only, never their own SQL; results are compact JSON.
+- Tool descriptions are generated from `dashboard/definitions.py` (`mcpserver/descriptions.py`), so a new metric is
+  described automatically (a test checks).
+- **A tool reading a new table** fails `tests/test_mcp.py` (an SQLite authorizer records the tables read) until the
+  table is in `mcpserver.GRANTED`; then the role's grants are re-run ([mcp.md](mcp.md#the-database-roles)).
+- Each call opens `db.connect_readonly()` (no schema step).
+- `mcp_server.py` never runs in `logs.capture()`: it never writes.
+- `mcp` is pinned exactly (v2 API, `MCPServer`, not FastMCP).
+- Large results fill the caller's context: lower `tools.MAX_LIMIT` rather than add tools.
+
+## Replaying old data
+
+`python src/export.py replay <zip>` loads an export of any age (its prompts, runs and raw responses, `request_id`
+cleared so budgets don't count them) into an empty database and extracts it with today's parsers: the way to test new
+code on old data, and to open a database whose schema is too old. Use a scratch folder
+(`DATABASE_URL= GEO_DATA_DIR=<scratch dir> python src/export.py replay <zip>`) or an empty test Postgres, never
+production. Export, restore and `to-postgres`: [deployment.md](deployment.md#logs-and-backups).
+
+## Documentation
+
+- Docs live at the top level of `docs/`, one doc per topic, current state only; the README says what the project is
+  and how to run it, then points there.
+- Update the doc in the same change as the code or behaviour it describes.
+- Code comments point to a doc section (e.g. `database.md, "Source types"`), never to task documents.
+- An instance documents its own choices (its prompts, analyses, domain labels) next to its configuration folder,
+  not here.

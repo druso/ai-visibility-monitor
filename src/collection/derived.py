@@ -1,0 +1,42 @@
+"""What is derived from the stored raw answers (extracted rows, brand mentions, quote checks, light analyses), rebuilt
+when the code that derives it changes. The tick runs rebuild() when due() (under its lock), so a deploy with a parser
+or rule change applies to past data on the next tick; `python src/rebuild.py` runs it by hand. The dashboard never
+does (a Serverless dashboard wakes often, and a rebuild there would race the tick).
+
+The code version is a hash of every parser's extractor version, light.VERSION and mentions.VERSION, kept in
+scheduler_state row `rebuild`. Bump those numbers next to the code they version; configuration changes (brands,
+labels, prompts) are config_tables.config_version(), applied by analysis.apply_config() on its own."""
+import hashlib
+import json
+from datetime import datetime, timezone
+
+import analysis
+from analysis import light, mentions, quotes
+import extraction
+from extraction.store import extract_all
+
+TASK = "rebuild"
+
+
+def code_version():
+    blob = json.dumps({"extractors": extraction.all_versions(), "light": light.VERSION, "mentions": mentions.VERSION})
+    return hashlib.sha1(blob.encode()).hexdigest()[:12]
+
+
+def due(con):
+    row = con.execute("SELECT version FROM scheduler_state WHERE task = ?", (TASK,)).fetchone()
+    return not row or row[0] != code_version()
+
+
+def rebuild(con):
+    """Re-extract the answers an older parser wrote, rebuild mentions, prompts.branded and the light analyses, check
+    new quotes; then record the code version. Makes no API calls. Commits. Returns counts."""
+    version = code_version()
+    counts = {f"extract {k}": v for k, v in extract_all(con).items()}
+    counts.update(analysis.apply_config(con))
+    counts["quote checks"] = quotes.check_quotes(con)
+    con.execute("INSERT INTO scheduler_state (task, last_started, version) VALUES (?, ?, ?) "
+                "ON CONFLICT (task) DO UPDATE SET last_started = excluded.last_started, version = excluded.version",
+                (TASK, datetime.now(timezone.utc).isoformat(timespec="seconds"), version))
+    con.commit()
+    return counts

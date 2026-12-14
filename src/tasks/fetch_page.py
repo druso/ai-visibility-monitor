@@ -1,0 +1,299 @@
+"""Fetch the pages AI answers cite or link inline, extract their main text, and keep each distinct version.
+
+Queue task `fetch_page` (jobqueue.py, worked by tick.py): one job per page and due date. The scrape list is the
+`pages` cited or linked inline (not only listed in Gemini's panel) by answers from runs on or after SCRAPER["since"],
+minus aliases; a page is due when new, when a failed or blocked fetch's retry is due, or when refetched by hand
+(refetch(): scraper.py --refetch / --refetch-page). A fetched page is done: nothing refetches it on a schedule (each
+refetch of a dynamic page would make a new version and a new LLM analysis of near-identical text). Each claimed group is fetched in parallel (SCRAPER["workers"]), then stored.
+
+Per page: skip rules (social hosts, PDFs and other files) -> robots.txt (obeyed on every route) -> routes in order
+`direct` (requests, SSRF-checked on every redirect hop, pinned to the checked IP, a delay per host) -> `oxylabs`
+(Web Scraper API, when direct is blocked) -> `oxylabs_js` (rendered, when the text is too thin). A domain where
+direct was blocked twice starts at the route that worked (`domains.route`). Extraction: trafilatura (main text as
+Markdown, tables kept) plus metadata, outbound links, a content hash and brand mentions. Fetch errors are recorded
+on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never raise.
+
+By hand: src/scraper.py. Fetching and extraction of one page: scraping/.
+"""
+import gzip
+import json
+import re
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+
+import requests
+
+import config
+from storage import db, spend
+import jobqueue
+from analysis import light, quotes
+from common import urls
+from connectors import oxylabs
+from scraping.fetch import Context, cfg, fetch_page, skip_reason
+
+
+TASK = "fetch_page"
+
+
+VERSION = "2"   # bump after fixing a scraper bug: jobs the bug failed are then queued again (see sweep())
+
+
+def now(offset_days=0):
+    return (datetime.now(timezone.utc) + timedelta(days=offset_days)).isoformat(timespec="seconds")
+
+
+REFETCH_OFF = "page_refetch_off"   # scheduler_state row: the scheduled refetch dates were cleared
+
+
+def clear_refetch_dates(con):
+    """Once per database: drop the refetch dates the former scheduled refetch set on fetched pages.
+    Returns the number of pages."""
+    if con.execute("SELECT 1 FROM scheduler_state WHERE task = ?", (REFETCH_OFF,)).fetchone():
+        return 0
+    n = con.execute("UPDATE pages SET next_fetch = NULL WHERE status = 'ok' AND next_fetch IS NOT NULL").rowcount
+    con.execute("INSERT INTO scheduler_state (task, last_started) VALUES (?, ?) ON CONFLICT (task) DO NOTHING",
+                (REFETCH_OFF, now()))
+    con.commit()
+    if n:
+        print(f"[{TASK}] Scheduled refetch is off: {n} fetched pages no longer due again.")
+    return n
+
+
+def refetch(con, page_ids=None):
+    """Make fetched pages due now, by hand: the given ids (an alias counts as the page it points to), or every
+    fetched page. A new version, if the text changed, becomes the current one and is analysed like any new version.
+    The caller commits. Returns the number of pages made due."""
+    clear_refetch_dates(con)
+    if page_ids is None:
+        return con.execute("UPDATE pages SET next_fetch = ? WHERE status = 'ok'", (now(),)).rowcount
+    ids = {r["id"] for r in con.execute(
+        f"SELECT COALESCE(alias_of, id) AS id FROM pages WHERE id IN ({','.join('?' * len(page_ids)) or 'NULL'})",
+        list(page_ids))}
+    return sum(con.execute("UPDATE pages SET next_fetch = ? WHERE id = ? AND status = 'ok'", (now(), i)).rowcount
+               for i in ids)
+
+
+def page_for(con, url):
+    """The pages row for a URL (by url_key), created if new: a redirect or canonical target."""
+    key = urls.url_key(url)
+    row = con.execute("SELECT * FROM pages WHERE url_key = ?", (key,)).fetchone()
+    if row:
+        return row
+    return con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?,?,?,?) RETURNING *",
+                       (key, urls.clean_url(url), urls.domain(url), now()[:10])).fetchone()
+
+
+LANG_SEGMENT = re.compile(r"^/([a-z]{2}(?:[-_][a-z]{2})?)(?:/|$)", re.I)
+
+
+def alias_target(page, out):
+    """The URL this page really is, when a redirect or a same-domain canonical link points elsewhere. A canonical
+    on another domain, or one that switches the language segment of the path (/en/ -> /it/, as sites that pick a
+    language by the visitor's location do), isn't trusted."""
+    ex, fetched = out["extracted"], out["final_url"] or page["url"]
+    for u in (ex.get("canonical"), out["final_url"]):
+        try:
+            if not (u and u.startswith("http") and urls.url_key(u) != page["url_key"]):
+                continue
+            if u == ex.get("canonical"):
+                a, b = (LANG_SEGMENT.match(urlsplit(x).path) for x in (u, fetched))
+                if urls.domain(u) != urls.domain(fetched) or (a and b and a.group(1).lower() != b.group(1).lower()):
+                    continue
+        except ValueError:   # a URL url_key() can't read (a bad port): not trusted
+            continue
+        return u
+    return None
+
+
+def store(con, page, out):
+    """Write one fetch's outcome: page state, a new version if the content is new, its brand mentions, and what
+    the domain taught us. The caller commits."""
+    ts = now()
+    status, domain = out["status"], page["domain"]
+    if status == "ok":
+        target = page
+        if (alias_url := alias_target(page, out)):
+            target = page_for(con, alias_url)
+            if target["id"] == page["id"]:
+                target = page
+            else:
+                con.execute("UPDATE pages SET status = 'alias', alias_of = ?, route = ?, http_status = ?, "
+                            "last_fetched = ?, next_fetch = NULL, attempts = 0, last_error = NULL WHERE id = ?",
+                            (target["id"], out["route"], out["http_status"], ts, page["id"]))
+                if target["current_version_id"]:
+                    # The page it points to is already fetched: done. Another version of a dynamic page fetched
+                    # minutes later would only queue a second analysis of near-identical text.
+                    light.page(con, target["id"])
+                    return
+        ex = out["extracted"]
+        row = con.execute("SELECT id FROM page_versions WHERE page_id = ? AND content_hash = ?",
+                          (target["id"], ex["content_hash"])).fetchone()
+        if row:
+            version_id = row["id"]
+        else:
+            version_id = con.execute(
+                "INSERT INTO page_versions (page_id, fetched_at, content_hash, final_url, title, description, "
+                "site_name, lang, published, modified, word_count, text_md, links, meta_types, html_gz, route, "
+                "location, cost) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+                (target["id"], ts, ex["content_hash"], out["final_url"], ex["title"], ex["description"],
+                 ex["site_name"], ex["lang"], ex["published"], ex["modified"], ex["word_count"], ex["text_md"],
+                 json.dumps(ex["links"], ensure_ascii=False), json.dumps(ex.get("meta_types") or []),
+                 gzip.compress(out["body"]), out["route"],
+                 None if out["route"] == "direct" else cfg()["location"], out["cost"])).fetchone()[0]
+            con.executemany(
+                "INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count, snippet) "
+                "VALUES (?,?,?,?,?,?)",
+                [(version_id, h["brand_id"], h["first_pos"], h["first_char"], h["count"], h["snippet"])
+                 for h in ex["mentions"]])
+        # Raw HTML is kept for the current version only.
+        con.execute("UPDATE page_versions SET html_gz = NULL WHERE page_id = ? AND id != ? AND html_gz IS NOT NULL",
+                    (target["id"], version_id))
+        con.execute("UPDATE pages SET status = 'ok', route = ?, http_status = ?, last_fetched = ?, next_fetch = NULL, "
+                    "attempts = 0, last_error = NULL, current_version_id = ? WHERE id = ?",
+                    (out["route"], out["http_status"], ts, version_id, target["id"]))
+        quotes.check_quotes(con, [target["id"]])
+        light.page(con, target["id"])   # its facts, and those of pages that are aliases of it (this one included)
+        if out["tried"][:1] == ["direct"] and out["route"] != "direct":
+            learn_route(con, domain, out["route"])
+        con.execute("INSERT INTO domains (domain, last_ok) VALUES (?, ?) "
+                    "ON CONFLICT (domain) DO UPDATE SET last_ok = excluded.last_ok", (domain, ts))
+    elif status in ("blocked", "failed"):
+        attempts = page["attempts"] + 1
+        delays = cfg()["retry_after_days"]
+        con.execute("UPDATE pages SET status = ?, route = ?, http_status = ?, last_fetched = ?, next_fetch = ?, "
+                    "attempts = ?, last_error = ? WHERE id = ?",
+                    (status, out["route"], out["http_status"], ts,
+                     now(delays[attempts - 1]) if attempts <= len(delays) else None, attempts,
+                     (out["error"] or "")[:1000], page["id"]))
+    else:   # gone, skipped:*: final
+        con.execute("UPDATE pages SET status = ?, route = ?, http_status = ?, last_fetched = ?, next_fetch = NULL, "
+                    "last_error = ? WHERE id = ?",
+                    (status, out["route"], out["http_status"], ts, out["error"], page["id"]))
+
+
+def learn_route(con, domain, route):
+    """Direct was blocked and an Oxylabs route worked: after the second time, the domain starts there."""
+    con.execute("INSERT INTO domains (domain, blocked_count) VALUES (?, 1) "
+                "ON CONFLICT (domain) DO UPDATE SET blocked_count = domains.blocked_count + 1", (domain,))
+    con.execute("UPDATE domains SET route = ? WHERE domain = ? AND blocked_count >= 2 AND route IS NULL",
+                (route, domain))
+
+
+def scrape_list(con, due_only=True):
+    """Pages on the scrape list: cited or inline (not listed only) in answers from runs since SCRAPER["since"], not
+    aliases. With due_only, only those to fetch now. Each row has its skip reason (or None), the answers and engines
+    using it, and its job key (page id and due date)."""
+    rows = con.execute(
+        "SELECT p.id, p.url, p.url_key, p.domain, p.status, p.next_fetch, p.last_fetched, "
+        "COUNT(DISTINCT s.response_id) AS answers, MAX(u.run_date) AS last_used "
+        "FROM pages p JOIN sources s ON s.page_id = p.id JOIN responses r ON r.id = s.response_id "
+        "JOIN runs u ON u.id = r.run_id "
+        "WHERE s.source_type IN ('cited', 'inline') AND u.run_date >= ? AND p.alias_of IS NULL "
+        "GROUP BY p.id, p.url, p.url_key, p.domain, p.status, p.next_fetch, p.last_fetched ORDER BY p.id",
+        (cfg()["since"],)).fetchall()
+    engines = defaultdict(set)
+    for r in con.execute("SELECT DISTINCT s.page_id, r.engine FROM sources s JOIN responses r ON r.id = s.response_id "
+                         "WHERE s.source_type IN ('cited', 'inline')"):
+        engines[r["page_id"]].add(r["engine"])
+    t = now()
+    out = []
+    for r in rows:
+        status = r["status"]
+        if status is None:
+            due, key = True, f"{r['id']}:new"
+        elif status in ("ok", "failed", "blocked"):   # ok: refetched by hand; failed, blocked: a retry
+            due, key = bool(r["next_fetch"] and r["next_fetch"] <= t), f"{r['id']}:{r['next_fetch']}"
+        else:
+            due, key = False, None
+        if due or not due_only:
+            out.append({**dict(r), "skip": skip_reason(r["url"]), "engines": sorted(engines[r["id"]]),
+                        "due": due, "key": key})
+    return out
+
+
+def scatter(rows):
+    """Round-robin by domain, so parallel workers hit different sites."""
+    by = defaultdict(list)
+    for r in rows:
+        by[r["domain"]].append(r)
+    out, queues = [], sorted(by.values(), key=len, reverse=True)
+    while queues:
+        out += [q.pop(0) for q in queues]
+        queues = [q for q in queues if q]
+    return out
+
+
+def sweep(con, version, reanalyse):
+    """Due pages without a job of this scraper version. Only this version's jobs count, so a job failed by a bug
+    is queued again once VERSION is bumped with the fix."""
+    clear_refetch_dates(con)
+    queued = {r["item_key"] for r in con.execute(
+        "SELECT item_key FROM jobs WHERE task = ? AND version = ? AND status != 'skipped'", (TASK, version))}
+    return [r["key"] for r in scatter(scrape_list(con)) if r["key"] not in queued]
+
+
+def oxylabs_allowance(con):
+    """How many Oxylabs page fetches this run may make: per-run cap, fetch_page's monthly budget, Oxylabs' total."""
+    if not oxylabs.authorize():
+        return None, 0
+    key = config.secret(oxylabs.KEY)
+    price = oxylabs.PRICES["page_js"]
+    rules = jobqueue.rules(TASK)
+    left = [cfg()["max_oxylabs_per_run"]]
+    if rules["budget"] is not None:
+        left.append((rules["budget"] - jobqueue.spent_this_month(con, TASK)) / price)
+    left.append((config.PROVIDERS["oxylabs"]["budget"] - spend.spent(con, "oxylabs")) / price)
+    return key, max(0, int(min(left)))
+
+
+def setup(direct_only=False):
+    return {"direct_only": direct_only}
+
+
+def submit(con, ctx_args, jobs):
+    """Fetch a claimed group in parallel, store each page and complete its job at once."""
+    key, allowance = (None, 0) if ctx_args.get("direct_only") else oxylabs_allowance(con)
+    ctx = ctx_args.get("ctx") or Context(con, key, allowance)
+    ctx_args["ctx"] = ctx   # one context per run: robots.txt cache, Oxylabs allowance
+    ids = [int(j["item_key"].split(":")[0]) for j in jobs]
+    pages = {r["id"]: r for r in con.execute(
+        f"SELECT * FROM pages WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()}
+    def fetch_one(i):   # one page that raises (a bug, odd headers) must not take its claim down
+        try:
+            return fetch_page(pages[i], ctx)
+        except Exception as e:
+            return e
+    with ThreadPoolExecutor(cfg()["workers"]) as pool:
+        outcomes = list(pool.map(fetch_one, ids))
+    counts = Counter()
+    for job, out in zip(jobs, outcomes):
+        if isinstance(out, Exception):
+            jobqueue.item_failed(con, job, "fetch", out)
+            counts["error"] += 1
+            continue
+        if ctx.oxylabs.rejected and out["status"] != "ok" and "Oxylabs rejected" in (out["error"] or ""):
+            continue   # left running: released by the Stop below without using an attempt
+        jobqueue.add_usage(con, job["id"], cost=out["cost"])   # spent, even if storing fails
+        try:
+            with db.savepoint(con):
+                store(con, pages[int(job["item_key"].split(":")[0])], out)
+                jobqueue.complete(con, job, json.dumps({"status": out["status"], "route": out["route"]}))
+        except Exception as e:
+            jobqueue.item_failed(con, job, "store", e)
+            counts["error"] += 1
+            continue
+        counts[out["status"].split(":")[0]] += 1
+    con.commit()
+    print(f"[{TASK}] {len(jobs)} pages: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    if ctx.oxylabs.rejected:
+        raise jobqueue.Stop(f"Oxylabs rejected the key ({ctx.oxylabs.rejected}); check oxylab_key")
+
+
+def register(direct_only=False):
+    jobqueue.register(TASK, version=lambda con: VERSION, sweep=sweep, errors=(requests.RequestException,),
+                      setup=lambda: setup(direct_only), submit=submit, poll=lambda con, ctx, ext, jobs: Counter())
+
+
+register()

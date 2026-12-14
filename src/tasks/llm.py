@@ -1,0 +1,383 @@
+"""LLM tasks on the job queue, through Azure OpenAI (connectors/azure_openai.py): the machinery every LLM task
+shares. A task (tasks/analyse.py) registers how to build a job's request and how to check and store its reply; this
+module turns requests into chat completions (sync) or batch file lines (batch), validates the replies, and keeps
+tokens and attempts on the job.
+
+A request is a dict: name (of the JSON schema), system, user (the message), schema (filled for the item), models
+({"sync": [...], "batch": [...]}: attempt 1 uses the first, each retry the next; the last is reused).
+
+Sync jobs run through the queue's pool (jobqueue.work_pool()): prepare() builds the request on the main thread,
+call() sends it from a worker thread (no database there), finish() checks and stores the reply on the main thread.
+The pool's size is config.LLM_SYNC["workers"] for the deployment. A rate-limit refusal (HTTP 429) that comes through
+the client's own retries waits in the worker (LLM_SYNC["rate_waits"]) without using an attempt; still refused, the
+job is released (jobqueue.Busy) and the pool shrinks.
+
+A reply that fails validation or the task's check, or a request that errors, sends the job round again on the next
+model, up to the task's max_attempts. Only a rejected reply's reason is fed back to the model (its last_error starts
+with REJECTED); a request error has no reply to fix. A rejected reply is kept on the job (jobs.rejected, cut at 8 KB)
+next to last_error. Auth, permission and not-found errors stop the run without using an attempt.
+
+Batches respect Azure's enqueued-token limit per deployment (config.LLM_BATCH): a submission takes only the jobs
+that fit next to the deployment's batches still open (any task), and the rest wait, without using an attempt, for a
+later tick (jobqueue.Defer). A `token_limit_exceeded` refusal halves the batch and tries again at once (down to one job); what is still refused,
+and a batch that fails on that code, is deferred the same way.
+"""
+import gzip
+import json
+import time
+from collections import defaultdict
+
+import openai
+
+import jobqueue
+import config
+from connectors import azure_openai
+from llm import checks
+from storage import alerts, db
+
+REJECTED_MAX = 8192
+ENDED = ("completed", "failed", "expired", "cancelled", "gone")   # batch statuses that free the enqueued tokens;
+                                                                  # gone: Azure answered 404 (ours, not Azure's)
+
+
+REJECTED = "reply rejected: "   # starts a Rejected's message, so a stored last_error tells a reply from a request error
+
+
+class Rejected(ValueError):
+    """A reply that failed a check; `reply` is its raw text, `reason` why. Its message is REJECTED + reason."""
+
+    def __init__(self, reason, reply):
+        super().__init__(REJECTED + reason)
+        self.reason = reason
+        self.reply = reply
+
+
+def feedback(last_error):
+    """What a retry tells the model about the previous attempt: a rejected reply's reason, else nothing (a refused
+    request, a missing batch line or an expired batch had no reply to fix)."""
+    if last_error and last_error.startswith(REJECTED):
+        return last_error[len(REJECTED):]
+    return None
+
+
+def model_for(models, attempt):
+    """Attempt 1 uses the first model, each retry the next; the last one is reused."""
+    return models[min(max(attempt, 1), len(models)) - 1]
+
+
+def request_body(req, model, last_error=None):
+    """The chat request. last_error: the previous attempt's error; only a rejected reply's reason is fed back."""
+    messages = [{"role": "system", "content": req["system"]}, {"role": "user", "content": req["user"]}]
+    reason = feedback(last_error)
+    if reason:
+        messages.append({"role": "user", "content": f"A previous reply to this request was rejected: "
+                                                    f"{reason}\nReply again, fixing that."})
+    return {"model": model, "messages": messages,
+            "response_format": {"type": "json_schema",
+                                "json_schema": {"name": req["name"], "strict": True, "schema": req["schema"]}},
+            **azure_openai.model_params(model)}
+
+
+def parse_reply(completion, req, check=None):
+    """The validated JSON of a chat completion (a dict, as in a batch output line). check(data) may raise ValueError
+    too. Raises Rejected, with the raw reply."""
+    choice = completion["choices"][0]
+    message = choice["message"]
+    raw = message.get("content") or ""
+    try:
+        if message.get("refusal"):
+            raise ValueError(f"the model refused: {message['refusal']}")
+        if choice.get("finish_reason") == "length":
+            raise ValueError("the reply was cut off at the output token limit")
+        try:
+            data = checks.clean_nul(json.loads(raw))
+        except json.JSONDecodeError as e:
+            raise ValueError(f"the reply is not valid JSON ({e})")
+        checks.validate(data, req["schema"])
+        if check:
+            check(data)
+        return data
+    except Rejected:
+        raise
+    except ValueError as e:
+        raise Rejected(str(e), raw) from None
+
+
+def keep_rejected(con, job_id, e):
+    if isinstance(e, Rejected) and e.reply:
+        con.execute("UPDATE jobs SET rejected = ? WHERE id = ?", (e.reply[:REJECTED_MAX], job_id))
+
+
+def add_usage(con, job_id, completion):
+    """Token use of one attempt; the task's cost is its total tokens (config.TASKS unit 'tokens')."""
+    usage = (completion or {}).get("usage") or {}
+    i, o = usage.get("prompt_tokens") or 0, usage.get("completion_tokens") or 0
+    jobqueue.add_usage(con, job_id, i, o, i + o)
+
+
+def stop(e, con=None):
+    if con is not None and e.status_code in (401, 403):
+        alerts.key_rejected(con, "azure", f"HTTP {e.status_code}: {e.message}")
+    return jobqueue.Stop(f"Azure OpenAI rejected the request ({e.status_code}): {e.message.rstrip('.')}. Check "
+                         f"AZURE_OPENAI_ENDPOINT, AZURE_API_KEY and the deployment names (analysis.yaml `models`, "
+                         f"config.TASKS).")
+
+
+def call(cl, req, model, last_error=None):
+    """One sync chat completion, as a dict."""
+    try:
+        return cl.chat.completions.create(**request_body(req, model, last_error)).model_dump()
+    except azure_openai.CONFIG_ERRORS as e:
+        raise stop(e) from e
+    except openai.APIStatusError as e:
+        raise azure_openai.RequestFailed(azure_openai.describe(e)) from e
+
+
+def rate_limited(e):
+    """A refusal for the deployment's rate limit (HTTP 429), as the SDK raises it or as call() wraps it."""
+    return isinstance(e, openai.RateLimitError) or isinstance(e.__cause__, openai.RateLimitError) \
+        or str(e).startswith("HTTP 429")
+
+
+def workers(con, task, versions):
+    """The pool's size for these sync versions: config.LLM_SYNC["workers"] of their first sync deployment (the
+    smallest when they use several)."""
+    sizes = []
+    for v in versions:
+        try:
+            models = task["sync_models"](con, v)
+        except Exception:   # an analysis that can't be read: its jobs fail on their own in prepare()
+            continue
+        sizes.append(config.LLM_SYNC["workers"].get(models[0], config.LLM_SYNC["default_workers"]))
+    return min(sizes) if sizes else config.LLM_SYNC["default_workers"]
+
+
+def prepare(con, task, job):
+    """Main thread: the job's request and the model of this attempt (stored on the job)."""
+    req = task["request"](con, job)
+    model = model_for(req["models"]["sync"], job["attempts"])
+    con.execute("UPDATE jobs SET model = ? WHERE id = ?", (model, job["id"]))
+    return {"req": req, "model": model, "last_error": job["last_error"]}
+
+
+def call_waiting(cl, prepared, deadline=None, note=lambda key: None, sleep=time.sleep):
+    """Worker thread: one sync call, waiting out rate-limit refusals (config.LLM_SYNC["rate_waits"]; each counted
+    with note("rate waits")). Still refused after the waits, or when the next wait would pass the deadline: raises
+    jobqueue.Busy. Other errors raise as call() raises them."""
+    for wait in (*config.LLM_SYNC["rate_waits"], None):
+        try:
+            return call(cl, prepared["req"], prepared["model"], prepared["last_error"])
+        except (azure_openai.RequestFailed, openai.APIError) as e:
+            if not rate_limited(e):
+                raise
+            if wait is None or (deadline is not None and time.time() + wait > deadline):
+                raise jobqueue.Busy(f"rate limit on {prepared['model']}", last=wait is not None) from e
+            note("rate waits")
+            sleep(wait)
+
+
+def finish(con, task, job, prepared, completion):
+    """Main thread: the tokens, then the reply checked and stored. Raises Rejected for the queue to retry."""
+    req, model = prepared["req"], prepared["model"]
+    add_usage(con, job["id"], completion)
+    con.commit()   # keep the token count even if the reply is then rejected
+    try:
+        data = parse_reply(completion, req, lambda d: task["check"](con, job, d, req))
+    except Rejected as e:
+        keep_rejected(con, job["id"], e)
+        con.commit()   # the queue rolls back before it requeues the job
+        raise
+    task["store"](con, job, data, req, model)
+    return None   # the result is in the task's own tables
+
+
+def enqueued(con, model):
+    """Estimated tokens of the deployment's batches still open on Azure, whichever task sent them: not ended as last
+    polled, and still awaited by a job (a batch nobody polls any more can't hold room forever)."""
+    rows = con.execute("SELECT b.input_gz FROM llm_batches b WHERE b.model = ? "
+                       f"AND b.status NOT IN ({','.join('?' * len(ENDED))}) "
+                       "AND EXISTS (SELECT 1 FROM jobs j WHERE j.external_id = b.batch_id AND j.status = 'waiting')",
+                       (model, *ENDED)).fetchall()
+    return sum(azure_openai.tokens(gzip.decompress(bytes(r[0])).decode()) for r in rows if r[0])
+
+
+def pack(lines, room, limit):
+    """How many lines, from the first, fit in `room` estimated tokens. A single line larger than the whole limit
+    goes alone when nothing is open (room == limit): Azure decides."""
+    n, used = 0, 0
+    for line in lines:
+        t = azure_openai.tokens(line)
+        if used + t > room and not (n == 0 and room >= limit):
+            break
+        n, used = n + 1, used + t
+    return n
+
+
+def submit_batches(con, cl, task, jobs):
+    """Upload claimed jobs as batch files, one per model (jobs of several analyses may share one), each only as large
+    as the deployment's enqueued-token room. Raises jobqueue.Defer when jobs are left over (after committing the
+    batches sent)."""
+    by_model = defaultdict(list)
+    for job in jobs:
+        try:   # one item whose request can't be built fails alone
+            with db.savepoint(con):
+                req = task["request"](con, job)
+        except Exception as e:
+            jobqueue.item_failed(con, job, "request", e)
+            continue
+        by_model[model_for(req["models"]["batch"], job["attempts"])].append((job, req))
+    con.commit()   # those failures stand, whatever happens to the rest
+    waiting = {}   # model -> jobs left for a later tick
+    for model, group in by_model.items():
+        lines = [json.dumps({"custom_id": f"job-{j['id']}-{j['attempts']}", "method": "POST",
+                             "url": "/v1/chat/completions", "body": request_body(req, model, j["last_error"])},
+                            ensure_ascii=False) for j, req in group]
+        limit = azure_openai.enqueued_limit(model)
+        n = pack(lines, limit - enqueued(con, model), limit)
+        b = None
+        while n:
+            try:
+                b = azure_openai.submit_batch(cl, lines[:n])
+                break
+            except azure_openai.CONFIG_ERRORS as e:
+                raise stop(e, con) from e
+            except azure_openai.Unavailable as e:
+                raise jobqueue.Defer(f"Azure unavailable ({str(e)[:200]}): the jobs not sent wait for the next tick, "
+                                     f"without using an attempt.") from e
+            except azure_openai.QuotaFull:
+                # Azure counts more than our estimate, or someone else uses the deployment: halve and try again now.
+                print(f"[{task['name']}] Azure refused {n} jobs (~{azure_openai.tokens(chr(10).join(lines[:n])):,} "
+                      f"tokens) on {model}: enqueued-token limit.")
+                if n == 1:
+                    if not enqueued(con, model):
+                        print(f"[{task['name']}] Refused alone with no batch open: config.LLM_BATCH for {model} is "
+                              f"above the deployment's quota on Azure.")
+                    n = 0
+                else:
+                    n //= 2
+        if n < len(group):
+            waiting[model] = len(group) - n
+        group, lines = group[:n], lines[:n]
+        if b is None:
+            continue
+        jobqueue.wait(con, [j["id"] for j, _ in group], b.id, model)
+        con.execute("INSERT INTO llm_batches (batch_id, task, model, n_jobs, submitted_at, status, input_gz) "
+                    "VALUES (?,?,?,?,?,?,?) ON CONFLICT (batch_id) DO NOTHING",
+                    (b.id, task["name"], model, len(group), jobqueue.now(), b.status,
+                     gzip.compress(("\n".join(lines) + "\n").encode())))
+        con.commit()
+        alerts.key_ok(con, "azure")
+        print(f"[{task['name']}] Submitted batch {b.id}: {len(group)} jobs on {model} "
+              f"(~{azure_openai.tokens(chr(10).join(lines)):,} tokens).")
+    if waiting:
+        raise jobqueue.Defer("Enqueued-token limit: " + ", ".join(f"{n} jobs wait for room on {m}"
+                                                                 for m, n in waiting.items()) + " (next tick).")
+
+
+def collect(con, task, job, line):
+    """Store or requeue one job from its batch output line (None if missing). Returns the job's new status."""
+    response = (line or {}).get("response") or {}
+    body = response.get("body") or {}
+    add_usage(con, job["id"], body)
+    try:
+        if not line:
+            raise ValueError("no result for this request in the batch output")
+        if line.get("error") or response.get("status_code") != 200:
+            err = line.get("error") or body.get("error") or {}
+            raise ValueError(f"HTTP {response.get('status_code')}: {err.get('message') or err}")
+        req = task["request"](con, job)
+        data = parse_reply(body, req, lambda d: task["check"](con, job, d, req))
+        task["store"](con, job, data, req, job["model"])
+        jobqueue.complete(con, job)
+        return "done"
+    except ValueError as e:
+        keep_rejected(con, job["id"], e)
+        return jobqueue.fail(con, job, e)
+
+
+def record(con, b, output=None):
+    """Update the batch's row in llm_batches from Azure's batch object (and its raw output, once collected)."""
+    c = b.request_counts
+    counts = json.dumps({"total": c.total, "completed": c.completed, "failed": c.failed}) if c else None
+    errors = "; ".join(e.message for e in (b.errors.data if b.errors else []) if e.message) or None
+    ended = b.status in ENDED
+    con.execute("UPDATE llm_batches SET status = ?, polled_at = ?, request_counts = ?, errors = ?, "
+                "finished_at = COALESCE(finished_at, ?), output_gz = COALESCE(?, output_gz) WHERE batch_id = ?",
+                (b.status, jobqueue.now(), counts, errors, jobqueue.now() if ended else None,
+                 gzip.compress(output.encode()) if output is not None else None, b.id))
+    con.commit()
+
+
+def poll_batch(con, cl, task, batch_id, jobs):
+    """Check one Azure batch. Once it has ended, store or requeue each of its jobs and delete its files on Azure."""
+    counts = defaultdict(int)
+    try:
+        b = cl.batches.retrieve(batch_id)
+    except openai.NotFoundError:
+        # The batch is gone (e.g. the Azure resource was switched): its jobs go back to the queue, no attempt used.
+        n = jobqueue.release(con, [j["id"] for j in jobs])
+        con.execute("UPDATE llm_batches SET status = 'gone', polled_at = ?, finished_at = COALESCE(finished_at, ?) "
+                    "WHERE batch_id = ?", (jobqueue.now(), jobqueue.now(), batch_id))
+        con.commit()
+        print(f"[{task['name']}] Batch {batch_id} gone on Azure (404): its {n} jobs are queued again.")
+        return {"released": n}
+    except azure_openai.CONFIG_ERRORS as e:
+        raise stop(e, con) from e
+    alerts.key_ok(con, "azure")
+    record(con, b)
+    if b.status == "completed":
+        out, err = azure_openai.file_text(cl, b.output_file_id), azure_openai.file_text(cl, b.error_file_id)
+        record(con, b, output=out + err)
+        lines = {**azure_openai.parse_lines(err), **azure_openai.parse_lines(out)}
+        for job in jobs:
+            try:   # one reply that can't be stored (a bug) fails alone; the others are collected
+                with db.savepoint(con):
+                    status = collect(con, task, job, lines.get(f"job-{job['id']}-{job['attempts']}"))
+            except Exception as e:
+                line = lines.get(f"job-{job['id']}-{job['attempts']}") or {}
+                add_usage(con, job["id"], (line.get("response") or {}).get("body"))   # rolled back with the rest
+                status = jobqueue.item_failed(con, job, "store", e)
+            counts[status] += 1
+        con.commit()
+        azure_openai.delete_files(cl, b)
+        print(f"[{task['name']}] Batch {batch_id} collected: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    elif azure_openai.quota_full(b):
+        counts["deferred"] += jobqueue.release(con, [j["id"] for j in jobs])
+        azure_openai.delete_files(cl, b)
+        print(f"[{task['name']}] Batch {batch_id} refused by the enqueued-token limit; its {len(jobs)} jobs wait "
+              f"for room (no attempt used).")
+    elif b.status in ENDED:
+        errors = "; ".join(e.message for e in (b.errors.data if b.errors else []) if e.message) or b.status
+        for job in jobs:
+            counts[jobqueue.fail(con, job, f"batch {b.status}: {errors}")] += 1
+        print(f"[{task['name']}] Batch {batch_id} {b.status}: {errors}. Its {len(jobs)} jobs go round again.")
+    else:
+        c = b.request_counts
+        print(f"[{task['name']}] Batch {batch_id} {b.status}" + (f": {c.completed}/{c.total} done" if c else ""))
+    return counts
+
+
+TASKS = {}   # name -> the registered spec
+
+
+def register(name, *, versions, sweep, request, check, store, modes=None, sync_models=None):
+    """Register an LLM task with the queue. versions(con) -> the current versions; modes(con) -> {version: "sync" |
+    "batch"} for versions not on the task's mode; sweep(con, versions, reanalyse) -> (item key, version) pairs to
+    queue; request(con, job) -> the request (module docstring); check(con, job, data, request) raises ValueError on a
+    reply that breaks a rule the schema can't express; store(con, job, data, request, model) writes the result;
+    sync_models(con, version) -> the version's sync deployments (the pool's size)."""
+    task = {"name": name, "request": request, "check": check, "store": store, "sync_models": sync_models}
+    TASKS[name] = task
+    jobqueue.register(
+        name,
+        version=versions,
+        modes=modes,
+        sweep=sweep,
+        errors=(ValueError, openai.APIError),
+        setup=azure_openai.client,
+        workers=(lambda con, vs: workers(con, task, vs)) if sync_models else None,
+        prepare=lambda con, cl, job: prepare(con, task, job),
+        call=lambda cl, prepared, deadline, note: call_waiting(cl, prepared, deadline, note),
+        finish=lambda con, cl, job, prepared, completion: finish(con, task, job, prepared, completion),
+        submit=lambda con, cl, jobs: submit_batches(con, cl, task, jobs),
+        poll=lambda con, cl, batch_id, jobs: poll_batch(con, cl, task, batch_id, jobs))

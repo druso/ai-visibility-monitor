@@ -1,0 +1,49 @@
+# One analysis = one folder in analyses/ (its name is the analysis name). Copy this folder, rename it, edit the three
+# files; README.md explains each key. Folders starting with `_` are not loaded. One subject (one brand) per analysis.
+
+description: What this analysis tells us, in one line.
+
+# Item types it runs on: answer (an AI engine's answer), page (a web page answers cite or link).
+applies_to: [answer, page]
+
+# When it runs on an item: `trigger: always`, or conditions that must all hold.
+trigger:
+  brands: [Your Brand]              # any of these brands found by the text search (names in the `brands` table)
+
+# Optional veto: any one of these conditions stops it (same kinds as trigger).
+# stopper:
+#   brands: [Your Hotel]
+
+# Optional: Azure deployments per mode, one per attempt (a retry uses the next). Default:
+# config.TASKS["analyse_answer" / "analyse_page"].
+# models:
+#   batch: [gpt-4.1-mini-global-batch]
+#   sync: [gpt-4.1-mini-global-standard]
+
+# Fields that must quote the content: a reply whose quote isn't the content's own words (README.md, "The quote check")
+# is sent back with the reason.
+quote_fields: [evidence.quote]
+
+# A list of the found brands the content uses for something else. Only an alert: a person confirms it on the Data
+# quality page; once every trigger brand found is confirmed, the result gets status `false_match` (kept, left out of
+# figures).
+false_match_field: false_matches
+
+# The user message per item type; {{variables}} are listed in README.md.
+message:
+  answer: |
+    Content: AI answer to the question "{{question}}" ({{engine}})
+
+    <<<
+    {{content}}
+    >>>
+
+    Brands found by our text search: {{brands_found}}.
+  page: |
+    Content: web page {{url}} ("{{title}}", {{published}})
+
+    <<<
+    {{content}}
+    >>>
+
+    Brands found by our text search: {{brands_found}}.

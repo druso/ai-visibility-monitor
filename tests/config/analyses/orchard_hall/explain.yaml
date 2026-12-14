@@ -1,0 +1,46 @@
+# What each field and value of this analysis means, for the dashboard's explanations (Perception, Analysis explorer,
+# Examples). Seeds the `explain.orchard_hall` setting of a database that lacks it; then edited in the app and downloaded
+# back with the folder. Plain text, from prompt.md (what the model is asked). Not part of the analysis's version.
+prominence:
+  text: How central Orchard Hall is in the content.
+  values:
+    key: Mainly about Orchard Hall (or one of its properties), recommends it first, or compares it head to head
+      with one or two other places ("Orchard Hall vs Rosewood Gardens").
+    one_of_many: One of several places presented as options.
+    passing: Only named in passing, or as a reference point other places are compared with ("alternatives to the
+      Orchard Hall").
+sentiment:
+  text: The overall tone toward Orchard Hall.
+  values:
+    positive: Praise.
+    negative: Criticism.
+    mixed: Clear praise and clear criticism.
+    neutral: Only described.
+risks:
+  text: Soft risks the content raises about Orchard Hall, even when its tone is positive; each backed by a quote that
+    states the drawback (a price, a booking rule or opening hours stated plainly is not a risk). One item can raise
+    several. The figure is the share of analysed items raising each risk. Each risk also records what its quote is
+    about (Orchard Hall, or Orchard Hall compared with another place).
+  values:
+    crowded: Crowded, busy, overrun; touristy, a tourist trap, commercial, overhyped.
+    price: Expensive, poor value, cheaper elsewhere.
+    authenticity: Man-made, industrial, not natural, "just runoff".
+    closures: Closed, evacuated or disrupted by eruptions; advice to check whether it is open.
+    booking: Must book ahead, sells out, timed slots with no walk-up entry.
+    other: Another drawback.
+values:
+  text: For each value, whether the content conveys it (positive, with a quote), undermines it (negative, with a
+    quote) or doesn't touch it (none).
+  keys:
+    signature: "Fame and uniqueness: one of a kind."
+    wellbeing: "What the visit does for body and mind."
+    nature: "The natural origin of the place."
+    setting: "The landscape around it."
+    flexibility: "Choosing how to visit: packages, times, add-ons."
+false_matches:
+  text: Brands our text search found that the content uses for something else (a cider, a film, another place
+    called Orchard Hall, e.g. in Brackley). An alert only; a match is left out of the brand figures once a person
+    confirms it on the Data quality page.
+missed_brands:
+  text: "Brands the content names that our text search didn't find: candidates to add as tracked brands, or to widen
+    a brand's patterns."

@@ -1,0 +1,419 @@
+"""Job queue for the data-driven tasks: one `jobs` table, worked by tick.py every 15 minutes.
+
+A task is registered here by the module that implements it (register()); its rules are config.TASKS[name]. For
+each task, a tick:
+1. sweeps: the task lists the items that qualify (e.g. answers naming a tracked brand) and have no job yet; they
+   are queued, unique per (task, item_key, version). A task may have several current versions (the LLM tasks: one
+   per analysis); queued jobs of none of them are skipped;
+2. polls (batch mode): jobs `waiting` on an external batch are handed back to the task with the batch's id;
+3. works: queued jobs are claimed (`running`, `locked_until` = now + lease) and submitted as a group (batch mode) or
+   run through a pool of parallel requests (sync mode, work_pool()), until the tick's time is up, the task's limit
+   or its monthly budget. Each version has a mode (the task's, or its own from register(modes=)): the batch
+   versions are worked first, then the sync ones.
+
+A job whose task raises one of its declared `errors` goes back to `queued`, after backoff_s × 2^(attempts - 1),
+until max_attempts; then it is `failed`. A task raises Permanent for an error no retry can fix, and Stop for a
+configuration problem (a bad key): the job is released without using an attempt and the task stops for this run.
+A batch task raises Defer when the service has no room for more now (Azure's enqueued-token limit): what it
+submitted stays submitted, the rest of the claim is released without using an attempt, and the task stops claiming
+for this run; the next tick tries again. A sync call raises Busy when the service still refuses for its rate limit
+after waiting: the job is released without using an attempt and the pool shrinks (work_pool()).
+Any other exception is taken for a bug: in sync mode that job is failed; in batch mode the claim is released without
+using an attempt (one bad item must not fail 10,000 jobs); either way the task stops for this run, so a bug can't
+spend every job's attempts (and API calls) in one go. A batch task guards each item itself (item_failed()): one item
+that raises fails only its own job. A poll that raises one of the task's `errors` (a timeout) leaves its batch
+waiting and the next batch is polled. A job left `running` by a tick that died is queued again once its lock has
+expired.
+
+Follow-ups need no wiring: a task's sweep reads what other tasks produced, so the next tick queues it.
+"""
+import threading
+import time
+import traceback
+from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
+from datetime import datetime, timedelta, timezone
+
+import config
+from storage import db
+
+DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000, "budget": None,
+            "unit": "", "priority": 0, "reanalyse": False}
+TASKS = {}   # name -> the task's functions, filled by register()
+
+
+class Permanent(Exception):
+    """An error no retry can fix: the job fails at once."""
+
+
+class Stop(Exception):
+    """A configuration problem: the job is released without using an attempt and the task stops for this run."""
+
+
+class Defer(Exception):
+    """No room for more now (a quota): the claimed jobs not yet submitted are released without using an attempt and
+    the task stops claiming for this run. Raised by a batch task's submit() after committing what it did submit."""
+
+
+class Busy(Exception):
+    """A sync call still refused for the service's rate limit after its waits: the job is released without using an
+    attempt and the pool shrinks. last=True (no time left to wait before the deadline): the pool stops claiming."""
+
+    def __init__(self, message, last=False):
+        super().__init__(message)
+        self.last = last
+
+
+def register(name, *, version, sweep, errors=(), setup=None, modes=None, workers=None, prepare=None, call=None,
+             finish=None, submit=None, poll=None):
+    """Add a task. version(con) -> its current version, or a list of them; sweep(con, version, reanalyse) -> item
+    keys to queue (with several versions: (key, version) pairs; `version` is then the list); setup() -> a context
+    passed to the others (e.g. an API client), or None when the task isn't configured (jobs then stay queued).
+    modes(con) -> {version: "sync" | "batch"} for versions that don't use the task's mode.
+    Sync mode (work_pool()) needs prepare(con, ctx, job) -> what the call needs (main thread, may touch the
+    database); call(ctx, prepared, deadline, note) -> the result (a worker thread: no database; note(key) counts an
+    event, e.g. a rate-limit wait; raises Busy); finish(con, ctx, job, prepared, result) -> output (stored as JSON in
+    jobs.output) or None (main thread); workers(con, versions) -> the pool's size (default 1). Batch mode needs
+    submit(con, ctx, jobs), which calls wait(), and poll(con, ctx, external_id, jobs) -> Counter of outcomes, which
+    calls complete() or fail() for each finished job. `errors`: the exception types worth a retry."""
+    TASKS[name] = {"version": version, "sweep": sweep, "errors": tuple(errors), "setup": setup or (lambda: True),
+                   "modes": modes, "workers": workers, "prepare": prepare, "call": call, "finish": finish,
+                   "submit": submit, "poll": poll}
+
+
+def rules(name):
+    return {**DEFAULTS, **config.TASKS.get(name, {})}
+
+
+def now(offset_s=0):
+    return (datetime.now(timezone.utc) + timedelta(seconds=offset_s)).isoformat(timespec="seconds")
+
+
+def not_queued(key_sql):
+    """SQL condition for a sweep: the item `key_sql` has no job of this task yet (with reanalyse: none of this
+    version). Skipped jobs don't count. Parameters, in order: task, version, reanalyse."""
+    return (f"NOT EXISTS (SELECT 1 FROM jobs j WHERE j.task = ? AND j.item_key = CAST({key_sql} AS TEXT) "
+            f"AND j.status != 'skipped' AND (j.version = ? OR NOT ?))")
+
+
+# ---- Job state changes (the caller commits) ----------------------------------------------------------------------
+
+def versions(con, name):
+    """The task's current versions, as a list."""
+    v = TASKS[name]["version"](con)
+    return [v] if isinstance(v, str) else list(v)
+
+
+def enqueue(con, name, keys, version):
+    """Queue keys under `version`; a key may be a (key, version) pair instead."""
+    prio = rules(name)["priority"]
+    con.executemany("INSERT INTO jobs (task, item_key, version, priority) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
+                    [(name, str(k[0]), k[1], prio) if isinstance(k, tuple) else (name, str(k), version, prio)
+                     for k in keys])
+
+
+def claim(con, name, version, n):
+    """Up to n queued jobs of the version (or list of versions) that are due, marked running; each claim counts as
+    an attempt. Commits."""
+    vs = [version] if isinstance(version, str) else list(version)
+    if not vs:
+        return []
+    skip_locked = " FOR UPDATE SKIP LOCKED" if db.is_postgres() else ""
+    rows = con.execute(
+        "UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_until = ?, updated_at = ? "
+        f"WHERE id IN (SELECT id FROM jobs WHERE task = ? AND version IN ({','.join('?' * len(vs))}) "
+        "AND status = 'queued' "
+        f"AND (run_after IS NULL OR run_after <= ?) ORDER BY priority DESC, id LIMIT ?{skip_locked}) RETURNING *",
+        (now(config.TICK["lease_s"]), now(), name, *vs, now(), n)).fetchall()
+    con.commit()
+    return sorted(rows, key=lambda r: r["id"])
+
+
+def wait(con, job_ids, external_id, model=None):
+    """The jobs were sent to an external batch: poll() gets them back with its id."""
+    con.executemany("UPDATE jobs SET status = 'waiting', external_id = ?, model = COALESCE(?, model), "
+                    "locked_until = NULL, updated_at = ? WHERE id = ?",
+                    [(external_id, model, now(), i) for i in job_ids])
+
+
+def complete(con, job, output=None):
+    con.execute("UPDATE jobs SET status = 'done', output = ?, last_error = NULL, locked_until = NULL, updated_at = ? "
+                "WHERE id = ?", (output, now(), job["id"]))
+
+
+def fail(con, job, error, permanent=False):
+    """Queue the job again after its backoff, or give up after max_attempts. Returns the new status."""
+    r = rules(job["task"])
+    status = "failed" if permanent or job["attempts"] >= r["max_attempts"] else "queued"
+    run_after = now(r["backoff_s"] * 2 ** max(job["attempts"] - 1, 0)) if r["backoff_s"] else None
+    con.execute("UPDATE jobs SET status = ?, last_error = ?, run_after = ?, locked_until = NULL, updated_at = ? "
+                "WHERE id = ?", (status, str(error)[:2000], run_after, now(), job["id"]))
+    return status
+
+
+def release(con, job_ids):
+    """Back to the queue without using an attempt (the claim counted one): a config stop, a deferral, a quota."""
+    con.executemany("UPDATE jobs SET status = 'queued', attempts = attempts - 1, locked_until = NULL, updated_at = ? "
+                    "WHERE id = ?", [(now(), i) for i in job_ids])
+    return len(job_ids)
+
+
+def item_failed(con, job, stage, e):
+    """One item of a batch failed (a bug or bad data in that item only): print its traceback and fail its job with
+    '<stage>: <Type>: <message>' (an attempt is used: failed after max_attempts, queued again by a version bump).
+    Returns the new status. The caller commits."""
+    traceback.print_exception(e)
+    print(f"[{job['task']}] Job {job['id']} ({job['item_key']}): {stage} failed: {type(e).__name__}: {str(e)[:200]}")
+    return fail(con, job, f"{stage}: {type(e).__name__}: {e}")
+
+
+def add_usage(con, job_id, input_tokens=0, output_tokens=0, cost=0):
+    con.execute("UPDATE jobs SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, cost = cost + ? "
+                "WHERE id = ?", (input_tokens, output_tokens, cost, job_id))
+
+
+def release_stale(con, name):
+    """Jobs whose tick died while running them: queued again (their attempt counts), or failed if none are left."""
+    n = 0
+    for job in con.execute("SELECT * FROM jobs WHERE task = ? AND status = 'running' AND locked_until < ?",
+                           (name, now())).fetchall():
+        fail(con, job, "the run working on this job stopped before it finished")
+        n += 1
+    con.commit()
+    return n
+
+
+def spent_this_month(con, name):
+    month = datetime.now(timezone.utc).strftime("%Y-%m-01")
+    return con.execute("SELECT COALESCE(SUM(cost), 0) FROM jobs WHERE task = ? AND updated_at >= ?",
+                       (name, month)).fetchone()[0]
+
+
+# ---- Sweep and work ----------------------------------------------------------------------------------------------
+
+def sweep(con, name, reanalyse=None, dry_run=False):
+    """Queue the task's new items. Returns how many."""
+    t, r = TASKS[name], rules(name)
+    raw = t["version"](con)
+    vs = versions(con, name)
+    # Skip first, so that the items of skipped jobs are queued again under the current version in this sweep.
+    keep = vs or [""]   # no current version: every queued job is skipped
+    con.execute(f"UPDATE jobs SET status = 'skipped', updated_at = ? WHERE task = ? AND status = 'queued' "
+                f"AND version NOT IN ({','.join('?' * len(keep))})", (now(), name, *keep))
+    keys = t["sweep"](con, raw, r["reanalyse"] if reanalyse is None else reanalyse)
+    if dry_run:
+        con.rollback()
+        return len(keys)
+    enqueue(con, name, keys, raw if isinstance(raw, str) else None)
+    con.commit()
+    return len(keys)
+
+
+def work(con, name, deadline=None, mode=None, limit=None, workers=None, sync_s=None):
+    """Poll the task's waiting batches, then submit the queued jobs of its batch versions and run those of its sync
+    versions through the pool, until `deadline` (a time.time()), its limit or its monthly budget. mode: "sync" runs
+    every version sync (tests, small backfills); "batch" every version that can (a sync-only one stays sync).
+    workers: the pool's size (default: the task's). sync_s: the sync versions get at most this many seconds.
+    Returns a Counter of outcomes."""
+    t, r = TASKS[name], rules(name)
+    limit = limit or r["limit"]
+    own = t["modes"](con) if t["modes"] else {}
+
+    def mode_of(v):
+        return "sync" if "sync" in (mode, own.get(v)) else (mode or own.get(v) or r["mode"])
+
+    vs = versions(con, name)
+    batch_vs, sync_vs = [v for v in vs if mode_of(v) == "batch"], [v for v in vs if mode_of(v) == "sync"]
+    counts = Counter()
+    if n := release_stale(con, name):
+        print(f"[{name}] {n} jobs left running by an earlier run were released.")
+    ctx = t["setup"]()
+    if ctx is None:
+        print(f"[{name}] Not configured; jobs stay queued.")
+        return counts
+    claimed = []
+    try:
+        if t["poll"] and mode != "sync":
+            for (external_id,) in con.execute("SELECT DISTINCT external_id FROM jobs WHERE task = ? AND "
+                                              "status = 'waiting' ORDER BY 1", (name,)).fetchall():
+                jobs = con.execute("SELECT * FROM jobs WHERE task = ? AND status = 'waiting' AND external_id = ?",
+                                   (name, external_id)).fetchall()
+                try:
+                    counts.update(t["poll"](con, ctx, external_id, jobs))
+                    con.commit()
+                except t["errors"] as e:   # a timeout, a 5xx: the batch stays waiting, the next one is polled
+                    con.rollback()
+                    print(f"[{name}] Poll of batch {external_id} failed ({type(e).__name__}: {str(e)[:200]}); "
+                          f"it stays waiting.")
+                    counts["poll failed"] += 1
+        if batch_vs:
+            submit_batches(con, name, ctx, batch_vs, deadline, limit, counts, claimed)
+        if sync_vs:
+            until = deadline if sync_s is None else min(deadline or float("inf"), time.time() + sync_s)
+            size = workers or (t["workers"](con, sync_vs) if t["workers"] else 1)
+            work_pool(con, name, ctx, sync_vs, until, limit, size, counts, claimed)
+    except Stop as e:
+        con.rollback()
+        release(con, [j["id"] for j in _still_running(con, claimed)])
+        con.commit()
+        print(f"[{name}] Stopped: {e}")
+        counts["stopped"] += 1
+    return counts
+
+
+def _room(con, name, deadline, limit, claimed):
+    """How many more jobs may be claimed now (0: none): the deadline, the limit, the monthly budget."""
+    r = rules(name)
+    if deadline is not None and time.time() >= deadline:
+        return 0
+    if limit is not None and len(claimed) >= limit:
+        return 0
+    if r["budget"] is not None and (spent := spent_this_month(con, name)) >= r["budget"]:
+        print(f"[{name}] Monthly budget reached ({spent:,.0f} of {r['budget']:,} {r['unit']}); paused.")
+        return 0
+    return (limit - len(claimed)) if limit is not None else 1_000_000
+
+
+def submit_batches(con, name, ctx, vs, deadline, limit, counts, claimed):
+    """Claim the queued jobs of the versions `vs` by batch_size and hand each group to the task's submit()."""
+    t, r = TASKS[name], rules(name)
+    while room := _room(con, name, deadline, limit, claimed):
+        jobs = claim(con, name, vs, min(r["batch_size"], room))
+        if not jobs:
+            break
+        claimed += [j["id"] for j in jobs]
+        try:
+            t["submit"](con, ctx, jobs)
+            counts["submitted"] += len(jobs)
+        except Stop:
+            raise
+        except Defer as e:
+            con.rollback()
+            left = [j["id"] for j in _still_running(con, [j["id"] for j in jobs])]
+            counts["submitted"] += len(jobs) - len(left)
+            counts["deferred"] += release(con, left)
+            con.commit()
+            print(f"[{name}] {e}")
+            break
+        except (Permanent, *t["errors"]) as e:
+            con.rollback()
+            print(f"[{name}] {type(e).__name__}: {str(e)[:300]}")
+            for job in _still_running(con, [j["id"] for j in jobs]):
+                counts[fail(con, job, e, permanent=isinstance(e, Permanent))] += 1
+        except Exception as e:   # a bug in the task, not in one item: the claim is released (work()), the task stops
+            con.rollback()
+            traceback.print_exc()
+            raise Stop(f"unexpected {type(e).__name__}: {str(e)[:200]}; the claim is released without using an "
+                       f"attempt") from e
+        con.commit()
+
+
+def work_pool(con, name, ctx, vs, deadline, limit, size, counts, claimed):
+    """Run the queued jobs of the versions `vs` through `size` parallel calls. The worker threads only run the
+    task's call(); this thread claims, prepares, finishes and fails jobs, on its one connection. It claims one job per
+    free slot, so nothing sits claimed but not started, and stops claiming at the deadline, the limit, the budget, an
+    empty queue or a Stop; then it waits for the calls in flight (each bounded by the client's timeout) and finishes
+    them. A Busy releases its job without using an attempt and halves the pool; every config.LLM_SYNC["grow_after"]
+    successes in a row it grows by one again, up to `size`. A Busy at a pool of 1, or one with no time left to wait,
+    stops the claiming for this run (the next round or tick tries again). Raises the Stop, if any, once nothing is in
+    flight."""
+    t = TASKS[name]
+    lock = threading.Lock()
+
+    def note(key, n=1):
+        with lock:
+            counts[key] += n
+
+    current, lowest, streak, stop, empty, halted = size, size, 0, None, False, False
+    inflight = {}   # future -> (job, prepared)
+
+    def fail_job(job, e, permanent=False):
+        con.rollback()
+        print(f"[{name}] Job {job['id']}: {type(e).__name__}: {str(e)[:300]}")
+        counts[fail(con, job, e, permanent=permanent)] += 1
+        con.commit()
+
+    def unexpected(job, e):
+        traceback.print_exception(e)
+        fail_job(job, f"{type(e).__name__}: {e}", permanent=True)
+        return Stop(f"unexpected {type(e).__name__}; the job is failed, see the traceback above")
+
+    with ThreadPoolExecutor(size) as pool:
+        while True:
+            while stop is None and not empty and not halted and len(inflight) < current:
+                room = _room(con, name, deadline, limit, claimed)
+                jobs = claim(con, name, vs, min(current - len(inflight), room)) if room else []
+                if not jobs:
+                    empty = True   # nothing more this run (or no room left)
+                    break
+                claimed += [j["id"] for j in jobs]
+                for i, job in enumerate(jobs):
+                    if stop is not None:   # a Stop while preparing: the rest of the claim goes back
+                        counts["released"] += release(con, [j["id"] for j in jobs[i:]])
+                        con.commit()
+                        break
+                    try:
+                        prepared = t["prepare"](con, ctx, job)
+                        con.commit()
+                    except Stop as e:
+                        con.rollback()
+                        release(con, [job["id"]])
+                        con.commit()
+                        stop = e
+                        continue
+                    except (Permanent, *t["errors"]) as e:
+                        fail_job(job, e, permanent=isinstance(e, Permanent))
+                        continue
+                    except Exception as e:
+                        stop = unexpected(job, e)
+                        continue
+                    inflight[pool.submit(t["call"], ctx, prepared, deadline, note)] = (job, prepared)
+            if not inflight:
+                break
+            finished, _ = wait_futures(inflight, return_when=FIRST_COMPLETED)
+            for future in finished:
+                job, prepared = inflight.pop(future)
+                try:
+                    result = future.result()
+                    output = t["finish"](con, ctx, job, prepared, result)
+                    complete(con, job, output)
+                    con.commit()
+                except Busy as e:
+                    con.rollback()
+                    counts["released (rate limit)"] += release(con, [job["id"]])
+                    con.commit()
+                    halted = halted or e.last or current == 1
+                    current, streak = max(1, current // 2), 0
+                    lowest = min(lowest, current)
+                    empty = False   # the job is queued again
+                    print(f"[{name}] {e}; " + ("no more claims in this run." if halted else
+                                               f"the pool shrinks to {current}."))
+                    continue
+                except Stop as e:
+                    con.rollback()
+                    release(con, [job["id"]])
+                    con.commit()
+                    stop = stop or e
+                    continue
+                except (Permanent, *t["errors"]) as e:
+                    fail_job(job, e, permanent=isinstance(e, Permanent))
+                    streak = 0
+                    continue
+                except Exception as e:
+                    stop = stop or unexpected(job, e)
+                    continue
+                counts["done"] += 1
+                streak += 1
+                if current < size and streak >= config.LLM_SYNC["grow_after"]:
+                    current, streak = current + 1, 0
+    if lowest < size:
+        counts["pool lowest"] = min(counts.get("pool lowest", lowest), lowest)
+    if stop is not None:
+        raise stop
+
+
+def _still_running(con, ids):
+    if not ids:
+        return []
+    return con.execute(f"SELECT * FROM jobs WHERE status = 'running' AND id IN ({','.join('?' * len(ids))})",
+                       ids).fetchall()

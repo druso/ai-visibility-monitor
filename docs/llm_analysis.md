@@ -1,0 +1,268 @@
+# LLM analysis
+
+Any number of **analyses** run on the collected answers and on the web pages they cite, through Azure OpenAI. Each
+one is a folder of the configuration's `analyses/` ([configuration.md](configuration.md)): when it runs (its trigger), what it asks (a prompt and a message
+template), what it must return (a JSON schema), with which models. A typical main analysis asks how the content presents your brand: whether it is the key thing or
+one of many, the tone, soft risks, how the content carries your brand's values (each with a quote), and whether the
+text search's brand matches are real, tuned on its [eval cases](#evaluation). How to write one:
+[`templates/analysis/README.md`](../templates/analysis/README.md). How the code is organised:
+[development.md](development.md#llm-analyses).
+
+## What runs on what
+
+- **Definitions.** `rebuild.py analyses` (also each tick and each `llm_analysis.py` run) loads
+  every folder of `analyses/` (not `_…`) into the `analyses` table, after validating it (`llm/definitions.py`): known
+  keys, trigger kinds and brands, placeholders, strict-mode schema, the shape rule, quote paths. A folder whose
+  content is not yet a version becomes a new, current version (version = hash of the parsed YAML, prompt and schema,
+  so YAML comments don't count). A prompt saved in the app (Configuration › Analyses) is hashed the same way: content
+  already known as a version (even an old one) only becomes current again. A bad folder is reported and the previous
+  versions stay in use.
+- **Trigger and stopper** (`llm/triggers.py`): `trigger: always`, or conditions that must all hold; an optional
+  `stopper`, of which any one condition vetoes it. One condition kind exists: `brands` (any of these tracked brand
+  names, from the `brands` table, found by the text search, in `mentions` / `page_mentions`); a new kind is one
+  function pair there.
+- **Switches per prompt** (`prompt_analyses`): an analysis runs only for the prompts that have it on, and only on
+  content collected from the day it was switched on (`since`). `since` is set by the code, never edited: it is how
+  the sweep, which looks for items without a job, tells new content from the history. Switching off deletes the row;
+  the stored results stay. `prompts.csv`'s `analyses` column seeds the switches only of prompts inserted for the first
+  time; after that the table is edited in the app (Configuration) or with `llm_analysis.py --switch`. Earlier content
+  is analysed only on purpose: `llm_analysis.py --backfill`, or a backfill requested in the app
+  (`analysis_backfills`, queued by the next tick). A backfill ignores `since` (default: the prompts switched on) and
+  uses the same job keys, so nothing is analysed twice.
+- **Items.** Answers: `done`, of a switched-on prompt, from a run on or after the switch date, once the run has
+  nothing queued or pending (one batch per collection). Pages: the current version of a page (not an alias, at least
+  `SCRAPER["min_words"]` words) cited or linked inline by such an answer.
+
+## On the queue
+
+Two queue tasks (`tasks/analyse.py`, machinery in `tasks/llm.py`): `analyse_answer` and `analyse_page`, one job per
+analysis × item. Job key `<analysis>:<response id>:<answer hash>` (16 hex of `md5(answer_md)`: an answer is analysed again when its
+text changes, not when re-extraction changes only its sources) or
+`<analysis>:<page id>:<version id>` (a page is analysed again when its text changes); job version = the analysis's
+version. A new version is used for new items; with `reanalyse` (`config.TASKS`: on for both tasks, or
+`--reanalyse`) the items an older version analysed are queued again, so the figures stay on one version (a prompt
+saved in the app too); queued jobs of an old version are dropped and requeued under the current one. `budget`
+(`config.TASKS`) caps each task's tokens per month, counted on the jobs updated that month; a task over it pauses
+until the next month.
+
+Each request is the analysis's prompt as system message and its message template for the item type, both filled
+from the item's **context** (`{{content}}`, `{{question}}`, `{{brands_found}}`, …; list in the template README), and
+its schema with the per-item enum filled (`{{brands_found_list}}`), as strict structured output. A page is sent whole,
+cut only past 40,000 characters (on a paragraph, marked "[cut]"): prominence is judged on the whole page, and sending
+windows around the mentions would change the input the eval measured.
+
+**Batch or sync, per analysis.** An analysis whose `models` has `sync` and no `batch` runs **sync** (a model deployed
+only as Global Standard, such as `gpt-6-luna-global-standard`); every other analysis runs on the task's mode
+(`config.TASKS[...]["mode"]`: batch). A sync-only analysis never falls back to the task's batch models. Each run of a
+task works its batch analyses first, then its sync ones; the jobs of both share only the task name.
+
+**Batch** (24 h window): each tick polls the open Azure batches of each task (and collects the finished ones: output
+and error files matched to jobs by `custom_id` = `job-<id>-<attempt>`, files then deleted on Azure), then submits the
+queued jobs as one batch file per model.
+
+**Sync** runs through a pool of parallel requests (`jobqueue.work_pool()`, `tasks/llm.py`). The worker threads only
+call Azure; the main thread claims, builds the requests, checks and stores the replies, on its one database
+connection. It claims one job per free slot, so nothing sits claimed but not started, and stops claiming at the
+deadline, the task's limit or budget, or an empty queue; then it finishes the requests in flight (each bounded by the
+client's 180 s timeout). The pool's size is `config.LLM_SYNC["workers"]` for the analysis's first sync deployment
+(`gpt-6-luna-global-standard`: 8; others 4). The pool works one task at a time (answers, then pages), so a deployment
+never sees two pools. `llm_analysis.py --sync` sends every analysis's jobs through the pool, batch ones on their sync
+models (tests, small backfills); `--workers N` sets the size (1: one request at a time).
+
+**Rate limits (HTTP 429).** A sync deployment allows so many tokens and requests a minute
+(`gpt-6-luna-global-standard`: 250K tokens and 250 requests; the `x-ratelimit-*` headers say so). The client retries a
+429 three times itself (honouring `retry-after`); one that still comes through waits in the worker
+(`LLM_SYNC["rate_waits"]`: 15, 30, 60, 120 s) without using an attempt. Still refused, or with no time left before the
+deadline for the next wait, the job goes back to the queue without using an attempt and the pool halves; after
+`LLM_SYNC["grow_after"]` (20) successes in a row it grows by one again, up to its size. A refusal at a pool of 1, or
+for lack of time, ends the claiming for that run. The tick's summary counts the waits (`rate waits`), the released
+jobs and the smallest size reached (`pool lowest`). Measured on `gpt-6-luna-global-standard`: a request takes about
+9 s (p90 13–18 s); 8 at a time ran about 80 answers a minute (~3.6k input and 0.5k output tokens each, reasoning
+included) with no refusal. A week at ~500 prompts (~1,800 answers, 2,000–4,000 pages) is then one or two ticks'
+drains ([deployment.md](deployment.md#the-tick)). Tokens are stored per job, as in batch; a sync request has no
+`llm_batches` row.
+
+**Azure's enqueued-token limit.** A global batch deployment holds at most so many input tokens in batches that have
+not ended (`gpt-4.1-mini-global-batch`: 250K), whichever task sent them; a batch counts until it reaches a terminal
+status (`completed`, `failed`, `expired`, `cancelled`), a submission over the limit is refused
+(`token_limit_exceeded`), and Azure has no call to ask how much room is left. So each submission takes, in queue
+order, only the jobs that fit in our ceiling for the deployment (`config.LLM_BATCH`: 200K, 20% under Azure's 250K)
+minus the batches still open (estimated
+from their request lines in `llm_batches`: length / `chars_per_token`, 3.0, above the 3.3–3.9 measured, so it errs
+high). A single job larger than the whole ceiling goes alone when nothing is open (Azure then decides). The rest go
+back to `queued` without using an attempt; the tick stays while batches are out and sends more as they end
+([deployment.md](deployment.md#the-tick)). A batch takes about 7
+minutes on Azure, so about six go through an hour: a week's ~250 pages (3.5k tokens on average, up to 12k) are about
+eight batches, an hour and a half. A refusal anyway (the estimate low, another user of the deployment) halves the
+batch and sends it again at once, down to one job, and deletes the refused file on Azure; what is still refused, and
+a batch that ends `failed` with that code, waits the same way. Each refusal is in the tick's log.
+`llm_analysis.py --status` shows the tokens open per deployment. A single job refused with nothing open logs that
+`config.LLM_BATCH` is above the quota set on Azure. More throughput means raising the quota on Azure first, then the
+ceiling.
+
+Before the checks, NUL characters in a reply are repaired (`llm.checks.clean_nul()`: a model sometimes writes
+`é` with its zeros as a NUL; NUL + two hex digits becomes that character, any other NUL is dropped), since
+Postgres text can't hold them. The same slip sometimes loses only the high byte (`18\u001320°C` for "18–20°C"): that
+one is not repaired; the quote check tolerates it. A reply passes three gates: the API's strict mode, the JSON schema
+again, and the **quote match** (every value at the
+analysis's `quote_fields` must be the content's own words: words lowercased, digits apart from letters, punctuation and Markdown link targets
+dropped; ≥ 80% of its words found in order, and at least half of them in runs of 3 or more consecutive words (a piece
+shorter than 3 words found whole), each piece between ellipses ("..." or "…") checked on its own; empty quotes are
+skipped; `llm/checks.py`). The 80% rule catches invented quotes; the run rule catches words picked out scattered. The
+run rule counts only half the words, because faithful quotes with broken characters, split numbers or bracketed
+additions break their runs. Text written without spaces between words (Japanese, Chinese) reads as one "word" per
+clause, so a verbatim quote from such a page can still fail when the page's markup or line breaks split a clause.
+
+A reply that fails, or a request that errors, is requeued, up to `max_attempts` (3), then `failed`. Attempt *n* goes to
+the *n*-th of the analysis's models (the last one for every attempt after), so with one model a
+retry goes to the same model: a second model would give output no eval has measured. Only a
+rejected reply's reason is fed back to the model (`last_error` starting "reply rejected: "); after a request error
+the retry is the plain request. The rejected reply is kept in `jobs.rejected`. A refused request keeps Azure's status, body and
+request id in `last_error`. Auth, permission and not-found errors stop the run without using an attempt. Tokens are summed on the job.
+
+Models: the analysis's `models`, else `config.TASKS[...]` `batch_models` /
+`sync_models` (default gpt-4.1-mini); request parameters per model family in
+`config.LLM_MODELS`. A model is added only after its own eval run. A request is about 2k input tokens for an answer
+(1.3–3.5k) and 120–320 output tokens; a page 2–12k input and 250–400 output.
+
+**The outputs stay as evaluated.** Anything that changes what the model receives on a first attempt (the prompt, the
+content sent, the model, the checks) needs an eval run that holds the current pass rates first
+([Evaluation](#evaluation)).
+
+## Results
+
+- `analysis_results`: one row per analysis × item (an answer or a page version), the validated JSON in `output`, the
+  model, the version, and `status`: `ok`, or `false_match` when every trigger brand found is a false match
+  **confirmed by hand** (left out of figures). A re-analysis replaces the row.
+- **False matches.** The analysis's `false_match_field` is only an alert (the model also flags passing mentions, such
+  as "a quieter alternative to the famous <your brand>"): the [main analysis](#analyses-side-by-side)'s flags are
+  listed on Data quality, where a person confirms the real ones (`config_tables.confirm_false_match()`, table `confirmed_false_matches`, logged in `config_changes`).
+  A confirmation drops the brand from that answer's or page version's mentions in the figures (applied when the
+  dashboard reads them: `mentions` and `page_mentions` keep it, so nothing is rebuilt), takes the answer out of the
+  analysis's eligible count, sets the item's results to `false_match` (every analysis's), and survives a
+  re-analysis.
+- `missed_brands` is stored as the model gives it, and may repeat a tracked brand under another spelling (without
+  its accents, or with a longer name). Readers filter it: the Brand candidates (Configuration › Brands; Data quality shows only their count per week)
+  read the main analysis's lists and drop the names a tracked brand's patterns match.
+- `analysis_fields`: the output flattened, one row per value: `record` (top-level list or object; `''` for a scalar),
+  `position` (1… in a list of objects), `field` (path inside), `n` (1… in a list of scalars), `value`, `number`.
+  Read figures from here, filtered on analysis, field and `status = 'ok'`; JSON is not queried in SQL. An analysis
+  folder may ship `views.sql` (created on load) for a wide view. Example in [database.md](database.md).
+- **In the dashboard and the MCP server**, an analysis's rates are out of the items it read (those naming its trigger
+  brands: a Key rate is out of the answers naming the brand it is about), and the coverage line says how many of
+  them are still waiting. They are shown only under a perspective the analysis is about
+  (`metrics.analysis_applies()`: no perspective, or one of its trigger brands): under another brand, the non-branded
+  prompts include those naming the analysis's brand, where it is the main recommendation by construction.
+
+## Analyses side by side
+
+Several analyses can read the same items: one folder each (e.g. `my_analysis` on gpt-4.1-mini and
+`my_analysis_luna`, the same questions on gpt-6-luna), each with its own results, version, prompts switched on and mode.
+A model change inside one folder is a new version that replaces its results; a second folder keeps both.
+
+- **The main analysis** (setting `main_analysis`, Configuration › Analyses; `config_tables.main_analysis()`) is the
+  one Overview (its headline), Sources (the top pages' headline column), the Actions page's page rules and the MCP
+  server (every `analysis` parameter's default; `get_overview` names it) report, and the one whose `missed_brands`
+  (Brand candidates) and false-match flags (Data quality, the answer's struck-through brands) are read, so a second
+  analysis of the same items doubles none of them. Seeded with the first folder that has a `report.yaml`; a setting
+  naming no current analysis falls back to the first by name with report settings (Configuration warns). The other
+  analyses show only in the selectors (Perception, Analysis explorer, Examples; the main one first, marked "(main)"),
+  by name in the MCP tools, and on Compare analyses. A confirmed false match applies to every analysis's results.
+- **Compare analyses** (Operations; `dashboard/queries/compare.py`): two analyses on the items both read (status
+  `ok`, current versions) in the window, all prompts; answers (one engine or all) or the current versions of the
+  pages they cite. The fields both schemas share with the same shape are compared: an enum by agreement and a
+  confusion table, a list of objects by its enum (items where both, only A or only B raised each value), an object of
+  stances by key, a list of names by the same set (case, accents and apostrophes folded, as the eval does). Each field
+  lists its disagreements with both quotes; a row opens the answer or page. **Cost per item:** the current version's
+  done jobs per analysis (all, not only the window's; job keys start with `<analysis>:`): input and output tokens
+  (reasoning included), the share retried, and $ per item from `config.LLM_PRICES` (per deployment; none shown for a
+  deployment missing there). The budgets stay per task (`config.TASKS`), shared by the analyses.
+- **Running a second analysis** next to the main one: add its folder (it loads with no prompt switched on: nothing
+  runs); switch it on for a sample of prompts (Configuration › Analyses, or `--switch on --prompts ...`); backfill the
+  runs to compare (the app's backfill, or `--backfill --from ...`), which queues the answers and the pages they cite;
+  check the task budgets against its tokens per item; read Compare analyses after the backfill and after each run.
+- **Switching** the main analysis: set `main_analysis`, switch the new one on for every prompt and backfill the
+  history wanted, then switch the old one off for every prompt. Its results, settings and jobs stay (the comparison
+  stays readable); readers follow the setting at once, and the coverage line says how much of the window the new one
+  has read.
+
+## Evaluation
+
+Each analysis can have **eval cases** in `analyses/<name>/eval/` (not part of its version: a change there
+re-analyses nothing):
+
+- `cases.yaml`: one entry per case: `id`, `problem` (the class of error it tests, e.g. `P1`; the report groups by
+  it), `why`, `source` (where its text comes from), `control: true` when the label it tests *should* fire, and
+  `expect`, what we expect. A case asserts only what it tests (e.g. `risks: {absent: [booking]}`); unset fields are
+  not checked.
+- `cases/<id>.md`: the text, with YAML front matter: `item_type` (`answer`, `page`), `context` (the template
+  variables: question and engine, or URL, title and date; neutral defaults for the ones left out) and
+  `brands_found` (what the text search found in it).
+- `variants/` (optional): prompt drafts, each a folder validated like an analysis (so its name is
+  `[a-z][a-z0-9_]*`).
+
+**Expectation kinds** (`llm/evaluate.py`, its header): `prominence` / `sentiment` (a value or a list of accepted
+values); `risks` and `missed_brands` (`{present: [...], absent: [...]}`; missed brands folded, a listed name
+containing the name or contained in it counts); `values` (per key: `positive`, `negative`, `none`, `not_none`,
+`not_negative`, `not_positive`); `false_matches` (the names; `[]` = none); `quotes: first_attempt` (every quote
+passes the quote check on the first reply); `not_quoted` (no risk or value quote contains one of these phrases). An
+expectation a variant can't express (a risk or value its schema lacks) is `n/a`, not a failure: that is how an older
+prompt is scored on cases written for a newer one.
+
+**Building cases** is done by hand (the case's text written or pasted into `cases/<id>.md`) or with an instance's own
+script that reads the texts from production read-only. The dashboard's Examples page lists the items behind any
+figure or field value, with their ids: the place to find material. **Controls:** for each label a case says must not
+fire, another case (`control: true`) says it must, so a prompt can't pass by never firing.
+
+The cases are hard cases, picked because something went wrong, not a sample: typical content scores higher, and a
+pass rate is only comparable with another run on the same cases. The bar for a prompt change is therefore the current
+version's own pass rate, per problem. The eval runs sync; a batch gives the same verdicts on the same requests, so the
+sync eval stands for production's batches.
+
+`llm_analysis.py --eval <name>` sends every case as production would (same template, schema, checks and retry;
+sync, 4 at a time; a rate-limit refusal waits without using an attempt) 3 times, and writes
+`data/eval/<name>/<time>/`: `results.jsonl` (per variant × case × run: the accepted reply, attempts, errors, the last
+rejected reply, tokens, the scored expectations), `variants.json`, and `report.md`: pass rate per problem, per field
+and per case, the failed expectations with what the model gave, consistency, quote failures, tokens and cost (at
+`config.LLM_PRICES`). It never touches the database. Flags: `--variant <folder>` (repeatable; default the analysis's
+own folder) scores prompt folders side by side; `--runs N` (default 3); `--cases p2-,p7-` (only cases whose id starts
+so); `--model <deployment>` (every attempt to that deployment, to score another model).
+
+**A prompt change** (in the folder or in the app): run the eval with the current folder and the draft as variants;
+the draft goes live only if no problem's pass rate falls below the current one's and it improves what it targets
+(keep the report's table with the change). Then publish the run of the version that went live:
+`llm_analysis.py --eval <name> --publish data/eval/<name>/<time>` (with `DATABASE_URL` set to the target database;
+`--editor` names the change) writes the setting `eval.<name>` (logged): its pass rate per field, for that version.
+
+**Scoring one analysis on another's cases.** An analysis without cases of its own (e.g. the same questions on another
+model, in a second folder) is run as a variant on another analysis's cases and published from that run with
+`--analysis`: `--eval my_analysis --variant <config>/analyses/my_analysis_luna`, then
+`--eval my_analysis --publish <run> --analysis my_analysis_luna`. The run must contain a variant at that analysis's
+current version.
+
+The dashboard labels an LLM figure "not yet evaluated" until its field has a pass rate for the analysis's *current*
+version, so a new version needs a new published run. A prompt saved in the app is current at once and shows "not yet
+evaluated" until then: download its folder (Configuration › Downloads) and score it as a variant. With `reanalyse` on,
+the new version also re-analyses earlier items.
+
+**Never run `--item` against production:** every `llm_analysis.py` run loads the `analyses/` folder into the database
+it runs against, so a draft in the folder would become the current version there. Try drafts with `--eval --variant`.
+
+**A new error seen in production:** add a case for it (and a control, so a fix can't pass by never firing); fix the
+prompt only for a class of errors, not for one item.
+
+## Commands
+
+```bash
+python src/llm_analysis.py --list                       # analyses, versions, prompts switched on, results
+python src/llm_analysis.py --status                     # jobs, tokens, open batches, failures
+python src/llm_analysis.py                              # queue new items, poll batches, submit, run the sync
+                                                        # analyses' jobs (what a tick does)
+python src/llm_analysis.py --sync --limit 10            # run 10 queued jobs now, through the sync models
+python src/llm_analysis.py --sync --workers 1           # ... one request at a time (default: config.LLM_SYNC)
+python src/llm_analysis.py --analysis my_analysis --item 3087       # one request on an answer, printed, not stored
+python src/llm_analysis.py --analysis my_analysis --switch on --prompts 1-25
+python src/llm_analysis.py --analysis my_analysis --backfill --from 2026-11-01 [--to 2026-11-30]
+python src/llm_analysis.py --eval my_analysis [--variant <folder> ...]   # score prompts on the eval cases
+python src/llm_analysis.py --eval my_analysis --publish data/eval/my_analysis/<time>   # its pass rates go live
+```

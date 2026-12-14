@@ -1,0 +1,81 @@
+"""The dashboard: a landing page, analysis pages, Actions, and the Pipeline, Data quality and Configuration
+pages. Run with:
+.venv/bin/streamlit run src/app.py
+
+Entry only: the password, the sidebar filters, the navigation. Pages are in dashboard/views/ (one module each, with
+render(filters)); their reads in dashboard/queries/ (no Streamlit); every definition in dashboard/definitions.py.
+"""
+import hmac
+
+import streamlit as st
+
+import config
+from dashboard.views import (actions, common, compare, configuration, examples, explorer, home, methodology, overview,
+                             perception, pipeline, prompts, quality, search, seo, sources)
+from storage import db
+
+st.set_page_config(page_title="GEO Intelligence", page_icon=str(config.ROOT / "src" / "assets" / "favicon.png"),
+                   layout="wide")
+
+
+def require_password():
+    """Ask for app_password (from .env or the environment) once per browser session. No password set = open."""
+    password = config.secret("app_password")
+    if not password or st.session_state.get("authenticated"):
+        return
+    with st.form("login"):
+        entered = st.text_input("Password", type="password")
+        if st.form_submit_button("Log in"):
+            if hmac.compare_digest(entered.encode(), password.encode()):
+                st.session_state["authenticated"] = True
+                st.rerun()
+            st.error("Wrong password.")
+    st.stop()
+
+
+@st.cache_resource
+def seed_once():
+    """Fill empty configuration tables from the seed files, once per process (a few counts when they have rows),
+    so a fresh database shows its prompts and brands before the first tick. Nothing is rebuilt here (start.sh)."""
+    con = db.connect()
+    try:
+        db.seed(con)
+    finally:
+        con.close()
+
+
+require_password()
+seed_once()
+filters = common.sidebar_filters()
+
+
+def page(module, title, icon, needs_data=True):
+    def run():
+        if needs_data and filters is None:
+            st.title(title)
+            st.info("No data yet. Run `python src/collect.py` first.")
+            return
+        module.render(filters)
+    path = module.__name__.rsplit(".", 1)[-1]
+    common.PAGES[path] = st.Page(run, title=title, icon=icon, url_path=path, default=module is home)
+    return common.PAGES[path]
+
+
+nav = st.navigation({
+    "Start here": [page(home, "About this project", ":material/info:", needs_data=False)],
+    "Analysis": [page(overview, "Overview", ":material/dashboard:"),
+                 page(prompts, "Prompts", ":material/chat:"),
+                 page(perception, "Perception", ":material/psychology:"),
+                 page(explorer, "Analysis explorer", ":material/table_view:"),
+                 page(sources, "Sources", ":material/link:"),
+                 page(seo, "SEO vs AI", ":material/travel_explore:"),
+                 page(examples, "Examples", ":material/format_list_bulleted:"),
+                 page(search, "Search", ":material/search:")],
+    "Act": [page(actions, "Actions", ":material/task_alt:")],
+    "Operations": [page(pipeline, "Pipeline", ":material/settings_input_component:", needs_data=False),
+                   page(quality, "Data quality", ":material/fact_check:"),
+                   page(compare, "Compare analyses", ":material/compare:"),
+                   page(configuration, "Configuration", ":material/tune:", needs_data=False)],
+    "About": [page(methodology, "Methodology", ":material/menu_book:", needs_data=False)],
+}, expanded=True)
+nav.run()

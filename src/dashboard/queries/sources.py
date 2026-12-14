@@ -1,0 +1,124 @@
+"""Sources: who supplies the answers. Owner split and domain type groups per engine, top domains and pages, the gap
+matrix (top cited third-party pages × tracked brands named on them), one page in detail. Window answers are the
+answered non-branded answers of the filters. No Streamlit."""
+import json
+
+import pandas as pd
+
+from dashboard.queries import frame, page_context
+from dashboard.queries import metrics as m
+
+USED = ("cited", "inline")
+
+
+def _sources(con, f, types=USED):
+    """Source rows of the window's answers: source_details joined with the base set."""
+    sql, params = m.base_sql(f, 0)
+    return frame(con, "SELECT d.response_id, d.engine, d.source_type, d.page_id, d.url, d.domain, d.domain_type, "
+                      "d.type_group, d.owner, d.page_type, d.age_days FROM source_details d "
+                      f"WHERE d.source_type IN ({','.join('?' * len(types))}) "
+                      f"AND d.response_id IN (SELECT response_id FROM ({sql}) b)", [*types, *params])
+
+
+def mix(con, f, types=("cited",)):
+    """Per engine, the share of cited sites (a site once per answer) by owner (ours / competitor / third party) and,
+    for third parties, by type group: engine, owner, group, sites, share."""
+    s = _sources(con, f, types).drop_duplicates(["response_id", "domain"])
+    if s.empty:
+        return pd.DataFrame(columns=["engine", "owner", "group", "sites", "share"])
+    s["group"] = s["type_group"].where(s["owner"] == "third_party", s["owner"])
+    # A third party's own site (official site of an untracked brand, or a reseller of ours): not "ours".
+    s.loc[(s["owner"] == "third_party") & s["group"].isin(["official", "reseller"]), "group"] = \
+        s["group"].map({"official": "untracked brand site", "reseller": "reseller"})
+    out = s.groupby(["engine", "owner", "group"]).size().rename("sites").reset_index()
+    out["share"] = out["sites"] / out.groupby("engine")["sites"].transform("sum")
+    return out
+
+
+def fetched(con, f):
+    """{'pages': pages cited or inline in the window, 'fetched': of them with a fetched version (or alias of one)}."""
+    sql, params = m.base_sql(f, 0)
+    row = con.execute(
+        "SELECT COUNT(DISTINCT p.id), COUNT(DISTINCT CASE WHEN t.current_version_id IS NOT NULL THEN p.id END) "
+        "FROM sources s JOIN pages p ON p.id = s.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
+        f"WHERE s.source_type IN ('cited', 'inline') AND s.response_id IN (SELECT response_id FROM ({sql}) b)",
+        params).fetchone()
+    return {"pages": row[0], "fetched": row[1]}
+
+
+def top_domains(con, f, limit=30, types=USED):
+    """Domains by answers using them: domain, owner, group, answers, share (of window answers), engines."""
+    s = _sources(con, f, types)
+    n = len(m.answers(con, f))
+    if s.empty:
+        return pd.DataFrame(columns=["domain", "owner", "group", "answers", "share", "engines"])
+    g = s.groupby(["domain", "owner", "type_group"]).agg(
+        answers=("response_id", "nunique"), engines=("engine", lambda e: ", ".join(sorted(set(e))))).reset_index()
+    g = g.rename(columns={"type_group": "group"})
+    g["share"] = g["answers"] / n if n else None
+    return g.sort_values(["answers", "domain"], ascending=[False, True]).head(limit).reset_index(drop=True)
+
+
+def top_pages(con, f, limit=50, types=USED, analysis=None):
+    """Pages by answers using them: page_id, url, domain, owner, group, page_type, age_days (latest answer),
+    answers, prompts, engines, names_ours, ours_first, n_brands, and the analysis's headline field on the page's
+    current version (`headline`, when an analysis is given and has one)."""
+    s = _sources(con, f, types)
+    if s.empty:
+        return pd.DataFrame(columns=["page_id", "url", "domain", "owner", "group", "page_type", "age_days", "answers",
+                                     "prompts", "engines", "names_ours", "ours_first", "n_brands"])
+    ans = m.answers(con, f)[["response_id", "prompt_id"]]
+    s = s.merge(ans, on="response_id")
+    g = s.groupby("page_id").agg(
+        url=("url", "first"), domain=("domain", "first"), owner=("owner", "first"), group=("type_group", "first"),
+        page_type=("page_type", "first"), age_days=("age_days", "min"), answers=("response_id", "nunique"),
+        prompts=("prompt_id", "nunique"), engines=("engine", lambda e: ", ".join(sorted(set(e))))).reset_index()
+    g = g.sort_values(["answers", "url"], ascending=[False, True]).head(limit)
+    ids = g["page_id"].tolist()
+    facts = frame(con, f"SELECT page_id, version_id, names_ours, ours_first, n_brands FROM page_facts "
+                       f"WHERE page_id IN ({','.join('?' * len(ids))})", ids)
+    g = g.merge(facts, on="page_id", how="left")
+    naming = m.versions_naming_us(con, f, g["version_id"].dropna())   # the perspective's us, false matches left out
+    g["names_ours"] = [None if pd.isna(v) else int(v in naming) for v in g["version_id"]]
+    head = (m.report(con, analysis) or {}).get("headline") if analysis else None
+    if head and len(g):
+        vids = [int(v) for v in g["version_id"].dropna()]
+        vals = frame(con, "SELECT ar.version_id, af.value AS headline FROM analysis_results ar "
+                          "JOIN analysis_fields af ON af.result_id = ar.id WHERE ar.analysis = ? AND ar.status = 'ok' "
+                          f"AND ar.item_type = 'page' AND af.record = '' AND af.field = ? "
+                          f"AND ar.version_id IN ({','.join('?' * len(vids)) or 'NULL'})",
+                     [analysis, head["field"], *vids])
+        g = g.merge(vals, on="version_id", how="left")
+    return g.reset_index(drop=True)
+
+
+def gap_matrix(con, f, limit=20):
+    """The top cited third-party pages (fetched) × tracked brands named on their current version: page_id, url,
+    answers, brand, kind, first_pos (None = not named). Brands named on none of these pages are left out."""
+    pages = top_pages(con, f, limit=500)
+    pages = pages[(pages["owner"] == "third_party") & pages["version_id"].notna()].head(limit)
+    if pages.empty:
+        return pd.DataFrame(columns=["page_id", "url", "answers", "brand", "kind", "first_pos"])
+    vids = [int(v) for v in pages["version_id"]]
+    named = m.page_mentions(con, vids)   # confirmed false matches left out
+    grid = pages[["page_id", "url", "answers", "version_id"]].merge(
+        pd.DataFrame({"brand": named["brand"].unique()}), how="cross") if len(named) else pages.iloc[0:0]
+    grid = grid.merge(named, on=["version_id", "brand"], how="left")
+    kinds = named.drop_duplicates("brand").set_index("brand")["kind"]
+    grid["kind"] = grid["brand"].map(kinds)
+    return grid[["page_id", "url", "answers", "brand", "kind", "first_pos"]]
+
+
+def page(con, page_id):
+    """A page in detail: page_context() of its current version (or None if never fetched: the page row only), plus
+    its LLM results (analysis, status, output) and facts."""
+    p = con.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
+    target = con.execute("SELECT current_version_id FROM pages WHERE id = ?",
+                         (p["alias_of"] or p["id"],)).fetchone()[0]
+    out = {"page": dict(zip(p.keys(), p)), "context": page_context(con, target) if target else None}
+    facts = con.execute("SELECT * FROM page_facts WHERE page_id = ?", (page_id,)).fetchone()
+    out["facts"] = dict(zip(facts.keys(), facts)) if facts else None
+    out["results"] = [{"analysis": r[0], "status": r[1], "output": json.loads(r[2])} for r in con.execute(
+        "SELECT analysis, status, output FROM analysis_results WHERE item_type = 'page' AND version_id = ?",
+        (target,))] if target else []
+    return out

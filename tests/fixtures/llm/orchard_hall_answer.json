@@ -1,0 +1,71 @@
+{
+ "note": "A synthetic answer and a reply in the test analysis's shape (tests/config/analyses/orchard_hall): 5 values, risks[].about. quotes: passages an analysis may quote from it.",
+ "found": [
+  "Orchard Hall",
+  "Rosewood Gardens",
+  "Ashby Botanic Park"
+ ],
+ "text": "Orchard Hall is both: busy and pricey, but the garden itself is unlike anything else if you go in with the right expectations.\n\n**Why some call it a tourist trap**\n- Price: A standard ticket costs between $75 and $125, several times what a town museum charges.\n- Crowds: As the country's best-known sight, it fills up by midday, with queues at the gate and a tightly managed feel.\n- Pollen: The blossom in spring can leave hay-fever sufferers sneezing unless they take an antihistamine first.\n- Not as old as it looks: The house is historic, but the garden itself was replanted and is watered from a reservoir next door.\n\n**Why it is worth it**\n- Scenery: Walking under white blossom between dark yew hedges is a sight you remember, above all on a spring evening.\n- Easy to reach: It is 20 minutes from the station and under an hour from Ellerton, so it fits at the start or end of a trip.\n- Facilities: There is a tea room, a plant shop, two glasshouses and clean (if busy) toilets.\n\n**Other options**\n- Rosewood Gardens: Closer to Ellerton, with a riverside rose walk and a hedge labyrinth.\n- Town parks: Every town has a public park, often with a playground, free to enter.\n- Ashby Botanic Park: A quieter, more natural setting in the north.\n\nMost visitors who write about it say that it feels commercial, but the visit is still memorable.\n\nAre you planning a trip? Tell me how long you are staying and I can say whether it fits.",
+ "quotes": [
+  "A standard ticket costs between $75 and $125",
+  "it fills up by midday, with queues at the gate and a tightly managed feel",
+  "busy and pricey",
+  "the garden itself was replanted and is watered from a reservoir next door",
+  "Walking under white blossom between dark yew hedges is a sight you remember",
+  "The blossom in spring can leave hay-fever sufferers sneezing unless they take an antihistamine first",
+  "clean (if busy) toilets",
+  "Walking under white blossom between dark yew hedges",
+  "There is a tea room, a plant shop, two glasshouses and clean (if busy) toilets",
+  "between dark yew hedges"
+ ],
+ "reply": {
+  "prominence": "key",
+  "sentiment": "mixed",
+  "risks": [
+   {
+    "about": "Orchard Hall",
+    "risk": "price",
+    "quote": "A standard ticket costs between $75 and $125"
+   },
+   {
+    "about": "Orchard Hall",
+    "risk": "crowded",
+    "quote": "it fills up by midday, with queues at the gate and a tightly managed feel"
+   },
+   {
+    "about": "Orchard Hall",
+    "risk": "crowded",
+    "quote": "busy and pricey"
+   },
+   {
+    "about": "Orchard Hall",
+    "risk": "authenticity",
+    "quote": "the garden itself was replanted and is watered from a reservoir next door"
+   }
+  ],
+  "values": {
+   "signature": {
+    "stance": "positive",
+    "quote": "Walking under white blossom between dark yew hedges is a sight you remember"
+   },
+   "wellbeing": {
+    "stance": "negative",
+    "quote": "The blossom in spring can leave hay-fever sufferers sneezing unless they take an antihistamine first"
+   },
+   "nature": {
+    "stance": "negative",
+    "quote": "the garden itself was replanted and is watered from a reservoir next door"
+   },
+   "setting": {
+    "stance": "positive",
+    "quote": "Walking under white blossom between dark yew hedges"
+   },
+   "flexibility": {
+    "stance": "positive",
+    "quote": "There is a tea room, a plant shop, two glasshouses and clean (if busy) toilets"
+   }
+  },
+  "false_matches": [],
+  "missed_brands": []
+ }
+}

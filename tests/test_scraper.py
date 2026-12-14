@@ -1,0 +1,386 @@
+"""The page scraper without the network: SSRF guard, routes and escalation, robots.txt, extraction.
+Run with:  DATABASE_URL= .venv/bin/pytest"""
+import re
+import socket
+
+import pytest
+
+from scraping import extract, fetch
+from tasks import fetch_page
+from analysis import quotes
+from connectors import web
+from common import urls
+
+
+def resolver(*ips):
+    return lambda host, port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0)) for ip in ips]
+
+
+PUBLIC = resolver("93.184.216.34")
+
+
+# ---- SSRF guard --------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1/", "http://10.1.2.3/", "http://192.168.0.1/", "http://169.254.169.254/latest/meta-data/",
+    "http://100.64.0.1/",                      # CGNAT
+    "http://[::1]/", "http://[fd00::1]/", "http://[::ffff:127.0.0.1]/",
+    "http://localhost/", "http://postgres.railway.internal/", "http://printer.local/",
+    "http://example.com:8080/", "http://user:pw@example.com/", "ftp://example.com/", "file:///etc/passwd",
+])
+def test_unsafe_urls_are_refused(url):
+    reason, _ = web.unsafe(url, PUBLIC)
+    assert reason
+
+
+def test_host_resolving_to_a_private_address_is_refused():
+    assert web.unsafe("https://evil.example/", resolver("93.184.216.34", "10.0.0.5"))[0]
+
+
+def test_public_host_is_allowed():
+    assert web.unsafe("https://example.com/page", PUBLIC) == (None, ["93.184.216.34"])
+
+
+class FakeResponse:
+    def __init__(self, status, headers=None, body=b""):
+        self.status_code, self.headers, self.body = status, headers or {}, body
+
+    def iter_content(self, n):
+        yield self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+class FakeSession:
+    """Answers requests from a dict {host: FakeResponse}; records what was requested."""
+    calls = []
+
+    def __init__(self, routes):
+        self.routes = routes
+
+    def mount(self, *a):
+        pass
+
+    def get(self, url, headers, **kw):
+        FakeSession.calls.append(headers["Host"])
+        return self.routes[headers["Host"]]
+
+    def close(self):
+        pass
+
+
+def direct(routes, resolve=PUBLIC):
+    return web.Direct(throttle=web.Throttle(0), resolve=resolve, session_factory=lambda: FakeSession(routes))
+
+
+def test_redirect_to_metadata_address_is_refused():
+    d = direct({"example.com": FakeResponse(302, {"Location": "http://169.254.169.254/latest/meta-data/"})})
+    r = d.get("https://example.com/a")
+    assert r["error"].startswith("unsafe") and "169.254.169.254" in r["error"]
+
+
+def test_redirect_to_internal_host_is_refused():
+    d = direct({"example.com": FakeResponse(301, {"Location": "http://postgres.railway.internal:5432/"})})
+    assert d.get("https://example.com/a")["error"].startswith("unsafe")
+
+
+def test_redirects_are_followed_and_body_read():
+    FakeSession.calls = []
+    d = direct({"example.com": FakeResponse(301, {"Location": "https://www.example.com/b"}),
+                "www.example.com": FakeResponse(200, {"Content-Type": "text/html"}, b"<html>ok</html>")})
+    r = d.get("https://example.com/a")
+    assert (r["status"], r["final_url"], r["body"]) == (200, "https://www.example.com/b", b"<html>ok</html>")
+    assert FakeSession.calls == ["example.com", "www.example.com"]
+
+
+def test_too_large_body_is_not_read():
+    d = direct({"example.com": FakeResponse(200, {"Content-Length": str(10 ** 9)})})
+    assert d.get("https://example.com/")["error"] == "too large"
+
+
+# ---- Routes, escalation, robots ------------------------------------------------------------------------------------
+
+LISTICLE = b"""<!doctype html><html lang="en"><head><title>The 7 best gardens in Valdoria | Guide</title>
+<meta name="description" content="Our ranking of Valdoria's historic gardens.">
+<link rel="canonical" href="/best-gardens"></head><body>
+<nav><a href="/">Home</a> <a href="/tours">Tours</a> Menu Login Cart</nav>
+<article><h1>The 7 best gardens in Valdoria</h1>
+<p>Valdoria has many historic gardens, and choosing one depends on your budget, where you stay and how much time you
+have. We visited every one of them in 2026 and ranked them on planting, setting, facilities and value for money.</p>
+<h2>1. Rosewood Gardens</h2><p>A riverside rose garden fifteen minutes from Ellerton with a hedge labyrinth, a tea house with
+a river view and a boating lake. It is the best choice when you only have an evening.</p>
+<h2>2. Orchard Hall</h2><p>The most famous garden, with a walled orchard and linden blossom tea, close to the station. Book
+ahead in summer. <a href="https://www.orchardhall.com/day-visit">Book the Orchard Hall</a></p>
+<table><tr><th>Garden</th><th>Price from</th></tr><tr><td>Rosewood Gardens</td><td>EUR 28</td></tr>
+<tr><td>Orchard Hall</td><td>EUR 26</td></tr></table></article>
+<footer>Copyright 2026 Guide. Cookie settings. Privacy policy.</footer></body></html>"""
+
+THIN = b"<html><head><title>App</title></head><body><div id='root'>Loading...</div></body></html>"
+
+BRANDS = [(1, "Orchard Hall", [re.compile(r"orchard hall", re.I)]), (2, "Rosewood Gardens", [re.compile(r"rosewood gardens", re.I)])]
+
+
+class FakeDirect:
+    def __init__(self, status=200, body=LISTICLE, robots=b""):
+        self.status, self.body, self.robots, self.resolve = status, body, robots, PUBLIC
+
+    def get(self, url, max_bytes=None):
+        if url.endswith("/robots.txt"):
+            return web.result("direct", status=200 if self.robots else 404, final_url=url, body=self.robots)
+        return web.result("direct", status=self.status, final_url=url, content_type="text/html", body=self.body)
+
+
+class FakeOxylabs(fetch.OxylabsRoute):
+    def __init__(self, bodies, allowance=10):
+        super().__init__("key", allowance)
+        self.bodies = bodies   # {"oxylabs": bytes, "oxylabs_js": bytes}
+
+    def get(self, url, js):
+        route = "oxylabs_js" if js else "oxylabs"
+        return web.result(route, status=200, final_url=url, content_type="text/html", body=self.bodies[route],
+                              cost=0.002 if js else 0.001)
+
+
+def ctx(direct_, oxylabs=None):
+    c = fetch.Context(None, direct=direct_)
+    c.oxylabs = oxylabs or fetch.OxylabsRoute(None, 0)
+    c.brands = BRANDS
+    return c
+
+
+PAGE = {"id": 1, "url": "https://guide.example/best-gardens"}
+
+
+def test_direct_ok():
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect()))
+    assert (out["status"], out["route"], out["tried"]) == ("ok", "direct", ["direct"])
+
+
+def test_escalates_to_oxylabs_on_403():
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(status=403, body=b"Forbidden"), FakeOxylabs({"oxylabs": LISTICLE})))
+    assert (out["status"], out["route"], out["tried"]) == ("ok", "oxylabs", ["direct", "oxylabs"])
+    assert out["cost"] == 0.001
+
+
+def test_challenge_page_counts_as_blocked():
+    challenge = b"<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>"
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(status=200, body=challenge)))
+    assert out["status"] == "blocked" and "challenge" in out["error"]
+
+
+def test_thin_text_goes_to_oxylabs_js():
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(body=THIN), FakeOxylabs({"oxylabs_js": LISTICLE})))
+    assert (out["status"], out["route"], out["tried"]) == ("ok", "oxylabs_js", ["direct", "oxylabs_js"])
+
+
+def test_thin_text_kept_when_oxylabs_unavailable():
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(body=THIN)))
+    assert out["status"] == "ok" and out["extracted"]["word_count"] < 50
+
+
+def test_blocked_without_oxylabs():
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(status=403, body=b"no")))
+    assert out["status"] == "blocked" and out["tried"] == ["direct"]
+
+
+def test_gone():
+    assert fetch.fetch_page(PAGE, ctx(FakeDirect(status=404, body=b"")))["status"] == "gone"
+
+
+def test_robots_disallow_is_obeyed_on_every_route():
+    oxy = FakeOxylabs({"oxylabs": LISTICLE})
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(robots=b"User-agent: *\nDisallow: /best"), oxy))
+    assert out["status"] == "skipped:robots" and oxy.used == 0
+
+
+def test_robots_for_another_agent_only_is_ignored():
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(robots=b"User-agent: GPTBot\nDisallow: /")))
+    assert out["status"] == "ok"
+
+
+@pytest.mark.parametrize("url, reason", [
+    ("https://www.facebook.com/groups/x", "skipped:social"), ("https://m.youtube.com/watch?v=1", "skipped:social"),
+    ("https://example.com/brochure.PDF", "skipped:pdf"), ("https://example.com/map.jpg", "skipped:binary"),
+    ("https://www.google.com/maps/place/x", "skipped:unusable"), ("https://example.com/blog/post", None),
+    ("https://example.com/v1.2/page", None),
+])
+def test_skip_rules(url, reason):
+    assert fetch.skip_reason(url) == reason
+
+
+# ---- Extraction --------------------------------------------------------------------------------------------------
+
+def test_extracts_listicle_with_table():
+    ex = extract.extract(LISTICLE, "https://guide.example/gardens?x=1", BRANDS)
+    text = ex["text_md"]
+    assert "Rosewood Gardens" in text and "linden blossom" in text
+    assert "EUR 26" in text and "|" in text          # the table survives, as Markdown
+    assert "Cookie settings" not in text and "Login Cart" not in text
+    assert ex["title"].startswith("The 7 best gardens") and ex["lang"] == "en"
+    assert ex["canonical"] == "https://guide.example/best-gardens"   # resolved against the page URL
+    assert {"url": "https://guide.example/tours", "text": "Tours"} in ex["links"]
+    assert {"url": "https://www.orchardhall.com/day-visit", "text": "Book the Orchard Hall"} in ex["links"]
+    assert [m["brand"] for m in ex["mentions"]] == ["Rosewood Gardens", "Orchard Hall"]
+    assert ex["word_count"] >= 50 and len(ex["content_hash"]) == 64
+
+
+def test_malformed_links_are_skipped():
+    html = LISTICLE.replace(b"<footer>", b'<a href="http://[broken/x">bad</a><a href="/ok">ok</a><footer>')
+    ex = extract.extract(html, "https://guide.example/p")
+    assert {"url": "https://guide.example/ok", "text": "ok"} in ex["links"]
+    assert all("broken" not in l["url"] for l in ex["links"])
+
+
+def test_content_hash_ignores_whitespace():
+    assert extract.content_hash("a  b\nc") == extract.content_hash("a b c")
+
+
+def test_quote_found():
+    text = "the riverside rose garden overlooking the old mill. you can visit rosewood gardens in any season."
+    assert quotes.quote_found("The riverside rose garden … in any season.", text)
+    assert not quotes.quote_found("Minimum age is 12 years.", text)
+    md = quotes.plain_text("**Age policy:** Minimum age is 12 years. It’s *warm*.")
+    assert quotes.quote_found("Age policy: Minimum age is 12 years.", md) and quotes.quote_found("It's warm", md)
+
+
+def test_scatter_alternates_domains():
+    rows = [{"domain": d} for d in ["a", "a", "a", "b", "b", "c"]]
+    assert [r["domain"] for r in fetch_page.scatter(rows)] == ["a", "b", "c", "a", "b", "a"]
+
+
+
+@pytest.mark.parametrize("page_url, final_url, canonical, expected", [
+    ("https://a.eu/p", "https://a.eu/p?ref=x", "https://a.eu/p", None),             # same page: no alias
+    ("https://a.eu/old", "https://a.eu/old", "https://a.eu/new", "https://a.eu/new"),
+    ("https://a.eu/en/spot/1", "https://a.eu/en/spot/1", "https://a.eu/it/spot/1", None),   # language switch
+    ("https://a.eu/p", "https://a.eu/p", "https://other.com/p", None),              # canonical on another domain
+    ("https://a.eu/", "https://a.eu/en", None, "https://a.eu/en"),                  # redirect
+    ("https://a.eu/p", "https://a.eu/p", "https://a.eu:abc/p", None),              # unreadable canonical
+])
+def test_alias_target(page_url, final_url, canonical, expected):
+    page = {"url": page_url, "url_key": urls.url_key(page_url)}
+    out = {"final_url": final_url, "extracted": {"canonical": canonical}}
+    assert fetch_page.alias_target(page, out) == expected
+
+
+# ---- Storing fetches: no scheduled refetch, aliases, refetch by hand ------------------------------------------
+
+@pytest.fixture
+def scon(tmp_path):
+    from storage import db
+    c = db.connect(tmp_path / "t.db")
+    db.seed(c)
+    yield c
+    c.close()
+
+
+def cited_page(con, url):
+    """A page cited by an answer of a run inside the scrape list's window. Returns its row."""
+    run = con.execute("INSERT INTO runs (run_date, started_at, status) VALUES ('2026-11-12', '2026-11-12', 'done') "
+                      "RETURNING id").fetchone()[0]
+    pid = con.execute("SELECT id FROM prompts ORDER BY id").fetchone()[0]
+    rid = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status) "
+                      "VALUES (?, ?, 'chatgpt', 'US', 'done') RETURNING id", (run, pid)).fetchone()[0]
+    page = fetch_page.page_for(con, url)
+    con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?, 'cited', ?, 1)",
+                (rid, page["id"]))
+    con.commit()
+    return page
+
+
+def fetched(con, page, body):
+    out = fetch.fetch_page(dict(page), ctx(FakeDirect(body=body)))
+    fetch_page.store(con, con.execute("SELECT * FROM pages WHERE id = ?", (page["id"],)).fetchone(), out)
+    con.commit()
+    return con.execute("SELECT * FROM pages WHERE id = ?", (page["id"],)).fetchone()
+
+
+def due(con):
+    return sorted(r["id"] for r in fetch_page.scrape_list(con))
+
+
+def test_a_fetched_page_is_done_until_refetched_by_hand(scon):
+    page = cited_page(scon, "https://guide.example/best-gardens")
+    assert due(scon) == [page["id"]]
+    p = fetched(scon, page, LISTICLE)
+    assert p["status"] == "ok" and p["next_fetch"] is None and due(scon) == []
+    assert fetch_page.refetch(scon, [page["id"]]) == 1
+    assert due(scon) == [page["id"]]
+    p = fetched(scon, page, LISTICLE.replace(b"Book\nahead in summer.", b"Book ahead, always."))
+    assert scon.execute("SELECT COUNT(*) FROM page_versions WHERE page_id = ?", (page["id"],)).fetchone()[0] == 2
+    assert p["next_fetch"] is None and due(scon) == []
+
+
+def test_an_alias_of_a_fetched_page_adds_no_version(scon):
+    target = cited_page(scon, "https://guide.example/best-gardens")
+    fetched(scon, target, LISTICLE)
+    alias = cited_page(scon, "https://guide.example/old-gardens")   # its canonical link is /best-gardens
+    first = scon.execute("SELECT current_version_id FROM pages WHERE id = ?", (target["id"],)).fetchone()[0]
+    a = fetched(scon, alias, LISTICLE.replace(b"Book\nahead in summer.", b"Prices change daily."))
+    assert (a["status"], a["alias_of"]) == ("alias", target["id"])
+    assert scon.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 1
+    assert scon.execute("SELECT current_version_id FROM pages WHERE id = ?", (target["id"],)).fetchone()[0] == first
+    assert fetch_page.refetch(scon, [alias["id"]]) == 1               # an alias refetches the page it points to
+    assert due(scon) == [target["id"]]
+
+
+def test_scheduled_refetch_dates_are_cleared_once(scon):
+    page = cited_page(scon, "https://guide.example/best-gardens")
+    fetched(scon, page, LISTICLE)
+    scon.execute("DELETE FROM scheduler_state WHERE task = ?", (fetch_page.REFETCH_OFF,))
+    scon.execute("UPDATE pages SET next_fetch = '2026-11-15T00:00:00+00:00'")   # due, set by the old schedule
+    scon.commit()
+    assert due(scon) == [page["id"]]
+    assert fetch_page.clear_refetch_dates(scon) == 1 and due(scon) == []
+    fetch_page.refetch(scon, [page["id"]])
+    assert fetch_page.clear_refetch_dates(scon) == 0 and due(scon) == [page["id"]]   # once: a refetch by hand stays
+
+
+def test_version_diff():
+    from scraping import diff
+    d = diff.compare("a\nb\nc", "a\nB\nc\nd")
+    assert (d["added"], d["removed"]) == (2, 1) and 0 < d["similarity"] < 1
+    assert "+B" in d["lines"] and "-b" in d["lines"]
+    assert diff.compare("same", "same") == {"similarity": 1.0, "added": 0, "removed": 0, "lines": []}
+
+
+# ---- One bad page among good ones ---------------------------------------------------------------------------------
+
+def test_malformed_headers_are_fetch_errors_not_crashes():
+    d = direct({"example.com": FakeResponse(302, {"Location": "http://[bad/"})})
+    assert d.get("https://example.com/a")["error"].startswith("bad redirect")
+    d = direct({"example.com": FakeResponse(200, {"Content-Length": "12, 12"}, b"<html>ok</html>")})
+    r = d.get("https://example.com/")
+    assert (r["error"], r["body"]) == (None, b"<html>ok</html>")
+
+
+def test_a_bad_page_fails_only_its_own_job(scon, monkeypatch):
+    import jobqueue
+    good, crash, unstorable = (cited_page(scon, f"https://site{i}.eu/p") for i in range(3))
+    def fake_fetch(page, ctx_):
+        if page["id"] == crash["id"]:
+            raise ValueError("a page the fetcher can't handle")
+        return fetch.fetch_page(dict(page), ctx(FakeDirect()))
+    store = fetch_page.store
+    def fake_store(con, page, out):
+        store(con, page, out)
+        if page["id"] == unstorable["id"]:
+            raise TypeError("a value store() can't handle")   # after writing: those writes must go
+    monkeypatch.setattr(fetch_page, "fetch_page", fake_fetch)
+    monkeypatch.setattr(fetch_page, "store", fake_store)
+    monkeypatch.setitem(jobqueue.TASKS["fetch_page"], "setup", lambda: {"direct_only": True})
+    jobqueue.sweep(scon, "fetch_page")
+    counts = jobqueue.work(scon, "fetch_page", limit=3)
+    assert not counts["stopped"]
+    jobs = {int(r["item_key"].split(":")[0]): r for r in scon.execute("SELECT * FROM jobs WHERE task = 'fetch_page'")}
+    assert jobs[good["id"]]["status"] == "done"
+    assert jobs[crash["id"]]["last_error"].startswith("fetch: ValueError")
+    assert jobs[unstorable["id"]]["last_error"].startswith("store: TypeError")
+    pages = {r["url"]: r["status"] for r in scon.execute("SELECT url, status FROM pages")}
+    # LISTICLE's canonical link makes the good page an alias of its /best-gardens page, which holds the version.
+    assert (pages["https://site0.eu/p"], pages["https://site0.eu/best-gardens"]) == ("alias", "ok")
+    assert pages["https://site2.eu/p"] is None and "https://site2.eu/best-gardens" not in pages   # rolled back

@@ -1,0 +1,30 @@
+# The dashboard (src/start.sh) and a tick every 15 minutes (src/tick.py, collection and job queue), with the database in
+# Postgres if .env sets DATABASE_URL, otherwise SQLite in ./data (shared by both containers).
+#   docker compose up -d --build   start (or rebuild after code changes)
+#   docker compose logs -f tick    watch the ticks
+# Secrets come from .env (see .env.example); it is never copied into the image. Your configuration folder
+# (docs/configuration.md) is mounted from ./config (git-ignored here); empty, the tables start empty.
+services:
+  web:
+    build: .
+    image: ai-visibility-monitor
+    env_file: .env
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+    restart: unless-stopped
+    init: true
+  tick:
+    # Stands in for a cron schedule: one tick, then a 15-minute wait.
+    image: ai-visibility-monitor
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+    command: ["sh", "-c", "while true; do python -u src/tick.py; sleep 900; done"]
+    healthcheck:
+      disable: true      # the image's check is for the dashboard
+    restart: unless-stopped
+    init: true

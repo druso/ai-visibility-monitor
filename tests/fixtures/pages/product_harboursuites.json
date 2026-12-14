@@ -1,0 +1,12 @@
+{
+ "url": "https://www.harbourhotels.example/hotels/harbour-suites",
+ "title": "Harbour Suites Ellerton",
+ "meta_types": [
+  "og:website",
+  "Hotel",
+  "PostalAddress",
+  "BreadcrumbList",
+  "ListItem"
+ ],
+ "published": "2026-09-01"
+}

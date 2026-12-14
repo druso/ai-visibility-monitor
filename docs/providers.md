@@ -1,0 +1,150 @@
+# Providers
+
+The paid services the pipeline calls: **Oxylabs** (answers and pages), **Bright Data** (answers, backup) and
+**Azure OpenAI** (LLM analyses). Each has one module in `src/connectors/` holding its auth, endpoints, payloads,
+retries and prices; no connector touches the database ([development.md](development.md#connectors)). Budgets and
+spend per run: [deployment.md](deployment.md#spending). Where each engine's sources are read in the replies:
+[database.md](database.md#source-types).
+
+## Which provider
+
+- **Oxylabs collects.** Its ChatGPT answers are about twice as long with twice the citations, its AI Overviews
+  nearly always have sources, and all jobs run in parallel.
+- **Bright Data is a backup**, off by default: its AI Overview often comes without citations, its ChatGPT answers are
+  shorter, and it is slow. It can still be switched on (a key in the environment).
+- **Perplexity isn't collected:** every job failed on both providers.
+- **Not offered by any provider:** Copilot, Claude, Grok, Meta AI, DeepSeek.
+- **Location:** every answer is asked from the countries in `config.LOCATIONS` (country codes only; default the
+  United States), one job per prompt, engine and location. Whether answers differ by country is unchecked.
+
+## Retries
+
+`connectors/retry.py`, shared by Oxylabs and Bright Data:
+
+- HTTP 429, 500, 502, 503, 504 and network errors are retried up to 4 times, after 5, 10, 20, 40 s.
+- A GET (a poll) is retried on any network error. A POST only when the connection was never made: a POST that
+  failed after sending may have started a job, so it is left for the next tick, which can buy one extra answer (the
+  providers have no idempotency key).
+- Polls retry once (`retries=1`): the next poll round tries again anyway. Oxylabs page scrapes don't retry
+  (`retries=0`): the scraper escalates routes and the sweep retries.
+- HTTP 401/403 raise `KeyRejected`; what collection then does: [development.md](development.md#collection).
+- `transient()` tells a failing provider (network, 429, 5xx) from a refused request; a transient error leaves rows
+  waiting without using an attempt.
+
+## Oxylabs
+
+Web Scraper API, `connectors/oxylabs.py`. Key `oxylab_key`.
+
+- Base `https://webapi.oxylabs.io`, header `Authorization: Bearer <oxylab_key>` (one key, not basic auth).
+- The AI engines are async only, one job per answer: `POST /v1/async/scrape/<engine>` returns
+  `metadata.request_id`; poll `GET /v1/async/scrape/{request_id}` until `state == "done"` (`faulted` / `failed` is
+  an error), then read `results[0].json` (and `results[0].markdown` for the Google engines). An unknown or expired id
+  returns 404.
+- Every payload has `query` (the prompt), `location` (country code) and `output`. `output` accepts `json`,
+  `markdown`, `html` and `screenshot`; there is no `parse` flag. Per reply: json 30–45 KB, markdown 25–55 KB, html
+  2–3 MB (not used: the markdown carries the same answer).
+- About 3% of polls get HTTP 500; the retries usually recover them. A job whose polls keep failing is failed after
+  `config.POLL_ERROR_GRACE_S` and resent ([development.md](development.md#collection)).
+- Docs index: `https://developers.oxylabs.io/llms.txt` (append `.md` to a page URL for Markdown).
+
+### ChatGPT
+
+- `POST /v1/async/scrape/chatgpt`, `"output": ["json"], "search": true` (web browsing and citations).
+- Fields under `results[0].json`: `markdown_text`, `response_text`, `citations[]` (title, url, text), `links[]`,
+  `ads[]`, `shopping_products[]`.
+- Inline links (such as a brand's site linked as "Official website") are not always in `citations[]`; `links[]` is not the
+  inline links (it repeats the source list). The parser's mapping: [database.md](database.md#source-types).
+- `markdown_text` embeds product and transfer cards as `![](data:image/png;base64,…)` (over half the answers, up to
+  ~23k characters each): the parser drops them.
+- `ads[]` (sponsored tours) is not stored.
+
+### Gemini
+
+- `POST /v1/async/scrape/gemini`, `"output": ["json"]`.
+- Fields: `markdown_text`, `response_text`, `citations[]` (with the answer sentence each backs),
+  `additional_results.sources_results[]` (the Sources panel), `model`.
+- Inline links are only in `markdown_text` (Markdown links, minus images and Google hosts).
+
+### AI Overview (Google search)
+
+- `POST /v1/async/scrape/google/search`, `"output": ["json", "markdown"], "expand_aio": true, "run_js": true`. A
+  normal Google search: the AI Overview is one block of the parsed results page, next to `organic`, `paid` and
+  `related_questions`. Not every search shows one (status `no_answer`).
+- Json: `results.ai_overviews[0]`: `answer_text[].fragments[].text`, `bullet_list[]` (`list_title`,
+  `points[].text`; often where brands are named), `source_panel.items[]`. `answer_text` and `bullet_list` number
+  `pos` separately, so the parser puts the lists after the first paragraph.
+- The json drops the names of Google's place cards; the markdown keeps them, so the answer text is read from the
+  markdown ([database.md](database.md#google-answer-text-oxylabs): the reader, unloaded and truncated overviews).
+  Sources and organic results come from the json.
+- Some jobs never finish: every poll returns HTTP 500, sometimes for a large share of a run's jobs. The grace rule
+  resends them.
+
+### AI Mode
+
+- `POST /v1/async/scrape/google/aimode`, `"output": ["json", "markdown"], "run_js": true` (`run_js` is required).
+  About 20 s to 3 min per job.
+- Json: `response_text` (plain text), `citations[]` (`text`, `urls[]`; the cited sources), `links[]` (undecodable
+  `google.com/goto` redirects, not used).
+- About half the answers show place cards (a title, a rating, Call/Directions/Website, a description):
+  `response_text` drops the title, and the cards' citation urls are `google.com/searchviewer` links, often to the
+  wrong place. The answer is read from the markdown instead, as for AI Overview.
+
+### Pages
+
+The page scraper's `oxylabs` and `oxylabs_js` routes use the realtime endpoint, one page per call:
+`POST /v1/scrape` with `url`, `"output": ["html"]`, `location` and `run_js` (false / true; allow a long client
+timeout with JavaScript). The page is in `results[0]` (`content` or `html`, `status_code`); the final URL after
+redirects is in `results[0].metadata.url`. One attempt per call. The routes and their limits:
+[development.md](development.md#page-scraper).
+
+### Prices
+
+`PRICES` in `connectors/oxylabs.py`, in USD per job: list prices for ChatGPT, Gemini and AI Overview; AI Mode is
+assumed to cost the same as ChatGPT. Page prices (`page`, `page_js`) are not in Oxylabs' docs: they are estimates.
+Whether asking for json and markdown together costs more than json alone has not been checked on the bill. Spend is
+estimated from these prices and the database, not read from Oxylabs.
+
+## Bright Data
+
+Scraper API, `connectors/brightdata.py`, collection in `collection/brightdata.py`. Key `brightdata_key`.
+
+- `POST https://api.brightdata.com/datasets/v3/trigger?dataset_id=<id>` returns a `snapshot_id`; poll
+  `GET /datasets/v3/progress/{id}` until `ready`; then `GET /datasets/v3/snapshot/{id}?format=json` (202 while the
+  file is being built).
+- One snapshot per engine per 10 prompts (`BATCH`): a snapshot returns only when all its records are done. Each input
+  carries the response id as `index`, to match the records back. `raw_json` drops the `*html` and `response_raw`
+  fields (~1 MB a record).
+- Full schemas: `https://docs.brightdata.com/scrapers-full.json`.
+
+| Engine | Dataset | Notes |
+|---|---|---|
+| ChatGPT | `gd_m7aof0k82r803d5bjm` | needs `require_sources: true`, or the citations come back empty; a job then takes 5–8 min. Can return fewer records than it was sent |
+| Gemini | `gd_mbz66arm2mf9cu856y` | no Sources panel (no `listed` sources) |
+| AI Overview | `gd_mfz5x93lmsjjjylob` (Google SERP) | takes `keyword`; the overview in `aio_markdown` / `aio_citations`, often without citations; about one search at a time, ~3.5 min each |
+| AI Mode | `gd_mcswdt6z2elth3zqr2` | citation urls are home pages only |
+
+Prices are in credits, one per record; the budget: [deployment.md](deployment.md#spending).
+
+## Azure OpenAI
+
+`connectors/azure_openai.py`, the only LLM client: a model from another vendor needs its own connector. Secrets
+`AZURE_OPENAI_ENDPOINT` (the resource's `/openai/v1` endpoint) and `AZURE_API_KEY`. How the analyses use it:
+[llm_analysis.md](llm_analysis.md).
+
+- **Deployments.** Models are Azure deployment names, so the resource needs deployments with exactly the names the
+  code uses: `gpt-4.1-mini-global-batch` (Global Batch type: the queue's batches) and `gpt-4.1-mini-global-standard`
+  (Global Standard: `llm_analysis.py --sync` and `--item`, and the evaluation); `gpt-6-luna-global-standard` has
+  no batch deployment, so an analysis on it lists only `sync:` models and runs through the sync pool. They are set
+  in `config.TASKS` (`batch_models`, `sync_models`) or in an analysis's own `models:`; a model named there with no
+  deployment of that name fails as a configuration error (below). Requests in parallel and rate-limit waits per sync
+  deployment: `config.LLM_SYNC` ([llm_analysis.md](llm_analysis.md#on-the-queue)).
+- **Request parameters per model family** (`config.LLM_MODELS`, matched on the deployment name's prefix): gpt-5 and
+  later reasoning models take `max_completion_tokens` (which includes the hidden reasoning) and `reasoning_effort`,
+  no temperature; gpt-4.1 takes `max_tokens` and `temperature`. A parameter a model doesn't accept fails every
+  request with HTTP 400.
+- **Enqueued-token limit:** a global batch deployment holds only so many input tokens in open batches
+  ([llm_analysis.md](llm_analysis.md#on-the-queue)).
+- **Errors:** a wrong key, endpoint or deployment name (`CONFIG_ERRORS`) stops the run without using an attempt;
+  unreachable, 429 or 5xx (after the client's own 3 retries) leaves the jobs for a later tick.
+- **Cost:** the monthly budgets count tokens. Azure serves part of each batch's fixed prompt from its cache; the
+  budget counts cached input tokens in full, the bill doesn't, so the bill is lower than the estimate.

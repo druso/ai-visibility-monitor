@@ -1,0 +1,165 @@
+"""Data quality (Operations): what may skew the figures. Scraping by domain, LLM jobs and their rejections, false
+matches per brand, brand candidates per week, answers without sources or brands per engine, engine quotes found on
+the cited page, agreement with the hand-checked set (the eval cases). No Streamlit."""
+import json
+
+import pandas as pd
+
+from common import brands as cb
+from dashboard import stats
+from dashboard.queries import frame
+from dashboard.queries import metrics as m
+from dashboard.queries.configuration import MISSED
+from storage import config_tables
+
+LLM_TASKS = ("analyse_answer", "analyse_page")
+
+
+def scraping(con, limit=30):
+    """Domains with the most pages not fetched: domain, pages, ok, and per non-ok status the pages, with an error."""
+    df = frame(con, "SELECT domain, COALESCE(status, 'not fetched') AS status, COUNT(*) AS pages, "
+                    "MAX(last_error) AS error FROM pages WHERE alias_of IS NULL GROUP BY domain, "
+                    "COALESCE(status, 'not fetched')")
+    if df.empty:
+        return pd.DataFrame(columns=["domain", "pages", "ok", "not ok", "statuses", "error"])
+    g = df.groupby("domain")
+    out = pd.DataFrame({"pages": g["pages"].sum(),
+                        "ok": df[df["status"] == "ok"].groupby("domain")["pages"].sum()}).fillna(0).astype(int)
+    out["not ok"] = out["pages"] - out["ok"]
+    bad = df[df["status"] != "ok"]
+    out["statuses"] = bad.groupby("domain").apply(
+        lambda x: ", ".join(f"{s} {n}" for s, n in zip(x["status"], x["pages"])), include_groups=False)
+    out["error"] = bad.groupby("domain")["error"].first()
+    out = out[out["not ok"] > 0].sort_values(["not ok", "pages"], ascending=False).head(limit)
+    return out.reset_index()
+
+
+def llm_jobs(con):
+    """LLM jobs per task, analysis and status: task, analysis, status, jobs, with_rejection (a check rejected a reply
+    at least once)."""
+    df = frame(con, f"SELECT task, item_key, status, rejected IS NOT NULL AS rejected FROM jobs "
+                    f"WHERE task IN ({','.join('?' * len(LLM_TASKS))})", LLM_TASKS)
+    if df.empty:
+        return pd.DataFrame(columns=["task", "analysis", "status", "jobs", "with_rejection"])
+    df["analysis"] = df["item_key"].str.split(":").str[0]
+    return df.groupby(["task", "analysis", "status"]).agg(jobs=("item_key", "size"),
+                                                          with_rejection=("rejected", "sum")).reset_index()
+
+
+def rejections(con, limit=30):
+    """The latest LLM replies a check rejected: task, item_key, status, attempts, model, last_error, rejected (the
+    reply, cut), updated_at."""
+    return frame(con, f"SELECT task, item_key, status, attempts, model, last_error, rejected, updated_at FROM jobs "
+                      f"WHERE task IN ({','.join('?' * len(LLM_TASKS))}) AND rejected IS NOT NULL "
+                      "ORDER BY updated_at DESC LIMIT ?", [*LLM_TASKS, limit])
+
+
+def false_matches(con, f):
+    """Per brand, the window's answered answers our text search found it in (all prompts), how many an LLM analysis
+    flagged as a false match (an alert) and how many were confirmed by hand (only those change the figures): brand,
+    kind, found, flagged, confirmed, rate (flagged of found)."""
+    sql, params = m.base_sql(f, None)
+    found = frame(con, "SELECT b.name AS brand, b.kind, m.response_id FROM mentions m JOIN brands b ON b.id = "
+                       f"m.brand_id WHERE m.response_id IN (SELECT response_id FROM ({sql}) x)", params)
+    if found.empty:
+        return pd.DataFrame(columns=["brand", "kind", "found", "flagged", "confirmed", "rate"])
+    flagged, confirmed = m.flagged_false_matches(con, f), m.false_matches(con, f)
+    pairs = list(zip(found["response_id"], found["brand"]))
+    found["flagged"] = [p in flagged for p in pairs]
+    found["confirmed"] = [p in confirmed for p in pairs]
+    out = found.groupby(["brand", "kind"]).agg(found=("response_id", "nunique"), flagged=("flagged", "sum"),
+                                               confirmed=("confirmed", "sum")).reset_index()
+    out["rate"] = out["flagged"] / out["found"]
+    return out.sort_values(["flagged", "found"], ascending=False, ignore_index=True)
+
+
+def false_match_flags(con, f):
+    """Every false-match flag to review: the window's answers (all prompts) and the current versions of the pages
+    they cite, with the flagged brand and whether it is confirmed: item_type, item_id, item (engine #prompt, or the
+    page URL), brand, analysis, confirmed, by. The main analysis's flags only (metrics.false_match_source)."""
+    sql, params = m.base_sql(f, None)
+    source = m.false_match_source(con)
+    cols = ["item_type", "item_id", "item", "brand", "analysis", "confirmed", "by"]
+    if not source:
+        return pd.DataFrame(columns=cols)
+    pairs, args = "ar.analysis = ? AND af.record = ?", list(source)
+    df = frame(con, f"""
+        SELECT ar.item_type, COALESCE(ar.response_id, ar.version_id) AS item_id,
+               COALESCE(p.url, r.engine || ' #' || pr.number || ' ' || pr.text) AS item, af.value AS brand,
+               ar.analysis, c.editor AS by
+        FROM analysis_results ar JOIN analysis_fields af ON af.result_id = ar.id
+        LEFT JOIN responses r ON r.id = ar.response_id LEFT JOIN prompts pr ON pr.id = r.prompt_id
+        LEFT JOIN page_versions v ON v.id = ar.version_id LEFT JOIN pages p ON p.id = v.page_id
+        LEFT JOIN confirmed_false_matches c ON c.item_type = ar.item_type
+             AND c.item_id = COALESCE(ar.response_id, ar.version_id) AND c.brand = af.value
+        WHERE ({pairs}) AND (ar.response_id IN (SELECT response_id FROM ({sql}) x)
+             OR ar.version_id IN (SELECT p2.current_version_id FROM sources s JOIN pages p2 ON p2.id = s.page_id
+                                  WHERE s.response_id IN (SELECT response_id FROM ({sql}) y)))
+        ORDER BY ar.item_type, item""", args + params + params)
+    df["confirmed"] = df["by"].notna()
+    return df[cols]
+
+
+def candidates_by_week(con, f, top=10):
+    """Brand names the main analysis listed as missed that no tracked brand matches (now), per ISO week of the
+    answers' runs (window and earlier): week, name, answers. The top names over the period only."""
+    sql, params = m.base_sql(f, None, start="2000-01-01")
+    df = frame(con, "SELECT b.run_date, af.value AS name FROM analysis_fields af JOIN analysis_results ar "
+                    "ON ar.id = af.result_id JOIN (" + sql + ") b ON b.response_id = ar.response_id "
+                    "WHERE af.record = ? AND ar.status = 'ok' AND ar.analysis = ?",
+               [*params, MISSED, config_tables.main_analysis(con)])
+    if df.empty:
+        return pd.DataFrame(columns=["week", "name", "answers"])
+    tracked = cb.load_brands(con)
+    df["name"] = df["name"].str.strip()
+    df = df[[not cb.brand_mentions(n, tracked) for n in df["name"]]]   # tracked since (as in candidates())
+    if df.empty:
+        return pd.DataFrame(columns=["week", "name", "answers"])
+    df["week"] = [stats.week_start(d).isoformat() for d in df["run_date"]]
+    names = df["name"].value_counts().head(top).index
+    return df[df["name"].isin(names)].groupby(["week", "name"]).size().rename("answers").reset_index()
+
+
+def answers_by_engine(con, f):
+    """Per engine, the window's answers (all prompts) by status, and of the answered: without any cited source,
+    without any tracked brand, and short (under 40 words: e.g. an AI Overview cut to its first sentence)."""
+    sql, params = m.base_sql(f, None, None)
+    df = frame(con, "SELECT b.engine, b.status, a.n_cited, a.n_brands, a.words FROM (" + sql + ") b "
+                    "LEFT JOIN answer_facts a ON a.response_id = b.response_id", params)
+    if df.empty:
+        return pd.DataFrame(columns=["engine"])
+    out = df.pivot_table(index="engine", columns="status", values="n_brands", aggfunc="size", fill_value=0)
+    done = df[df["status"] == "done"]
+    out["no source"] = done[done["n_cited"].fillna(0) == 0].groupby("engine").size()
+    out["no tracked brand"] = done[done["n_brands"].fillna(0) == 0].groupby("engine").size()
+    out["under 40 words"] = done[done["words"].fillna(0) < 40].groupby("engine").size()
+    return out.fillna(0).astype(int).reset_index()
+
+
+def page_quotes(con, f):
+    """Per engine, the quotes the engine gives from a cited page (Gemini, AI Mode) checked against the page version
+    that applied, and how many were found on it: engine, quotes, checked, found, rate."""
+    sql, params = m.base_sql(f, None)
+    df = frame(con, "SELECT b.engine, q.id, MAX(k.found) AS found, COUNT(k.quote_id) AS checks FROM quotes q "
+                    "JOIN sources s ON s.id = q.source_id JOIN (" + sql + ") b ON b.response_id = s.response_id "
+                    "LEFT JOIN quote_checks k ON k.quote_id = q.id WHERE q.kind = 'page' GROUP BY b.engine, q.id",
+               params)
+    if df.empty:
+        return pd.DataFrame(columns=["engine", "quotes", "checked", "found", "rate"])
+    df["checked"] = df["checks"] > 0
+    out = df.groupby("engine").agg(quotes=("id", "size"), checked=("checked", "sum"),
+                                   found=("found", lambda s: int((s == 1).sum()))).reset_index()
+    out["rate"] = out["found"] / out["checked"].where(out["checked"] > 0)
+    return out
+
+
+def evaluation(con):
+    """The pass rates on the eval cases, per analysis and field (settings `eval.<analysis>`): analysis, field,
+    pass rate, version measured, current (that version is the analysis's current one), date; empty until published."""
+    current = {r[0]: r[1] for r in con.execute("SELECT name, version FROM analyses WHERE is_current = 1")}
+    rows = []
+    for key, value in con.execute("SELECT key, value FROM settings WHERE key LIKE 'eval.%'").fetchall():
+        s, name = json.loads(value) or {}, key[5:]
+        for field, v in (s.get("fields") or {}).items():
+            rows.append((name, field, v, s.get("version"), s.get("version") == current.get(name), s.get("date")))
+    return pd.DataFrame(rows, columns=["analysis", "field", "pass rate", "version", "current", "date"])

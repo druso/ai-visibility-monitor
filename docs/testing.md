@@ -1,0 +1,84 @@
+# Tests and dependencies
+
+## Running the tests
+
+```bash
+DATABASE_URL= .venv/bin/pytest            # SQLite only; the Postgres tests are skipped
+```
+
+`DATABASE_URL=` (empty) forces SQLite, so the tests never reach the real database. They need no keys and no network:
+the connectors are faked.
+
+**On Postgres too.** A hosted instance usually runs on Postgres, which has code paths SQLite doesn't: the `PgConnection` wrapper,
+`schema_pg.sql`, `FOR UPDATE SKIP LOCKED` claims, the tick's advisory lock, `tsvector` search, and copying databases
+both ways. Set `TEST_DATABASE_URL` to a throwaway local Postgres, and these run as well:
+
+```bash
+docker run -d --name geo-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=geo_test -p 127.0.0.1:5434:5432 postgres:16
+DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_test .venv/bin/pytest
+```
+
+- Each test run creates its own database next to the one named in the URL (`geo_test_<pid>`), wipes it
+  (`DROP SCHEMA public CASCADE`) before each test that uses it, and drops it at the end; a run that died leaves its
+  database to the next run, which drops it. So several runs at once (worktrees) don't clash. The user needs the
+  right to create databases. `tests/conftest.py` refuses a host other than `localhost` / `127.0.0.1` / `::1` /
+  `postgres` (a container reached by its service name; CI connects on `localhost:5432`), and a database name without
+  `test`.
+- What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
+  `test_metrics.py`: collection end to end, the LLM queue and its batches, every dashboard metric and search), plus
+  `test_postgres.py` (schema applied twice, claims that skip locked rows, the advisory lock, SQLite → Postgres →
+  SQLite copies with every table and row).
+- To run another test module on both databases, give its database fixture `params=DATABASES` and open the
+  connection with `conftest.database(request.param, path)`.
+
+## Test data
+
+The tests never read an instance's configuration: `tests/conftest.py` sets `GEO_CONFIG_DIR` to `tests/config/`, a
+configuration of its own around a fictional brand (Orchard Hall, in a fictional country, Valdoria, with competitors and
+properties of its own): `brands.json`, 20 prompts, a few domain labels, and a test analysis `orchard_hall` with three
+synthetic eval cases. The fixtures in `tests/fixtures/` (engine replies, answers, LLM replies, stored pages) are all
+written by hand in the same fictional world, shaped like what the providers and engines return: a provider reply keeps
+only the structure the parser reads (for an Oxylabs Google reply, the markdown around the AI answer and the json's
+AI Overview fragments). No fixture comes from an instance's collected data: when a new reply shape needs a test, write
+a small reply of that shape.
+
+**An instance's own configuration** is not tested here. An instance can keep checks of its own next to its
+configuration folder and run them against the core's code (a core checkout, or the image's `/app/src` on the path,
+with `GEO_CONFIG_DIR` set): for example that its brands compile, its seed files fill an empty database
+(`storage.db.seed`), every analysis loads (`llm.definitions.load`) and every eval case builds a request and scores
+(`llm.evaluate`), and that the core's files name none of its brands, sites or places.
+
+## Checks on the code and the docs
+
+Some tests read files rather than run code:
+
+- `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns and
+  views.
+- `tests/test_layout.py`: imports go one way between packages ([development.md](development.md#code-layout)).
+- `tests/test_docs.py`: every relative link and anchor in the tracked Markdown resolves, and no tracked file points
+  at local, untracked notes (everything needed is in these docs and the README).
+
+## CI
+
+`.github/workflows/tests.yml` runs the whole suite on every push to `main` or `task/**` and on pull requests to
+`main`: Python 3.12, the pinned versions, SQLite and a Postgres 16 service. `.github/workflows/release.yml` builds
+the Docker image on a version tag (`v1.2.3`) and publishes it to GitHub Container Registry
+([deployment.md](deployment.md)).
+
+## Dependencies
+
+- `requirements.txt` lists what the app needs, with minimum versions; `requirements-dev.txt` adds pytest and
+  `ipykernel`, to run the query layer from a local Jupyter notebook (no notebook is tracked).
+- `constraints.txt` pins the exact versions the tests passed on (a `pip freeze` of the dev venv, Python 3.12).
+  Every install goes through it, so a deploy builds what was tested:
+
+  ```bash
+  .venv/bin/pip install -r requirements-dev.txt -c constraints.txt   # local
+  pip install -r requirements.txt -c constraints.txt                 # the Dockerfile
+  ```
+
+- **Upgrading** (when needed, not on a schedule): in a fresh venv, install without the constraints
+  (`pip install -U -r requirements-dev.txt`, or raise one package), run the tests on both databases, then regenerate
+  the file: keep its two comment lines and replace the rest with `.venv/bin/pip freeze`. Commit it with any code
+  changes the upgrade needed; the next release image builds with it.
+- The venv uses Python 3.12, like the container (`python:3.12-slim`).

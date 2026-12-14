@@ -1,0 +1,62 @@
+{
+ "results": [
+  {
+   "markdown": "[Verbatim](/search?q=x&tbs=li:1)\n\nAdvanced Search\n\nAbout 120 results (0.30s)\n\nCtrl+Shift+X to select\n\n# AI Mode Conversation\n\nYou said: What are the most famous gardens in Valdoria?What are the most famous gardens in Valdoria?\n\n**AI Overview**\n\n### AI Mode reply for What are the most famous gardens in Valdoria?\n\nThe most famous historic gardens and estates in Valdoria combine old orchards, formal parterres and modern glasshouses:\n\nTop Famous Gardens in Valdoria\n\n---\n\n![](https://lh3.googleusercontent.com/grass-cs/example=s192-w192-h144-n-k-no)\n\nOrchard Hall\n\n4.6\n\n(33.1K)\n\nHistoric gardens\n\nOpenMarlow, Valdoria\n\nCall\n\n[Directions](https://www.google.com/maps/dir//Orchard+Hall)\n\n[Website](/goto?url=CAESexample)\n\n* **Highlights:** The country's best-known garden, with a walled orchard.\n* **Location:** Near Ellerton Central Station.\n\n  ![](data:image/png;base64...)Valdoria Travel Notes +6\n\n---\n\n![](https://lh3.googleusercontent.com/grass-cs/example=s192-w192-h144-n-k-no)\n\nRosewood Gardens\n\n4.7\n\n(9.9K)\n\nHistoric gardens\n\nOpenEllerton, Valdoria\n\nCall\n\n[Directions](https://www.google.com/maps/dir//Sun+Waters)\n\n[Website](/goto?url=CAESexample)\n\n* **Highlights:** A riverside rose garden with a hedge labyrinth.\n\n---\n\n![](https://lh3.googleusercontent.com/grass-cs/example=s192-w192-h144-n-k-no)\n\nHidden Garden / Old Nursery\n\n4.6\n\n(9.1K)\n\nHistoric gardens\n\nOpenSegoda, Valdoria\n\nCall\n\n[Directions](https://www.google.com/maps/dir//Hidden+Waters+/+Old+Poolhall)\n\n[Website](/goto?url=CAESexample)\n\n* **Highlights:** A small kitchen garden in a quiet valley.\n\nAI responses may include mistakes. [Learn more](https://support.google.com/websearch?p=ai_overviews)\n\nCopied to clipboardFailed to copy to clipboard. Try again later.\n\nShare\n\nGood response\n\nBad response\n\n# Shared\n\n0 files\n\n* ![](data:image/png;base64...)\n\n  Valdoria Travel Notes\n\n  Historic gardens of Valdoria\n\n  March 3, 2026 — A short guide to the country's historic gardens...\n\nShow allShow less\n\n## Web results\n\n[### Historic gardens of Valdoria\n\nValdoria Travel Notes\n\nhttps://travelnotes.example › historic-gardens](https://travelnotes.example/historic-gardens)\n\nA short guide to the country's historic gardens.\n\n",
+   "json": {
+    "url": "https://www.google.com/search?q=What+are+the+most+famous+gardens+in+Valdoria?",
+    "page": 1,
+    "results": {
+     "ai_overviews": [
+      {
+       "answer_text": [
+        {
+         "fragments": [
+          {
+           "text": "The most famous historic gardens and estates in Valdoria combine old orchards, formal parterres and modern glasshouses:",
+           "references": [
+            {
+             "url": "https://travelnotes.example/historic-gardens"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "fragments": [
+          {
+           "text": "Highlights: The country's best-known garden, with a walled orchard.",
+           "references": [
+            {
+             "url": "https://gardens.example/orchard"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "fragments": [
+          {
+           "text": "Highlights: A riverside rose garden with a hedge labyrinth.",
+           "references": [
+            {
+             "url": "https://gardens.example/sun"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "organic": [
+      {
+       "url": "https://travelnotes.example/historic-gardens",
+       "title": "Historic gardens of Valdoria"
+      }
+     ]
+    },
+    "last_visible_page": 1
+   }
+  }
+ ]
+}

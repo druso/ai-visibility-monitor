@@ -1,0 +1,193 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "prominence",
+    "sentiment",
+    "risks",
+    "values",
+    "false_matches",
+    "missed_brands"
+  ],
+  "properties": {
+    "prominence": {
+      "type": "string",
+      "enum": [
+        "key",
+        "one_of_many",
+        "passing"
+      ]
+    },
+    "sentiment": {
+      "type": "string",
+      "enum": [
+        "positive",
+        "negative",
+        "mixed",
+        "neutral"
+      ]
+    },
+    "risks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "about",
+          "risk",
+          "quote"
+        ],
+        "properties": {
+          "about": {
+            "type": "string"
+          },
+          "risk": {
+            "type": "string",
+            "enum": [
+              "crowded",
+              "price",
+              "authenticity",
+              "closures",
+              "booking",
+              "other"
+            ]
+          },
+          "quote": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "values": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signature",
+        "wellbeing",
+        "nature",
+        "setting",
+        "flexibility"
+      ],
+      "properties": {
+        "signature": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stance",
+            "quote"
+          ],
+          "properties": {
+            "stance": {
+              "type": "string",
+              "enum": [
+                "positive",
+                "negative",
+                "none"
+              ]
+            },
+            "quote": {
+              "type": "string"
+            }
+          }
+        },
+        "wellbeing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stance",
+            "quote"
+          ],
+          "properties": {
+            "stance": {
+              "type": "string",
+              "enum": [
+                "positive",
+                "negative",
+                "none"
+              ]
+            },
+            "quote": {
+              "type": "string"
+            }
+          }
+        },
+        "nature": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stance",
+            "quote"
+          ],
+          "properties": {
+            "stance": {
+              "type": "string",
+              "enum": [
+                "positive",
+                "negative",
+                "none"
+              ]
+            },
+            "quote": {
+              "type": "string"
+            }
+          }
+        },
+        "setting": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stance",
+            "quote"
+          ],
+          "properties": {
+            "stance": {
+              "type": "string",
+              "enum": [
+                "positive",
+                "negative",
+                "none"
+              ]
+            },
+            "quote": {
+              "type": "string"
+            }
+          }
+        },
+        "flexibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stance",
+            "quote"
+          ],
+          "properties": {
+            "stance": {
+              "type": "string",
+              "enum": [
+                "positive",
+                "negative",
+                "none"
+              ]
+            },
+            "quote": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "false_matches": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": "{{brands_found_list}}"
+      }
+    },
+    "missed_brands": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

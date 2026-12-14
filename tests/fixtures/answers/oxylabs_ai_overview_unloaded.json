@@ -1,0 +1,20 @@
+{
+ "results": [
+  {
+   "markdown": "[Verbatim](/search?q=x&tbs=li:1)\n\nAdvanced Search\n\nAbout 120 results (0.30s)\n\nCtrl+Shift+X to select\n\nAn AI Overview is not available for this searchCan't generate an AI overview right now. Try again later.\n\nThinking\n\nSearching\n\n![](data:image/png;base64...)\n\n**AI Overview**\n\n### AI Mode reply for What's the best garden visit in Valdoria if I want to avoid tourist crowds?\n\nLoading...\n\nShow more\n\n## Web results\n\n[### Historic gardens of Valdoria\n\nValdoria Travel Notes\n\nhttps://travelnotes.example › historic-gardens](https://travelnotes.example/historic-gardens)\n\nA short guide to the country's historic gardens.\n\nPeople also ask\n\nWhich garden in Valdoria is the quietest?\n\nAn error has occurred. Please try again later.\n\n",
+   "json": {
+    "url": "https://www.google.com/search?q=What's+the+best+garden+visit+in+Valdoria+if+I+want+to+avoid+tourist+crowds?",
+    "page": 1,
+    "results": {
+     "organic": [
+      {
+       "url": "https://travelnotes.example/historic-gardens",
+       "title": "Historic gardens of Valdoria"
+      }
+     ]
+    },
+    "last_visible_page": 1
+   }
+  }
+ ]
+}

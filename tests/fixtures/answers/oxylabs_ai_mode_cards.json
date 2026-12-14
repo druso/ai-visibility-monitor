@@ -1,0 +1,24 @@
+{
+ "results": [
+  {
+   "markdown": "[Verbatim](/search?q=x&tbs=li:1)\n\nAdvanced Search\n\nAbout 120 results (0.30s)\n\nCtrl+Shift+X to select\n\n# AI Mode Conversation: Where are the best historic gardens in Valdoria?\n\nWhere are the best historic gardens in Valdoria?\n\n### AI Mode reply for Where are the best historic gardens in Valdoria?\n\nThe best historic gardens in Valdoria include **<u>Cliffside Terraces</u> on the west coast**, **<u>Orchard Hall</u> near Westbury** and **<u>Rosewood Gardens</u> in Ellerton**. Each offers a different style, from cliff-top terraces to a designed garden.\n\n![](data:image/png;base64...)Valdoria Travel Notes +1\n\nWild & scenic gardens\n\n---\n\n![](https://lh3.googleusercontent.com/grass-cs/example=s192-w192-h144-n-k-no)\n\nCliffside Terraces\n\n4.8\n\n(2.0K)\n\nHistoric gardens\n\nCall\n\n[Directions](https://www.google.com/maps/dir//Cliffside+Terraces)\n\n[Website](/goto?url=CAESexample)\n\n* **Setting:** Eight terraces on the cliff top, open to the sea breeze.\n* **Highlights:** Picnics on the lawn between walks.\n\nDesigned gardens\n\n---\n\n![](https://lh3.googleusercontent.com/grass-cs/example=s192-w192-h144-n-k-no)\n\nOrchard Hall\n\n4.6\n\n(1.2K)\n\nHistoric gardens\n\nCall\n\n[Directions](https://www.google.com/maps/dir//Orchard+Hall)\n\n[Website](/goto?url=CAESexample)\n\n* **Setting:** A walled orchard around an old manor.\n\n---\n\n![](https://lh3.googleusercontent.com/grass-cs/example=s192-w192-h144-n-k-no)\n\nRosewood Gardens\n\n4.7\n\n(9.9K)\n\nHistoric gardens\n\nCall\n\n[Directions](https://www.google.com/maps/dir//Sun+Waters)\n\n[Website](/goto?url=CAESexample)\n\n* **Setting:** A rose garden on the riverbank, minutes from the city.\n\nCopied to clipboard\n\nShare\n\n## Web results\n\n[### Historic gardens of Valdoria\n\nValdoria Travel Notes\n\nhttps://travelnotes.example › historic-gardens](https://travelnotes.example/historic-gardens)\n\nA short guide to the country's historic gardens.\n\n",
+   "json": {
+    "prompt": "Where are the best historic gardens in Valdoria?",
+    "response_text": "The best historic gardens in Valdoria include Cliffside Terraces on the west coast, Orchard Hall near Westbury and Rosewood Gardens in Ellerton. Each offers a different style, from cliff-top terraces to a designed garden. Wild & scenic gardens Call Directions Website Setting: Eight terraces on the cliff top, open to the sea breeze. Highlights: Picnics on the lawn between walks. Designed gardens Call Directions Website Setting: A walled orchard around an old manor. Call Directions Website Setting: A rose garden on the riverbank, minutes from the city.",
+    "citations": [
+     {
+      "text": "Eight terraces on the cliff top, open to the sea breeze.",
+      "urls": [
+       "https://travelnotes.example/historic-gardens"
+      ]
+     }
+    ],
+    "links": [
+     {
+      "url": "https://www.google.com/goto?url=CAESexample"
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,24 @@
+# Secrets
+.env
+
+# Data: database, logs, raw API responses (kept out of git)
+data/
+
+# A local configuration folder (GEO_CONFIG_DIR, docs/configuration.md): an instance's own, never part of the core
+/config/
+
+# Python
+# .venv without a slash: also a symlink to a venv (a worktree sharing the main one)
+.venv
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+
+# Personal and local-only material (docs/development.md, "Documentation")
+CLAUDE.md
+.claude/
+temp/

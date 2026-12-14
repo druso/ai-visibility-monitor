@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "geo": {
+      "type": "stdio",
+      "command": ".venv/bin/python",
+      "args": [
+        "src/mcp_server.py"
+      ]
+    }
+  }
+}

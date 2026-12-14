@@ -1,0 +1,38 @@
+{
+ "results": [
+  {
+   "markdown": "[Verbatim](/search?q=x&tbs=li:1)\n\nAdvanced Search\n\nAbout 120 results (0.30s)\n\nCtrl+Shift+X to select\n\nPeople also ask\n\nWhich walled garden in Valdoria is considered the best?\n\n**AI Overview**\n\n### AI Mode replied:\n\nValdoria has many historic gardens, from seaside terraces to hidden courtyards:\n\n---\n\n![](https://lh3.googleusercontent.com/grass-cs/example=s192-w192-h144-n-k-no)\n\nCliffside Terraces\n\n4.8\n\n(2.0K)\n\nHistoric gardens\n\nCall\n\n[Directions](https://www.google.com/maps/dir//Cliffside+Terraces)\n\n[Website](/goto?url=CAESexample)\n\nEight terraced lawns on the cliff top, 45 minutes from Ellerton.\n\nAI responses may include mistakes. [Learn more](https://support.google.com/websearch?p=ai_overviews)\n\nCopied to clipboardFailed to copy to clipboard. Try again later.\n\nShare\n\nGood response\n\nBad response\n\n# AI Mode Conversation\n\nYou said: What's the best walled garden in Valdoria for couples?What's the best walled garden in Valdoria for couples?\n\n**AI Overview**\n\n### AI Mode reply for What's the best walled garden in Valdoria for couples?\n\n**<u>Cliffside Terraces</u>** and **<u>Rosewood Gardens</u>** are widely considered the top choices for couples looking for a quiet, scenic walk.\n\nWould you like more details on booking a **sunset slot** at **Rosewood Gardens** or **Cliffside**?\n\n![](https://encrypted-tbn1.gstatic.com/faviconV2?url=https://www.google.com&client=AIM&size=24&type=FAVICON)\n\nGoogle\n\nRosewood Gardens\n\nHarbour Road 4, Ellerton · Revive your senses at this historic garden, minutes from the centre...\n\nAI responses may include mistakes. [Learn more](https://support.google.com/websearch?p=ai_overviews)\n\nCopied to clipboardFailed to copy to clipboard. Try again later.\n\nShare\n\nGood response\n\nBad response\n\n# Shared\n\n0 files\n\n* ![](data:image/png;base64...)\n\n  Valdoria Travel Notes\n\n  Historic gardens of Valdoria\n\n  March 3, 2026 — A short guide to the country's historic gardens...\n\nShow allShow less\n\n",
+   "json": {
+    "url": "https://www.google.com/search?q=What's+the+best+hot+spring+in+Valdoria+for+couples?",
+    "page": 1,
+    "results": {
+     "ai_overviews": [
+      {
+       "answer_text": [
+        {
+         "fragments": [
+          {
+           "text": "Cliffside Terraces and Rosewood Gardens are widely considered the top choices for couples looking for a quiet, scenic walk.",
+           "references": [
+            {
+             "url": "https://gardens.example/couples"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "organic": [
+      {
+       "url": "https://travelnotes.example/historic-gardens",
+       "title": "Historic gardens of Valdoria"
+      }
+     ]
+    },
+    "last_visible_page": 1
+   }
+  }
+ ]
+}

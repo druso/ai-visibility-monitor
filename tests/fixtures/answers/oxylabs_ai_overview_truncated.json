@@ -1,0 +1,38 @@
+{
+ "results": [
+  {
+   "markdown": "[Verbatim](/search?q=x&tbs=li:1)\n\nAdvanced Search\n\nAbout 120 results (0.30s)\n\nCtrl+Shift+X to select\n\n**AI Overview**\n\n### AI Mode reply for What are the best historic gardens in Valdoria right now?\n\n![Top gardens | Valdoria Travel Notes](data:image/webp;base64...)\n\nValdoria offers several historic gardens, from coastal rose gardens to quiet walled gardens.\n\n![](data:image/png;base64...)Valdoria Travel Notes\n\nTop Historic Gardens in Valdoria\n\nAI responses may include mistakes. [Learn more](https://support.google.com/websearch?p=ai_overviews)\n\nCopied to clipboardFailed to copy to clipboard. Try again later.\n\nShare\n\nGood response\n\nBad response\n\n# Shared\n\n0 files\n\n* ![](data:image/png;base64...)\n\n  Valdoria Travel Notes\n\n  Historic gardens of Valdoria\n\n  March 3, 2026 — A short guide to the country's historic gardens...\n\nShow allShow less\n\n## Web results\n\n[### Historic gardens of Valdoria\n\nValdoria Travel Notes\n\nhttps://travelnotes.example › historic-gardens](https://travelnotes.example/historic-gardens)\n\nA short guide to the country's historic gardens.\n\n",
+   "json": {
+    "url": "https://www.google.com/search?q=What+are+the+best+historic+gardens+in+Valdoria+right+now?",
+    "page": 1,
+    "results": {
+     "ai_overviews": [
+      {
+       "answer_text": [
+        {
+         "fragments": [
+          {
+           "text": "Valdoria offers several historic gardens, from coastal rose gardens to quiet walled gardens.",
+           "references": [
+            {
+             "url": "https://travelnotes.example/historic-gardens"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "organic": [
+      {
+       "url": "https://travelnotes.example/historic-gardens",
+       "title": "Historic gardens of Valdoria"
+      }
+     ]
+    },
+    "last_visible_page": 1
+   }
+  }
+ ]
+}

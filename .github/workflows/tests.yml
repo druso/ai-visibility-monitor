@@ -1,0 +1,35 @@
+# The test suite on every push to main or a task branch and on pull requests to main: Python 3.12 (the Dockerfile's),
+# the pinned versions (constraints.txt), on SQLite and on a throwaway Postgres (docs/testing.md).
+# It only tests; images are published by release.yml on version tags.
+name: tests
+on:
+  push:
+    branches: [main, "task/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: geo_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: ""   # never a real database: SQLite unless a test asks for the one below
+      TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/geo_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: constraints.txt
+      - run: pip install -r requirements.txt pytest -c constraints.txt
+      - run: pytest -q

@@ -1,0 +1,119 @@
+# Asking Claude Code about the data (MCP server)
+
+`geo` is a read-only MCP server that gives Claude Code the tracking data: 12 tools on the dashboard's own queries
+(`src/mcpserver/`, entry `src/mcp_server.py`), so its figures and definitions are the dashboard's. Claude can answer
+"how visible is our brand on Gemini this month, and is that a change?" and show the answers behind it. It can't
+change anything: no configuration, no collection, no free SQL.
+
+It runs in two ways: **hosted**, as its own service next to the dashboard (`python src/mcp_server.py --http`),
+reading the production database through a read-only database role, with one token per person, so nobody gets code
+or a database password; and **locally**, over stdio from a checkout, for development.
+
+## Using it (each person, once)
+
+The admin sends you the server's address and your token (a password: keep it out of chats and commits). Then, in a
+terminal:
+
+```sh
+claude mcp add --transport http --scope user geo https://<server>/mcp --header "Authorization: Bearer <your token>"
+```
+
+In Claude Code, `/mcp` shows `geo` connected with 12 tools. If the server sleeps when idle it may need a few seconds
+to wake up: if the first call fails, ask again.
+
+**What to ask.** Start broad, then go down to the answers:
+
+- "What does the geo server track, and what is the latest data?"
+- "Our visibility and share of voice over the last 4 weeks, by engine, compared with the 4 weeks before."
+- "Which competitors are named most, and where do they beat us?"
+- "Which sites do the engines cite most? Which of them don't mention us?"
+- "What do the LLM analyses say about how we are presented: prominence, sentiment, risks?"
+- "Show me answers that don't name us" / "Show me answer 1234 in full."
+- "What actions does the dashboard recommend?"
+
+**How to read the figures** (Claude is told the same): figures cover a window of ISO weeks (4 by default, ending with
+the latest run) and come with `k` of `n` and a 95% interval (none on share of voice and citation share); a change is
+shown only when it is statistically significant; headline figures leave out the prompts that name your own brands and
+the searches where Google showed no AI answer; an LLM field "not yet evaluated" has unknown accuracy; an LLM
+analysis's figures are refused under a perspective it isn't about (an analysis of your main brand, read from a
+second brand's perspective); the analysis tools read the main analysis unless asked for another by name
+(`get_overview` names it). Ask Claude for the window and the `n` of any figure you plan to repeat.
+
+**Sizes.** Results are compact JSON. A tool's `limit` defaults to 50 rows, at most 500; a capped result says
+`truncated: true` and gives the total. Long texts come only from `get_answer` (cut at 6,000 characters by default) and
+`get_page` (4,000), with their full length; `max_chars` moves the cut, up to 50,000. Rates are rounded to 4 decimals.
+Large results fill Claude's context fast: ask for fewer rows rather than more.
+
+**Errors.** A bad parameter (an unknown metric, brand, engine, analysis, field, page or answer id; a malformed date or
+search query) returns a tool error with a one-line reason, and the allowed values where there is a list; never a
+traceback. Anything else returns "internal error (<type>); the call was logged".
+
+## Running the service (admin)
+
+- **Variables** of the MCP service: `mcp_database_url` (the URL of the read-only login `geo_mcp_service`,
+  [The database roles](#the-database-roles), on the database's private host; never the admin URL), `mcp_tokens`
+  (`name:token,…`), `mcp_public_host` (the service's public domain) and `PORT` (the port its domain targets; default
+  8000). No provider, Azure or admin keys. On Railway, `mcp_database_url` can be built from references to the
+  Postgres service's private host, port and database plus two variables holding the login and its password:
+  `postgresql://${{mcp_db_user}}:${{mcp_db_password}}@${{<Postgres service>.PGHOST}}:${{<Postgres service>.PGPORT}}/${{<Postgres service>.PGDATABASE}}`
+  (never its `PGUSER` or `DATABASE_URL`, the admin).
+- It refuses to start without valid tokens or the host, or on a database role that can write. Start command
+  `python src/mcp_server.py --http` (without it the image starts the dashboard); health check path `/health`. It
+  opens a fresh connection per call and keeps no pool, so a platform can put it to sleep when idle (Railway:
+  Serverless).
+- **Tokens:** names lowercase (`[a-z][a-z0-9_]*`, up to 32 characters), tokens at least 32 characters, no name or
+  token twice. Every request but `/health` needs `Authorization: Bearer <token>`; each token is compared in constant
+  time and the name it matches is the caller. Otherwise 401, with no detail. `/health` answers `ok` without a token
+  and touches no database (for the platform's health check).
+- **Why `mcp_public_host`:** the MCP SDK's DNS-rebinding guard answers 421 to any `Host` it doesn't know, so the
+  server must be told its public name.
+- **Logs:** one JSON line per call on stderr (the service's log stream): time, `who` (the token's name), tool,
+  parameters, duration, size, outcome. Never a token or a database URL. `Terminating session: None` after each
+  request is the SDK's stateless mode, not an error (some platforms show every stderr line as an error).
+- **Add a person:** a token (`python -c "import secrets; print(secrets.token_urlsafe(32))"`), add `name:token` to
+  `mcp_tokens`, redeploy, send them the address and the token (the part after `name:`) privately.
+  **Remove or rotate:** edit their entry, redeploy; after a rotation the person adds the server again with the new
+  token.
+
+## Locally (development)
+
+Register the server over stdio from a checkout, in that checkout's folder:
+
+```sh
+claude mcp add --scope project geo -- .venv/bin/python src/mcp_server.py
+```
+
+(or the same as a `geo` entry of `.mcp.json`: command `.venv/bin/python`, args `src/mcp_server.py`; add
+`-e GEO_CONFIG_DIR=<folder>` when your configuration folder isn't `config/`). It reads `mcp_database_url` from `.env`
+(the developer's own role `geo_mcp_<name>`, through the database's public proxy) or, without it, the local database.
+`mcp_database_url=` (set but empty in the environment) forces the local database, as `DATABASE_URL=` does for the
+app. Calls are logged to stderr (stdout is the protocol) and to `data/mcp_calls.jsonl`, with `who` = `local`. The
+first stderr line says which database it reads (`db.location()`, never a password) and the commit; a warning follows
+when the checkout is behind `origin/main` (`git pull`, then restart Claude Code's server). `python src/mcp_server.py
+--check` runs these start-up checks and exits. To try the hosted version locally:
+`mcp_public_host=127.0.0.1 python src/mcp_server.py --http` (port 8000).
+
+To use the hosted and the local server side by side, keep the stdio `geo` and add the hosted one at user scope under
+another name (`claude mcp add --transport http --scope user geo-hosted https://<server>/mcp …`).
+
+## The database roles
+
+Group `geo_mcp` (no login) has `SELECT` on the tables in `mcpserver.GRANTED` only (not `logs`, `llm_batches`, `jobs`,
+`ticks`, `analysis_backfills`). Logins in it: `geo_mcp_service` (the hosted service, 10 connections) and one
+`geo_mcp_<name>` per developer for local use (3 connections). Each login is read-only by default, with a 15 s
+statement timeout and a 60 s idle-in-transaction timeout. The SQL revokes `CREATE` on the schema from `PUBLIC` and
+sets no default privileges, so a new table stays closed until it is granted. On top of the role, every tool call opens
+`db.connect_readonly()`: a read-only transaction with a 15 s statement timeout on Postgres, `mode=ro` on SQLite. The
+server refuses to start on a role that can write (an admin URL put in `mcp_database_url` by mistake).
+
+`python src/mcp_server.py --role-sql [NAME] > role.sql` writes the SQL: without a name the group and its grants
+(re-run it with the admin URL after a tool starts reading a new table: `tests/test_mcp.py` fails until the table is in
+`GRANTED`), with a name also the login `geo_mcp_<NAME>` with a generated password (its URL in a comment at the end).
+The hosted service's login is `--role-sql service` (`geo_mcp_service`); a developer's is `--role-sql <name>`. The SQL
+grants `CONNECT` on the database named `railway` (Railway's default): on a database with another name, edit that line
+(and the URL in the comment). Run it with the admin URL, loaded from `.env` first
+([deployment.md](deployment.md#services), "Database URLs"): `psql "${RAILWAY_DB:?}" -f role.sql`, or without `psql`:
+`.venv/bin/python -c "import psycopg,sys; psycopg.connect(sys.argv[1], autocommit=True).execute(open('role.sql').read())" "${RAILWAY_DB:?}"`.
+The file holds a password: delete it once run. Remove a login with `DROP ROLE geo_mcp_<name>;`. The view
+`source_details` is dropped and recreated by the schema on every process start; `schema_pg.sql` grants it to
+`geo_mcp` again each time.

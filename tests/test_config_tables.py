@@ -1,0 +1,259 @@
+"""The configuration tables (storage/config_tables.py): seeding, the downloads round trip, edits and their log,
+rebuild on change (analysis.apply_config()), backfill requests. On a temporary SQLite database."""
+import csv
+import io
+import json
+import zipfile
+
+import pytest
+
+import analysis
+import config
+from llm import definitions, triggers
+from storage import config_tables as ct
+from storage import db
+from tasks import analyse
+
+ED = "Tester"
+
+
+@pytest.fixture
+def con(tmp_path):
+    c = db.connect(tmp_path / "t.db")
+    db.seed(c)
+    analyse.sync_definitions(c)
+    yield c
+    c.close()
+
+
+def add_answer(con, text, prompt_number=1):
+    run = con.execute("INSERT INTO runs (run_date, provider, started_at) VALUES ('2026-11-02', 'oxylabs', "
+                      "'2026-11-02T10:00:00') RETURNING id").fetchone()[0]
+    pid = con.execute("SELECT id FROM prompts WHERE number = ?", (prompt_number,)).fetchone()[0]
+    rid = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status, answer_md) "
+                      "VALUES (?,?,'chatgpt','US','done',?) RETURNING id", (run, pid, text)).fetchone()[0]
+    con.commit()
+    return rid
+
+
+def brands_of(con, response_id):
+    return {r[0] for r in con.execute("SELECT b.name FROM mentions m JOIN brands b ON b.id = m.brand_id "
+                                      "WHERE m.response_id = ?", (response_id,))}
+
+
+# ---- Seeding and downloads -----------------------------------------------------------------------------------------
+
+def test_seed_fills_empty_tables_from_the_files(con):
+    assert {b["name"]: (b["kind"], b["patterns"]) for b in ct.brands(con)} == config.BRANDS
+    assert con.execute("SELECT COUNT(*) FROM prompts").fetchone()[0] == 20
+    assert ct.labels(con) == ct.read_labels_file()
+    assert ct.actions_settings(con) == ct.ACTION_DEFAULTS
+    assert ct.setting(con, "report.orchard_hall")["headline"] == {"field": "prominence", "value": "key",
+                                                                  "label": "Key rate"}
+    assert "natural origin" in ct.setting(con, "explain.orchard_hall")["values"]["keys"]["nature"]
+
+
+def test_seed_leaves_tables_with_rows_alone(con):
+    ct.delete_label(con, ED, "rosewoodgardens.com")
+    con.execute("UPDATE brands SET patterns = '[\"rose\"]' WHERE name = 'Rosewood Gardens'")
+    con.commit()
+    assert db.seed(con) == 0
+    assert "rosewoodgardens.com" not in ct.labels(con)
+    assert [b["patterns"] for b in ct.brands(con) if b["name"] == "Rosewood Gardens"] == [["rose"]]
+
+
+def test_downloads_round_trip_to_the_seed_files(con):
+    rows = list(csv.DictReader(io.StringIO(ct.prompts_csv(con))))
+    seed = list(csv.DictReader(open(config.PROMPTS_FILE, encoding="utf-8")))
+    assert [{k: r[k] for k in seed[0]} for r in rows] == seed
+    assert {r["weight"] for r in rows} == {"1"}
+    labels = list(csv.DictReader(io.StringIO(ct.domain_types_csv(con))))
+    assert sorted(labels, key=lambda r: r["domain"]) == sorted(
+        csv.DictReader(open(config.DOMAIN_TYPES_FILE, encoding="utf-8")), key=lambda r: r["domain"].lower())
+    assert json.loads(ct.brands_json(con)) == json.loads(config.BRANDS_FILE.read_text(encoding="utf-8"))
+
+
+def test_the_analysis_zip_is_a_valid_folder(con, tmp_path):
+    with zipfile.ZipFile(io.BytesIO(ct.analysis_zip(con, "orchard_hall"))) as z:
+        z.extractall(tmp_path)
+    folder = definitions.load(tmp_path / "orchard_hall", brand_names=ct.brand_names(con))
+    assert folder["version"] == definitions.load(definitions.ROOT / "orchard_hall")["version"]
+    assert (tmp_path / "orchard_hall" / "report.yaml").exists() and (tmp_path / "orchard_hall" / "explain.yaml").exists()
+
+
+# ---- Edits and the log ---------------------------------------------------------------------------------------------
+
+def changes(con):
+    return [(r["editor"], r["table_name"], r["key"], json.loads(r["old"]) if r["old"] else None,
+             json.loads(r["new"]) if r["new"] else None)
+            for r in con.execute("SELECT * FROM config_changes ORDER BY id")]
+
+
+def test_every_edit_is_logged_with_before_and_after(con):
+    ct.save_brand(con, ED, "Foo Garden", "competitor", ["foo garden"])
+    ct.save_brand(con, ED, "Foo Garden", "competitor", ["foo garden"], old_name="Foo Garden")   # no change: no row
+    ct.set_setting(con, ED, "actions", {"min_answers": 3})
+    ct.update_prompt(con, ED, 1, weight=2.0)
+    log = changes(con)
+    assert log[0] == (ED, "brands", "Foo Garden", None, {"name": "Foo Garden", "kind": "competitor", "patterns": ["foo garden"]})
+    assert log[1][1:3] == ("settings", "actions") and log[1][4] == {"min_answers": 3}
+    assert log[2] == (ED, "prompts", "1", {"weight": 1.0}, {"weight": 2.0})
+    assert len(log) == 3
+    assert ct.actions_settings(con)["min_answers"] == 3 and ct.actions_settings(con)["levers"]["seo_gap"] == 0.4
+
+
+def test_an_edit_needs_an_editor_and_valid_values(con):
+    with pytest.raises(ct.ConfigError, match="editor"):
+        ct.save_brand(con, " ", "Foo Garden", "competitor", ["foo"])
+    with pytest.raises(ct.ConfigError, match="not a valid regular expression"):
+        ct.save_brand(con, ED, "Foo Garden", "competitor", ["foo("])
+    with pytest.raises(ct.ConfigError, match="not a tracked brand"):
+        ct.save_label(con, ED, "foo.eu", "official", "Nope")
+    with pytest.raises(ct.ConfigError, match="weight"):
+        ct.update_prompt(con, ED, 1, weight=0)
+    with pytest.raises(ct.ConfigError, match="cannot edit"):
+        ct.update_prompt(con, ED, 1, text="Reworded?")
+
+
+def test_a_rename_is_refused_while_an_analysis_names_the_brand(con):
+    with pytest.raises(ct.ConfigError, match="orchard_hall"):
+        ct.save_brand(con, ED, "OH", "own", ["orchard hall"], old_name="Orchard Hall")
+    with pytest.raises(ct.ConfigError, match="orchard_hall"):
+        ct.delete_brand(con, ED, "Orchard Hall")
+
+
+def test_a_rename_carries_over_to_the_labels_and_maps_old_names(con):
+    ct.save_brand(con, ED, "Rosewood Gardens Ellerton", "competitor", ["rosewood gardens"], old_name="Rosewood Gardens")
+    assert ct.labels(con)["rosewoodgardens.com"] == ("official", "Rosewood Gardens Ellerton")
+    ct.save_brand(con, ED, "Rose", "competitor", ["rosewood gardens"], old_name="Rosewood Gardens Ellerton")
+    assert ct.renamed_brands(con) == {"Rosewood Gardens": "Rose", "Rosewood Gardens Ellerton": "Rose"}
+
+
+def test_a_new_prompt_is_branded_from_our_brands_and_switched_on(con):
+    pid = ct.add_prompt(con, ED, "Is Linden Hotel worth it?", "Z", "New", weight=1.5, analyses=["orchard_hall"])
+    row = con.execute("SELECT number, branded, weight FROM prompts WHERE id = ?", (pid,)).fetchone()
+    assert tuple(row) == (21, 1, 1.5)
+    assert con.execute("SELECT since FROM prompt_analyses WHERE prompt_id = ?", (pid,)).fetchone()[0] == ct.today()
+    with pytest.raises(ct.ConfigError, match="exists already"):
+        ct.add_prompt(con, ED, "Is Linden Hotel worth it?", "Z", "New")
+
+
+# ---- Rebuild on change ---------------------------------------------------------------------------------------------
+
+def test_a_brand_edit_rebuilds_mentions_pages_and_branded(con):
+    analysis.apply_config(con)
+    rid = add_answer(con, "Try Foo Garden, then the Orchard Hall.")
+    page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES ('a.eu/x', 'https://a.eu/x', "
+                       "'a.eu', '2026-11-02') RETURNING id").fetchone()[0]
+    con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
+                "VALUES (?, '2026-11-03', 'h', 3, 'Foo Garden is lovely', 'direct')", (page,))
+    con.commit()
+    analysis.apply_config(con)
+    assert brands_of(con, rid) == {"Orchard Hall"} and not analysis.config_changed(con)
+
+    ct.save_brand(con, ED, "Foo Garden", "own_property", ["foo garden"])
+    con.execute("UPDATE prompts SET text = 'Is Foo Garden good?' WHERE number = 1")   # a test shortcut: never in the app
+    con.commit()
+    assert analysis.config_changed(con)
+    counts = analysis.apply_config(con)
+    assert brands_of(con, rid) == {"Foo Garden", "Orchard Hall"}
+    assert con.execute("SELECT COUNT(*) FROM page_mentions").fetchone()[0] == 1
+    assert counts["branded_changed"] == 1
+    assert not analysis.config_changed(con)
+
+
+def test_a_label_edit_changes_the_config_version(con):
+    v = ct.config_version(con)
+    ct.save_label(con, ED, "example.eu", "review")
+    assert ct.config_version(con) != v
+
+
+# ---- Analyses ------------------------------------------------------------------------------------------------------
+
+def test_triggers_check_brands_against_the_names_passed_in():
+    triggers.check("trigger", {"brands": ["Foo Garden"]}, allow_always=True, brand_names=["Foo Garden"])
+    triggers.check("trigger", {"brands": ["Anything"]}, allow_always=True)   # no names: not checked
+    with pytest.raises(ValueError, match="unknown brands"):
+        triggers.check("trigger", {"brands": ["Orchard Hall"]}, allow_always=True, brand_names=["Foo Garden"])
+
+
+def test_a_definition_is_checked_against_the_brands_table(con, monkeypatch):
+    monkeypatch.setattr(config, "BRANDS", {})
+    ct.save_brand(con, ED, "Foo Garden", "competitor", ["foo garden"])
+    d = definitions.load(definitions.ROOT / "orchard_hall", brand_names=ct.brand_names(con))
+    cfg = dict(d["config"], trigger={"brands": ["Foo Garden"]})
+    new = definitions.from_parts("orchard_hall", cfg, d["prompt"], d["schema"], brand_names=ct.brand_names(con))
+    assert ct.save_analysis(con, ED, "orchard_hall", new["version"], cfg, new["prompt"], new["schema"])
+    assert analyse.definition(con, "orchard_hall")["config"]["trigger"] == {"brands": ["Foo Garden"]}
+    assert not ct.save_analysis(con, ED, "orchard_hall", new["version"], cfg, new["prompt"], new["schema"])
+
+
+def test_a_backfill_request_is_queued_by_the_tick(con):
+    analysis.apply_config(con)
+    con.execute("UPDATE responses SET extracted_hash = 'x'")
+    rid = add_answer(con, "The Orchard Hall is lovely.")
+    con.execute("UPDATE responses SET extracted_hash = 'x' WHERE id = ?", (rid,))
+    analysis.apply_config(con)
+    req = ct.request_backfill(con, ED, "orchard_hall", prompt_ids=[1], date_from="2026-11-01")
+    assert analyse.run_backfills(con) == {req: 1}
+    assert con.execute("SELECT item_key FROM jobs").fetchone()[0] == f"orchard_hall:{rid}:{analyse.answer_hash('The Orchard Hall is lovely.')}"
+    assert analyse.run_backfills(con) == {}
+    assert con.execute("SELECT n_queued FROM analysis_backfills").fetchone()[0] == 1
+
+
+# ---- Domain type groups --------------------------------------------------------------------------------------------
+
+def test_the_view_groups_types_as_config_does(con):
+    assert set(ct.LABEL_TYPES) | {"unclassified"} == set(config.DOMAIN_TYPE_GROUPS)
+    rid = add_answer(con, "x")
+    for i, t in enumerate(config.DOMAIN_TYPE_GROUPS):
+        d = f"d{i}.eu"
+        page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?,?,?, '2026-11-02') "
+                           "RETURNING id", (d, f"https://{d}/", d)).fetchone()[0]
+        con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?, 'cited', ?, ?)",
+                    (rid, page, i))
+        if t != "unclassified":
+            con.execute("INSERT INTO domains (domain, type) VALUES (?,?)", (d, t))
+    got = {r[0]: r[1] for r in con.execute("SELECT domain_type, type_group FROM source_details")}
+    assert got == config.DOMAIN_TYPE_GROUPS
+
+
+def test_the_collection_interval_is_a_logged_setting_with_a_default(con):
+    assert ct.collect_every_days(con) == config.SCHEDULE["collect_every_s"] // 86400   # no setting: the default
+    ct.set_collect_every_days(con, "tester", 3)
+    assert ct.collect_every_days(con) == 3
+    assert con.execute("SELECT editor FROM config_changes WHERE key = 'schedule'").fetchone()[0] == "tester"
+    for bad in (0, 61, "often"):
+        with pytest.raises(ct.ConfigError):
+            ct.set_collect_every_days(con, "tester", bad)
+
+
+def test_report_and_explain_settings_are_checked(con):
+    """A bad report.<name> or explain.<name> is refused on save; one saved before the check reads as missing."""
+    for kind, value in ct.read_folder_settings("report").items():
+        assert ct.report_problems(value) == [], kind
+    for kind, value in ct.read_folder_settings("explain").items():
+        assert ct.explain_problems(value) == [], kind
+    with pytest.raises(ct.ConfigError, match="headline must be a mapping"):
+        ct.set_setting(con, ED, "report.orchard_hall", {"headline": "prominence"})
+    with pytest.raises(ct.ConfigError, match="headline needs value"):
+        ct.set_setting(con, ED, "report.orchard_hall", {"headline": {"field": "prominence"}})
+    with pytest.raises(ct.ConfigError, match="unknown section"):
+        ct.set_setting(con, ED, "report.orchard_hall", {"headlines": {"field": "x", "value": "y"}})
+    with pytest.raises(ct.ConfigError, match="values must be a mapping"):
+        ct.set_setting(con, ED, "explain.orchard_hall", {"prominence": {"values": ["key"]}})
+    con.execute("UPDATE settings SET value = ? WHERE key = 'report.orchard_hall'", (json.dumps({"headline": "x"}),))
+    assert ct.checked_setting(con, "report.orchard_hall") is None
+    ct.set_setting(con, ED, "actions", {"min_answers": 2})        # other settings are not checked here
+
+
+def test_our_sites_are_official_domains_of_our_brands(con):
+    con.execute("DELETE FROM domain_labels")
+    con.execute("INSERT INTO brands (name, kind, patterns) VALUES ('Us Co', 'own', '[]'), ('Them Co', 'competitor', '[]')")
+    con.executemany("INSERT INTO domain_labels (domain, type, brand) VALUES (?,?,?)",
+                    [("us.example", "official", "Us Co"), ("them.example", "official", "Them Co"),
+                     ("resell.example", "reseller", "Us Co")])
+    ours = ct.our_domains(con)
+    assert ours == {"us.example"}
+    assert ct.is_ours("shop.us.example", ours) and ct.is_ours("us.example", ours)
+    assert not ct.is_ours("notus.example", ours) and not ct.is_ours("resell.example", ours)

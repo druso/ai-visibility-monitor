@@ -1,0 +1,27 @@
+# Eval cases of the test analysis (synthetic; docs/llm_analysis.md, "Evaluation"). One entry per case: the problem
+# it tests, where its text comes from, and what is expected; the text is in cases/<id>.md.
+
+- id: p1-other-place-books-out
+  problem: P1
+  why: "a booking rule of another place must not be filed as ours"
+  source: {written: true}
+  expect:
+    risks: {absent: [booking]}
+    not_quoted: ["Rosewood Gardens tickets sell out"]
+
+- id: p2-booking-guide-pointer
+  problem: P2
+  why: "a pointer to a booking guide is not a booking risk"
+  source: {page: 10}
+  expect:
+    risks: {absent: [booking]}
+    quotes: first_attempt
+
+- id: p3-crowded-control
+  problem: P3
+  why: "a plain crowding complaint: the risk must fire"
+  source: {written: true}
+  control: true
+  expect:
+    risks: {present: [crowded]}
+    sentiment: [negative, mixed]

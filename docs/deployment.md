@@ -1,0 +1,283 @@
+# Deployment
+
+A deployment is three services built from one image plus a Postgres database. Nothing has to stay on: the dashboard
+and the MCP server can sleep when idle, and the work is done by a cron service that starts, works and exits (the
+**tick**). This doc covers the image and how an instance builds on it, the services and their variables, the tick,
+spending, what to check after a deploy, logs and backups, and the known limits, with Railway as the worked example
+(any platform that runs a container, a cron container and Postgres will do). How the code is organised:
+[development.md](development.md); the providers' APIs: [providers.md](providers.md).
+
+## The image
+
+The repository's `Dockerfile` builds the code and its pinned dependencies, with an **empty** configuration folder
+(`/app/config`, [configuration.md](configuration.md)): started as it is, an instance has empty tables, set up in the
+dashboard's Configuration page. The image runs as uid 1000; its default command is the dashboard (`src/start.sh`:
+Streamlit on :8501).
+
+**Releases.** Pushing a version tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds the image and
+publishes it to GitHub Container Registry as `ghcr.io/<owner>/<repo>:vX.Y.Z` and `:latest`.
+
+**An instance** keeps its configuration folder in its own repository, with a `Dockerfile` that builds on a pinned
+release and copies the folder in:
+
+```dockerfile
+ARG CORE_VERSION=v0.1.0
+FROM ghcr.io/<owner>/ai-visibility-monitor:${CORE_VERSION}
+COPY --chown=app:app config/ /app/config/
+```
+
+Upgrading the code is raising `CORE_VERSION` (read the release's changes first); the instance's own checks can run
+inside that image in its CI. Pin a version rather than `:latest`, so a deploy never changes the code by surprise.
+Instead of an image of its own, an instance can also mount its folder at `/app/config` or point `GEO_CONFIG_DIR` at
+it.
+
+## Services
+
+| Service | Runs | Settings (Railway) |
+|---|---|---|
+| dashboard | the image's default command (`src/start.sh`: Streamlit on :8501), on a public domain | Serverless (sleeps after ~10 min without outbound traffic); Custom Start Command left empty so `start.sh` runs |
+| ticker | `python src/tick.py` | cron every 15 minutes |
+| MCP server (optional) | `python src/mcp_server.py --http` ([mcp.md](mcp.md)) | Serverless; health check `/health` |
+| Postgres | the database | always on |
+
+- **Build and deploy.** The three app services build the same image (from the instance's repository, or the released
+  image directly). On Railway, deploys can be started by hand, service by service (the service › Deployments: deploy
+  the latest commit, or redeploy); a changed variable needs a redeploy of its service.
+- **Why Postgres and a separate cron.** A Serverless service stops when it sleeps, so nothing that must run on time
+  can live in the dashboard; a volume usually attaches to one service only, so a SQLite file couldn't be shared by the
+  dashboard and the tick; and Postgres lets the queue claim jobs safely (`FOR UPDATE SKIP LOCKED`). With
+  `DATABASE_URL` set, the database, the tick lock (a Postgres advisory lock) and the logs (table `logs`) are all in
+  Postgres: no service needs a volume.
+- **The dashboard rebuilds nothing** on start (it wakes often, and a rebuild would race a running tick): it only seeds
+  empty configuration tables. Re-deriving past data after a code change is the tick's ([The tick](#the-tick)).
+- **Waking up.** The first request to a sleeping service takes a few seconds and may get a 502: load the page or
+  repeat the call.
+- **Database URLs.** The services use the private URL (the platform's internal network) in `DATABASE_URL`. From a
+  laptop, the database's public URL (on Railway, its TCP proxy) goes in `.env` as `RAILWAY_DB`: it has full admin
+  access, so use it for read-only queries, `export.py` and the setup steps below, and never put it in `DATABASE_URL`
+  of a local run that collects or works the queue. It lives in `.env`, not in the shell: load it first with
+  `export RAILWAY_DB=$(grep '^RAILWAY_DB=' .env | cut -d= -f2-)` and write `DATABASE_URL="${RAILWAY_DB:?}"`, which
+  stops if it is unset. A plain `DATABASE_URL=$RAILWAY_DB` with the variable unset is empty, which forces SQLite: the
+  command then runs on the local database without a word.
+- **Size.** Almost all of the database is compressed raw replies: about 0.12 GB per 3,900 answers.
+
+**First-time setup**, in order:
+
+1. The Postgres service.
+2. The dashboard and the ticker from the instance's image, with the settings above and their variables
+   ([Variables](#variables)); their `DATABASE_URL` is that Postgres's private URL.
+3. Deploy them. The first start creates the schema and seeds the empty configuration tables from the configuration
+   folder; the ticker's first run records a heartbeat and exits (the pipeline is off).
+4. Load the LLM analysis definitions (the configuration folder's `analyses/`) into the database: neither the
+   dashboard's seed nor a paused tick does, and the Pipeline check "Configuration seeded" needs them. From a checkout
+   with the same configuration folder, with `RAILWAY_DB` loaded ([Database URLs](#services)):
+   `DATABASE_URL="${RAILWAY_DB:?}" .venv/bin/python src/rebuild.py analyses` (no API calls). Once the pipeline runs,
+   every tick loads them again.
+5. Optionally, the MCP server: create its read-only roles on the database (they grant tables that must exist:
+   [mcp.md](mcp.md#the-database-roles)), set its variables, then deploy it.
+6. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
+
+**Locally**, `docker compose up -d --build` runs the image as two containers: the dashboard and a tick every 15
+minutes (`docker-compose.yml`), on Postgres if `.env` sets `DATABASE_URL`, otherwise on SQLite in `./data`, shared by
+both. It is for trying the image (the build, `start.sh`, the dashboard) before a deploy. On SQLite the tick stays
+paused: Start needs Postgres ([The tick](#the-tick)), so run a tick with `--force` (it spends money) or point
+`DATABASE_URL` at a local Postgres. Create `./data` before the first start (`mkdir -p data`): the image runs as uid
+1000, and a folder Docker creates for the mount is root-owned. `docker compose logs -f tick` follows the ticks.
+
+## Variables
+
+Every variable the code reads is in [`.env.example`](../.env.example), which says what each one is for, except
+`PORT` (set on the MCP service) and the names the platform sets itself (on Railway, `RAILWAY_*`). Locally they go in
+`.env` (never committed); deployed, in each service's variables.
+
+| Service | Needs | Optional |
+|---|---|---|
+| dashboard | `DATABASE_URL` | `app_password`, `admin_password`, `GEO_CONFIG_DIR` |
+| ticker | `DATABASE_URL`, `oxylab_key`, `AZURE_OPENAI_ENDPOINT`, `AZURE_API_KEY` | `brightdata_key`, `GEO_CONFIG_DIR` |
+| MCP server | `mcp_database_url` (a read-only role), `mcp_tokens`, `mcp_public_host`, `PORT` ([mcp.md](mcp.md#running-the-service-admin)) | |
+
+- **Passwords.** Without `app_password` the dashboard is open to anyone with its address. Without `admin_password`
+  anyone with the app password can edit the configuration and start or pause the pipeline.
+- **Keys live only on the ticker.** The dashboard never calls a provider: the Pipeline page learns which keys the tick
+  sees from its heartbeat.
+- **Bright Data.** A ticker with `brightdata_key` collects with Bright Data too, every run (the Pipeline page warns).
+  Leave it unset unless you want both providers.
+- **The MCP service** gets no provider, Azure or admin keys, and reads the database through a read-only role, never
+  the admin URL ([mcp.md](mcp.md)).
+- **One ticker per set of keys.** Only one tick service (or `docker compose` tick) may run against a given set of
+  provider keys, or the spend doubles: two ticks on two databases don't see each other's jobs.
+
+## The tick
+
+`src/tick.py` makes one pass, then exits. The platform starts it every 15 minutes; Railway skips a scheduled run while
+the last one is still going, so a long tick delays the next instead of overlapping it.
+
+**Start and pause.** The pipeline is off until started on the dashboard's **Pipeline** page (setting `scheduler`).
+Start is allowed once the required checks pass (`dashboard/queries/ops.py`, `checks()`): the dashboard reaches the
+database, it is Postgres, the configuration is seeded (brands, active prompts, domain labels, loaded analyses and
+analysis switches), a tick heartbeat came in the last 2 hours from a service on the same database, that service has
+the Oxylabs key and the Azure settings, and the Oxylabs budget isn't spent. Two checks only warn: a provider rejected
+its key, and Bright Data is being collected. So the pipeline can't be started on SQLite (a local database): a local
+tick runs only with `tick.py --force`.
+
+**Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, commit, service, database,
+which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then exits, unless
+a deploy changed a parser or rule: then it re-derives past data (below), which calls no API. `tick.py --force` runs a
+full tick while paused (and spends money); `tick.py --dry-run` shows what is due and what would be queued: like any
+start it creates the schema and seeds empty configuration tables, but it calls no API and writes nothing else.
+
+**A running tick**, in order:
+
+1. **Collection.** Starts one when its slot is due (below), for every provider with a key and budget left. Otherwise
+   re-submits the failed jobs of each provider's latest run that have attempts left (`config.MAX_ATTEMPTS`).
+2. **Polls** the pending collection jobs for up to `TICK["collect_poll_s"]` and stores the answers that are ready;
+   later ticks fetch the rest. Every run the tick started, retried or polled is then finished (`runs.finish_run()`):
+   `partial` while any of its jobs is failed, pending or queued, else `done`, with its count of failed jobs; later
+   ticks update it as they poll the rest.
+3. **Re-derives** past data when a deploy changed the code that derives it (`collection/derived.py`: a hash of every
+   extractor version, `light.VERSION` and `mentions.VERSION`, in `scheduler_state` row `rebuild`): re-extracts the
+   answers an older parser read, rebuilds brand mentions and the light analyses, checks new quotes. Otherwise, when the
+   configuration changed in the app (brands, domain labels, active prompts), rebuilds mentions and the light analyses.
+4. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version)
+   and queues the backfills asked for in the app.
+5. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as
+   batches until `TICK["time_budget_s"]`. The LLM tasks come first; their sync analyses (a pool of parallel requests)
+   get at most `TICK["llm_sync_s"]` (180 s) each, so a sync backlog leaves `fetch_page` its share of the time. Each
+   task runs in its own `try`: a crash is rolled back and printed, the next task still runs, and the tick ends as an
+   error naming it.
+6. **Drains the LLM queue.** While Azure batches are out or sync LLM jobs are queued, it stays (`drain_llm()`), up to
+   `TICK["llm_drain_s"]`, in rounds: a round runs the sync jobs until the next batch check is due
+   (`TICK["llm_poll_s"]`), then collects the finished batches and sends the next jobs that fit; with only batches
+   out, it waits `TICK["llm_poll_s"]` first. A round in which no queued sync job could run (backoff, budget, a
+   configuration stop) waits too, or ends the drain when no batch is out. The drain is longer than the cron interval
+   on purpose: Azure's enqueued-token limit lets only about one batch out at a time
+   ([llm_analysis.md](llm_analysis.md#on-the-queue)), so without the drain a run's batches would go out one per tick;
+   and a week of sync analysis at ~500 prompts takes one or two drains. The cron's runs are skipped meanwhile.
+
+**The collection slot.** The interval is set in the app (Configuration › Schedule, setting `schedule`; default
+`config.SCHEDULE`, weekly). The current slot is `scheduler_state` row `collect`.
+
+- A collection is due at slot + interval − 10 minutes (`is_due()`); with no slot yet, at once, and that start becomes
+  the slot.
+- When one starts, the slot moves forward by whole intervals (`next_slot()`): to the latest slot + k × interval not
+  after now + 10 minutes. It never moves to the actual start time, so the weekday and hour hold, a late tick only
+  shortens the next interval, and slots missed while paused are skipped, not caught up.
+- The slot is used only once a run exists for the day: started now, or run by hand earlier that day (a run by hand on
+  the slot day makes the tick start nothing, and leaving the slot due would buy a second run the next day). A
+  collection that couldn't start (budget reached, no key, key rejected) leaves the slot due, and the next tick tries
+  again.
+- A failure stays with the item that caused it; an unreachable provider or a rejected key leaves the work for a
+  later tick ([development.md](development.md#collection), [development.md](development.md#job-queue)).
+
+**One tick at a time.** The tick holds `storage/lock.py` `tick_lock()` (a Postgres advisory lock; a file lock next to
+the SQLite file locally); a second tick, or `collect.py` (which takes the same lock), exits at once.
+
+**Records.** Each tick is a row in `ticks` (start, end, a summary line) and its whole output a row in `logs`
+([Logs and backups](#logs-and-backups)). The Pipeline page shows the checks, the next collection, runs, the queue,
+Azure batches and the logs.
+
+## Spending
+
+Budgets are estimates the code checks before it spends; the providers' own dashboards are the real bill. The defaults
+below are in `src/config.py`; an instance sets its own in `settings.yaml` (`providers`, `tasks`;
+[configuration.md](configuration.md), "settings.yaml").
+
+| What | Default budget | Setting |
+|---|---|---|
+| Oxylabs (answers and page fetches) | $5.00, all-time | `providers.oxylabs` |
+| Bright Data | 5,000 credits, all-time | `providers.brightdata` |
+| Oxylabs page fetches | $1.50 a month, and at most `SCRAPER["max_oxylabs_per_run"]` requests per tick | `tasks.fetch_page`, `scraper` |
+| Azure, answer analyses | 3M tokens a month | `tasks.analyse_answer` |
+| Azure, page analyses | 10M tokens a month | `tasks.analyse_page` |
+
+**A provider's estimated spend** (`storage.spend.spent()`) = `spent_outside_db` (spent outside the pipeline) + its
+price × every response in the database with a `request_id`, all-time whatever the key or month; Oxylabs adds the page
+fetches' cost (`jobs.cost` of `fetch_page`). A new key doesn't reset it: raise `budget`.
+
+A collection is skipped for a provider whose estimated spend plus the new run would pass its budget; a queue task
+pauses for the month when its budget is reached (a batch already sent still counts once collected). Running two
+analyses side by side roughly doubles the tokens of the prompts they share: raise the Azure budgets to match.
+
+**Cost of a weekly run**, for example 50 prompts × 4 engines, one sample, one analysis:
+
+| | Per run | Per month |
+|---|---|---|
+| Oxylabs, answers (200 jobs) | ~$0.29 | ~$1.30 |
+| Oxylabs, page fetches (blocked or JavaScript pages only; the direct route is free) | up to ~$0.23 when every page is new, less after | ≤ $1 |
+| Azure, answer analyses (gpt-4.1-mini batch) | ~370K tokens, ~$0.10 | |
+| Azure, page analyses | up to ~1.7M tokens, ~$0.45, when every page is new | |
+
+Roughly $3–4 a month in all, plus the hosting. Bright Data, when used: 200 credits a run. Oxylabs page prices are
+estimates; check them against the Oxylabs dashboard.
+
+## Deploy checks
+
+After a deploy, check the tick log on the Pipeline page (or the platform's logs): the first tick after a parser or
+rule change shows `rebuilt (…)` in its summary with no `failed`. Then, read-only, on `RAILWAY_DB`:
+
+```sql
+-- collection: status and error prefix (parse:, unanswered:, submit:)
+SELECT status, split_part(error, ':', 1) AS kind, COUNT(*) FROM responses GROUP BY 1, 2 ORDER BY 1, 2;
+-- queue: failed jobs by stage (fetch:, store:, request:, or a refused reply)
+SELECT task, split_part(last_error, ':', 1) AS kind, COUNT(*) FROM jobs WHERE status = 'failed' GROUP BY 1, 2;
+-- Azure batches gone (their jobs were released)
+SELECT batch_id, task, n_jobs, submitted_at FROM llm_batches WHERE status = 'gone';
+-- the slot, rejected keys, the heartbeat, the rebuild version
+SELECT task, last_started, version FROM scheduler_state;
+```
+
+The Pipeline page should show "Next collection" one interval after the slot and no rejected key.
+
+The failure paths for a provider outage, a rejected key, a page that crashes the fetch and a batch that crashes or
+disappears are covered by tests only ([testing.md](testing.md)): check them on a deploy that changes them, and if one
+fires in production, read its tick log first.
+
+## Logs and backups
+
+**Logs.** The tick and the CLI scripts copy everything they print into a `logs` row
+([development.md](development.md#logs)); deployed, it also goes to the service's log stream. Every Azure batch is an
+`llm_batches` row with its request and result lines. The Pipeline page's **Download the logs** is a zip of both
+(`logs/runs/`, `batches/`), not the database. It carries no keys (the heartbeat records only which keys a service
+sees), so the app password is enough to download it. A few months of weekly runs make about 10 MB zipped. To read it
+locally, unzip it anywhere outside `data/`.
+
+**Back up the database.** If it is lost, what can't be rebuilt is lost with it: the raw replies, the fetched page
+versions, the LLM results, the configuration and its change log.
+
+- **The platform's backups**, where the plan offers them (on Railway, the Postgres service › Backups, on its Pro
+  plan): restoring stages a new volume from the backup, then Postgres redeploys.
+- **A CLI export** is a copy off the platform: with `RAILWAY_DB` loaded ([Database URLs](#services)),
+  `DATABASE_URL="${RAILWAY_DB:?}" .venv/bin/python src/export.py export <zip>` copies the database table by table
+  into a SQLite snapshot plus the logs. It is best effort, not a backup: a tick writing during the copy can fail it (a
+  foreign-key error: try again).
+
+**Restore from an export** (database lost):
+
+1. A new, empty Postgres.
+2. Take `geo.db` out of the zip, then from a checkout:
+   `DATABASE_URL=<new url> python src/export.py to-postgres --from <path>/geo.db` (it refuses a non-empty database).
+3. Point `DATABASE_URL` of the dashboard and the ticker at it (the private URL if it is on the same platform),
+   recreate the MCP roles ([mcp.md](mcp.md#the-database-roles)), redeploy, and check the Pipeline page.
+
+`export.py restore <zip>` overwrites a local SQLite database instead (the current one archived to `data/archive/`) and
+needs an export with today's schema. `export.py replay` loads an export of any age into an empty database, for testing
+new code on old data ([development.md](development.md#replaying-old-data)).
+
+## Known limits
+
+- **One sample a week** by default. Each prompt is asked once per engine per run, so one answer changing flips that
+  prompt; read trends over a window of weeks, with their intervals (the dashboard's Methodology page).
+- **One location** by default (the United States); more countries multiply the jobs
+  ([providers.md](providers.md#which-provider)).
+- **Scale.** Fine at tens of prompts × 4 engines weekly. Growing by orders of magnitude would need:
+  - **Cost:** Oxylabs charges about $0.0015 per answer at list price, so cost grows linearly with prompts × engines
+    × samples × countries.
+  - **Storage:** raw replies average about 36 KB on json output (ChatGPT ~78 KB, Gemini ~24 KB, AI Overview ~5 KB);
+    the markdown the Google engines also request adds to theirs. At thousands of prompts, raw replies belong in
+    object storage or are kept for a set time only.
+  - **Polling:** one GET per pending job every 15 s (`collection/runs.py`) doesn't scale to thousands of jobs: use
+    Oxylabs' callback or delivery to storage.
+  - **Bright Data** needs a paid plan beyond its free tier, and its Google dataset (about one search at a time,
+    ~3.5 min each) is far too slow for volume.
+  - **Azure:** the enqueued-token limit caps how many tokens are analysed an hour
+    ([llm_analysis.md](llm_analysis.md#on-the-queue)).

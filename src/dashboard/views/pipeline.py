@@ -1,0 +1,140 @@
+"""Pipeline: is everything connected, start or pause the pipeline, and follow what it does (runs, queue, Azure
+batches, logs), with the full export."""
+import pandas as pd
+import streamlit as st
+
+import config
+from dashboard.queries import ops
+from dashboard.views import common as c
+from storage import config_tables, db, export
+
+
+def _fresh(fn, *args):
+    """Uncached: this page shows live state."""
+    con = db.connect()
+    try:
+        return fn(con, *args)
+    finally:
+        con.close()
+
+
+def render(f=None):
+    st.title("Pipeline")
+    try:
+        checks = _fresh(ops.checks)
+    except Exception as e:   # the database itself is unreachable: say so, nothing else can work
+        st.error(f"The dashboard can't use the database ({db.location()}): {type(e).__name__}: {e}")
+        return
+    state = _fresh(ops.status)
+    if state["enabled"]:
+        st.success(f"**Running.** Each tick (every 15 min) collects when due (every {state['collect_every_days']} days), "
+                   "retries failures and works the queue (page fetches, LLM analyses).", icon=":material/play_circle:")
+    else:
+        st.warning("**Paused.** Ticks only record their heartbeat: no collection, no queue work, no spend.",
+                   icon=":material/pause_circle:")
+    for provider, v in state["rejected_keys"].items():
+        st.error(f"**{provider} rejected its key** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
+                 "untouched, and each tick tries again; fix the key (Railway variables) and it carries on.",
+                 icon=":material/key_off:")
+    cols = st.columns(3)
+    cols[0].metric("Collection slot", (state["last_collection"] or "none yet")[:16],
+                   help="The time of the last scheduled collection's slot: the first one's start, moved forward by "
+                        "whole intervals. A late tick or a run by hand doesn't move it.")
+    cols[1].metric("Next collection", (state["next_collection"] or "at the first running tick")[:16],
+                   help=f"The slot plus the interval (every {state['collect_every_days']} days: Configuration › "
+                        "Schedule), give or take 10 minutes, or at once if there has been none. If nothing can run "
+                        "then (budget, key), the next tick tries again.")
+    beat = state["heartbeat"]
+    cols[2].metric("Last tick heartbeat", (beat or {}).get("at", "none yet")[:16],
+                   help="The cron service (python src/tick.py) runs every 15 minutes and records this even while paused.")
+
+    st.subheader("Checks")
+    st.dataframe(pd.DataFrame([{"": "✅" if x["ok"] else ("❌" if x["required"] else "⚠️"), "check": x["check"],
+                                "detail": x["detail"]} for x in checks]),
+                 hide_index=True, width="stretch",
+                 column_config={"": st.column_config.TextColumn(width="small"),
+                                "detail": st.column_config.TextColumn(width="large")})
+    if st.button("Check again", icon=":material/refresh:"):
+        st.rerun()
+
+    st.subheader("Start or pause")
+    editor = c.editor_form("pipeline")
+    ok = ops.ready(checks)
+    left, right = st.columns(2)
+    with left:
+        start = st.button("Start the pipeline", type="primary", disabled=not (editor and ok) or state["enabled"],
+                          icon=":material/play_arrow:",
+                          help="Every required check must pass. The next tick (on the hour) starts the first "
+                               "collection at once, then fetches the cited pages and runs the LLM analyses.")
+    with right:
+        pause = st.button("Pause the pipeline", disabled=not editor or not state["enabled"],
+                          icon=":material/pause:", help="The next tick stops: a tick already running finishes.")
+    if not ok:
+        st.caption("Start is disabled until every required check passes.")
+    if start or pause:
+        con = db.connect()
+        try:
+            config_tables.set_scheduler(con, editor, bool(start))
+        finally:
+            con.close()
+        st.rerun()
+    if state["enabled"]:
+        st.caption(f"Collection every {state['collect_every_days']} days (Configuration › Schedule); ticks every 15 minutes on "
+                   "the Railway cron service. Changes are logged (Configuration › Change log).")
+
+    st.subheader("Collection runs")
+    runs = _fresh(ops.runs)
+    if runs.empty:
+        st.caption("No run yet.")
+    else:
+        st.dataframe(runs, hide_index=True, width="stretch")
+        latest = int(runs.iloc[0]["id"])
+        by = _fresh(ops.responses, latest)
+        st.caption(f"Run {latest}: answers by engine and status")
+        st.dataframe(by.pivot_table(index="engine", columns="status", values="n", fill_value=0), width="stretch")
+
+    st.subheader("Queue")
+    jobs, spent = _fresh(ops.jobs)
+    if jobs.empty:
+        st.caption("No queue jobs yet.")
+    else:
+        table = jobs.pivot_table(index="task", columns="status", values="jobs", aggfunc="sum", fill_value=0)
+        table = table.join(spent.set_index("task"), how="left")
+        table["monthly budget"] = [f"{config.TASKS.get(t, {}).get('budget') or 'none'} "
+                                   f"{config.TASKS.get(t, {}).get('unit', '')}" for t in table.index]
+        st.dataframe(table, width="stretch")
+        errors = _fresh(ops.job_errors)
+        if len(errors):
+            with st.expander(f"Recent errors ({len(errors)}): a queued job with an error is waiting for its retry"):
+                st.dataframe(errors, hide_index=True, width="stretch")
+    st.caption("Pages by scraper status")
+    st.dataframe(_fresh(ops.pages).set_index("status").T, width="stretch")
+
+    st.subheader("Azure OpenAI batches")
+    b = _fresh(ops.batches)
+    st.dataframe(b, hide_index=True, width="stretch") if len(b) else st.caption("No batch yet.")
+
+    st.subheader("Logs")
+    logs = _fresh(ops.logs)
+    if logs.empty:
+        st.caption("No run logged yet.")
+    else:
+        event = st.dataframe(logs, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
+                             key="logs_table")
+        rows = event.selection.rows if event and event.selection else []
+        if rows:
+            st.code(_fresh(ops.log_text, int(logs.iloc[rows[0]]["id"])) or "(empty)", language=None)
+        else:
+            st.caption("Select a run to read its output.")
+
+    st.subheader("Download the logs")
+    st.caption("A zip with every run's log (logs/runs/) and every Azure batch's request and result lines "
+               "(batches/). It holds no database: there is no backup of production. A full export of the database "
+               "is `python src/export.py export <zip>` from a laptop (best effort).")
+    if st.button("Prepare download", icon=":material/archive:"):
+        with st.spinner("Collecting the logs…"):
+            st.session_state["logs_zip"] = export.build_logs_export()
+    if "logs_zip" in st.session_state:
+        st.download_button(f"Download zip ({len(st.session_state['logs_zip']) / 1e6:.1f} MB)",
+                           st.session_state["logs_zip"], mime="application/zip",
+                           file_name=f"geo_logs_{pd.Timestamp.now(tz='UTC'):%Y%m%dT%H%MZ}.zip")

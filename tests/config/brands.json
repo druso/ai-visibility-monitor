@@ -1,0 +1,158 @@
+{
+  "Orchard Hall": {
+    "kind": "own",
+    "patterns": [
+      "(?<!dunmore's )(?<!dunmore’s )(?<!a night at the )orchard hall(?!\\s+(?:cider|jam)|\\s*\\((?:19|20)\\d\\d\\)|,?\\s+(?:in |at )?(?:the (?:small )?village of )?(?:brackley|dunmore|quenby))"
+    ]
+  },
+  "The Gatehouse": {
+    "kind": "own_property",
+    "patterns": [
+      "gatehouse at (?:the )?orchard hall",
+      "the gatehouse hotel",
+      "gatehouse garden",
+      "(?-i:\\bThe Gatehouse\\b)",
+      "(?-i:\\bGatehouse Hotel\\b)"
+    ]
+  },
+  "Linden Hotel": {
+    "kind": "own_property",
+    "patterns": [
+      "linden hotel"
+    ]
+  },
+  "River Cabins": {
+    "kind": "own_property",
+    "patterns": [
+      "river cabins"
+    ]
+  },
+  "Ivy Restaurant": {
+    "kind": "own_property",
+    "patterns": [
+      "ivy restaurant",
+      "restaurant,? (?:\\*\\*)?(?-i:Ivy)\\b",
+      "(?-i:\\bFern\\b)(?![- ](?:covered|covers|cover|carpet|grows|blanket))(?!\\s+(?:junior\\s+)?(?:suites?|rooms?)\\b)"
+    ]
+  },
+  "Ember Restaurant": {
+    "kind": "own_property",
+    "patterns": [
+      "ember restaurant",
+      "restaurants?,? (?:\\*\\*)?(?-i:Ember)\\b",
+      "\\[(?-i:Ember),",
+      "(?-i:\\bCoal\\b)(?:\\*\\*)? (?:and|&) (?:\\*\\*)?(?-i:Ivy)\\b(?!\\s+(?:junior\\s+)?(?:suites?|rooms?)\\b)"
+    ]
+  },
+  "Plum Café": {
+    "kind": "own_property",
+    "patterns": [
+      "plum caf[eé]\\b"
+    ]
+  },
+  "Granary Restaurant": {
+    "kind": "own_property",
+    "patterns": [
+      "(?-i:\\bGranary Restaurant\\b)"
+    ]
+  },
+  "Rosewood Gardens": {
+    "kind": "competitor",
+    "patterns": [
+      "rosewood gardens"
+    ]
+  },
+  "Hidden Garden": {
+    "kind": "competitor",
+    "patterns": [
+      "hidden garden",
+      "old nursery"
+    ]
+  },
+  "Ashby Botanic Park": {
+    "kind": "competitor",
+    "patterns": [
+      "ashby botanic park",
+      "glass dome"
+    ]
+  },
+  "Timber Maze": {
+    "kind": "competitor",
+    "patterns": [
+      "timber maze"
+    ]
+  },
+  "Cliffside": {
+    "kind": "competitor",
+    "patterns": [
+      "cliffside"
+    ]
+  },
+  "Ridgeway Arboretum": {
+    "kind": "competitor",
+    "patterns": [
+      "ridgeway arboretum"
+    ]
+  },
+  "Lakeview Belvedere": {
+    "kind": "competitor",
+    "patterns": [
+      "lakeview belvedere",
+      "\\bbelvedere\\b"
+    ]
+  },
+  "Oak Pavilion": {
+    "kind": "competitor",
+    "patterns": [
+      "oak pavilion"
+    ]
+  },
+  "SeaGlass": {
+    "kind": "competitor",
+    "patterns": [
+      "seaglass"
+    ]
+  },
+  "Verdia": {
+    "kind": "competitor",
+    "patterns": [
+      "verdia"
+    ]
+  },
+  "Glasshouse Tours": {
+    "kind": "competitor",
+    "patterns": [
+      "glasshouse tours"
+    ]
+  },
+  "Thornbury": {
+    "kind": "competitor",
+    "patterns": [
+      "thornbury"
+    ]
+  },
+  "Hotel Meadow": {
+    "kind": "competitor",
+    "patterns": [
+      "hotel meadow"
+    ]
+  },
+  "Summit Adventure Hotel": {
+    "kind": "competitor",
+    "patterns": [
+      "\\bsummit adventure"
+    ]
+  },
+  "Valley Farm": {
+    "kind": "competitor",
+    "patterns": [
+      "valley farm"
+    ]
+  },
+  "Ellerton Grand": {
+    "kind": "competitor",
+    "patterns": [
+      "port ellery grand"
+    ]
+  }
+}
