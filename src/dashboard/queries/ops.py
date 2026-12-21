@@ -27,6 +27,8 @@ def database(con):
             "labels": one("SELECT COUNT(*) FROM domain_labels"),
             "analyses": one("SELECT COUNT(*) FROM analyses WHERE is_current = 1"),
             "switches": one("SELECT COUNT(*) FROM prompt_analyses"),
+            "running": one("SELECT COUNT(DISTINCT pa.analysis) FROM prompt_analyses pa JOIN analyses a "
+                           "ON a.name = pa.analysis AND a.is_current = 1"),
             "responses": one("SELECT COUNT(*) FROM responses")}
 
 
@@ -51,9 +53,14 @@ def checks(con):
         {"check": "The database is Postgres", "ok": d["postgres"], "required": True,
          "detail": "Postgres" if d["postgres"] else "SQLite: a local database, not the hosted one"},
         {"check": "Configuration seeded", "required": True,
-         "ok": all(d[k] for k in ("brands", "prompts", "labels", "analyses", "switches")),
-         "detail": f"{d['brands']} brands, {d['prompts']} active prompts, {d['labels']} domain labels, "
-                   f"{d['analyses']} analyses, {d['switches']} analysis switches"},
+         "ok": all(d[k] for k in ("brands", "prompts", "labels")),
+         "detail": f"{d['brands']} brands, {d['prompts']} active prompts, {d['labels']} domain labels"},
+        # Not required: an instance may run with no LLM analysis (docs/llm_analysis.md).
+        {"check": "LLM analyses", "required": False, "ok": bool(d["running"]),
+         "detail": f"{d['analyses']} analyses, {d['switches']} analysis switches, {d['running']} running"
+                   if d["running"] else
+                   f"{d['analyses']} analyses, none switched on for a prompt: collection and text-search figures only"
+                   if d["analyses"] else "no LLM analysis: collection and text-search figures only"},
         {"check": "Tick service is running (heartbeat in the last 2 hours)", "required": True,
          "ok": bool(beat) and age is not None and age < HEARTBEAT_MAX_AGE,
          "detail": (f"last heartbeat {beat['at']} ({int(age.total_seconds() // 60)} min ago), service "

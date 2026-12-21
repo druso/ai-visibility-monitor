@@ -73,11 +73,11 @@ folder: the data folder otherwise follows the configuration folder
    ([Variables](#variables)); their `DATABASE_URL` is that Postgres's private URL.
 3. Deploy them. The first start creates the schema and seeds the empty configuration tables from the configuration
    folder; the ticker's first run records a heartbeat and exits (the pipeline is off).
-4. Load the LLM analysis definitions (the configuration folder's `analyses/`) into the database: neither the
-   dashboard's seed nor a paused tick does, and the Pipeline check "Configuration seeded" needs them. From a checkout
+4. If the configuration has LLM analyses (its `analyses/` folder), load their definitions into the database: neither
+   the dashboard's seed nor a paused tick does, and until then the Pipeline page warns "LLM analyses". From a checkout
    with the same configuration folder, with `RAILWAY_DB` loaded ([Database URLs](#services)):
    `DATABASE_URL="${RAILWAY_DB:?}" .venv/bin/python src/rebuild.py analyses` (no API calls). Once the pipeline runs,
-   every tick loads them again.
+   every tick loads them again. An instance with no analysis skips this step.
 5. Optionally, the MCP server: create its read-only roles on the database (they grant tables that must exist:
    [mcp.md](mcp.md#the-database-roles)), set its variables, then deploy it.
 6. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
@@ -120,9 +120,9 @@ the last one is still going, so a long tick delays the next instead of overlappi
 
 **Start and pause.** The pipeline is off until started on the dashboard's **Pipeline** page (setting `scheduler`).
 Start is allowed once the required checks pass (`dashboard/queries/ops.py`, `checks()`): the dashboard reaches the
-database, it is Postgres, the configuration is seeded (brands, active prompts, domain labels, loaded analyses and
-analysis switches), a tick heartbeat came in the last 2 hours from a service on the same database, that service has
-the Oxylabs key and the Azure settings, and the Oxylabs budget isn't spent. Two checks only warn: a provider rejected
+database, it is Postgres, the configuration is seeded (brands, active prompts, domain labels), a tick heartbeat came in the last 2 hours from a service on the same database, that service has
+the Oxylabs key and the Azure settings, and the Oxylabs budget isn't spent. Three checks only warn: no LLM analysis is loaded and switched on
+for a prompt (an instance may run without one: collection and the text-search figures only), a provider rejected
 its key or used up its quota, and Bright Data is being collected. So the pipeline can't be started on SQLite (a local database): a local
 tick runs only with `tick.py --force`.
 
