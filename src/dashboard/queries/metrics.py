@@ -293,14 +293,24 @@ def first_mention(con, f, by=(), brands=None):
     return _count(_brand_flags(ans, h, _brands(h, brands, us(f)), "first"), "flag", ["brand", *by])
 
 
+def _our_other_brands(con, f):
+    """From a brand's perspective, our brands other than it."""
+    return {b["name"] for b in config_tables.brands(con) if b["kind"] in config_tables.OWN_KINDS
+            and b["name"] != f.perspective}
+
+
 @metric("share_of_voice")
 def share_of_voice(con, f, by=(), brands=None):
     """Per brand: answers naming it ÷ (answers naming us, as one brand, + Σ over competitors of answers naming each),
-    over answered non-branded answers."""
+    over answered non-branded answers. From a brand's perspective our other brands are not among the units, so they
+    get no row (they would read above 100%)."""
     ans, h = answers(con, f), hits(con, f)
     by = list(by)
     h = h.merge(ans[["response_id", *by]], on="response_id")
     units = h[h["kind"].isin(("us", "competitor"))]
+    if f.perspective:
+        h = units
+        brands = None if brands is None else [b for b in brands if b not in _our_other_brands(con, f)]
     named = h.groupby(["brand", *by]).size().rename("k").reset_index()
     if brands is not None:   # every brand asked for, 0 where not named
         groups = ans[by].drop_duplicates() if by else pd.DataFrame(index=[0])

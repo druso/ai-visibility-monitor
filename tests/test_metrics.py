@@ -274,6 +274,10 @@ def test_a_brands_perspective(con):
     assert kn(row(m.visibility(con, rt, brands=["The Gatehouse"]), brand="The Gatehouse")) == (0, 5)
     sov = m.share_of_voice(con, rt)
     assert set(sov["n"]) == {3}                                                  # Rosewood A1 A2, Hidden A3
+    # Our other brands get no share of voice from a perspective (Orchard Hall is named in 4 of these answers).
+    assert "Orchard Hall" not in set(sov["brand"])
+    asked = m.share_of_voice(con, rt, brands=("The Gatehouse", "Orchard Hall", "Rosewood Gardens"))
+    assert list(asked["brand"]) == ["Rosewood Gardens", "The Gatehouse"] and (asked["k"] <= asked["n"]).all()
     assert m.answers(con, rt, branded=1).empty
     assert len(m.answers(con, own, branded=1)) == 1                               # B1
     assert m.coverage(con, own, "orchard_hall")["eligible"] == 2                    # A6: confirmed false
