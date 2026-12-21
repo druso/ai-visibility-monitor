@@ -1,7 +1,8 @@
 """Extraction: a raw reply -> the answer text, its sources (one per page and source type), their URL variants and
 quotes, and Google organic results, stored. Runs once when an answer arrives, and again only when a parser changes
 (extractor versions, extraction/__init__.py): rows are then updated in place on their natural key, so their ids,
-which the analyses point at, survive. `pages` is only added to. Writes only extracted tables and pages.
+which the analyses point at, survive. `pages` is only added to, except by remap_pages() after url_key()'s rules
+change. Writes only extracted tables and pages.
 """
 import gzip
 import hashlib
@@ -154,6 +155,64 @@ def extract_all(con, force=False, dry_run=False):
         if not dry_run and i % 200 == 0:
             con.commit()
     con.rollback() if dry_run else con.commit()
+    return counts
+
+
+def remap_pages(con):
+    """Bring pages.url_key (and pages.url, organic_results.url_key) to url_key()'s current rules, before
+    re-extraction: a page whose key changes takes the new key in place; if a page already has it, the two are one
+    page: the one with a fetched version keeps or takes the new key, the other becomes its alias (as a redirect
+    would). Ids stay, so versions, analyses and sources keep pointing at them; nothing is fetched again. Idempotent.
+    docs/database.md, "Tables", after `pages`. Returns counts."""
+    pages = {r["id"]: dict(r) for r in con.execute(
+        "SELECT id, url_key, url, first_seen, current_version_id, alias_of FROM pages ORDER BY id")}
+    by_key = {p["url_key"]: p for p in pages.values()}
+    counts = Counter()
+    for page in list(pages.values()):
+        url = clean_url(page["url"])
+        if url != page["url"]:
+            con.execute("UPDATE pages SET url = ? WHERE id = ?", (url, page["id"]))
+            page["url"] = url
+        new = url_key(page["url_key"])
+        if new == page["url_key"]:
+            continue
+        other = by_key.get(new)
+        if other is None:
+            con.execute("UPDATE pages SET url_key = ? WHERE id = ?", (new, page["id"]))
+            del by_key[page["url_key"]]
+            page["url_key"] = new
+            by_key[new] = page
+            counts["pages re-keyed"] += 1
+            continue
+        if page["alias_of"] and page["alias_of"] == (other["alias_of"] or other["id"]):
+            continue   # merged already (an earlier run, or the other side of a swap)
+        keep, drop = other, page
+        if (page["current_version_id"] and not other["current_version_id"]) or other["alias_of"] == page["id"]:
+            # The fetched page (or the one the other already redirects to) takes the new key; the other one takes
+            # its old key, and becomes the alias.
+            old = page["url_key"]
+            con.execute("UPDATE pages SET url_key = ? WHERE id = ?", (f"remap:{other['id']}", other["id"]))
+            con.execute("UPDATE pages SET url_key = ? WHERE id = ?", (new, page["id"]))
+            con.execute("UPDATE pages SET url_key = ? WHERE id = ?", (old, other["id"]))
+            page["url_key"], other["url_key"] = new, old
+            by_key[new], by_key[old] = page, other
+            keep, drop = page, other
+        target = keep["alias_of"] or keep["id"]
+        con.execute("UPDATE pages SET status = 'alias', alias_of = ?, next_fetch = NULL WHERE id = ?",
+                    (target, drop["id"]))
+        con.execute("UPDATE pages SET alias_of = ? WHERE alias_of = ?", (target, drop["id"]))
+        con.execute("UPDATE pages SET first_seen = ? WHERE id = ? AND first_seen > ?",
+                    (drop["first_seen"], keep["id"], drop["first_seen"]))
+        for p in pages.values():
+            if p["alias_of"] == drop["id"]:
+                p["alias_of"] = target
+        drop["alias_of"] = target
+        counts["pages merged"] += 1
+    for r in con.execute("SELECT id, url, url_key FROM organic_results").fetchall():
+        key = url_key(r["url"])
+        if key != r["url_key"]:
+            con.execute("UPDATE organic_results SET url_key = ? WHERE id = ?", (key, r["id"]))
+            counts["organic results re-keyed"] += 1
     return counts
 
 
