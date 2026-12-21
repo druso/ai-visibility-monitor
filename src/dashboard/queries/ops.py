@@ -74,9 +74,10 @@ def checks(con):
          "detail": f"estimated {spend.fmt('oxylabs', oxy_spent)} spent of {spend.fmt('oxylabs', oxy['budget'])} "
                    "(config.PROVIDERS)"},
         # Not required: only a running pipeline makes the call that clears it.
-        {"check": "No provider rejected its key", "required": False, "ok": not (rejected := alerts.rejected_keys(con)),
-         "detail": "; ".join(f"{p}: rejected since {v['since'][:16]} (last {v['last'][:16]}): {v['error']}"
-                             for p, v in rejected.items()) or "every call so far was accepted"},
+        {"check": "No provider rejected its key or used up its quota", "required": False,
+         "ok": not (rejected := alerts.rejected_keys(con)),
+         "detail": "; ".join(f"{p}: {v.get('reason', 'key rejected')} since {v['since'][:16]} (last {v['last'][:16]}): "
+                             f"{v['error']}" for p, v in rejected.items()) or "every call so far was accepted"},
         {"check": "Bright Data not collected", "required": False, "ok": not keys.get("brightdata"),
          "detail": UNKNOWN if not beat else "brightdata_key not set on the tick service" if not keys.get("brightdata")
                    else "brightdata_key is set: the tick collects Bright Data too"},

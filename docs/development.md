@@ -132,8 +132,9 @@ and one package per layer.
   per `BATCH` prompts.
 - **Failures stay with their item:** `store_result()` commits the raw reply before extracting, so a parser exception
   fails only that answer (`parse: …`). An unreachable provider leaves rows `queued`/`pending` without using an
-  attempt. A rejected key: the first submit goes alone, so the others aren't sent; the provider is skipped for the
-  rest of the tick, its rows untouched, and `storage/alerts.py` records it for the Pipeline page until a call works.
+  attempt. A rejected key or a used-up quota: the first submit goes alone, so the others aren't sent; the provider is
+  skipped for the rest of the tick, its rows untouched, and `storage/alerts.py` records it (with its reason, "key
+  rejected" or "quota used up") for the Pipeline page until a call works. Each tick then sends one request.
 - `store_result()` is the one place collection calls extraction and analysis: `extract()`, then mentions and light
   analyses for that answer.
 - **Spend** is estimated by `storage.spend.spent()` from the connectors' `PRICES` and the database, against
@@ -144,12 +145,13 @@ and one package per layer.
 
 - One module per service: auth, endpoints, payloads, retries, prices. They know no database and no pipeline.
 - **`retry.py`** retries 429/5xx and network errors with backoff, a POST only when it never connected (a resent job
-  could be paid twice); `transient()` says whether an error is worth waiting out; 401/403 raise `KeyRejected`.
+  could be paid twice); `transient()` says whether an error is worth waiting out; 401/403 raise `KeyRejected`, a
+  used-up quota `QuotaExceeded` (its subclass), neither retried.
   Numbers: [providers.md](providers.md#retries).
 - Collection polls retry once (the next round polls again). Page scrapes are one attempt (`retries=0`): the
   scraper's route escalation and the sweep do the retrying.
-- The per-run Oxylabs allowance for page fetches and "key rejected, stop" are pipeline policy, in
-  `scraping.fetch.OxylabsRoute`, not in the connector.
+- The per-run Oxylabs allowance for page fetches and "key rejected or quota used up, stop" are pipeline policy, in
+  `scraping.fetch.OxylabsRoute`, not in the connector; `tasks/fetch_page.py` records the alert and stops the task.
 - `azure_openai.py` is the only LLM client and knows nothing of tasks or jobs. Another LLM vendor needs its own
   connector.
 - Every direct request goes through `connectors.web.unsafe()` (see [Page scraper](#page-scraper)).

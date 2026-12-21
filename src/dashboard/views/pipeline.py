@@ -33,9 +33,14 @@ def render(f=None):
         st.warning("**Paused.** Ticks only record their heartbeat: no collection, no queue work, no spend.",
                    icon=":material/pause_circle:")
     for provider, v in state["rejected_keys"].items():
-        st.error(f"**{provider} rejected its key** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
-                 "untouched, and each tick tries again; fix the key (Railway variables) and it carries on.",
-                 icon=":material/key_off:")
+        if v.get("reason") == "quota used up":
+            st.error(f"**{provider}: quota used up** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
+                     "untouched, and each tick tries again with one request; it carries on once the plan renews or "
+                     "is raised.", icon=":material/money_off:")
+        else:
+            st.error(f"**{provider} rejected its key** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
+                     "untouched, and each tick tries again; fix the key (Railway variables) and it carries on.",
+                     icon=":material/key_off:")
     cols = st.columns(3)
     cols[0].metric("Collection slot", (state["last_collection"] or "none yet")[:16],
                    help="The time of the last scheduled collection's slot: the first one's start, moved forward by "

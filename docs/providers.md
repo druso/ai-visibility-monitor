@@ -28,6 +28,11 @@ spend per run: [deployment.md](deployment.md#spending). Where each engine's sour
 - Polls retry once (`retries=1`): the next poll round tries again anyway. Oxylabs page scrapes don't retry
   (`retries=0`): the scraper escalates routes and the sweep retries.
 - HTTP 401/403 raise `KeyRejected`; what collection then does: [development.md](development.md#collection).
+- A used-up quota raises `QuotaExceeded` (a kind of `KeyRejected`, handled the same way) at once, without the
+  retries: Oxylabs answers HTTP 429 with the JSON body
+  `{"title":"QUOTA_EXCEEDED","detail":"You have reached your plan's quota. Upgrade your plan to continue."}`;
+  Bright Data answers HTTP 402 ("Your current balance is insufficient…", in its Datasets API troubleshooting
+  page). A 429 without that body is a rate limit, retried as above.
 - `transient()` tells a failing provider (network, 429, 5xx) from a refused request; a transient error leaves rows
   waiting without using an attempt.
 

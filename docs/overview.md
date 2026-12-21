@@ -149,7 +149,8 @@ the [README](../README.md).
 
 **Failures** stay with the item that caused them and are visible on its row (`responses.error`, `jobs.last_error`)
 and in the tick's log. An answer the parser can't read keeps its raw reply and is re-extracted after the fix, never
-bought again; an unreachable provider or a rejected key leaves the work for a later tick. The rules:
+bought again; an unreachable provider, a rejected key or a used-up quota leaves the work for a later tick (the
+Pipeline page shows the last two as alerts). The rules:
 [development.md](development.md#collection), [development.md](development.md#job-queue).
 
 ## Code layout

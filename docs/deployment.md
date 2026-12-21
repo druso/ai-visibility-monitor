@@ -121,7 +121,7 @@ Start is allowed once the required checks pass (`dashboard/queries/ops.py`, `che
 database, it is Postgres, the configuration is seeded (brands, active prompts, domain labels, loaded analyses and
 analysis switches), a tick heartbeat came in the last 2 hours from a service on the same database, that service has
 the Oxylabs key and the Azure settings, and the Oxylabs budget isn't spent. Two checks only warn: a provider rejected
-its key, and Bright Data is being collected. So the pipeline can't be started on SQLite (a local database): a local
+its key or used up its quota, and Bright Data is being collected. So the pipeline can't be started on SQLite (a local database): a local
 tick runs only with `tick.py --force`.
 
 **Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, commit, service, database,
@@ -168,9 +168,9 @@ start it creates the schema and seeds empty configuration tables, but it calls n
   shortens the next interval, and slots missed while paused are skipped, not caught up.
 - The slot is used only once a run exists for the day: started now, or run by hand earlier that day (a run by hand on
   the slot day makes the tick start nothing, and leaving the slot due would buy a second run the next day). A
-  collection that couldn't start (budget reached, no key, key rejected) leaves the slot due, and the next tick tries
+  collection that couldn't start (budget reached, no key, key rejected, quota used up) leaves the slot due, and the next tick tries
   again.
-- A failure stays with the item that caused it; an unreachable provider or a rejected key leaves the work for a
+- A failure stays with the item that caused it; an unreachable provider, a rejected key or a used-up quota leaves the work for a
   later tick ([development.md](development.md#collection), [development.md](development.md#job-queue)).
 
 **One tick at a time.** The tick holds `storage/lock.py` `tick_lock()` (a Postgres advisory lock; a file lock next to
@@ -179,6 +179,12 @@ the SQLite file locally); a second tick, or `collect.py` (which takes the same l
 **Records.** Each tick is a row in `ticks` (start, end, a summary line) and its whole output a row in `logs`
 ([Logs and backups](#logs-and-backups)). The Pipeline page shows the checks, the next collection, runs, the queue,
 Azure batches and the logs.
+
+**Alerts.** Above them, the Pipeline page shows a red alert per provider that refuses the account
+(`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"
+(Oxylabs' HTTP 429 `QUOTA_EXCEEDED`, Bright Data's HTTP 402: the plan must renew or be raised;
+[providers.md](providers.md#retries)). The provider's work waits untouched, each tick sends one request to try
+again, and the first call that works clears the alert. The tick's summary line names them too.
 
 ## Spending
 
@@ -230,9 +236,9 @@ SELECT batch_id, task, n_jobs, submitted_at FROM llm_batches WHERE status = 'gon
 SELECT task, last_started, version FROM scheduler_state;
 ```
 
-The Pipeline page should show "Next collection" one interval after the slot and no rejected key.
+The Pipeline page should show "Next collection" one interval after the slot and no rejected key or used-up quota.
 
-The failure paths for a provider outage, a rejected key, a page that crashes the fetch and a batch that crashes or
+The failure paths for a provider outage, a rejected key, a used-up quota, a page that crashes the fetch and a batch that crashes or
 disappears are covered by tests only ([testing.md](testing.md)): check them on a deploy that changes them, and if one
 fires in production, read its tick log first.
 

@@ -235,6 +235,50 @@ def test_submit_outage_leaves_jobs_queued_without_an_attempt(con, oxy):
     runs.finish_run(con, run_id, "oxylabs")
 
 
+QUOTA_BODY = (b'{"title":"QUOTA_EXCEEDED","detail":"You have reached your plan\'s quota. Upgrade your plan to '
+              b'continue."}')   # Oxylabs' answer, HTTP 429, when the plan's quota is used up
+
+
+class QuotaSession:
+    """Oxylabs' session, answering every request with the used-up quota (or, with plain=True, a rate limit)."""
+    def __init__(self, plain=False):
+        self.headers, self.calls, self.plain = {"Authorization": "Bearer test"}, 0, plain
+
+    def request(self, method, url, timeout, **kw):
+        self.calls += 1
+        r = requests.Response()
+        r.status_code, r._content = 429, b"{}" if self.plain else QUOTA_BODY
+        return r
+
+
+def test_used_up_quota_stops_the_provider(con, oxy):
+    """A used-up quota (HTTP 429 QUOTA_EXCEEDED) is sent once, not retried: the rows stay queued without using an
+    attempt, nothing more is sent, and the Pipeline alert says "quota used up" until a call works."""
+    session = QuotaSession()
+    oxy.setattr(oxylabs, "_session", session)
+    oxy.setattr(retry.time, "sleep", lambda s: pytest.fail("a used-up quota must not be retried"))
+    (run_id, _), = runs.start(con, args("oxylabs")).items()
+    assert session.calls == 1
+    assert {tuple(r) for r in con.execute("SELECT status, attempts FROM responses")} == {("queued", 0)}
+    alert = alerts.rejected_keys(con)["oxylabs"]
+    assert alert["reason"] == "quota used up" and "QUOTA_EXCEEDED" in alert["error"]
+
+    oxy.setattr(oxylabs, "submit", lambda engine, prompt, location: f"req-{engine}")
+    assert runs.start(con, retry_args()) == {run_id: "oxylabs"}
+    assert alerts.rejected_keys(con) == {}
+
+
+def test_plain_rate_limit_is_still_retried(con, oxy):
+    """A 429 without the quota body is a rate limit: retried, then the rows are left queued as unreachable."""
+    session, waits = QuotaSession(plain=True), []
+    oxy.setattr(oxylabs, "_session", session)
+    oxy.setattr(retry.time, "sleep", waits.append)
+    runs.start(con, args("oxylabs"))
+    assert waits[:4] == [5, 10, 20, 40]
+    assert {tuple(r) for r in con.execute("SELECT status, attempts FROM responses")} == {("queued", 0)}
+    assert alerts.rejected_keys(con) == {}
+
+
 def test_rejected_key_at_submit_and_poll(con, oxy):
     """P2: a rejected key leaves the rows as they are, sends nothing more, and is shown until a call works."""
     calls = []
