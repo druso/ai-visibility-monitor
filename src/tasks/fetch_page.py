@@ -26,12 +26,12 @@ from urllib.parse import urlsplit
 import requests
 
 import config
-from storage import db, spend
+from storage import alerts, db, spend
 import jobqueue
 from analysis import light, quotes
 from common import urls
 from connectors import oxylabs
-from scraping.fetch import Context, cfg, fetch_page, skip_reason
+from scraping.fetch import REFUSED, Context, cfg, fetch_page, skip_reason
 
 
 TASK = "fetch_page"
@@ -273,7 +273,7 @@ def submit(con, ctx_args, jobs):
             jobqueue.item_failed(con, job, "fetch", out)
             counts["error"] += 1
             continue
-        if ctx.oxylabs.rejected and out["status"] != "ok" and "Oxylabs rejected" in (out["error"] or ""):
+        if ctx.oxylabs.rejected and out["status"] != "ok" and (out["error"] or "").startswith(REFUSED):
             continue   # left running: released by the Stop below without using an attempt
         jobqueue.add_usage(con, job["id"], cost=out["cost"])   # spent, even if storing fails
         try:
@@ -287,8 +287,12 @@ def submit(con, ctx_args, jobs):
         counts[out["status"].split(":")[0]] += 1
     con.commit()
     print(f"[{TASK}] {len(jobs)} pages: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
-    if ctx.oxylabs.rejected:
-        raise jobqueue.Stop(f"Oxylabs rejected the key ({ctx.oxylabs.rejected}); check oxylab_key")
+    if e := ctx.oxylabs.rejected:
+        alerts.key_rejected(con, "oxylabs", e)
+        raise jobqueue.Stop(f"{REFUSED}: {e.reason} ({e}); " + ("its work waits until the plan renews or is raised"
+                                                                 if e.reason == "quota used up" else "check oxylab_key"))
+    if any(o["status"] == "ok" and (o["route"] or "").startswith("oxylabs") for o in outcomes if isinstance(o, dict)):
+        alerts.key_ok(con, "oxylabs")
 
 
 def register(direct_only=False):

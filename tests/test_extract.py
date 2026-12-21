@@ -178,3 +178,49 @@ def test_rebuild_runs_once_per_code_version(con, monkeypatch):
         "oxylabs", "gemini")
     assert con.execute("SELECT COUNT(*) FROM mentions").fetchone()[0] > 0
     assert not derived.due(con)
+
+
+def _page(con, key, fetched=False, alias_of=None, first_seen="2026-11-10"):
+    pid = con.execute("INSERT INTO pages (url_key, url, domain, first_seen, status, alias_of) VALUES (?,?,?,?,?,?) "
+                      "RETURNING id", (key, key, urls.domain(key), first_seen,
+                                       "alias" if alias_of else ("ok" if fetched else None), alias_of)).fetchone()[0]
+    if fetched:
+        vid = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, text_md, word_count, route) "
+                          "VALUES (?, '2026-11-11', 'h', 'Rose walk.', 2, 'direct') RETURNING id", (pid,)).fetchone()[0]
+        con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, pid))
+    return pid
+
+
+def _pages(con):
+    return {r["id"]: (r["url_key"], r["status"], r["alias_of"]) for r in con.execute("SELECT * FROM pages")}
+
+
+def test_remap_pages_to_new_url_rules(con):
+    """After url_key()'s rules change (docs/database.md, "Tables", after `pages`): a page takes its new key in place,
+    or becomes the alias of the page that has it; the fetched one keeps or takes the key. A second run changes
+    nothing."""
+    base = "https://shop.orchardhall.com/products/"
+    alone = _page(con, base + "candle?oppcref=1")                           # new key free: re-keyed in place
+    plain = _page(con, base + "gloves")                                     # unfetched, has the new key
+    fetched_variant = _page(con, base + "gloves?variant=7", fetched=True)    # fetched: takes the key
+    kept = _page(con, base + "tin", fetched=True)                           # fetched, has the new key
+    variant = _page(con, base + "tin?variant=3", first_seen="2026-11-01")   # becomes its alias
+    redirect = _page(con, "https://old.example/tin", alias_of=variant)      # an alias of it follows
+    mug_variant = _page(con, base + "mug?variant=1")                        # the bare URL redirects here
+    mug = _page(con, base + "mug", alias_of=mug_variant)
+    con.commit()
+    counts = store.remap_pages(con)
+    con.commit()
+    assert counts == {"pages re-keyed": 1, "pages merged": 3}
+    assert _pages(con)[mug_variant] == (base + "mug", None, None)
+    assert _pages(con)[mug] == (base + "mug?variant=1", "alias", mug_variant)
+    pages = _pages(con)
+    assert pages[alone] == (base + "candle", None, None)
+    assert pages[fetched_variant] == (base + "gloves", "ok", None)
+    assert pages[plain] == (base + "gloves?variant=7", "alias", fetched_variant)
+    assert pages[kept] == (base + "tin", "ok", None)
+    assert pages[variant] == (base + "tin?variant=3", "alias", kept)
+    assert pages[redirect][2] == kept
+    assert con.execute("SELECT first_seen FROM pages WHERE id = ?", (kept,)).fetchone()[0] == "2026-11-01"
+    assert store.remap_pages(con) == {}
+    assert _pages(con) == pages

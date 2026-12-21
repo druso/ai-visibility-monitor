@@ -1,6 +1,8 @@
-"""Keys a provider rejected (HTTP 401/403), for the Pipeline page and the tick summary. One scheduler_state row
-(task 'key_rejected'), JSON in `version`: {provider: {"since", "last", "error"}}. A rejected provider is skipped
-for the rest of the tick and tried again by the next one; the first call that works clears its entry."""
+"""Providers that refuse the account: a rejected key (HTTP 401/403) or a used-up quota (connectors/retry.py,
+QuotaExceeded), for the Pipeline page and the tick summary. One scheduler_state row (task 'key_rejected'), JSON in
+`version`: {provider: {"since", "last", "error", "reason"}}, reason "key rejected" or "quota used up". A refused
+provider is skipped for the rest of the tick and tried again by the next one; the first call that works clears its
+entry."""
 import json
 from datetime import datetime, timezone
 
@@ -12,7 +14,8 @@ def _now():
 
 
 def rejected_keys(con):
-    """{provider: {"since", "last", "error"}} for the keys rejected and not yet working again."""
+    """{provider: {"since", "last", "error", "reason"}} for the providers refusing the account and not yet working
+    again."""
     row = con.execute("SELECT version FROM scheduler_state WHERE task = ?", (TASK,)).fetchone()
     return json.loads(row[0]) if row and row[0] else {}
 
@@ -25,13 +28,16 @@ def _save(con, keys):
 
 
 def key_rejected(con, provider, error):
-    """Record that the provider rejected its key. Commits (with whatever the caller has pending), so the record
+    """Record that the provider refused the account: `error` is a retry.KeyRejected (its `reason` says whether the key
+    or the quota) or a message (a rejected key). Commits (with whatever the caller has pending), so the record
     survives the rollback that follows a jobqueue.Stop."""
     keys = rejected_keys(con)
     since = keys.get(provider, {}).get("since") or _now()
-    keys[provider] = {"since": since, "last": _now(), "error": str(error)[:300]}
+    reason = getattr(error, "reason", "key rejected")
+    keys[provider] = {"since": since, "last": _now(), "error": str(error)[:300], "reason": reason}
     _save(con, keys)
-    print(f"[{provider}] Key rejected: {str(error)[:200]}. Skipped until it works again (check it on the Pipeline page).")
+    print(f"[{provider}] {reason.capitalize()}: {str(error)[:200]}. Skipped until it works again (check it on the "
+          f"Pipeline page).")
 
 
 def key_ok(con, provider):

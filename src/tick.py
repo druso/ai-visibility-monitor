@@ -119,7 +119,8 @@ def tick(con, dry_run):
         for run_id, provider in {**touched, **pending}.items():   # a run whose every submit failed is finished too
             runs.finish_run(con, run_id, provider)
         if rejected := alerts.rejected_keys(con):
-            summary.append("key rejected: " + ", ".join(f"{p} (since {v['since'][:16]})" for p, v in rejected.items()))
+            summary.append(", ".join(f"{p} {v.get('reason', 'key rejected')} (since {v['since'][:16]})"
+                                     for p, v in rejected.items()))
 
     if not dry_run and derived.due(con):
         counts = derived.rebuild(con)   # a parser or rule changed in a deploy: re-derive past data (configuration too)

@@ -6,10 +6,10 @@ import requests
 from connectors import retry
 
 
-def response(status):
+def response(status, body=b"{}"):
     r = requests.Response()
     r.status_code = status
-    r._content = b"{}"
+    r._content = body
     return r
 
 
@@ -57,3 +57,20 @@ def test_rejected_key_and_transient():
     assert retry.transient(requests.HTTPError(response=response(503)))
     assert not retry.transient(requests.HTTPError(response=response(404)))
     assert not retry.transient(RuntimeError("job faulted"))
+
+
+def test_used_up_quota_raises_at_once():
+    """Oxylabs' 429 QUOTA_EXCEEDED and Bright Data's 402 aren't retried: QuotaExceeded, handled like a rejected key."""
+    quota = response(429, b'{"title":"QUOTA_EXCEEDED","detail":"You have reached your plan\'s quota."}')
+    for r in (quota, response(402, b"{\"error\": \"Your current balance is insufficient\"}")):
+        s = Session(r, response(200))
+        with pytest.raises(retry.QuotaExceeded) as e:
+            retry.request(s, "POST", "u")
+        assert s.calls == 1 and e.value.reason == "quota used up"
+        assert isinstance(e.value, retry.KeyRejected) and not retry.transient(e.value)
+
+
+def test_plain_rate_limit_is_retried():
+    for body in (b"{}", b"Too Many Requests", b'{"title": "RATE_LIMITED"}'):
+        s = Session(response(429, body), response(200))
+        assert retry.request(s, "POST", "u").status_code == 200 and s.calls == 2

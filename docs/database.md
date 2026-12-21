@@ -205,7 +205,7 @@ The `scheduler_state` rows:
 |---|---|
 | `collect` | `last_started`: the current collection slot, the first scheduled collection's time moved forward by whole intervals, so late ticks and manual runs don't shift the schedule |
 | `tick_heartbeat` | the last tick's time, commit, database and the keys it sees (never their values), as JSON in `version` |
-| `key_rejected` | the providers whose key was rejected and not yet working again, as JSON `{provider: {since, last, error}}` in `version` (`storage/alerts.py`) |
+| `key_rejected` | the providers whose key was rejected or whose quota is used up, and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected` or `quota used up` (`storage/alerts.py`) |
 | `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of every parser's extractor version, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick re-extracts and rebuilds mentions, light analyses and quote checks |
 | `config` | `version`: `config_tables.config_version()` the last `analysis.apply_config()` applied |
 | `light` | when the light analyses were last rebuilt in full, and `analysis.light.version()` of that rebuild |
@@ -256,13 +256,22 @@ the scraper's content) survives.
 | `pages` | page an AI answer cites, links inline or lists (organic results don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`, `first_seen` (run date of the first answer using it). The scraper's state: `status` (NULL = not fetched, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`), `http_status`, `last_fetched`, `next_fetch` (due again: a failed fetch's retry, or a refetch by hand; no scheduled refetch), `attempts` (failed fetches in a row), `last_error`, `current_version_id`, `alias_of` (the page a redirect or canonical link points to) |
 
 `url_key` (`common.urls.url_key()`) is the URL with `https`, a lower-case host without `www.` or a default port, no
-fragment or tracking parameters (`utm_*`, `gclid`, `fbclid`, `srsltid`, `mc_*`, `ref`, `ref_src`), the other
-parameters sorted, uniform percent-encoding, and no trailing `/` except on the root. It never follows redirects or
-`rel=canonical` (those need a fetch: the scraper records them as aliases, `pages.alias_of`), so it stays a pure
-function of the URL given and re-extraction is deterministic. It identifies a page in `pages`, so its rules are pinned
-by `tests/test_urls.py`. It must stay stable: re-extraction finds a source's page by `url_key`, so changed rules
-would create new page rows and leave the old pages without their sources. A change to `url_key()` ships only with a
-step that remaps `pages.url_key` (merging pages that now share a key).
+fragment, tracking tags or shop state (`common.urls.TRACKING`: `utm_*`, `gclid`, `fbclid`, `srsltid`, `mc_*`, `ref`,
+`ref_src`; the shop and AI-shopping tags `oppcref`, `_gsid`, `smsclickid`, `smscode`, `cmpid`, `mkcid`, `mkevt`,
+`mkrid`, `chn`, `google_free_listing_action`, `site_refer`; and `variant`, `country`, `currency`, so one product is one
+page whichever variant or price list the link opened; product options such as `sku`, `size`, `color` and `lang` stay),
+the other parameters sorted, uniform percent-encoding, and no trailing `/` except on the root. It never follows
+redirects or `rel=canonical` (those need a fetch: the scraper records them as aliases, `pages.alias_of`), so it stays
+a pure function of the URL given and re-extraction is deterministic. It identifies a page in `pages`, so its rules are
+pinned by `tests/test_urls.py`, and re-extraction finds a source's page by it.
+
+**When the rules change**, `common.urls.VERSION` is bumped. The rebuild (the tick's, after a deploy, or
+`python src/rebuild.py`) then runs `extraction.store.remap_pages()` before re-extracting: each page's key is
+recomputed from its old key. A page whose new key is free takes it in place. If another page already has it, the two
+are one page: the one with a fetched version, or the one the other already redirects to, keeps (or takes, by
+swapping keys) the new key, the other becomes its alias (`status` `alias`, `alias_of`), as a redirect would; its
+aliases follow, and the earlier `first_seen` is kept. Ids never change, so versions, analyses and sources stay attached; nothing is fetched again. `pages.url` and
+`organic_results.url_key` follow the new rules too. A second run changes nothing.
 
 ### Tracing a page back to its answers
 
@@ -340,6 +349,12 @@ and the organic results.
   cut at the first of: the copy button, an h1 (`# Shared`), the follow-up quiz, the sources panel (a list item
   starting with an image, a lone gstatic favicon or thumbnail, a "Site·Author" line), "Show all", "AI responses may
   include mistakes". Images, chips, card buttons, ratings and review counts are dropped.
+- **Source chips and product cards** (`google_answer_clean()`): a source chip in the answer is a word joiner (U+2060),
+  the source's name and maybe "+N", at the end of a line; it is dropped, so a source whose name is a brand's isn't a
+  mention of it (the source itself comes from the json). A product card is a link to Google's product viewer whose
+  text ends "Go to product viewer dialog for this item.": inline in an AI Overview, the product name glued to that
+  phrase; in AI Mode a block (image, name, price, merchant). Only the product name stays: it is the answer naming the
+  product, while price and merchant are shopping data.
 - **Read from the json** (answers without markdown, and the AI Overview quotes of its sources): the local-pack
   button labels glued before a text ("Call Directions Website Best for…") are stripped only before a capitalised
   word, so "Call ahead to book" keeps its first word (`strip_buttons()` in `extraction/parsers/common.py`).

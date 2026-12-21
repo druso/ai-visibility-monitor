@@ -91,6 +91,20 @@ def with_perspective(con, f, brand=None):
     return replace(f, perspective=brand, branded_ids=ids)
 
 
+def perspective_options(con):
+    """(options, default) for the perspective selector: None (our brands as one) and our brands, `own` before
+    `own_property`, by name; the instance's default perspective (config_tables.default_perspective(), which raises
+    ConfigError for a bad setting) first. default is that brand, or None."""
+    own = sorted((b for b in config_tables.brands(con) if b["kind"] in config_tables.OWN_KINDS),
+                 key=lambda b: (b["kind"] != "own", b["name"]))
+    default = config_tables.default_perspective(con)
+    options = [None, *(b["name"] for b in own)]
+    if default:
+        options.remove(default)
+        options.insert(0, default)
+    return options, default
+
+
 def base_sql(f, branded=None, statuses=("done",), start=None):
     """(sql, params) selecting the base set's answers: id, run_date, engine, status, prompt columns. branded: 0, 1 or
     None (both); statuses None = every status; start overrides the window's start (trends read earlier weeks)."""
@@ -279,14 +293,24 @@ def first_mention(con, f, by=(), brands=None):
     return _count(_brand_flags(ans, h, _brands(h, brands, us(f)), "first"), "flag", ["brand", *by])
 
 
+def _our_other_brands(con, f):
+    """From a brand's perspective, our brands other than it."""
+    return {b["name"] for b in config_tables.brands(con) if b["kind"] in config_tables.OWN_KINDS
+            and b["name"] != f.perspective}
+
+
 @metric("share_of_voice")
 def share_of_voice(con, f, by=(), brands=None):
     """Per brand: answers naming it ÷ (answers naming us, as one brand, + Σ over competitors of answers naming each),
-    over answered non-branded answers."""
+    over answered non-branded answers. From a brand's perspective our other brands are not among the units, so they
+    get no row (they would read above 100%)."""
     ans, h = answers(con, f), hits(con, f)
     by = list(by)
     h = h.merge(ans[["response_id", *by]], on="response_id")
     units = h[h["kind"].isin(("us", "competitor"))]
+    if f.perspective:
+        h = units
+        brands = None if brands is None else [b for b in brands if b not in _our_other_brands(con, f)]
     named = h.groupby(["brand", *by]).size().rename("k").reset_index()
     if brands is not None:   # every brand asked for, 0 where not named
         groups = ans[by].drop_duplicates() if by else pd.DataFrame(index=[0])
@@ -457,7 +481,8 @@ def compare(fn, con, f, key_cols=(), **kw):
 def trend(fn, con, f, since=None, **kw):
     """A metric per ISO week from `since` (default: the first week with data) to the window's end, rolled over the
     window's length (each week = the sum of k and n of it and the weeks before it, `f.weeks` in all), with Wilson
-    intervals. Weeks without data count as zero."""
+    intervals. Weeks without data count as zero; a metric by brand (or another key) with no rows at all gives no
+    rows."""
     start = since or con.execute("SELECT MIN(run_date) FROM runs WHERE provider = ?", (f.provider,)).fetchone()[0]
     if start is None:
         return pd.DataFrame(columns=["week", "k", "n", "rate", "lo", "hi"])
@@ -475,6 +500,8 @@ def trend(fn, con, f, since=None, **kw):
         for c, v in zip(keys, key if isinstance(key, tuple) else (key,)):
             rolled[c] = v
         out.append(rolled)
+    if not out:   # keyed by brand, domain…, and nothing in any week (no answers yet)
+        return pd.DataFrame(columns=[*keys, "week", "k", "n", "rate", "lo", "hi"])
     out = stats.add_wilson(pd.concat(out, ignore_index=True)[[*keys, "week", "k", "n"]])
     return _no_interval(out) if getattr(fn, "key", None) in NO_INTERVAL else out
 

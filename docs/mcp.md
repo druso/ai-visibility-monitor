@@ -33,10 +33,12 @@ to wake up: if the first call fails, ask again.
 
 **How to read the figures** (Claude is told the same): figures cover a window of ISO weeks (4 by default, ending with
 the latest run) and come with `k` of `n` and a 95% interval (none on share of voice and citation share); a change is
-shown only when it is statistically significant; headline figures leave out the prompts that name your own brands and
-the searches where Google showed no AI answer; an LLM field "not yet evaluated" has unknown accuracy; an LLM
+shown only when it is statistically significant; "us" is your brands as one, or the instance's default perspective
+when it sets one (`get_overview` and `list_brands` say `default_perspective`; every window tool's `filters.us` says
+whose figures they are; `perspective` picks another brand of yours, or `"Our brands"` for all of them as one);
+headline figures leave out the prompts that name us and the searches where Google showed no AI answer; an LLM field "not yet evaluated" has unknown accuracy; an LLM
 analysis's figures are refused under a perspective it isn't about (an analysis of your main brand, read from a
-second brand's perspective); the analysis tools read the main analysis unless asked for another by name
+second brand's perspective: ask with `perspective: "Our brands"` or that brand); the analysis tools read the main analysis unless asked for another by name
 (`get_overview` names it). Ask Claude for the window and the `n` of any figure you plan to repeat.
 
 **Sizes.** Results are compact JSON. A tool's `limit` defaults to 50 rows, at most 500; a capped result says
@@ -45,8 +47,10 @@ second brand's perspective); the analysis tools read the main analysis unless as
 Large results fill Claude's context fast: ask for fewer rows rather than more.
 
 **Errors.** A bad parameter (an unknown metric, brand, engine, analysis, field, page or answer id; a malformed date or
-search query) returns a tool error with a one-line reason, and the allowed values where there is a list; never a
-traceback. Anything else returns "internal error (<type>); the call was logged".
+search query; a default perspective in `settings.yaml` that isn't one of your brands) returns a tool error with a
+one-line reason, and the allowed values where there is a list; never a traceback. On an instance with no analysis, the
+analysis tools and figures say that no analysis is configured. On a database with no answers yet, every tool answers
+with empty results in its usual shape. Anything else returns "internal error (<type>); the call was logged".
 
 ## Running the service (admin)
 

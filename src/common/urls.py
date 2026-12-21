@@ -1,6 +1,6 @@
 """URLs as the pipeline identifies them: a page's url_key, the cleaned URL the scraper fetches, the domain, and the
-passages a #:~:text= fragment points at. url_key()'s rules are pinned by tests/test_urls.py; changing them needs a
-step that remaps pages.url_key (docs/database.md, "Tracing a page back to its answers")."""
+passages a #:~:text= fragment points at. url_key()'s rules are pinned by tests/test_urls.py; changing them bumps
+VERSION, and the rebuild remaps pages.url_key (docs/database.md, "Tables", after the `pages` table)."""
 import re
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse, urlsplit, urlunsplit
 
@@ -19,7 +19,12 @@ def in_domains(domain, names):
 
 # ---- URLs --------------------------------------------------------------------------------------------------------
 
-TRACKING = re.compile(r"(utm_.*|gclid|fbclid|srsltid|mc_.*|ref|ref_src)", re.I)
+# Parameters that don't change the page: tracking tags, and a shop's state (which variant is picked, the country and
+# currency it shows prices in). Dropped from url_key() and clean_url(): docs/database.md, "Tables", after `pages`.
+TRACKING = re.compile(r"(utm_.*|gclid|fbclid|srsltid|mc_.*|ref|ref_src"
+                      r"|oppcref|_gsid|smsclickid|smscode|cmpid|mkcid|mkevt|mkrid|chn|google_free_listing_action"
+                      r"|site_refer|variant|country|currency)", re.I)
+VERSION = 2   # of url_key()'s rules: a change remaps pages.url_key (extraction/store.remap_pages())
 
 
 def clean_url(url):

@@ -3,7 +3,8 @@
 Extractor versions are bumped by hand, next to the code they version: an engine's number in its provider's parser
 module when that parser changes, parsers/common.py's VERSION when shared code does (source(), usable(),
 text_fragment(), the quote rules, store.by_page()). `python src/rebuild.py extract` re-extracts the answers written
-by an older version. Changing url_key() also needs a step that remaps pages.url_key."""
+by an older version. A change to url_key()'s rules bumps common/urls.py's VERSION: store.remap_pages() then brings
+pages.url_key to them before re-extraction (collection/derived.py)."""
 from extraction import parsers
 from extraction.parsers import common
 

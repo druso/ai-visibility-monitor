@@ -149,6 +149,31 @@ def test_defaults_are_the_sidebars(path):
     assert out["filters"]["provider"] == "oxylabs" and out["filters"]["weeks"] == 4 and out["mode"] == "compare"
 
 
+def test_a_default_perspective_is_used_when_none_is_passed(path, monkeypatch):
+    monkeypatch.setattr(tools.config, "PERSPECTIVE", "River Cabins")
+    out = call(path, "get_metric", metric="visibility", end="2026-11-08")
+    assert out["filters"]["us"] == "River Cabins"
+    assert out == call(path, "get_metric", metric="visibility", end="2026-11-08", perspective="River Cabins")
+    as_one = call(path, "get_metric", metric="visibility", end="2026-11-08", perspective=m.US)
+    assert as_one["filters"]["us"] == m.US
+    assert call(path, "get_overview")["default_perspective"] == "River Cabins"
+    assert call(path, "list_brands")["default_perspective"] == "River Cabins"
+    # An analysis about Orchard Hall is refused under the default, readable with 'Our brands'.
+    assert "Use perspective 'Our brands'" in error(path, "get_metric", metric="headline_rate")
+    call(path, "get_metric", metric="headline_rate", perspective=m.US)
+    monkeypatch.setattr(tools.config, "PERSPECTIVE", None)
+    assert as_one == call(path, "get_metric", metric="visibility", end="2026-11-08")   # unset: as today
+    assert call(path, "get_overview")["default_perspective"] is None
+
+
+@pytest.mark.parametrize("name", ["Nobody", "Rosewood Gardens"])
+def test_a_bad_default_perspective_is_a_tool_error(path, call_log, monkeypatch, name):
+    monkeypatch.setattr(tools.config, "PERSPECTIVE", name)
+    for tool, args in (("get_metric", {"metric": "visibility"}), ("get_overview", {})):
+        assert "settings.yaml sets perspective" in error(path, tool, **args)
+        assert json.loads(call_log.read_text().splitlines()[-1])["outcome"] == "invalid"
+
+
 def test_compare_by_engine_and_the_cap(path):
     out = call(path, "get_metric", metric="visibility", by=["engine"], end="2026-11-08", limit=1)
     assert out["truncated"] and out["total"] > 1 and len(out["rows"]) == 1
@@ -175,7 +200,7 @@ def test_answer_text_is_cut(path):
     ("get_analysis", {"field": "nope"}, "prominence"),
     ("get_examples", {"kind": "field"}, "needs"),
     ("get_analysis", {"perspective": "River Cabins"}, "reads how content presents Orchard Hall"),
-    ("get_metric", {"metric": "headline_rate", "perspective": "River Cabins"}, "Use no perspective"),
+    ("get_metric", {"metric": "headline_rate", "perspective": "River Cabins"}, "Use perspective 'Our brands'"),
     ("get_examples", {"kind": "field", "field": "prominence", "value": "key", "perspective": "River Cabins"},
      "Orchard Hall"),
     ("get_definitions", {"key": "nope"}, "visibility"),

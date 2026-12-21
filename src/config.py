@@ -11,10 +11,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent          # the code's root: src/, .env
 
-# Variables that name which database or which deployment: with an instance folder they come from the environment or
-# the instance's .env only, never from the core's .env (docs/configuration.md, "Several instances on one checkout").
+# Variables that name which database or which deployment, and the dashboard's passwords: with an instance folder they
+# come from the environment or the instance's .env only, never from the core's .env (docs/configuration.md, "Several
+# instances on one checkout").
 INSTANCE_ONLY = ["DATABASE_URL", "RAILWAY_DB", "mcp_database_url", "mcp_service_database_url", "mcp_tokens",
-                 "mcp_public_host"]
+                 "mcp_public_host", "app_password", "admin_password"]
+OFF = "off"   # a setting with this value is off: the lookup stops there (docs/configuration.md, "Secrets")
 
 
 def locate(environ, root):
@@ -55,16 +57,16 @@ def _from_file(path, name):
 def source(name):
     """Where secret(name) comes from: (value, 'environment' | 'instance .env' | 'core .env' | None). Lookup order:
     the environment, the instance's .env, the core's .env (not for INSTANCE_ONLY names when there is an instance
-    folder); an empty value counts as unset. docs/configuration.md, "Several instances on one checkout"."""
-    value = os.environ.get(name) or os.environ.get(name.upper())
-    if value and value.strip():
-        return value.strip(), "environment"
+    folder); an empty value counts as unset. The value `off` (any case) stops the lookup: (None, 'off (<where>)').
+    docs/configuration.md, "Secrets" and "Several instances on one checkout"."""
+    found = [(os.environ.get(name) or os.environ.get(name.upper()), "environment")]
     files = list(zip(ENV_FILES, ["instance .env", "core .env"] if len(ENV_FILES) > 1 else ["core .env"]))
     if len(files) > 1 and name.lower() in {n.lower() for n in INSTANCE_ONLY}:
         files = files[:1]
-    for path, label in files:
-        value = _from_file(path, name)
+    for value, label in found + [(_from_file(path, name), label) for path, label in files]:
         if value and value.strip():
+            if value.strip().lower() == OFF:
+                return None, f"off ({label})"
             return value.strip(), label
     return None, None
 
@@ -86,6 +88,11 @@ POLL_ERROR_GRACE_S = 2 * 3600   # a collection job whose polls keep failing (net
                                  # submitted is failed as 'unanswered', so --retry-failed sends it again
 
 ENGINES = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode"]   # Perplexity isn't collected: docs/providers.md
+
+# The perspective the dashboard and the MCP server open on: one of our brands' names (kind own or own_property), or
+# None = our brands as one. Readers can still switch. Checked when read (config_tables.default_perspective()): a name
+# that isn't one of our brands stops the dashboard's pages and the MCP tools. docs/configuration.md, "settings.yaml".
+PERSPECTIVE = None
 
 # Scraping providers that collect the answers, and the budget each may spend. Collection (collect.py, the tick)
 # runs every provider here whose key is set (each as its own run per day, so the dashboard can switch between them)
@@ -271,13 +278,14 @@ LLM_SYNC = {
 # Each top-level key replaces or merges into the setting of the same name in capitals: a mapping merges key by key
 # (a nested mapping too), anything else replaces. An unknown top-level key, provider or task stops the start, so a
 # typo can't be ignored silently. docs/configuration.md, "settings.yaml".
-OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PROVIDERS", "SCHEDULE", "TICK", "TASKS",
-               "SCRAPER", "LLM_MODELS", "LLM_BATCH", "LLM_PRICES", "LLM_SYNC"]
+OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PERSPECTIVE", "PROVIDERS", "SCHEDULE",
+               "TICK", "TASKS", "SCRAPER", "LLM_MODELS", "LLM_BATCH", "LLM_PRICES", "LLM_SYNC"]
 CLOSED = {"PROVIDERS", "TASKS"}   # their keys are fixed by the code: an override can't add one
 
 
 class SettingsError(ValueError):
-    """settings.yaml names a setting, provider or task that doesn't exist, or isn't a mapping."""
+    """settings.yaml names a setting, provider or task that doesn't exist, isn't a mapping, or (perspective) isn't a
+    name."""
 
 
 def _merge(base, over):
@@ -304,6 +312,8 @@ def apply_settings(path=SETTINGS_FILE, target=None):
             unknown = [k for k in value if k not in target[name]]
             if unknown:
                 raise SettingsError(f"{path}: unknown {key} entry {unknown[0]!r} (known: {', '.join(target[name])})")
+        if name == "PERSPECTIVE" and value is not None and not (isinstance(value, str) and value.strip()):
+            raise SettingsError(f"{path}: perspective must be one of our brands' names, or null")
         target[name] = _merge(target[name], value)
     return data
 

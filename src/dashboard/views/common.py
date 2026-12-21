@@ -101,8 +101,9 @@ def brand_scale(brands):
 # ---- Filters -------------------------------------------------------------------------------------------------------
 
 def sidebar_filters():
-    """The global filters (sidebar): provider, engines, prompt groups, window end and length. Returns a Filters, or
-    None when there are no runs yet."""
+    """The global filters (sidebar): provider, engines, prompt groups, window end and length, perspective (opening on
+    the instance's default). Returns a Filters, None when there are no runs yet, or the ConfigError of a bad default
+    perspective (shown in the sidebar; the data pages show it instead of figures)."""
     opts = q(_options)
     if not opts["runs"]:
         st.sidebar.info("No data yet: no collection has run.")
@@ -120,10 +121,14 @@ def sidebar_filters():
     labels = dict(opts["groups"])
     groups = sb.multiselect("Prompt groups", list(labels), default=list(labels), key="f_groups",
                             format_func=lambda g: f"{g}. {labels[g]}")
-    own = [b["name"] for b in q(config_tables.brands) if b["kind"] in config_tables.OWN_KINDS]
-    own.sort(key=lambda n: (next(b["kind"] for b in q(config_tables.brands) if b["name"] == n) != "own", n))
-    perspective = sb.selectbox("Perspective", [None, *own], key="f_perspective",
-                               format_func=lambda b: "Our brands, as one" if b is None else b,
+    try:
+        options, default = q(m.perspective_options)
+    except config_tables.ConfigError as e:   # a bad default perspective: no figure under an unintended "us"
+        sb.error(str(e), icon=":material/error:")
+        return e
+    perspective = sb.selectbox("Perspective", options, key="f_perspective",
+                               format_func=lambda b: "Our brands, as one" if b is None else
+                               f"{b} (default)" if b == default else b,
                                help=definitions.tooltip("perspective"))
     f = m.Filters(provider, end, length,
                   None if set(engines) == set(config.ENGINES) else tuple(engines),
@@ -131,7 +136,8 @@ def sidebar_filters():
     if perspective:
         f = q(_perspective, f, perspective)
     sb.caption(f"Window: {f.window.start} to {f.window.end} · previous: {f.previous().window.start} to "
-               f"{f.previous().window.end}")
+               f"{f.previous().window.end}  \nPerspective: {perspective or 'our brands, as one'}"
+               + (" (this instance's default)" if perspective and perspective == default else ""))
     return f
 
 

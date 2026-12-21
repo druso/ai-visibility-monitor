@@ -132,8 +132,9 @@ and one package per layer.
   per `BATCH` prompts.
 - **Failures stay with their item:** `store_result()` commits the raw reply before extracting, so a parser exception
   fails only that answer (`parse: …`). An unreachable provider leaves rows `queued`/`pending` without using an
-  attempt. A rejected key: the first submit goes alone, so the others aren't sent; the provider is skipped for the
-  rest of the tick, its rows untouched, and `storage/alerts.py` records it for the Pipeline page until a call works.
+  attempt. A rejected key or a used-up quota: the first submit goes alone, so the others aren't sent; the provider is
+  skipped for the rest of the tick, its rows untouched, and `storage/alerts.py` records it (with its reason, "key
+  rejected" or "quota used up") for the Pipeline page until a call works. Each tick then sends one request.
 - `store_result()` is the one place collection calls extraction and analysis: `extract()`, then mentions and light
   analyses for that answer.
 - **Spend** is estimated by `storage.spend.spent()` from the connectors' `PRICES` and the database, against
@@ -144,12 +145,13 @@ and one package per layer.
 
 - One module per service: auth, endpoints, payloads, retries, prices. They know no database and no pipeline.
 - **`retry.py`** retries 429/5xx and network errors with backoff, a POST only when it never connected (a resent job
-  could be paid twice); `transient()` says whether an error is worth waiting out; 401/403 raise `KeyRejected`.
+  could be paid twice); `transient()` says whether an error is worth waiting out; 401/403 raise `KeyRejected`, a
+  used-up quota `QuotaExceeded` (its subclass), neither retried.
   Numbers: [providers.md](providers.md#retries).
 - Collection polls retry once (the next round polls again). Page scrapes are one attempt (`retries=0`): the
   scraper's route escalation and the sweep do the retrying.
-- The per-run Oxylabs allowance for page fetches and "key rejected, stop" are pipeline policy, in
-  `scraping.fetch.OxylabsRoute`, not in the connector.
+- The per-run Oxylabs allowance for page fetches and "key rejected or quota used up, stop" are pipeline policy, in
+  `scraping.fetch.OxylabsRoute`, not in the connector; `tasks/fetch_page.py` records the alert and stops the task.
 - `azure_openai.py` is the only LLM client and knows nothing of tasks or jobs. Another LLM vendor needs its own
   connector.
 - Every direct request goes through `connectors.web.unsafe()` (see [Page scraper](#page-scraper)).
@@ -310,7 +312,9 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   with `frame()`, not `pd.read_sql_query`), results cached 10 minutes. Never cache a connection: Streamlit reruns on
   other threads.
 - **Perspective:** `Filters.perspective` and `metrics.with_perspective()` make "us" one brand of ours with its own
-  branded prompts. Label "us" with `metrics.us(f)`, never `metrics.US`. LLM figures show only under a perspective the
+  branded prompts. `Filters` are built in two places only, the sidebar (`views.common.sidebar_filters()`, options from
+  `metrics.perspective_options()`) and the MCP's `tools.filters()`; both start from the instance's default,
+  `config_tables.default_perspective()` (settings.yaml `perspective`; a `ConfigError` when it isn't one of our brands). Label "us" with `metrics.us(f)`, never `metrics.US`. LLM figures show only under a perspective the
   analysis is about (`metrics.analysis_applies()`). "Names us" on the Sources page detail and the SEO page reads
   `page_facts.names_ours` (all our brands, no perspective).
 - **Comparisons:** `metrics.compare()` lists every brand of either window in both. Share of voice and citation

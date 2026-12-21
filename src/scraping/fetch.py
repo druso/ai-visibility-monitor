@@ -24,6 +24,9 @@ CHALLENGE = re.compile(r"just a moment\.\.\.|attention required|cf-chl-|captcha|
                        r"enable javascript and cookies", re.I)
 
 
+REFUSED = "Oxylabs refused the account"   # starts a page's error when the key was rejected or the quota used up
+
+
 def cfg():
     return config.SCRAPER
 
@@ -31,11 +34,11 @@ def cfg():
 class OxylabsRoute:
     """The Oxylabs routes (connectors/oxylabs.py scrape(), without or with JavaScript rendering) with this run's
     allowance: spend is capped per run (max_oxylabs_per_run) and by the budgets (fetch_page's monthly one, Oxylabs'
-    total). A rejected key stops the run."""
+    total). A rejected key or a used-up quota stops the run."""
     def __init__(self, key, allowance):
         self.key, self.allowance, self.lock = key, allowance, threading.Lock()
         self.used = 0
-        self.rejected = None   # set when Oxylabs rejects the key: the run stops
+        self.rejected = None   # the retry.KeyRejected (or QuotaExceeded) when Oxylabs refuses the account: the run stops
 
     def available(self):
         return bool(self.key) and self.rejected is None and self.used < self.allowance
@@ -53,8 +56,8 @@ class OxylabsRoute:
         try:
             r = oxylabs.scrape(url, js, cfg()["location"], cfg()["oxylabs_timeout_s"])
         except KeyRejected as e:
-            self.rejected = str(e)
-            return web.result(route, final_url=url, error=f"Oxylabs rejected the key ({self.rejected})")
+            self.rejected = e
+            return web.result(route, final_url=url, error=f"{REFUSED}: {e.reason} ({e})")
         except oxylabs.ScrapeError as e:
             return web.result(route, final_url=url, error=str(e))
         except oxylabs.BadReply as e:

@@ -1,8 +1,8 @@
 """URL normalisation (common/urls.py). Run with:  DATABASE_URL= .venv/bin/pytest
 
 url_key() is the permanent link between rebuilt sources and kept pages (and the scraped content behind them).
-If one of these cases has to change, the change needs a step that remaps pages.url_key: see
-docs/database.md, "Tracing a page back to its answers"."""
+If one of these cases has to change, bump common/urls.py's VERSION: the rebuild then remaps pages.url_key
+(extraction/store.remap_pages(); docs/database.md, "Tables", after `pages`)."""
 import pytest
 
 from common import urls
@@ -23,6 +23,14 @@ URL_KEYS = [
     ("https://www.youtube.com/watch?v=nVUQqYKeDTw&t=10", "https://youtube.com/watch?t=10&v=nVUQqYKeDTw"),
     ("https://example.com/a?gclid=1&fbclid=2&srsltid=3&mc_cid=4&ref=5&ref_src=6&utm_campaign=7&id=8",
      "https://example.com/a?id=8"),
+    # shop and AI-shopping parameters: tracking tags and the shop's state are dropped, product options kept
+    ("https://shop.orchardhall.com/products/rose-candle?oppcref=1a2b&_gsid=X&variant=4711&country=VA&currency=VAL",
+     "https://shop.orchardhall.com/products/rose-candle"),
+    ("https://market.example/itm/42?chn=ps&mkcid=28&mkevt=1&mkrid=3&google_free_listing_action=view_item&id=9",
+     "https://market.example/itm/42?id=9"),
+    ("https://shop.example/p?smsclickid=a&smscode=b&cmpid=c&site_refer=d", "https://shop.example/p"),
+    ("https://shop.example/p?sku=12&size=L&color=green&lang=fr",
+     "https://shop.example/p?color=green&lang=fr&size=L&sku=12"),
     # ports, path case and percent-encoding
     ("https://example.com:443/a", "https://example.com/a"),
     ("https://example.com:8080/a", "https://example.com:8080/a"),

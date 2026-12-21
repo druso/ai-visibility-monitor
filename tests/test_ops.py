@@ -295,7 +295,7 @@ def test_collect_waits_for_a_running_tick(con, monkeypatch, capsys):
 
 def test_a_rejected_key_shows_on_the_pipeline_page(con):
     from storage import alerts
-    check = lambda: next(x for x in ops.checks(con) if x["check"] == "No provider rejected its key")  # noqa: E731
+    check = lambda: next(x for x in ops.checks(con) if x["check"] == "No provider rejected its key or used up its quota")  # noqa: E731
     assert check()["ok"]
     alerts.key_rejected(con, "oxylabs", "HTTP 401: bad key")
     assert not check()["ok"] and "oxylabs" in check()["detail"] and not check()["required"]
