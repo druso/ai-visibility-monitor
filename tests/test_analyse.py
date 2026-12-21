@@ -809,20 +809,40 @@ def test_the_pool_runs_n_requests_at_once_and_stores_every_result_from_the_main_
 def test_a_rate_limit_waits_without_an_attempt_then_releases_the_job_and_shrinks_the_pool(con, sync_fake, luna,
                                                                                           monkeypatch):
     monkeypatch.setitem(config.LLM_SYNC, "grow_after", 2)
+    refused = threading.Event()   # item 0's second refusal: the other items' calls wait for it
 
     def script(body, n):
         content = body["messages"][1]["content"]
-        if ("Item 0." in content and n <= 2) or ("Item 1." in content and n == 1):
+        if "Item 0." in content and n <= 2:
+            if n == 2:
+                refused.set()
             raise status_error(openai.RateLimitError, 429)
+        if "Item 1." in content and n == 1:
+            raise status_error(openai.RateLimitError, 429)
+        if "Item 0." not in content and "Item 1." not in content:
+            assert refused.wait(5)
 
+    # The pool's size as the pool sees it, not as the threads happen to overlap: the jobs running right after each
+    # claim that filled every free slot (main thread), and None where the refused job is released.
+    sizes, claim, release = [], jobqueue.claim, jobqueue.release
+
+    def claim_and_count(con, name, vs, n):
+        jobs = claim(con, name, vs, n)
+        if jobs and len(jobs) == n:
+            sizes.append(con.execute("SELECT COUNT(*) FROM jobs WHERE status = 'running'").fetchone()[0])
+        return jobs
+
+    monkeypatch.setattr(jobqueue, "claim", claim_and_count)
+    monkeypatch.setattr(jobqueue, "release", lambda con, ids: sizes.append(None) or release(con, ids))
     sync_fake.script = script
     item_answers(con, 16)
     counts = jobqueue.work(con, "analyse_answer", workers=4)
     # Item 1: one refusal, waited out. Item 0: refused again after its wait: released, the pool halves; it ran later.
     assert counts["rate waits"] == 2 and counts["released (rate limit)"] == 1 and counts["pool lowest"] == 2
     assert counts["done"] == 16 and statuses(con) == [("done", 1)] * 16   # neither used an attempt
-    after = sync_fake.started[3:]   # the calls started once the refusal came back
-    assert min(after) <= 2 and max(after[after.index(min(after)):]) >= 3   # shrank, then grew back
+    before, after = sizes[:sizes.index(None)], sizes[sizes.index(None) + 1:]
+    assert set(before) == {4} and after[0] <= 3 and after == sorted(after)   # shrank, then only grew
+    assert after[-1] == 4 and all(b - a <= 1 for a, b in zip(after, after[1:]))   # back to full size, one at a time
 
 
 def test_a_rate_limit_wait_that_would_pass_the_deadline_releases_the_job(con, sync_fake, luna, monkeypatch):
