@@ -8,8 +8,8 @@ from connectors import oxylabs, retry
 
 def submit(rows):
     """Start one job per row ({id, engine, text, location}). Returns [(response id, request id, error)], the error
-    being the exception. The first row goes alone: if the key is rejected, the others aren't sent (they get the same
-    KeyRejected)."""
+    being the exception. The first row goes alone: if the key is rejected or the quota used up, the others aren't sent
+    (they get the same KeyRejected or QuotaExceeded)."""
     def one(row):
         try:
             return row["id"], oxylabs.submit(row["engine"], row["text"], row["location"]), None

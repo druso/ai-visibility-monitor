@@ -61,12 +61,13 @@ def top_domains(con, f, limit=30, types=USED):
 
 def top_pages(con, f, limit=50, types=USED, analysis=None):
     """Pages by answers using them: page_id, url, domain, owner, group, page_type, age_days (latest answer),
-    answers, prompts, engines, names_ours, ours_first, n_brands, and the analysis's headline field on the page's
-    current version (`headline`, when an analysis is given and has one)."""
+    answers, prompts, engines, version_id (the current version's, None if never fetched), names_ours, ours_first,
+    n_brands, and the analysis's headline field on the page's current version (`headline`, when an analysis is given
+    and has one). The same columns when there are none."""
     s = _sources(con, f, types)
     if s.empty:
         return pd.DataFrame(columns=["page_id", "url", "domain", "owner", "group", "page_type", "age_days", "answers",
-                                     "prompts", "engines", "names_ours", "ours_first", "n_brands"])
+                                     "prompts", "engines", "version_id", "names_ours", "ours_first", "n_brands"])
     ans = m.answers(con, f)[["response_id", "prompt_id"]]
     s = s.merge(ans, on="response_id")
     g = s.groupby("page_id").agg(

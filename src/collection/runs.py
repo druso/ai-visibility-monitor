@@ -61,9 +61,9 @@ def describe(e):
 
 
 def submit_queued(con, run_id, provider):
-    """Submit the run's queued jobs. A job the provider refused is failed (an attempt used). A rejected key or an
-    unreachable provider (network error, HTTP 429/5xx) leaves the job queued without using an attempt: a later tick
-    sends it. Returns True if the key was rejected."""
+    """Submit the run's queued jobs. A job the provider refused is failed (an attempt used). A rejected key, a used-up
+    quota or an unreachable provider (network error, HTTP 429/5xx) leaves the job queued without using an attempt: a
+    later tick sends it. Returns True if the key was rejected or the quota is used up."""
     rows = con.execute("SELECT r.id, r.engine, r.location, p.text FROM responses r JOIN prompts p ON p.id = r.prompt_id "
                        "WHERE r.run_id = ? AND r.status = 'queued'", (run_id,)).fetchall()
     results = PROVIDERS[provider].submit(rows)
@@ -86,7 +86,7 @@ def submit_queued(con, run_id, provider):
             n["failed"] += 1
     con.commit()
     print(f"[{provider}] Submitted {n['sent']} of {len(rows)} jobs" + (f", {n['failed']} failed" if n["failed"] else "")
-          + (f", {n['left']} left queued for a later tick (" + ("key rejected" if rejected else "provider unreachable")
+          + (f", {n['left']} left queued for a later tick (" + (rejected.reason if rejected else "provider unreachable")
              + ")" if n["left"] else "") + ".")
     if rejected:
         alerts.key_rejected(con, provider, rejected)

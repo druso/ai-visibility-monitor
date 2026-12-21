@@ -205,7 +205,7 @@ The `scheduler_state` rows:
 |---|---|
 | `collect` | `last_started`: the current collection slot, the first scheduled collection's time moved forward by whole intervals, so late ticks and manual runs don't shift the schedule |
 | `tick_heartbeat` | the last tick's time, commit, database and the keys it sees (never their values), as JSON in `version` |
-| `key_rejected` | the providers whose key was rejected and not yet working again, as JSON `{provider: {since, last, error}}` in `version` (`storage/alerts.py`) |
+| `key_rejected` | the providers whose key was rejected or whose quota is used up, and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected` or `quota used up` (`storage/alerts.py`) |
 | `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of every parser's extractor version, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick re-extracts and rebuilds mentions, light analyses and quote checks |
 | `config` | `version`: `config_tables.config_version()` the last `analysis.apply_config()` applied |
 | `light` | when the light analyses were last rebuilt in full, and `analysis.light.version()` of that rebuild |

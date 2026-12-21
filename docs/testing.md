@@ -43,6 +43,11 @@ only the structure the parser reads (for an Oxylabs Google reply, the markdown a
 AI Overview fragments). No fixture comes from an instance's collected data: when a new reply shape needs a test, write
 a small reply of that shape.
 
+**A new instance's first screens** are tested by `tests/test_empty_states.py`: every dashboard page (with and
+without a perspective) and every MCP tool on a database with the test configuration and a run whose jobs are all
+still queued, but no answers, pages or analysis results, with and without an analysis loaded. Each shows an empty
+state or a one-line reason, never an exception. A new page or tool belongs in its lists.
+
 **An instance's own configuration** is not tested here. An instance can keep checks of its own next to its
 configuration folder and run them against the core's code (a core checkout, or the image's `/app/src` on the path,
 with `GEO_CONFIG_DIR` set): for example that its brands compile, its seed files fill an empty database

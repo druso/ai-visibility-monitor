@@ -384,3 +384,22 @@ def test_a_bad_page_fails_only_its_own_job(scon, monkeypatch):
     # LISTICLE's canonical link makes the good page an alias of its /best-gardens page, which holds the version.
     assert (pages["https://site0.eu/p"], pages["https://site0.eu/best-gardens"]) == ("alias", "ok")
     assert pages["https://site2.eu/p"] is None and "https://site2.eu/best-gardens" not in pages   # rolled back
+
+
+def test_used_up_quota_stops_the_page_fetches(scon, monkeypatch):
+    """Oxylabs' used-up quota on a page fetch: the task stops, the claim goes back without using an attempt, and the
+    Pipeline alert says "quota used up"."""
+    import jobqueue
+    from connectors import oxylabs, retry
+    from storage import alerts
+    cited_page(scon, "https://site0.eu/p")
+    def refused(url, js, location, timeout):
+        raise retry.QuotaExceeded('HTTP 429: {"title":"QUOTA_EXCEEDED"}', response=None)
+    monkeypatch.setattr(oxylabs, "scrape", refused)
+    c = ctx(FakeDirect(status=403, body=b"Forbidden"), fetch.OxylabsRoute("key", 10))
+    monkeypatch.setitem(jobqueue.TASKS["fetch_page"], "setup", lambda: {"ctx": c})
+    jobqueue.sweep(scon, "fetch_page")
+    assert jobqueue.work(scon, "fetch_page", limit=1)["stopped"] == 1
+    jobs = scon.execute("SELECT status, attempts FROM jobs WHERE task = 'fetch_page'").fetchall()
+    assert [tuple(j) for j in jobs] == [("queued", 0)]
+    assert alerts.rejected_keys(scon)["oxylabs"]["reason"] == "quota used up"

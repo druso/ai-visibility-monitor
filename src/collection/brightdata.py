@@ -9,7 +9,8 @@ BATCH = 10      # prompts per Bright Data job: a job returns only when all its r
 
 def submit(rows):
     """Start the jobs for rows ({id, engine, text, location}). Returns [(response id, snapshot id, error)], the
-    error being the exception. Once the key is rejected, the remaining jobs aren't sent (same KeyRejected)."""
+    error being the exception. Once the key is rejected or the quota used up, the remaining jobs aren't sent (same
+    KeyRejected or QuotaExceeded)."""
     by_engine = defaultdict(list)
     for row in rows:
         by_engine[row["engine"]].append(row)

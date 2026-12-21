@@ -112,6 +112,9 @@ def _current_analyses(con):
 def _analysis(con, analysis):
     """The analysis asked for, or the main analysis (config_tables.main_analysis) when None."""
     names = _current_analyses(con)
+    if not names:
+        raise Invalid("no analysis is configured on this instance (its configuration folder's analyses/ is empty), "
+                      "so there are no LLM analysis figures")
     analysis = analysis or config_tables.main_analysis(con)
     if analysis not in names:
         raise Invalid(f"unknown analysis {analysis!r}; analyses: {names}")

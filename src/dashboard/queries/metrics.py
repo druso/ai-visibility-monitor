@@ -481,7 +481,8 @@ def compare(fn, con, f, key_cols=(), **kw):
 def trend(fn, con, f, since=None, **kw):
     """A metric per ISO week from `since` (default: the first week with data) to the window's end, rolled over the
     window's length (each week = the sum of k and n of it and the weeks before it, `f.weeks` in all), with Wilson
-    intervals. Weeks without data count as zero."""
+    intervals. Weeks without data count as zero; a metric by brand (or another key) with no rows at all gives no
+    rows."""
     start = since or con.execute("SELECT MIN(run_date) FROM runs WHERE provider = ?", (f.provider,)).fetchone()[0]
     if start is None:
         return pd.DataFrame(columns=["week", "k", "n", "rate", "lo", "hi"])
@@ -499,6 +500,8 @@ def trend(fn, con, f, since=None, **kw):
         for c, v in zip(keys, key if isinstance(key, tuple) else (key,)):
             rolled[c] = v
         out.append(rolled)
+    if not out:   # keyed by brand, domain…, and nothing in any week (no answers yet)
+        return pd.DataFrame(columns=[*keys, "week", "k", "n", "rate", "lo", "hi"])
     out = stats.add_wilson(pd.concat(out, ignore_index=True)[[*keys, "week", "k", "n"]])
     return _no_interval(out) if getattr(fn, "key", None) in NO_INTERVAL else out
 

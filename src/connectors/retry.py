@@ -1,5 +1,5 @@
 """The retry policy shared by the paid APIs: rate limits, server errors and network errors are retried with backoff;
-a rejected key raises KeyRejected at once."""
+a rejected key raises KeyRejected, a used-up quota QuotaExceeded, at once (docs/providers.md, "Retries")."""
 import time
 
 import requests
@@ -9,12 +9,34 @@ TRANSPORT = (requests.ConnectionError, requests.Timeout)
 
 
 class KeyRejected(requests.HTTPError):
-    """HTTP 401 or 403: the key is missing, wrong or out of credit. Retrying won't help."""
+    """HTTP 401 or 403: the key is missing or wrong. Retrying won't help. `reason` names it on the Pipeline page."""
+    reason = "key rejected"
+
+
+class QuotaExceeded(KeyRejected):
+    """The account's plan quota or credit is used up (quota_used_up()). Handled like a rejected key: retrying won't
+    help until the plan renews or is raised."""
+    reason = "quota used up"
+
+
+def quota_used_up(r):
+    """HTTP 402 (Bright Data: the balance can't pay for the request), or an HTTP 429 whose JSON body has the title
+    QUOTA_EXCEEDED (Oxylabs: the plan's quota is used up). A plain 429 is a rate limit, retried."""
+    if r.status_code == 402:
+        return True
+    if r.status_code != 429:
+        return False
+    try:
+        body = r.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("title") == "QUOTA_EXCEEDED"
 
 
 def request(session, method, url, retries=4, timeout=120, **kw):
     """session.request with up to `retries` retries on RETRY_STATUS and network errors (waits 5, 10, 20, 40 s).
-    Returns the last response; raises KeyRejected on 401/403, and the network error after the last attempt.
+    Returns the last response; raises KeyRejected on 401/403, QuotaExceeded on a used-up quota (at once, without the
+    retries), and the network error after the last attempt.
 
     A GET (a poll) is retried on any network error. Another method only when the connection was never made
     (ConnectTimeout): a POST that failed after it was sent may have started a job, and sending it again could pay
@@ -28,9 +50,11 @@ def request(session, method, url, retries=4, timeout=120, **kw):
                 raise
             time.sleep(5 * 2 ** attempt)
             continue
-        if r.status_code not in RETRY_STATUS or attempt == retries:
+        if r.status_code not in RETRY_STATUS or attempt == retries or quota_used_up(r):
             break
         time.sleep(5 * 2 ** attempt)
+    if quota_used_up(r):
+        raise QuotaExceeded(f"HTTP {r.status_code}: {r.text[:200]}", response=r)
     if r.status_code in (401, 403):
         raise KeyRejected(f"HTTP {r.status_code}: {r.text[:200]}", response=r)
     return r
@@ -38,7 +62,7 @@ def request(session, method, url, retries=4, timeout=120, **kw):
 
 def transient(e):
     """The provider was unreachable or failing (a network error, HTTP 429 or 5xx), not the request: worth trying
-    again later, without using an attempt."""
+    again later, without using an attempt. A rejected key or a used-up quota is not."""
     if isinstance(e, KeyRejected):
         return False
     if isinstance(e, TRANSPORT):
