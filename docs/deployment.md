@@ -21,7 +21,7 @@ publishes it to GitHub Container Registry as `ghcr.io/<owner>/<repo>:vX.Y.Z` and
 release and copies the folder in:
 
 ```dockerfile
-ARG CORE_VERSION=v0.1.0
+ARG CORE_VERSION=v0.2.0
 FROM ghcr.io/<owner>/ai-visibility-monitor:${CORE_VERSION}
 COPY --chown=app:app config/ /app/config/
 ```
@@ -29,7 +29,9 @@ COPY --chown=app:app config/ /app/config/
 Upgrading the code is raising `CORE_VERSION` (read the release's changes first); the instance's own checks can run
 inside that image in its CI. Pin a version rather than `:latest`, so a deploy never changes the code by surprise.
 Instead of an image of its own, an instance can also mount its folder at `/app/config` or point `GEO_CONFIG_DIR` at
-it.
+it. An image that points `GEO_CONFIG_DIR` outside `/app` and runs on SQLite also sets `GEO_DATA_DIR` to a writable
+folder: the data folder otherwise follows the configuration folder
+([configuration.md](configuration.md#several-instances-on-one-checkout)).
 
 ## Services
 
@@ -53,12 +55,13 @@ it.
 - **Waking up.** The first request to a sleeping service takes a few seconds and may get a 502: load the page or
   repeat the call.
 - **Database URLs.** The services use the private URL (the platform's internal network) in `DATABASE_URL`. From a
-  laptop, the database's public URL (on Railway, its TCP proxy) goes in `.env` as `RAILWAY_DB`: it has full admin
-  access, so use it for read-only queries, `export.py` and the setup steps below, and never put it in `DATABASE_URL`
-  of a local run that collects or works the queue. It lives in `.env`, not in the shell: load it first with
-  `export RAILWAY_DB=$(grep '^RAILWAY_DB=' .env | cut -d= -f2-)` and write `DATABASE_URL="${RAILWAY_DB:?}"`, which
-  stops if it is unset. A plain `DATABASE_URL=$RAILWAY_DB` with the variable unset is empty, which forces SQLite: the
-  command then runs on the local database without a word.
+  laptop, the database's public URL (on Railway, its TCP proxy) goes in the instance folder's `.env` (the checkout's
+  `.env` for a single instance) as `RAILWAY_DB`, never in the checkout's `.env` shared by several instances: it has
+  full admin access, so use it for read-only queries, `export.py` and the setup steps below, and never put it in
+  `DATABASE_URL` of a local run that collects or works the queue. It lives in that `.env`, not in the shell: load it
+  first with `export RAILWAY_DB=$(grep '^RAILWAY_DB=' <instance folder>/.env | cut -d= -f2-)` and write
+  `DATABASE_URL="${RAILWAY_DB:?}"`, which stops if it is unset. A plain `DATABASE_URL=$RAILWAY_DB` with the variable
+  unset is empty, which forces SQLite: the command then runs on the local database without a word.
 - **Size.** Almost all of the database is compressed raw replies: about 0.12 GB per 3,900 answers.
 
 **First-time setup**, in order:
@@ -79,7 +82,7 @@ it.
 
 **Locally**, `docker compose up -d --build` runs the image as two containers: the dashboard and a tick every 15
 minutes (`docker-compose.yml`), on Postgres if `.env` sets `DATABASE_URL`, otherwise on SQLite in `./data`, shared by
-both. It is for trying the image (the build, `start.sh`, the dashboard) before a deploy. On SQLite the tick stays
+both. It is the single-instance setup: the checkout's `.env`, `./config` and `./data`. It is for trying the image (the build, `start.sh`, the dashboard) before a deploy. On SQLite the tick stays
 paused: Start needs Postgres ([The tick](#the-tick)), so run a tick with `--force` (it spends money) or point
 `DATABASE_URL` at a local Postgres. Create `./data` before the first start (`mkdir -p data`): the image runs as uid
 1000, and a folder Docker creates for the mount is root-owned. `docker compose logs -f tick` follows the ticks.
@@ -88,7 +91,8 @@ paused: Start needs Postgres ([The tick](#the-tick)), so run a tick with `--forc
 
 Every variable the code reads is in [`.env.example`](../.env.example), which says what each one is for, except
 `PORT` (set on the MCP service) and the names the platform sets itself (on Railway, `RAILWAY_*`). Locally they go in
-`.env` (never committed); deployed, in each service's variables.
+the instance folder's `.env`, then the checkout's for what the instance doesn't set (never committed;
+[configuration.md](configuration.md#secrets)); deployed, in each service's variables.
 
 | Service | Needs | Optional |
 |---|---|---|

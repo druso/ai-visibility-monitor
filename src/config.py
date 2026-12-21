@@ -4,36 +4,79 @@ An instance overrides the settings below in its configuration folder's settings.
 
 import json
 import os
+import re
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent          # the code's root: src/, .env
-DATA_DIR = Path(os.environ.get("GEO_DATA_DIR") or ROOT / "data")   # git-ignored: database, logs, raw responses
-DB_PATH = Path(os.environ.get("GEO_DB") or DATA_DIR / "geo.db")
-# The instance's configuration folder: what it tracks and how (docs/configuration.md). Every file in it is optional:
-# without seeds the tables start empty and are filled in the dashboard's Configuration page.
-CONFIG_DIR = Path(os.environ.get("GEO_CONFIG_DIR") or ROOT / "config")
+
+# Variables that name which database or which deployment: with an instance folder they come from the environment or
+# the instance's .env only, never from the core's .env (docs/configuration.md, "Several instances on one checkout").
+INSTANCE_ONLY = ["DATABASE_URL", "RAILWAY_DB", "mcp_database_url", "mcp_service_database_url", "mcp_tokens",
+                 "mcp_public_host"]
+
+
+def locate(environ, root):
+    """Where this run's configuration, data and .env files are: (config_dir, instance_dir, data_dir, db_path,
+    env_files). The instance folder is GEO_CONFIG_DIR's parent unless that is `root` (then None: the core's own data/
+    and .env, as in the Docker image). GEO_DATA_DIR and GEO_DB override the data folder and the SQLite file. The GEO_*
+    variables are read from the environment only. docs/configuration.md, "Several instances on one checkout"."""
+    root = Path(root)
+    config_dir = Path(environ.get("GEO_CONFIG_DIR") or root / "config")
+    instance_dir = config_dir.resolve().parent if environ.get("GEO_CONFIG_DIR") else None
+    if instance_dir is not None and instance_dir.resolve() == root.resolve():
+        instance_dir = None
+    data_dir = Path(environ.get("GEO_DATA_DIR") or (instance_dir or root) / "data")
+    db_path = Path(environ.get("GEO_DB") or data_dir / "geo.db")
+    env_files = ([instance_dir / ".env"] if instance_dir else []) + [root / ".env"]
+    return config_dir, instance_dir, data_dir, db_path, env_files
+
+
+# CONFIG_DIR: the instance's configuration folder, what it tracks and how (docs/configuration.md). Every file in it is
+# optional: without seeds the tables start empty and are filled in the dashboard's Configuration page.
+# DATA_DIR (git-ignored): database, logs, raw responses. ENV_FILES: the .env files secret() reads, in order.
+CONFIG_DIR, INSTANCE_DIR, DATA_DIR, DB_PATH, ENV_FILES = locate(os.environ, ROOT)
 PROMPTS_FILE = CONFIG_DIR / "prompts.csv"              # seed of prompts
 DOMAIN_TYPES_FILE = CONFIG_DIR / "domain_types.csv"    # seed of domain_labels: domain types and owners
 BRANDS_FILE = CONFIG_DIR / "brands.json"               # seed of brands
 ANALYSES_DIR = CONFIG_DIR / "analyses"                 # the LLM analyses, one folder each (docs/llm_analysis.md)
 SETTINGS_FILE = CONFIG_DIR / "settings.yaml"           # overrides of the settings in this file
-ENV_FILE = ROOT / ".env"
+
+
+def _from_file(path, name):
+    if not path.exists():
+        return None
+    from dotenv import dotenv_values
+    env = dotenv_values(path)
+    return env.get(name) or env.get(name.upper())
+
+
+def source(name):
+    """Where secret(name) comes from: (value, 'environment' | 'instance .env' | 'core .env' | None). Lookup order:
+    the environment, the instance's .env, the core's .env (not for INSTANCE_ONLY names when there is an instance
+    folder); an empty value counts as unset. docs/configuration.md, "Several instances on one checkout"."""
+    value = os.environ.get(name) or os.environ.get(name.upper())
+    if value and value.strip():
+        return value.strip(), "environment"
+    files = list(zip(ENV_FILES, ["instance .env", "core .env"] if len(ENV_FILES) > 1 else ["core .env"]))
+    if len(files) > 1 and name.lower() in {n.lower() for n in INSTANCE_ONLY}:
+        files = files[:1]
+    for path, label in files:
+        value = _from_file(path, name)
+        if value and value.strip():
+            return value.strip(), label
+    return None, None
 
 
 def secret(name):
-    """A secret from the environment (as in Docker, where .env is passed as env vars) or from .env. None if unset."""
-    value = os.environ.get(name) or os.environ.get(name.upper())
-    if not value and ENV_FILE.exists():
-        from dotenv import dotenv_values
-        env = dotenv_values(ENV_FILE)
-        value = env.get(name) or env.get(name.upper())
-    return value.strip() if value else None
+    """A secret from the environment (as in Docker, where .env is passed as env vars) or the .env files. None if
+    unset."""
+    return source(name)[0]
 
 
 # Postgres connection URL (postgresql://user:password@host:port/db?sslmode=require). Unset = the SQLite file DB_PATH.
-# DATABASE_URL set but empty in the environment overrides .env and forces SQLite (tests, local copies).
+# DATABASE_URL set but empty in the environment overrides the .env files and forces SQLite (tests, local copies).
 DATABASE_URL = (os.environ["DATABASE_URL"].strip() or None) if "DATABASE_URL" in os.environ else secret("DATABASE_URL")
 
 LOCATIONS = ["US"]  # country codes the engines answer from (one collection job per prompt, engine and location)
@@ -266,3 +309,39 @@ def apply_settings(path=SETTINGS_FILE, target=None):
 
 
 apply_settings()
+
+
+def where():
+    """What this run uses, for `python src/config.py --where`: folders, database, and where each setting comes from
+    (names and sources only, never a value)."""
+    from urllib.parse import urlsplit
+    if DATABASE_URL:
+        u = urlsplit(DATABASE_URL)
+        database = f"PostgreSQL {u.hostname}{u.path}"
+    else:
+        database = f"SQLite {DB_PATH}"
+    lines = [f"configuration folder  {CONFIG_DIR}", f"instance folder       {INSTANCE_DIR or 'none'}",
+             f"data folder           {DATA_DIR}", f"database              {database}",
+             "env files             " + ", ".join(f"{p}{'' if p.exists() else ' (missing)'}" for p in ENV_FILES), ""]
+    names = list(INSTANCE_ONLY)
+    for path in [ROOT / ".env.example", *ENV_FILES]:
+        if path.exists():
+            names += re.findall(r"^#?\s*([A-Za-z][A-Za-z0-9_]*)=", path.read_text(encoding="utf-8"), re.MULTILINE)
+    seen = set()
+    for name in names:
+        if name.lower() in seen or name.startswith("GEO_") or name == "TEST_DATABASE_URL":
+            continue
+        seen.add(name.lower())
+        if name == "DATABASE_URL" and "DATABASE_URL" in os.environ and not os.environ["DATABASE_URL"].strip():
+            origin = "environment (empty: SQLite)"
+        else:
+            origin = source(name)[1] or "unset"
+        lines.append(f"{name:<28}{origin}")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] != ["--where"]:
+        sys.exit("usage: python src/config.py --where")
+    print(where())

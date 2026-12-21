@@ -54,5 +54,46 @@ scraper:
 
 ## Secrets
 
-API keys and the database URL are not configuration: they are environment variables (or the `.env` file next to
-`src/`), listed in `.env.example`.
+API keys and the database URL are not configuration: they are environment variables, or lines of a `.env` file,
+listed in `.env.example`. `config.secret(name)` takes the first non-empty value from:
+
+1. the environment (deployed, the service's variables);
+2. the instance folder's `.env`, when there is an instance folder (below);
+3. the core checkout's `.env` (next to `src/`), except for the instance-only variables when there is an instance
+   folder.
+
+An empty value counts as unset. `DATABASE_URL=` and `mcp_database_url=` set but empty *in the environment* are the
+exception: they force the local database whatever the files say. The `GEO_*` variables (`GEO_CONFIG_DIR`,
+`GEO_DATA_DIR`, `GEO_DB`) are read from the environment only, never from a `.env`: they decide which `.env` is read.
+
+## Several instances on one checkout
+
+One core checkout can run several instances locally, each from its own folder laid out like this:
+
+```
+<instance>/
+  config/     the configuration folder: GEO_CONFIG_DIR=<instance>/config
+  .env        the instance's own settings (git-ignored)
+  data/       its local data (git-ignored): SQLite database, tick lock, logs, eval runs, MCP call log
+```
+
+- **The instance folder** is the parent of `GEO_CONFIG_DIR`, unless that parent is the core checkout itself. With
+  `GEO_CONFIG_DIR` unset or pointing at the checkout's own `config/`, and in the Docker image (`/app/config`), there is
+  no instance folder: the data folder is the checkout's `data/` and the only `.env` is the checkout's.
+- **The data folder** is `GEO_DATA_DIR`, else the instance folder's `data/`, else the checkout's `data/`; the SQLite
+  file is `GEO_DB`, else `geo.db` in it. So two instances never open the same local database: the schema has no
+  instance dimension, and each instance has its own database, locally as deployed.
+- **The settings** come from the environment, then the instance's `.env`, then the checkout's `.env`
+  ([Secrets](#secrets)).
+  Keys shared by several instances can live in the checkout's `.env` only; an instance's `.env` holds what is its
+  own and overrides the rest.
+- **Instance-only variables** name a database or a deployment, so with an instance folder they never come from the
+  checkout's `.env`: `DATABASE_URL`, `RAILWAY_DB`, `mcp_database_url`, `mcp_service_database_url`, `mcp_tokens`,
+  `mcp_public_host` (`config.INSTANCE_ONLY`). Unset in the instance, they are unset: the local SQLite database in its
+  data folder. An instance's own scripts read settings through `config.secret()` too, never a `.env` by path.
+- **What a run uses:** `python src/config.py --where` prints the configuration, instance and data folders, the
+  database (no password), the `.env` files read and, for each setting, where its value comes from (`environment`,
+  `instance .env`, `core .env` or `unset`), never the value itself.
+
+Deployed, nothing of this applies: each service has its own variables and its own database
+([deployment.md](deployment.md#variables)).

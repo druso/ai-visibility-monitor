@@ -33,7 +33,8 @@ DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_te
 
 ## Test data
 
-The tests never read an instance's configuration: `tests/conftest.py` sets `GEO_CONFIG_DIR` to `tests/config/`, a
+The tests never read an instance's configuration or data: `tests/conftest.py` sets `GEO_DATA_DIR` to a temporary
+folder and `GEO_CONFIG_DIR` to `tests/config/`, a
 configuration of its own around a fictional brand (Orchard Hall, in a fictional country, Valdoria, with competitors and
 properties of its own): `brands.json`, 20 prompts, a few domain labels, and a test analysis `orchard_hall` with three
 synthetic eval cases. The fixtures in `tests/fixtures/` (engine replies, answers, LLM replies, stored pages) are all

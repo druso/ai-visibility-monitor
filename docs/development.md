@@ -83,7 +83,8 @@ and one package per layer.
 - **A configuration change** moves `config_tables.config_version()`; the tick (or `rebuild.py`) then runs
   `analysis.apply_config()`: answer and page mentions, `prompts.branded`, light analyses. The dashboard writes only
   configuration tables (through `config_tables`, after `common.editor_form()`); rebuilds and backfills are the tick's.
-- **Secrets** come from `.env` locally and from the service's variables when hosted (`config.secret()`; list in
+- **Secrets** come from the service's variables when hosted and, locally, from the environment, the instance's `.env`,
+  then the checkout's `.env` (`config.secret()`; [configuration.md](configuration.md#secrets); list in
   `.env.example`). Never print or commit them.
 
 ## Database code
@@ -91,7 +92,9 @@ and one package per layer.
 - **One code path for both engines** (`storage/db.py`): `DATABASE_URL` set → Postgres through `PgConnection`, which
   takes SQLite-style SQL (`?` placeholders, rewritten to `%s`; a literal `%` is escaped for you); otherwise SQLite at
   `config.DB_PATH`, created if missing. `DATABASE_URL=` (empty) forces SQLite: tests use it.
-  `GEO_DATA_DIR` / `GEO_DB` override the data folder and the SQLite path.
+  The data folder is the instance folder's `data/` when `GEO_CONFIG_DIR` names one, else the checkout's `data/`;
+  `GEO_DATA_DIR` / `GEO_DB` override the data folder and the SQLite path
+  ([configuration.md](configuration.md#several-instances-on-one-checkout)).
 - **SQL both accept:** `?` placeholders, `ON CONFLICT`, `RETURNING`, `md5()` (registered on SQLite). No
   `INSERT OR IGNORE`, no `lastrowid`, no SQLite date functions (compute dates in Python).
 - **Never `INSERT OR REPLACE`:** it deletes and re-inserts, giving a new id and breaking references. Upsert with
