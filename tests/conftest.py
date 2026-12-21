@@ -1,5 +1,8 @@
+import atexit
 import os
+import shutil
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -10,6 +13,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 # The tests run on their own configuration folder (fictional brands, prompts and a test analysis), never an
 # instance's: docs/testing.md.
 os.environ["GEO_CONFIG_DIR"] = str(Path(__file__).parent / "config")
+# ... and their own data folder, a temporary one, so no test writes into tests/data/ (tests/config's instance data
+# folder) or the core's data/.
+os.environ["GEO_DATA_DIR"] = tempfile.mkdtemp(prefix="geo-tests-")
+atexit.register(shutil.rmtree, os.environ["GEO_DATA_DIR"], ignore_errors=True)
 
 import config  # noqa: E402
 from storage import db  # noqa: E402
