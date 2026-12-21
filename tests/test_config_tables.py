@@ -129,6 +129,36 @@ def test_a_rename_carries_over_to_the_labels_and_maps_old_names(con):
     assert ct.renamed_brands(con) == {"Rosewood Gardens": "Rose", "Rosewood Gardens Ellerton": "Rose"}
 
 
+def test_the_default_perspective_is_one_of_our_brands(con, monkeypatch):
+    assert ct.default_perspective(con) is None                    # unset: our brands as one
+    for name in ("Orchard Hall", "River Cabins"):                  # own and own_property
+        monkeypatch.setattr(config, "PERSPECTIVE", name)
+        assert ct.default_perspective(con) == name
+    for name, says in (("Nobody", "which is no brand"), ("Rosewood Gardens", "which is a brand of kind competitor")):
+        monkeypatch.setattr(config, "PERSPECTIVE", name)
+        with pytest.raises(ct.ConfigError, match=f"perspective: '{name}', {says}"):
+            ct.default_perspective(con)
+
+
+def test_the_default_perspective_follows_a_rename(con, monkeypatch):
+    monkeypatch.setattr(config, "PERSPECTIVE", "River Cabins")
+    ct.save_brand(con, ED, "Riverside Cabins", "own_property", ["river cabins"], old_name="River Cabins")
+    assert ct.default_perspective(con) == "Riverside Cabins"
+
+
+def test_the_default_perspective_cant_be_deleted_or_made_a_competitor(con, monkeypatch):
+    monkeypatch.setattr(config, "PERSPECTIVE", "River Cabins")
+    with pytest.raises(ct.ConfigError, match="default perspective"):
+        ct.delete_brand(con, ED, "River Cabins")
+    with pytest.raises(ct.ConfigError, match="default perspective"):
+        ct.save_brand(con, ED, "River Cabins", "competitor", ["river cabins"], old_name="River Cabins")
+    ct.save_brand(con, ED, "River Cabins", "own", ["river cabins"], old_name="River Cabins")   # still ours: allowed
+    ct.save_brand(con, ED, "Linden Hotel", "competitor", ["linden hotel"], old_name="Linden Hotel")   # another brand
+    ct.delete_brand(con, ED, "Linden Hotel")
+    monkeypatch.setattr(config, "PERSPECTIVE", None)
+    ct.delete_brand(con, ED, "River Cabins")
+
+
 def test_a_new_prompt_is_branded_from_our_brands_and_switched_on(con):
     pid = ct.add_prompt(con, ED, "Is Linden Hotel worth it?", "Z", "New", weight=1.5, analyses=["orchard_hall"])
     row = con.execute("SELECT number, branded, weight FROM prompts WHERE id = ?", (pid,)).fetchone()

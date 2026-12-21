@@ -281,6 +281,19 @@ def test_a_brands_perspective(con):
         m.with_perspective(con, F, "Nope")
 
 
+def test_the_perspective_selector_opens_on_the_default(con, monkeypatch):
+    import config
+    options, default = m.perspective_options(con)
+    assert default is None and options[:3] == [None, "Orchard Hall", "Ember Restaurant"]   # own first, then by name
+    monkeypatch.setattr(config, "PERSPECTIVE", "River Cabins")
+    options, default = m.perspective_options(con)
+    assert default == "River Cabins" and options[:3] == ["River Cabins", None, "Orchard Hall"]
+    assert len(options) == len(set(options)) == 9
+    monkeypatch.setattr(config, "PERSPECTIVE", "Rosewood Gardens")
+    with pytest.raises(ValueError, match="settings.yaml"):
+        m.perspective_options(con)
+
+
 def test_the_landing_page_counts(con):
     from dashboard.queries import ops
     p = ops.project(con)

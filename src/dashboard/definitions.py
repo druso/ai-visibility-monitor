@@ -113,7 +113,8 @@ TERMS = {
         "Below 30 answers an interval is too wide to read a rate from; the cell is greyed and gets no arrow."),
     "perspective": Definition(
         "Perspective",
-        "Whose figures 'us' are: our brands as one (default), or a single brand of ours.",
+        "Whose figures 'us' are: our brands as one, or a single brand of ours. The dashboard opens on the "
+        "instance's default perspective (setting `perspective`), our brands as one when it has none.",
         "With **our brands as one**, an answer counts for us when it names any of our brands (kind own or "
         "own_property), once; non-branded prompts are those naming none of them. With **one brand**, 'us' is that "
         "brand alone: visibility and first mention are its own, share of voice sets it against the competitors only "
@@ -122,7 +123,8 @@ TERMS = {
         "naming our main brand counts as non-branded for a sister brand). LLM figures are shown only under a "
         "perspective their analysis is about (an analysis of how content presents our main brand: our brands as one, "
         "or that brand): under another brand, its non-branded prompts would include those naming the main brand, "
-        "where it is the main recommendation by construction."),
+        "where it is the main recommendation by construction. An instance can set the perspective the dashboard and the "
+        "MCP server open on (settings.yaml, `perspective`); readers can still switch, to our brands as one too."),
     "us": Definition(
         "Our brands",
         "All brands of kind own or own_property counted as one: an answer naming two of ours counts once.",

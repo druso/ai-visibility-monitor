@@ -87,6 +87,11 @@ POLL_ERROR_GRACE_S = 2 * 3600   # a collection job whose polls keep failing (net
 
 ENGINES = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode"]   # Perplexity isn't collected: docs/providers.md
 
+# The perspective the dashboard and the MCP server open on: one of our brands' names (kind own or own_property), or
+# None = our brands as one. Readers can still switch. Checked when read (config_tables.default_perspective()): a name
+# that isn't one of our brands stops the dashboard's pages and the MCP tools. docs/configuration.md, "settings.yaml".
+PERSPECTIVE = None
+
 # Scraping providers that collect the answers, and the budget each may spend. Collection (collect.py, the tick)
 # runs every provider here whose key is set (each as its own run per day, so the dashboard can switch between them)
 # and skips one whose estimated spend (storage/spend.py: spent_outside_db + price x jobs in the database) plus the
@@ -271,13 +276,14 @@ LLM_SYNC = {
 # Each top-level key replaces or merges into the setting of the same name in capitals: a mapping merges key by key
 # (a nested mapping too), anything else replaces. An unknown top-level key, provider or task stops the start, so a
 # typo can't be ignored silently. docs/configuration.md, "settings.yaml".
-OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PROVIDERS", "SCHEDULE", "TICK", "TASKS",
-               "SCRAPER", "LLM_MODELS", "LLM_BATCH", "LLM_PRICES", "LLM_SYNC"]
+OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PERSPECTIVE", "PROVIDERS", "SCHEDULE",
+               "TICK", "TASKS", "SCRAPER", "LLM_MODELS", "LLM_BATCH", "LLM_PRICES", "LLM_SYNC"]
 CLOSED = {"PROVIDERS", "TASKS"}   # their keys are fixed by the code: an override can't add one
 
 
 class SettingsError(ValueError):
-    """settings.yaml names a setting, provider or task that doesn't exist, or isn't a mapping."""
+    """settings.yaml names a setting, provider or task that doesn't exist, isn't a mapping, or (perspective) isn't a
+    name."""
 
 
 def _merge(base, over):
@@ -304,6 +310,8 @@ def apply_settings(path=SETTINGS_FILE, target=None):
             unknown = [k for k in value if k not in target[name]]
             if unknown:
                 raise SettingsError(f"{path}: unknown {key} entry {unknown[0]!r} (known: {', '.join(target[name])})")
+        if name == "PERSPECTIVE" and value is not None and not (isinstance(value, str) and value.strip()):
+            raise SettingsError(f"{path}: perspective must be one of our brands' names, or null")
         target[name] = _merge(target[name], value)
     return data
 

@@ -91,6 +91,20 @@ def with_perspective(con, f, brand=None):
     return replace(f, perspective=brand, branded_ids=ids)
 
 
+def perspective_options(con):
+    """(options, default) for the perspective selector: None (our brands as one) and our brands, `own` before
+    `own_property`, by name; the instance's default perspective (config_tables.default_perspective(), which raises
+    ConfigError for a bad setting) first. default is that brand, or None."""
+    own = sorted((b for b in config_tables.brands(con) if b["kind"] in config_tables.OWN_KINDS),
+                 key=lambda b: (b["kind"] != "own", b["name"]))
+    default = config_tables.default_perspective(con)
+    options = [None, *(b["name"] for b in own)]
+    if default:
+        options.remove(default)
+        options.insert(0, default)
+    return options, default
+
+
 def base_sql(f, branded=None, statuses=("done",), start=None):
     """(sql, params) selecting the base set's answers: id, run_date, engine, status, prompt columns. branded: 0, 1 or
     None (both); statuses None = every status; start overrides the window's start (trends read earlier weeks)."""
