@@ -1,12 +1,12 @@
-# The test suite on every push to main or a task branch and on pull requests to main: Python 3.12 (the Dockerfile's),
-# the pinned versions (constraints.txt), on SQLite and on a throwaway Postgres (docs/testing.md).
+# The test suite on every push to main, develop or a task branch and on pull requests to main or develop: Python 3.12
+# (the Dockerfile's), the pinned versions (constraints.txt), on SQLite and on a throwaway Postgres (docs/testing.md).
 # It only tests; images are published by release.yml on version tags.
 name: tests
 on:
   push:
-    branches: [main, "task/**"]
+    branches: [main, develop, "task/**"]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 jobs:
   pytest:

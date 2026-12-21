@@ -16,6 +16,8 @@ Streamlit on :8501).
 
 **Releases.** Pushing a version tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds the image and
 publishes it to GitHub Container Registry as `ghcr.io/<owner>/<repo>:vX.Y.Z` and `:latest`.
+Work is merged into `develop`; `main` holds only released code: a release merges `develop` into `main`, then
+tags it. Instances pin a released tag, never a branch.
 
 **An instance** keeps its configuration folder in its own repository, with a `Dockerfile` that builds on a pinned
 release and copies the folder in:

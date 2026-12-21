@@ -61,8 +61,8 @@ Some tests read files rather than run code:
 
 ## CI
 
-`.github/workflows/tests.yml` runs the whole suite on every push to `main` or `task/**` and on pull requests to
-`main`: Python 3.12, the pinned versions, SQLite and a Postgres 16 service. `.github/workflows/release.yml` builds
+`.github/workflows/tests.yml` runs the whole suite on every push to `main`, `develop` or `task/**` and on pull
+requests to `main` or `develop`: Python 3.12, the pinned versions, SQLite and a Postgres 16 service. `.github/workflows/release.yml` builds
 the Docker image on a version tag (`v1.2.3`) and publishes it to GitHub Container Registry
 ([deployment.md](deployment.md)).
 
