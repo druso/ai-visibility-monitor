@@ -72,8 +72,11 @@ listed in `.env.example`. `config.secret(name)` takes the first non-empty value 
 3. the core checkout's `.env` (next to `src/`), except for the instance-only variables when there is an instance
    folder.
 
-An empty value counts as unset. `DATABASE_URL=` and `mcp_database_url=` set but empty *in the environment* are the
-exception: they force the local database whatever the files say. The `GEO_*` variables (`GEO_CONFIG_DIR`,
+An empty value counts as unset: the lookup goes on to the next place. The value `off` (any case) switches a setting
+off where it is set: the lookup stops there and the setting is unset, whatever comes later. So an instance's `.env`
+can turn off a key it would otherwise share from the checkout's `.env` (`brightdata_key=off`: that instance collects
+without Bright Data). `DATABASE_URL=` and `mcp_database_url=` set but empty *in the environment* are the exception to
+the empty rule: they force the local database whatever the files say. The `GEO_*` variables (`GEO_CONFIG_DIR`,
 `GEO_DATA_DIR`, `GEO_DB`) are read from the environment only, never from a `.env`: they decide which `.env` is read.
 
 ## Several instances on one checkout
@@ -97,13 +100,16 @@ One core checkout can run several instances locally, each from its own folder la
   ([Secrets](#secrets)).
   Keys shared by several instances can live in the checkout's `.env` only; an instance's `.env` holds what is its
   own and overrides the rest.
-- **Instance-only variables** name a database or a deployment, so with an instance folder they never come from the
-  checkout's `.env`: `DATABASE_URL`, `RAILWAY_DB`, `mcp_database_url`, `mcp_service_database_url`, `mcp_tokens`,
-  `mcp_public_host` (`config.INSTANCE_ONLY`). Unset in the instance, they are unset: the local SQLite database in its
-  data folder. An instance's own scripts read settings through `config.secret()` too, never a `.env` by path.
+- **Instance-only variables** name a database or a deployment, or are the dashboard's passwords, so with an instance
+  folder they never come from the checkout's `.env`: `DATABASE_URL`, `RAILWAY_DB`, `mcp_database_url`,
+  `mcp_service_database_url`, `mcp_tokens`, `mcp_public_host`, `app_password`, `admin_password`
+  (`config.INSTANCE_ONLY`). Unset in the instance, they are unset: the local SQLite database in its data folder, a
+  dashboard with no password. An instance's own scripts read settings through `config.secret()` too, never a `.env`
+  by path.
+- **A shared key an instance doesn't use:** `<key>=off` in the instance's `.env` ([Secrets](#secrets)).
 - **What a run uses:** `python src/config.py --where` prints the configuration, instance and data folders, the
   database (no password), the `.env` files read and, for each setting, where its value comes from (`environment`,
-  `instance .env`, `core .env` or `unset`), never the value itself.
+  `instance .env`, `core .env`, `off (<where>)` or `unset`), never the value itself.
 
 Deployed, nothing of this applies: each service has its own variables and its own database
 ([deployment.md](deployment.md#variables)).

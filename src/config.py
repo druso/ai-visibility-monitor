@@ -11,10 +11,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent          # the code's root: src/, .env
 
-# Variables that name which database or which deployment: with an instance folder they come from the environment or
-# the instance's .env only, never from the core's .env (docs/configuration.md, "Several instances on one checkout").
+# Variables that name which database or which deployment, and the dashboard's passwords: with an instance folder they
+# come from the environment or the instance's .env only, never from the core's .env (docs/configuration.md, "Several
+# instances on one checkout").
 INSTANCE_ONLY = ["DATABASE_URL", "RAILWAY_DB", "mcp_database_url", "mcp_service_database_url", "mcp_tokens",
-                 "mcp_public_host"]
+                 "mcp_public_host", "app_password", "admin_password"]
+OFF = "off"   # a setting with this value is off: the lookup stops there (docs/configuration.md, "Secrets")
 
 
 def locate(environ, root):
@@ -55,16 +57,16 @@ def _from_file(path, name):
 def source(name):
     """Where secret(name) comes from: (value, 'environment' | 'instance .env' | 'core .env' | None). Lookup order:
     the environment, the instance's .env, the core's .env (not for INSTANCE_ONLY names when there is an instance
-    folder); an empty value counts as unset. docs/configuration.md, "Several instances on one checkout"."""
-    value = os.environ.get(name) or os.environ.get(name.upper())
-    if value and value.strip():
-        return value.strip(), "environment"
+    folder); an empty value counts as unset. The value `off` (any case) stops the lookup: (None, 'off (<where>)').
+    docs/configuration.md, "Secrets" and "Several instances on one checkout"."""
+    found = [(os.environ.get(name) or os.environ.get(name.upper()), "environment")]
     files = list(zip(ENV_FILES, ["instance .env", "core .env"] if len(ENV_FILES) > 1 else ["core .env"]))
     if len(files) > 1 and name.lower() in {n.lower() for n in INSTANCE_ONLY}:
         files = files[:1]
-    for path, label in files:
-        value = _from_file(path, name)
+    for value, label in found + [(_from_file(path, name), label) for path, label in files]:
         if value and value.strip():
+            if value.strip().lower() == OFF:
+                return None, f"off ({label})"
             return value.strip(), label
     return None, None
 

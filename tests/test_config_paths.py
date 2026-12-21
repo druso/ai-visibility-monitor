@@ -49,7 +49,8 @@ def env_files(tmp_path, monkeypatch):
     """An instance .env and a core .env; write(instance=..., core=...) fills them."""
     instance, core = tmp_path / "inst.env", tmp_path / "core.env"
     monkeypatch.setattr(config, "ENV_FILES", [instance, core])
-    for name in ["oxylab_key", "OXYLAB_KEY", "DATABASE_URL", "database_url", "mcp_tokens", "MCP_TOKENS"]:
+    for name in ["oxylab_key", "OXYLAB_KEY", "DATABASE_URL", "database_url", "mcp_tokens", "MCP_TOKENS",
+                 "app_password", "APP_PASSWORD", "admin_password", "ADMIN_PASSWORD"]:
         monkeypatch.delenv(name, raising=False)
 
     def write(instance_text=None, core_text=None):
@@ -77,6 +78,25 @@ def test_empty_or_missing_in_the_instance_falls_back(env_files, monkeypatch):
     assert config.source("oxylab_key") == ("core", "core .env")    # empty there
 
 
+def test_off_in_the_instance_switches_a_shared_key_off(env_files):
+    env_files("oxylab_key=off\n", "oxylab_key=core\n")
+    assert config.source("oxylab_key") == (None, "off (instance .env)")
+    assert config.secret("oxylab_key") is None
+    env_files("oxylab_key= OFF \n")
+    assert config.source("oxylab_key") == (None, "off (instance .env)")      # any case, trimmed
+
+
+def test_off_in_the_environment_wins(env_files, monkeypatch):
+    env_files("oxylab_key=inst\n", "oxylab_key=core\n")
+    monkeypatch.setenv("oxylab_key", "Off")
+    assert config.source("oxylab_key") == (None, "off (environment)")
+
+
+def test_off_in_the_core_env(env_files):
+    env_files(core_text="oxylab_key=off\n")
+    assert config.source("oxylab_key") == (None, "off (core .env)")
+
+
 def test_upper_case_alias(env_files):
     env_files(core_text="OXYLAB_KEY=core\n")
     assert config.secret("oxylab_key") == "core"
@@ -90,6 +110,13 @@ def test_instance_only_never_from_the_core(env_files):
     assert config.source("mcp_tokens") == ("c:d", "instance .env")
 
 
+def test_passwords_never_from_the_core_with_an_instance(env_files):
+    env_files("", "app_password=core\nadmin_password=core\n")
+    assert config.secret("app_password") is None and config.secret("admin_password") is None
+    env_files("app_password=inst\n")
+    assert config.source("app_password") == ("inst", "instance .env")
+
+
 def test_instance_only_from_the_core_without_an_instance(tmp_path, monkeypatch):
     core = tmp_path / "core.env"
     core.write_text("mcp_tokens=a:b\n")
@@ -101,7 +128,7 @@ def test_instance_only_from_the_core_without_an_instance(tmp_path, monkeypatch):
 def test_where_prints_no_value(tmp_path):
     inst = tmp_path / "inst"
     (inst / "config").mkdir(parents=True)
-    (inst / ".env").write_text("oxylab_key=SENTINEL-VALUE-123\nmcp_tokens=SENTINEL-TOKEN-456\n")
+    (inst / ".env").write_text("oxylab_key=SENTINEL-VALUE-123\nmcp_tokens=SENTINEL-TOKEN-456\nbrightdata_key=off\n")
     env = {**os.environ, "GEO_CONFIG_DIR": str(inst / "config"), "DATABASE_URL": ""}
     env.pop("GEO_DATA_DIR", None)
     out = subprocess.run([sys.executable, str(Path(config.__file__)), "--where"], env=env, capture_output=True,
@@ -110,3 +137,4 @@ def test_where_prints_no_value(tmp_path):
     assert f"instance folder       {inst}" in out and f"data folder           {inst / 'data'}" in out
     assert any(line.split() == ["oxylab_key", "instance", ".env"] for line in out.splitlines())
     assert any(line.split() == ["mcp_tokens", "instance", ".env"] for line in out.splitlines())
+    assert any(line.split() == ["brightdata_key", "off", "(instance", ".env)"] for line in out.splitlines())

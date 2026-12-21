@@ -235,7 +235,10 @@ def prepare(con, provider, args, today):
     """Start or resume today's run for one provider. Returns its run id, or None if there is nothing to do."""
     p = config.PROVIDERS[provider]
     if not authorize(provider):
-        print(f"[{provider}] No key: set {connectors.PROVIDERS[provider].KEY} in .env or the environment. Skipping.")
+        key = connectors.PROVIDERS[provider].KEY
+        origin = config.source(key)[1]
+        print(f"[{provider}] Key switched {origin}. Skipping." if origin else
+              f"[{provider}] No key: set {key} in .env or the environment. Skipping.")
         return None
 
     existing = con.execute("SELECT id, status FROM runs WHERE run_date = ? AND provider = ? ORDER BY id DESC LIMIT 1",
