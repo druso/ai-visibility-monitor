@@ -5,6 +5,7 @@ Run with: DATABASE_URL= .venv/bin/pytest"""
 import asyncio
 
 import pytest
+import streamlit as st
 from mcp.client.client import Client
 
 from dashboard.queries import metrics as m
@@ -53,7 +54,11 @@ def test_every_page_renders(path, view, perspective, tmp_path, monkeypatch):
         f"f = m.Filters('oxylabs', {END!r}, 4)\n"
         f"con = db.connect_readonly(); f = m.with_perspective(con, f, {perspective!r}); con.close()\n"
         f"{view}.render(f)\n")
-    at = AppTest.from_file(str(script), default_timeout=60).run()
+    st.cache_data.clear()   # the pages' cache is per process: neither read another test's database nor leave this one's
+    try:
+        at = AppTest.from_file(str(script), default_timeout=60).run()
+    finally:
+        st.cache_data.clear()
     assert not at.exception, [e.value for e in at.exception]
 
 
