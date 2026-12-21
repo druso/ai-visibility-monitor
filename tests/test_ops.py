@@ -89,7 +89,8 @@ def test_checks_gate_the_start(con, monkeypatch):
     first = names(ops.checks(con))
     assert first["Dashboard reaches the database"] and not first["The database is Postgres"]
     assert not first["Tick service is running (heartbeat in the last 2 hours)"]
-    assert not first["Configuration seeded"]           # no analysis loaded, so no current one
+    assert first["Configuration seeded"]               # the test configuration's brands, prompts and labels
+    assert not first["LLM analyses"]                    # none loaded: a warning only
     monkeypatch.setattr(sys, "argv", ["tick.py"])
     for k in ("oxylab_key", "AZURE_OPENAI_ENDPOINT", "AZURE_API_KEY"):
         monkeypatch.setenv(k, "x")
@@ -97,7 +98,24 @@ def test_checks_gate_the_start(con, monkeypatch):
     after = names(ops.checks(con))
     assert after["Tick service is running (heartbeat in the last 2 hours)"]
     assert after["Tick service uses this same database"] and after["Tick service has the Azure OpenAI settings"]
-    assert not ops.ready(ops.checks(con))               # SQLite, and nothing seeded for the analyses
+    assert not ops.ready(ops.checks(con))               # SQLite
+
+
+def test_analyses_are_optional_for_the_start(con):
+    """Seeded with brands, prompts and labels is enough; the LLM analyses check only warns (docs/deployment.md)."""
+    by_name = lambda: {c["check"]: c for c in ops.checks(con)}   # noqa: E731
+    checks = by_name()
+    assert checks["Configuration seeded"]["ok"] and checks["Configuration seeded"]["required"]
+    llm = checks["LLM analyses"]
+    assert not llm["ok"] and not llm["required"] and llm["detail"].startswith("no LLM analysis")
+    con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
+                "VALUES ('garden_tone', 'v1', 1, '{}', 'p', '{}')")
+    llm = by_name()["LLM analyses"]
+    assert not llm["ok"] and "none switched on" in llm["detail"]   # loaded but never runs
+    prompt = con.execute("SELECT MIN(id) FROM prompts").fetchone()[0]
+    con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?, 'garden_tone', '2026-12-01')",
+                (prompt,))
+    assert by_name()["LLM analyses"]["ok"]
 
 
 @pytest.mark.parametrize("build, has_db", [(export.build_export, True), (export.build_logs_export, False)])

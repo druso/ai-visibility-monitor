@@ -4,7 +4,8 @@ Any number of **analyses** run on the collected answers and on the web pages the
 one is a folder of the configuration's `analyses/` ([configuration.md](configuration.md)): when it runs (its trigger), what it asks (a prompt and a message
 template), what it must return (a JSON schema), with which models. A typical main analysis asks how the content presents your brand: whether it is the key thing or
 one of many, the tone, soft risks, how the content carries your brand's values (each with a quote), and whether the
-text search's brand matches are real, tuned on its [eval cases](#evaluation). How to write one:
+text search's brand matches are real, tuned on its [eval cases](#evaluation). Analyses are optional: with none (no `analyses/` folder, or none switched on),
+the pipeline collects and the dashboard shows the text-search figures, and the Pipeline page only warns. How to write one:
 [`templates/analysis/README.md`](../templates/analysis/README.md). How the code is organised:
 [development.md](development.md#llm-analyses).
 
