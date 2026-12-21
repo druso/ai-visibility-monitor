@@ -25,6 +25,15 @@ are the domains labelled `official` with one of our brands as owner (subdomains 
 on a cited page and every "Our brands" figure. The code names no brand, site or place of any instance; an instance
 can check that against its own names (testing.md, [Test data](testing.md#test-data)).
 
+**The default perspective.** The dashboard and the MCP server read "us" as our brands as one, unless `settings.yaml`
+sets `perspective` to one of our brands (kind `own` or `own_property`): then they open on that brand's perspective
+([overview.md](overview.md), "perspective"). Readers can still switch, to our brands as one too (in the MCP server,
+`perspective: "Our brands"`). Set it when one of your tracked brands must not count as "us" by default, e.g. a sister
+brand tracked to be told apart. The name is checked when figures are read: a name that is no brand, or a competitor,
+shows its error on the dashboard's data pages and as the MCP tools' error, rather than figures under an unintended
+"us". A rename in Configuration is followed (Configuration › Brands asks you to update `settings.yaml`); deleting the
+brand, or making it a competitor, is refused while `settings.yaml` names it.
+
 ## `settings.yaml`
 
 Each top-level key names a setting of `src/config.py` in lower case and overrides it:
@@ -33,12 +42,13 @@ Each top-level key names a setting of `src/config.py` in lower case and override
 - anything else (a list, a number, a text) replaces the default;
 - an unknown setting, or a provider or task the code doesn't have, stops the start with an error naming it.
 
-The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `providers`,
+The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `perspective`, `providers`,
 `schedule`, `tick`, `tasks`, `scraper`, `llm_models`, `llm_batch`, `llm_prices`, `llm_sync`. What each means is in
 the comments of `src/config.py`.
 
 ```yaml
 locations: [GB]                   # the engines answer as users in the United Kingdom
+perspective: My Brand             # the dashboard and the MCP server open on this brand of ours (default: all ours as one)
 
 tasks:
   analyse_answer:

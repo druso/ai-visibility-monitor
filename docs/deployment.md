@@ -21,7 +21,7 @@ publishes it to GitHub Container Registry as `ghcr.io/<owner>/<repo>:vX.Y.Z` and
 release and copies the folder in:
 
 ```dockerfile
-ARG CORE_VERSION=v0.2.0
+ARG CORE_VERSION=v0.3.0
 FROM ghcr.io/<owner>/ai-visibility-monitor:${CORE_VERSION}
 COPY --chown=app:app config/ /app/config/
 ```

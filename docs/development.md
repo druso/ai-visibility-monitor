@@ -310,7 +310,9 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   with `frame()`, not `pd.read_sql_query`), results cached 10 minutes. Never cache a connection: Streamlit reruns on
   other threads.
 - **Perspective:** `Filters.perspective` and `metrics.with_perspective()` make "us" one brand of ours with its own
-  branded prompts. Label "us" with `metrics.us(f)`, never `metrics.US`. LLM figures show only under a perspective the
+  branded prompts. `Filters` are built in two places only, the sidebar (`views.common.sidebar_filters()`, options from
+  `metrics.perspective_options()`) and the MCP's `tools.filters()`; both start from the instance's default,
+  `config_tables.default_perspective()` (settings.yaml `perspective`; a `ConfigError` when it isn't one of our brands). Label "us" with `metrics.us(f)`, never `metrics.US`. LLM figures show only under a perspective the
   analysis is about (`metrics.analysis_applies()`). "Names us" on the Sources page detail and the SEO page reads
   `page_facts.names_ours` (all our brands, no perspective).
 - **Comparisons:** `metrics.compare()` lists every brand of either window in both. Share of voice and citation

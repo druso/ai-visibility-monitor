@@ -105,11 +105,14 @@ week of the collection run's date, the window is 4 weeks by default, and the pre
 measured against, has the same length just before it. Figures come with 95% intervals and a change arrow only when a
 change is significant (neither on the two share metrics; their caveats on the Methodology page). The sidebar picks the
 provider (one at a time: providers are never mixed in a figure), engines, prompt groups and window, and sets the
-**perspective**: your own brands as one, or one of them. Under one brand's perspective "us" is that brand: its own
-visibility and first mention, share of voice against the competitors only (not your other brands), and its own
-branded prompts (those naming it, so a prompt naming only your main brand is non-branded from a second brand's
-perspective); "our sites" stay all of yours. An LLM analysis's figures show only under a perspective the analysis is
-about.
+**perspective**: your own brands as one, or one of them; it opens on the instance's default perspective
+(`settings.yaml`, `perspective`; our brands as one when unset: [configuration.md](configuration.md), "The default perspective"), and
+the MCP server uses the same default. Under one brand's perspective "us" is that brand: its own visibility and first
+mention, share of voice against the competitors only (your other brands get none), its own branded prompts (those
+naming it, so a prompt naming only your main brand is non-branded from a second brand's perspective), our sites are
+its official sites (domain citation rate, citation share, the Sources page's "ours"), and a page names us when it
+names that brand (brand-supporting citation rate); only "Names us" on the Sources page detail and the SEO page reads
+all your brands. An LLM analysis's figures show only under a perspective the analysis is about.
 
 - **Start here:** a landing page ("About this project": the aim, how it works, live counts, a map of the pages).
 - **Analysis:** **Overview** (KPI strip, visibility trend with bands, engine × prompt group), **Prompts** (prompt ×
