@@ -151,8 +151,9 @@ content sent, the model, the checks) needs an eval run that holds the current pa
 - **In the dashboard and the MCP server**, an analysis's rates are out of the items it read (those naming its trigger
   brands: a Key rate is out of the answers naming the brand it is about), and the coverage line says how many of
   them are still waiting. They are shown only under a perspective the analysis is about
-  (`metrics.analysis_applies()`: no perspective, or one of its trigger brands): under another brand, the non-branded
-  prompts include those naming the analysis's brand, where it is the main recommendation by construction.
+  (`metrics.analysis_applies()`: our brands as one, or one of its trigger brands): under another brand, the non-branded
+  prompts include those naming the analysis's brand, where it is the main recommendation by construction. With a
+  default perspective (configuration.md), an analysis must trigger on that brand (or `always`) to show by default.
 
 ## Analyses side by side
 

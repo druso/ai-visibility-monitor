@@ -19,20 +19,23 @@ How to read the figures:
   independent, so it is narrower than the true uncertainty. Share of voice and citation share have none (null) and
   no `change`: they count several units per answer.
 - {definitions.TERMS['change'].short} `change` is 'up'/'down' only then; `small` = {definitions.TERMS['small_n'].short}
-- Headline figures leave out branded prompts (those naming one of our brands) and answers without an AI answer
+- Headline figures leave out branded prompts (those naming us) and answers without an AI answer
   (status `no_answer`, Google showed no AI Overview).
 - LLM analysis fields say whether they were evaluated; 'not yet evaluated' means their accuracy is unknown.
-- "Our brands" (us) = any of our brands, counted once per answer.
+- "Our brands" (us) = any of our brands, counted once per answer, unless the instance sets a default perspective
+  (get_overview `default_perspective`): then "us" is that brand unless you pass `perspective`. Every window tool's
+  `filters.us` says whose figures they are: state it.
 
 Start with get_overview; use get_definitions for the full text of a metric or term; get_examples and get_answer show
 the answers behind a figure. Don't present a figure with a small n or a wide interval as a finding."""
 
 TOOLS = {
     "get_overview": "What is tracked and collected: prompts, our brands and competitors, engines, providers with "
-                    "their first and last run, the default window, the last and next collection. Call first.",
+                    "their first and last run, the default window and perspective, the last and next collection. "
+                    "Call first.",
     "list_prompts": "The tracked prompts: id, number, text, group, branded (names one of our brands), active, intent.",
     "list_brands": "The tracked brands: name, kind (own, own_property = ours; competitor; other) and the text "
-                   "patterns that match them in answers.",
+                   "patterns that match them in answers; the default perspective.",
     "get_metric": "One dashboard metric over the window. mode compare (default): the window against the previous "
                   "one, with the significance-tested `change`; window: just this window, optionally by week; trend: "
                   "per week, rolled over the window's length. Rows have k, n, rate and its 95% interval lo/hi; the "

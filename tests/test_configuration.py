@@ -53,6 +53,18 @@ def test_unknown_names_stop_the_start(tmp_path, text, message):
         config.apply_settings(write(tmp_path, text), settings())
 
 
+def test_the_default_perspective_is_a_name_or_null(tmp_path):
+    target = settings()
+    config.apply_settings(write(tmp_path, "perspective: River Cabins\n"), target)
+    assert target["PERSPECTIVE"] == "River Cabins"
+    config.apply_settings(write(tmp_path, "perspective: null\n"), target)
+    assert target["PERSPECTIVE"] is None
+    assert settings()["PERSPECTIVE"] is None                     # unset: our brands as one
+    for text in ("perspective: [River Cabins]\n", "perspective: 3\n", "perspective: ''\n"):
+        with pytest.raises(config.SettingsError, match="perspective must be one of our brands"):
+            config.apply_settings(write(tmp_path, text), settings())
+
+
 def test_an_empty_config_folder_gives_empty_tables(tmp_path, monkeypatch):
     empty = tmp_path / "config"
     empty.mkdir()

@@ -23,7 +23,7 @@ tags it. Instances pin a released tag, never a branch.
 release and copies the folder in:
 
 ```dockerfile
-ARG CORE_VERSION=v0.2.0
+ARG CORE_VERSION=v0.3.0
 FROM ghcr.io/<owner>/ai-visibility-monitor:${CORE_VERSION}
 COPY --chown=app:app config/ /app/config/
 ```

@@ -55,7 +55,11 @@ def page(module, title, icon, needs_data=True):
             st.title(title)
             st.info("No data yet. Run `python src/collect.py` first.")
             return
-        module.render(filters)
+        if needs_data and isinstance(filters, Exception):   # a bad default perspective: no figure under the wrong "us"
+            st.title(title)
+            st.error(str(filters), icon=":material/error:")
+            return
+        module.render(filters if not isinstance(filters, Exception) else None)
     path = module.__name__.rsplit(".", 1)[-1]
     common.PAGES[path] = st.Page(run, title=title, icon=icon, url_path=path, default=module is home)
     return common.PAGES[path]

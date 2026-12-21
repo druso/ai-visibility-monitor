@@ -40,9 +40,11 @@ End = Annotated[str | None, Field(description="ISO date: the window ends with th
 Weeks = Annotated[int, Field(ge=1, le=12, description="Window length in ISO weeks (dashboard default 4).")]
 Engines = Annotated[list[str] | None, Field(description=f"Engines to keep, of {config.ENGINES}. Default: all.")]
 Groups = Annotated[list[str] | None, Field(description="Prompt group codes to keep (list_prompts). Default: all.")]
-Perspective = Annotated[str | None, Field(description="One of our brands (list_brands, kind own/own_property): "
-                                                      "'us' becomes that brand and its branded prompts are the ones "
-                                                      "naming it. Default: our brands as one ('Our brands').")]
+Perspective = Annotated[str | None, Field(description="One of our brands (list_brands, kind own/own_property), or "
+                                                      "'Our brands' for our brands as one: 'us' becomes that brand "
+                                                      "and its branded prompts are the ones naming it. Default: the "
+                                                      "instance's default perspective (get_overview "
+                                                      "`default_perspective`), our brands as one when it has none.")]
 Limit = Annotated[int, Field(ge=1, le=MAX_LIMIT, description=f"Rows to return (at most {MAX_LIMIT}).")]
 
 
@@ -75,12 +77,23 @@ def filters(con, provider=None, end=None, weeks=4, engines=None, groups=None, pe
         if bad:
             raise Invalid(f"unknown prompt groups {bad}; groups: {known}")
     f = m.Filters(provider, end, int(weeks), tuple(engines) if engines else None, tuple(groups) if groups else None)
-    if perspective:
+    if perspective is None:
+        perspective = _default_perspective(con)
+    elif perspective != m.US:
         own = [b["name"] for b in config_tables.brands(con) if b["kind"] in config_tables.OWN_KINDS]
         if perspective not in own:
-            raise Invalid(f"perspective must be one of our brands: {own}")
+            raise Invalid(f"perspective must be one of our brands, or {m.US!r} for our brands as one: {own}")
+    if perspective and perspective != m.US:
         f = m.with_perspective(con, f, perspective)
     return f
+
+
+def _default_perspective(con):
+    """The instance's default perspective (config_tables.default_perspective()); a bad setting is a tool error."""
+    try:
+        return config_tables.default_perspective(con)
+    except config_tables.ConfigError as e:
+        raise Invalid(str(e)) from None
 
 
 def scope(f):
@@ -110,7 +123,7 @@ def _applies(con, f, analysis):
     if not m.analysis_applies(con, f, analysis):
         about = ", ".join(m.analysis_about(con, analysis))
         raise Invalid(f"{analysis} reads how content presents {about}: under the perspective {f.perspective} its "
-                      f"figures would mix in the prompts naming {about}. Use no perspective, or {about}.")
+                      f"figures would mix in the prompts naming {about}. Use perspective {m.US!r}, or {about}.")
 
 
 def _field(con, analysis, field):
@@ -143,7 +156,8 @@ def get_overview(con):
     status = ops.status(con)
     out = {"project": project, "runs_by_provider": runs, "engines": config.ENGINES,
            "last_collection": status["last_collection"], "next_collection": status["next_collection"],
-           "collect_every_days": status["collect_every_days"], "main_analysis": config_tables.main_analysis(con)}
+           "collect_every_days": status["collect_every_days"], "main_analysis": config_tables.main_analysis(con),
+           "default_perspective": _default_perspective(con)}
     if runs:
         out["default_scope"] = scope(filters(con))
     return jsonify.value(out)
@@ -158,7 +172,7 @@ def list_prompts(con, include_inactive: bool = False):
 
 def list_brands(con):
     return {"brands": jsonify.value([{k: b[k] for k in ("name", "kind", "patterns")} for b in config_tables.brands(con)]),
-            "us_label": m.US}
+            "us_label": m.US, "default_perspective": _default_perspective(con)}
 
 
 def get_metric(con, metric: Annotated[str, Field(description="Metric key (see the tool description).")],

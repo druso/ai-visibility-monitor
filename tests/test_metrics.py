@@ -274,11 +274,28 @@ def test_a_brands_perspective(con):
     assert kn(row(m.visibility(con, rt, brands=["The Gatehouse"]), brand="The Gatehouse")) == (0, 5)
     sov = m.share_of_voice(con, rt)
     assert set(sov["n"]) == {3}                                                  # Rosewood A1 A2, Hidden A3
+    # Our other brands get no share of voice from a perspective (Orchard Hall is named in 4 of these answers).
+    assert "Orchard Hall" not in set(sov["brand"])
+    asked = m.share_of_voice(con, rt, brands=("The Gatehouse", "Orchard Hall", "Rosewood Gardens"))
+    assert list(asked["brand"]) == ["Rosewood Gardens", "The Gatehouse"] and (asked["k"] <= asked["n"]).all()
     assert m.answers(con, rt, branded=1).empty
     assert len(m.answers(con, own, branded=1)) == 1                               # B1
     assert m.coverage(con, own, "orchard_hall")["eligible"] == 2                    # A6: confirmed false
     with pytest.raises(ValueError):
         m.with_perspective(con, F, "Nope")
+
+
+def test_the_perspective_selector_opens_on_the_default(con, monkeypatch):
+    import config
+    options, default = m.perspective_options(con)
+    assert default is None and options[:3] == [None, "Orchard Hall", "Ember Restaurant"]   # own first, then by name
+    monkeypatch.setattr(config, "PERSPECTIVE", "River Cabins")
+    options, default = m.perspective_options(con)
+    assert default == "River Cabins" and options[:3] == ["River Cabins", None, "Orchard Hall"]
+    assert len(options) == len(set(options)) == 9
+    monkeypatch.setattr(config, "PERSPECTIVE", "Rosewood Gardens")
+    with pytest.raises(ValueError, match="settings.yaml"):
+        m.perspective_options(con)
 
 
 def test_the_landing_page_counts(con):

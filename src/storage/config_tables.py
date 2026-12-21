@@ -355,6 +355,34 @@ def renamed_brands(con):
     return out
 
 
+def default_perspective(con):
+    """The instance's default perspective (setting `perspective`, config.PERSPECTIVE): the current name of that brand
+    of ours (a rename in Configuration is followed), or None (our brands as one) when unset. Raises ConfigError when
+    it names no brand, or a brand that isn't ours: no figure is read under an unintended "us"."""
+    name = config.PERSPECTIVE
+    if not name:
+        return None
+    current = renamed_brands(con).get(name, name)
+    kinds = {b["name"]: b["kind"] for b in brands(con)}
+    if kinds.get(current) not in OWN_KINDS:
+        own = [n for n, k in kinds.items() if k in OWN_KINDS]
+        what = "no brand" if current not in kinds else f"a brand of kind {kinds[current]}"
+        raise ConfigError(f"settings.yaml sets perspective: {name!r}, which is {what}; it must be one of our brands "
+                          f"({', '.join(own) or 'none yet'}), or be removed")
+    return current
+
+
+def _default_perspective_guard(con, name, change):
+    """Refuse a change that would leave the default perspective naming no brand of ours."""
+    try:
+        default = default_perspective(con)
+    except ConfigError:
+        return
+    if default == name:
+        raise ConfigError(f"{name!r} is the default perspective (settings.yaml, perspective): change settings.yaml "
+                          f"before {change}")
+
+
 # ---- Brands ---------------------------------------------------------------------------------------------------------
 
 def check_brand(name, kind, patterns):
@@ -373,7 +401,8 @@ def check_brand(name, kind, patterns):
 
 def save_brand(con, editor, name, kind, patterns, old_name=None):
     """Add a brand (old_name None) or change one (kind, patterns, or its name: a rename is refused while a current
-    analysis names the brand, and carries over to the domain labels). Logged and committed."""
+    analysis names the brand, and carries over to the domain labels; making the default perspective's brand a
+    competitor is refused). Logged and committed."""
     name = (name or "").strip()
     check_brand(name, kind, patterns)
     before = None
@@ -386,6 +415,8 @@ def save_brand(con, editor, name, kind, patterns, old_name=None):
         raise ConfigError(f"a brand named {name!r} exists already")
     if old_name is not None and name != old_name and (used := analysis_brands(con).get(old_name)):
         raise ConfigError(f"{old_name!r} is named by the analysis {', '.join(used)}: change the analysis first")
+    if old_name is not None and kind not in OWN_KINDS:
+        _default_perspective_guard(con, old_name, f"making it a {kind}")
     after = {"name": name, "kind": kind, "patterns": patterns}
     if before == after:
         return
@@ -406,13 +437,14 @@ def save_brand(con, editor, name, kind, patterns, old_name=None):
 
 
 def delete_brand(con, editor, name):
-    """Delete a brand: refused while a current analysis names it. Domain labels lose it (an official site stays
+    """Delete a brand: refused while a current analysis names it, or while it is the default perspective. Domain labels lose it (an official site stays
     official, with no tracked owner). Its mentions go with it (ON DELETE CASCADE)."""
     row = con.execute("SELECT name, kind, patterns FROM brands WHERE name = ?", (name,)).fetchone()
     if not row:
         raise ConfigError(f"no brand named {name!r}")
     if used := analysis_brands(con).get(name):
         raise ConfigError(f"{name!r} is named by the analysis {', '.join(used)}: change the analysis first")
+    _default_perspective_guard(con, name, "deleting it")
     for d, t, n in con.execute("SELECT domain, type, note FROM domain_labels WHERE brand = ?", (name,)).fetchall():
         con.execute("UPDATE domain_labels SET brand = NULL WHERE domain = ?", (d,))
         log(con, editor, "domain_labels", d, {"type": t, "brand": name, "note": n}, {"type": t, "brand": None, "note": n})

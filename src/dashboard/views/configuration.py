@@ -63,6 +63,22 @@ def _py(v):
 
 # ---- Brands ---------------------------------------------------------------------------------------------------------
 
+def _default_perspective_note():
+    """The default perspective (settings.yaml `perspective`): which brand, a rename since, or why it is refused."""
+    if not config.PERSPECTIVE:
+        return
+    try:
+        current = _fresh(config_tables.default_perspective)
+    except config_tables.ConfigError as e:
+        st.error(str(e), icon=":material/error:")
+        return
+    st.caption(f"Default perspective (settings.yaml): **{current}**. It can't be deleted or made a competitor while "
+               "settings.yaml names it.")
+    if current != config.PERSPECTIVE:
+        st.warning(f"settings.yaml names the default perspective {config.PERSPECTIVE!r}, renamed {current!r} since: "
+                   "update settings.yaml at the next deploy.")
+
+
 def brands(editor):
     df = _fresh(qc.brands)
     st.markdown("The brands our text search finds in answers and cited pages. Patterns are regular expressions, "
@@ -73,6 +89,7 @@ def brands(editor):
                                 "pages": st.column_config.NumberColumn(help="Cited page versions naming it"),
                                 "analyses": st.column_config.TextColumn(
                                     help="Analyses naming it: rename or delete it there first")})
+    _default_perspective_note()
     if not editor:
         return
     st.subheader("Add or change a brand")
