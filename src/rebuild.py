@@ -18,7 +18,7 @@ import argparse
 
 from analysis import domains, light, mentions, quotes
 from collection import derived
-from extraction.store import extract_all
+from extraction.store import extract_all, remap_pages
 from storage import db, logs
 from llm import definitions
 from tasks import analyse
@@ -44,7 +44,8 @@ def main():
         counts = derived.rebuild(con)
         print("Rebuilt: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + f" ({db.location()}).")
     if args.cmd == "extract":
-        counts = extract_all(con, force=args.all, dry_run=args.dry_run)
+        counts = remap_pages(con)
+        counts.update(extract_all(con, force=args.all, dry_run=args.dry_run))   # a dry run rolls the remap back too
         print(("Would re-extract: " if args.dry_run else "Re-extracted: ")
               + (", ".join(f"{k} {v}" for k, v in counts.items()) or "nothing to do") + f" ({db.location()})")
     if args.cmd == "mentions":

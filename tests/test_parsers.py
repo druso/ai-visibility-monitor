@@ -264,3 +264,39 @@ def test_strip_buttons_keeps_real_words():
     for text in ["Call ahead to reserve.", "Directions from Ellerton to Rosewood Gardens", "Websites list it first.",
                  "Calling it a garden is generous."]:
         assert strip_buttons(text) == text
+
+
+def _google_md(answer):
+    """An Oxylabs Google reply whose markdown output holds this answer (no json answer)."""
+    return {"results": [{"json": {}, "markdown": f"## AI Mode reply for gardens\n\n{answer}\n\nCopied to clipboard\n"}]}
+
+
+def test_google_product_cards_keep_only_the_name():
+    """Google's product cards: inline (an AI Overview, the name glued to the viewer phrase) and as a block (AI Mode:
+    image, name, price, merchant). Only the product name stays, so a word-boundary pattern finds it."""
+    inline = ("The shop sells the **[Orchard Hall Rose CandleGo to product viewer dialog for this item.]"
+              "(/search?ibp=oshop&prds=1)** and the [Valdoria Seed TinGo to product viewer dialog for this item.]"
+              "(/search?ibp=oshop&prds=2).")
+    block = ("Gifts from the estate\n\n[![Ellerton Garden Gloves](data:image/jpeg;base64...)\n\nEllerton Garden Gloves"
+             "\n\n$24.00\n\nRosewood Outfitters& more\n\nGo to product viewer dialog for this item.](/search?ibp=oshop)"
+             "\n\nHard-wearing gloves.")
+    for engine in ("google_ai_overview", "google_ai_mode"):
+        md = parsers.parse("oxylabs", engine, _google_md(inline + "\n\n" + block))["answer_md"]
+        assert "the **Orchard Hall Rose Candle** and the Valdoria Seed Tin." in md
+        assert "Ellerton Garden Gloves\n\nHard-wearing gloves." in md
+        for junk in ("product viewer", "$24.00", "Rosewood Outfitters", "data:image", "/search?"):
+            assert junk not in md, (engine, junk)
+
+
+def test_google_source_chips_are_dropped():
+    """A source chip at a line's end (word joiner, source name, maybe "+N") isn't part of the answer."""
+    answer = ("Orchard Hall has a rose walk.\u2060Valdoria Gardens Guide\u00a0+2\n\n"
+              "* **Rosewood Gardens**: a walled garden.\u2060rosewood.example\n"
+              "* Open all year.\u2060Ellerton Post\u2060Valdoria Times\u00a0+1")
+    md = parsers.parse("oxylabs", "google_ai_mode", _google_md(answer))["answer_md"]
+    assert md == ("Orchard Hall has a rose walk.\n\n* **Rosewood Gardens**: a walled garden.\n* Open all year.")
+
+
+def test_google_word_joiner_inside_a_line_stays():
+    answer = "Orchard\u2060Hall has a rose walk that runs for a long way past the old orchard and the glasshouses."
+    assert "\u2060" in parsers.parse("oxylabs", "google_ai_mode", _google_md(answer))["answer_md"]

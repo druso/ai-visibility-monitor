@@ -7,7 +7,7 @@ from common.urls import domain
 from extraction.parsers import common
 
 # Bump an engine's number after changing its parser: its answers are then re-extracted (extraction/__init__.py).
-VERSION = {"chatgpt": 2, "gemini": 2, "google_ai_overview": 2, "google_ai_mode": 3}
+VERSION = {"chatgpt": 2, "gemini": 2, "google_ai_overview": 3, "google_ai_mode": 4}
 
 
 def parsed(resp):
@@ -152,6 +152,30 @@ GOOGLE_MD_DROP = re.compile(
     r"|\d(?:\.\d)?|\(\d[\d.,]*K?\))\s*$")         # place-card rating and review count
 
 
+# Google's product cards: a link to its product viewer whose text is the card, ending "Go to product viewer dialog for
+# this item." In an AI Overview it is inline, the name glued to that phrase ("…MaskGo to product viewer…"); in AI Mode
+# a block: image, name, price, merchant, phrase, one per line. Only the product name stays: price and merchant are
+# shopping data, not the answer naming a brand (database.md, "Google answer text").
+PRODUCT_VIEWER = r"Go to product viewer dialog for this item\.?"
+GOOGLE_PRODUCT_CARD = re.compile(r"\[((?:!\[[^\]]*\]\([^)]*\)|[^\[\]])*?)" + PRODUCT_VIEWER + r"\]\([^)]*\)")
+# Source chips in the answer: a word joiner (U+2060), the source's name, maybe a non-breaking space and "+N" (more
+# sources), at the end of a line ("…renewal.\u2060Example Site +1"). The sources themselves come from the json.
+GOOGLE_CHIP = re.compile(r"(?:\u2060[^\n\u2060]{1,80})+$", re.M)
+
+
+def _product_name(card):
+    """The product name in a product card's link text (images dropped, the first line left)."""
+    lines = [l.strip() for l in re.sub(r"!\[[^\]]*\]\([^)]*\)", "", card).splitlines()]
+    return next((l for l in lines if l), "")
+
+
+def google_answer_clean(md):
+    """Google's answer markdown without product-card extras and source chips."""
+    md = GOOGLE_PRODUCT_CARD.sub(lambda m: _product_name(m.group(1)), md)
+    md = re.sub(PRODUCT_VIEWER, "", md)
+    return GOOGLE_CHIP.sub("", md)
+
+
 GOOGLE_MD_PAA = re.compile(r"People also ask\n\s*\n[^\n]+\n\s*\n\*\*AI Overview\*\*\s*$")   # a question's own answer
 
 
@@ -216,10 +240,11 @@ def _google_md(resp):
     """Google's answer (AI Mode, or an expanded AI Overview) in Oxylabs' markdown output: the first loaded section
     after an "AI Mode reply…" heading, up to the copy button, follow-up quiz or sources panel, skipping the answers
     to "People also ask" questions further down the page (the json reads the same section). Unlike the json it keeps the place cards' names (Google's local cards: a
-    title, then the description) and the lists and bold names. Images, chips, ratings and card buttons are dropped.
+    title, then the description) and the lists and bold names. Images, chips, ratings, card buttons and product cards'
+    price and merchant are dropped.
     None when the reply has no markdown (answers stored without the markdown output) or no loaded section."""
     for section in filter(None, _google_md_sections(_markdown(resp))):
-        lines = [l for l in section.splitlines() if not GOOGLE_MD_DROP.match(l)]
+        lines = [l for l in google_answer_clean(section).splitlines() if not GOOGLE_MD_DROP.match(l)]
         text = re.sub(r"\n{3,}", "\n\n", re.sub(r"</?u>", "", "\n".join(lines))).strip()
         if text:
             return text
