@@ -28,6 +28,7 @@ tests/             pytest, on SQLite and Postgres (testing.md)
 templates/         the starting point of a new LLM analysis (templates/analysis/README.md)
 config/            not shipped: the default place of your configuration folder (GEO_CONFIG_DIR; configuration.md)
 data/              local only (git-ignored): the SQLite database, the tick lock, the local MCP call log, eval runs
+                   (an instance folder's own data/ when GEO_CONFIG_DIR names one; configuration.md)
 docs/              how the project works, one doc per topic
 ```
 
@@ -51,7 +52,10 @@ cp .env.example .env                                                # then fill 
 ```
 
 `.env` is never committed; [.env.example](.env.example) says what each variable is for. Without `DATABASE_URL` the
-code uses a local SQLite database, `data/geo.db`, created on first use.
+code uses a local SQLite database, `data/geo.db`, created on first use. One checkout can run several instances, each
+from a folder of its own with `config/`, `.env` and `data/`: `GEO_CONFIG_DIR=<instance>/config` selects one, and
+`python src/config.py --where` shows what a run uses
+([configuration.md](docs/configuration.md#several-instances-on-one-checkout)).
 
 **Setting up an instance.** A fresh instance starts from an empty configuration folder and empty tables. On the
 dashboard's **Configuration** page, add your brands (your own as kind `own` or `own_property`, then your

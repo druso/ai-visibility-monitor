@@ -84,13 +84,15 @@ claude mcp add --scope project geo -- .venv/bin/python src/mcp_server.py
 ```
 
 (or the same as a `geo` entry of `.mcp.json`: command `.venv/bin/python`, args `src/mcp_server.py`; add
-`-e GEO_CONFIG_DIR=<folder>` when your configuration folder isn't `config/`). It reads `mcp_database_url` from `.env`
+`-e GEO_CONFIG_DIR=<folder>` when your configuration folder isn't `config/`; with several instances, one entry per
+instance, e.g. `geo-<name>`). It reads `mcp_database_url` from the instance's `.env` (the checkout's `.env` when there
+is no instance folder: [configuration.md](configuration.md#several-instances-on-one-checkout))
 (the developer's own role `geo_mcp_<name>`, through the database's public proxy) or, without it, the local database.
 `mcp_database_url=` (set but empty in the environment) forces the local database, as `DATABASE_URL=` does for the
-app. Calls are logged to stderr (stdout is the protocol) and to `data/mcp_calls.jsonl`, with `who` = `local`. The
-first stderr line says which database it reads (`db.location()`, never a password) and the commit; a warning follows
-when the checkout is behind `origin/main` (`git pull`, then restart Claude Code's server). `python src/mcp_server.py
---check` runs these start-up checks and exits. To try the hosted version locally:
+app. Calls are logged to stderr (stdout is the protocol) and to `mcp_calls.jsonl` in the data folder, with `who` =
+`local`. The first stderr line says which database it reads (`db.location()`, never a password) and the commit; a
+warning follows when the checkout is behind `origin/main` (`git pull`, then restart Claude Code's server).
+`python src/mcp_server.py --check` runs these start-up checks and exits. To try the hosted version locally:
 `mcp_public_host=127.0.0.1 python src/mcp_server.py --http` (port 8000).
 
 To use the hosted and the local server side by side, keep the stdio `geo` and add the hosted one at user scope under
@@ -111,7 +113,7 @@ server refuses to start on a role that can write (an admin URL put in `mcp_datab
 `GRANTED`), with a name also the login `geo_mcp_<NAME>` with a generated password (its URL in a comment at the end).
 The hosted service's login is `--role-sql service` (`geo_mcp_service`); a developer's is `--role-sql <name>`. The SQL
 grants `CONNECT` on the database named `railway` (Railway's default): on a database with another name, edit that line
-(and the URL in the comment). Run it with the admin URL, loaded from `.env` first
+(and the URL in the comment). Run it with the admin URL, loaded from the instance's `.env` first
 ([deployment.md](deployment.md#services), "Database URLs"): `psql "${RAILWAY_DB:?}" -f role.sql`, or without `psql`:
 `.venv/bin/python -c "import psycopg,sys; psycopg.connect(sys.argv[1], autocommit=True).execute(open('role.sql').read())" "${RAILWAY_DB:?}"`.
 The file holds a password: delete it once run. Remove a login with `DROP ROLE geo_mcp_<name>;`. The view
