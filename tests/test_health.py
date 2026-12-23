@@ -1,0 +1,193 @@
+"""Source health per engine (storage/health.py): a run whose answers lose their sources against the engine's own
+earlier runs, on the Pipeline page, in the tick's summary, on the Overview and Sources pages and in get_overview."""
+import pytest
+
+import config
+import tick
+from conftest import DATABASES, database
+from dashboard.queries import ops
+from mcpserver import tools
+from storage import db, health
+
+DATES = ["2026-10-05", "2026-10-12", "2026-10-19", "2026-10-26", "2026-11-02", "2026-11-09", "2026-11-16"]
+
+
+@pytest.fixture(params=DATABASES)
+def con(request, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_URL", None)
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "geo.db")
+    with database(request.param, tmp_path / "geo.db") as c:
+        db.seed(c)
+        yield c
+
+
+def page(con, n):
+    url = f"https://gardens.example/visit/{n}"
+    row = con.execute("SELECT id FROM pages WHERE url_key = ?", (url,)).fetchone()
+    return row[0] if row else con.execute(
+        "INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?, ?, 'gardens.example', '2026-10-01') "
+        "RETURNING id", (url, url)).fetchone()[0]
+
+
+def add_run(con, date, engines, provider="oxylabs", status="done"):
+    """A run on `date` with, per engine, (answers, of them with sources, sources each) or a list of extra statuses
+    after them, e.g. {"chatgpt": (20, 18, 3)}. Returns the run id."""
+    run = con.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES (?, ?, ?, ?) RETURNING id",
+                      (date, provider, date, status)).fetchone()[0]
+    prompts = [r[0] for r in con.execute("SELECT id FROM prompts ORDER BY id")]
+    for engine, (answers, cited, each, *others) in engines.items():
+        statuses = ["done"] * answers + list(others)
+        for i, st in enumerate(statuses):
+            r = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status) "
+                            "VALUES (?, ?, ?, 'US', ?, ?) RETURNING id",
+                            (run, prompts[i % len(prompts)], engine, i // len(prompts) + 1, st)).fetchone()[0]
+            if st == "done" and i < cited:
+                for k in range(each):
+                    con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) "
+                                "VALUES (?, 'cited', ?, ?)", (r, page(con, k), k + 1))
+    con.commit()
+    return run
+
+
+def states(con, engine="chatgpt"):
+    return [r["state"] for r in health.history(con) if r["engine"] == engine]
+
+
+def test_a_steady_engine_is_ok_and_noise_is_not_flagged(con):
+    for date, (cited, each) in zip(DATES, [(18, 3), (19, 3), (17, 3), (18, 3), (15, 3), (18, 3)]):
+        add_run(con, date, {"chatgpt": (20, cited, each)})
+    # 15 of 20 with sources vs a usual 18 (0.83 of it), 2.25 per answer vs 2.7: a bad week, not a loss
+    assert states(con) == ["not enough history", "not enough history", "ok", "ok", "ok", "ok"]
+    assert health.alerts(con) == []
+
+
+def test_a_gradual_fall_is_caught_at_the_first_run_under_the_threshold(con):
+    for date, cited in zip(DATES, [18, 19, 18, 17, 10, 0]):
+        add_run(con, date, {"google_ai_mode": (20, cited, 2)})
+    assert states(con, "google_ai_mode") == ["not enough history", "not enough history", "ok", "ok",
+                                             "sources fell", "no sources"]
+    (alert,) = health.alerts(con)
+    assert (alert["engine"], alert["state"], alert["run_date"], alert["with_sources"]) == \
+        ("google_ai_mode", "no sources", DATES[5], 0)
+    assert alert["base_share"] == pytest.approx(0.9)   # the flagged run of 2 Nov is not in the baseline
+    assert "no sources" in health.describe(alert) and "0 of 20" in health.describe(alert)
+
+
+def test_fewer_sources_per_answer_alone_is_a_fall(con):
+    for date, each in zip(DATES, [4, 4, 4, 2]):
+        add_run(con, date, {"gemini": (20, 20, each)})
+    assert states(con, "gemini")[-1] == "sources fell"
+
+
+def test_a_loss_that_lasts_stays_flagged_until_repaired(con):
+    for date, cited in zip(DATES, [18, 18, 18, 0, 0, 0, 0]):
+        add_run(con, date, {"chatgpt": (20, cited, 2)})
+    assert states(con)[3:] == ["no sources"] * 4
+    # Re-extraction restores the sources of every lost run: the flags go by themselves.
+    for (rid,) in con.execute("SELECT r.id FROM responses r JOIN runs u ON u.id = r.run_id WHERE u.run_date >= ?",
+                              (DATES[3],)).fetchall():
+        for k in range(2):
+            con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?, 'cited', ?, ?)",
+                        (rid, page(con, k), k + 1))
+    con.commit()
+    assert health.alerts(con) == []
+
+
+def test_too_little_to_judge(con):
+    add_run(con, DATES[0], {"chatgpt": (20, 18, 2), "gemini": (5, 5, 2)})
+    add_run(con, DATES[1], {"chatgpt": (20, 0, 0), "gemini": (5, 0, 0)})
+    # one earlier run is enough to see that sources vanished, not to judge a fall
+    assert states(con) == ["not enough history", "no sources"]
+    assert states(con, "gemini") == ["too few answers", "too few answers"]
+    add_run(con, DATES[2], {"chatgpt": (20, 9, 2)})
+    assert states(con)[-1] == "not enough history"   # only one unflagged run in the baseline
+
+
+def test_an_engine_that_rarely_cites_never_alerts(con):
+    for date, cited in zip(DATES, [2, 1, 2, 0]):
+        add_run(con, date, {"chatgpt": (20, cited, 1)})
+    assert states(con)[-1] == "ok"   # 2 of 20 → 0 is noise, not a loss
+
+
+def test_answers_without_an_ai_answer_and_unfinished_runs_are_left_out(con):
+    for date in DATES[:3]:
+        add_run(con, date, {"google_ai_overview": (20, 18, 2, "no_answer", "no_answer", "failed")})
+    add_run(con, DATES[3], {"google_ai_overview": (10, 0, 0, "pending")}, status="partial")
+    add_run(con, DATES[4], {"google_ai_overview": (10, 0, 0)}, status="running")
+    rows = health.history(con)
+    assert [r["state"] for r in rows] == ["not enough history", "not enough history", "ok"]
+    assert (rows[0]["answers"], rows[0]["no_answer"], rows[0]["failed"], rows[0]["share"]) == (20, 2, 1, 0.9)
+
+
+def test_providers_are_judged_apart(con):
+    for date in DATES[:3]:
+        add_run(con, date, {"chatgpt": (20, 18, 2)})
+    add_run(con, DATES[3], {"chatgpt": (20, 0, 0)}, provider="brightdata")
+    assert [r["state"] for r in health.history(con) if r["provider"] == "brightdata"] == ["not enough history"]
+
+
+def test_the_pipeline_page_the_window_notes_and_the_tick(con, monkeypatch):
+    for date, cited in zip(DATES, [18, 18, 18, 0]):
+        add_run(con, date, {"chatgpt": (20, 18, 2), "google_ai_mode": (20, cited, 2)})
+    check = next(x for x in ops.checks(con) if x["check"] == "Every engine's latest run has its usual sources")
+    assert not check["ok"] and not check["required"] and "google_ai_mode: no sources" in check["detail"]
+    (a,) = ops.source_health_alerts(con)
+    assert a["state"] == "no sources" and a["redirects"] == ""
+    table = ops.source_health(con, last=2)
+    assert len(table) == 4 and table.iloc[0]["run_date"] == DATES[3]
+    assert [r["engine"] for r in health.flagged(con, "oxylabs", DATES[2], DATES[3])] == ["google_ai_mode"]
+    assert health.flagged(con, "oxylabs", DATES[2], DATES[3], engines=("chatgpt",)) == []
+    assert health.flagged(con, "oxylabs", DATES[0], DATES[2]) == []
+
+    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})
+    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
+    monkeypatch.setattr(tick.jobqueue, "TASKS", {})
+    monkeypatch.setattr(tick.redirects, "resolve", lambda c, seconds: {})
+    run = con.execute("SELECT id FROM runs WHERE run_date = ?", (DATES[3],)).fetchone()[0]
+    assert f"source health: google_ai_mode no sources (oxylabs run {run})" in tick.tick(con, False)
+
+
+def test_the_redirects_left_are_the_hint(con):
+    for date, cited in zip(DATES, [18, 18, 0]):
+        run = add_run(con, date, {"google_ai_mode": (20, cited, 2)})
+    answer = con.execute("SELECT id FROM responses WHERE run_id = ? LIMIT 1", (run,)).fetchone()[0]
+    con.executemany("INSERT INTO source_redirects (response_id, url, status) VALUES (?, ?, ?)",
+                    [(answer, "https://www.google.com/goto?url=a", "pending"),
+                     (answer, "https://www.google.com/goto?url=b", "failed"),
+                     (answer, "https://www.google.com/goto?url=c", "resolved")])
+    con.commit()
+    assert ops.source_health_alerts(con)[0]["redirects"] == "1 failed, 1 pending"
+
+
+def test_get_overview_names_the_flagged_engines(con):
+    for date, cited in zip(DATES, [18, 18, 18, 8]):
+        add_run(con, date, {"chatgpt": (20, cited, 2)})
+    (sh,) = tools.get_overview(con)["source_health"]
+    assert (sh["engine"], sh["state"], sh["with_sources"], sh["share"]) == ("chatgpt", "sources fell", 8, 0.4)
+    assert "redirects" not in sh
+
+
+@pytest.mark.parametrize("view", ["pipeline", "overview", "sources"])
+def test_the_pages_show_a_flagged_engine(view, tmp_path, monkeypatch):
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    path = tmp_path / "geo.db"
+    c = db.connect(path)
+    db.seed(c)
+    for date, cited in zip(DATES, [18, 18, 18, 0]):
+        add_run(c, date, {"chatgpt": (20, 18, 2), "google_ai_mode": (20, cited, 2)})
+    c.close()
+    monkeypatch.setattr(config, "DB_PATH", str(path))
+    monkeypatch.setattr(config, "DATABASE_URL", None)
+    script = tmp_path / "page.py"
+    script.write_text("from dashboard.queries import metrics as m\n"
+                      f"from dashboard.views import {view}\n"
+                      f"{view}.render(m.Filters('oxylabs', {DATES[3]!r}, 4))\n")
+    st.cache_data.clear()
+    try:
+        at = AppTest.from_file(str(script), default_timeout=60).run()
+    finally:
+        st.cache_data.clear()
+    assert not at.exception, [e.value for e in at.exception]
+    shown = " ".join(x.value for x in [*at.error, *at.warning, *at.caption, *at.markdown])
+    assert "google_ai_mode" in shown and "no sources" in shown and "chatgpt: no sources" not in shown

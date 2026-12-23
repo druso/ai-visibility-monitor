@@ -32,6 +32,9 @@ the answers behind a figure. Don't present a figure with a small n or a wide int
 TOOLS = {
     "get_overview": "What is tracked and collected: prompts, our brands and competitors, engines, providers with "
                     "their first and last run, the default window and perspective, the last and next collection. "
+                    "source_health lists the engines whose latest run lost its sources (state 'no sources' or "
+                    "'sources fell', with the share of answers with a source and sources per answer against the "
+                    "engine's usual): that engine's citation figures read low; say so before quoting them. "
                     "Call first.",
     "list_prompts": "The tracked prompts: id, number, text, group, branded (names one of our brands), active, intent.",
     "list_brands": "The tracked brands: name, kind (own, own_property = ours; competitor; other) and the text "

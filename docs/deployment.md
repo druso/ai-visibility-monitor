@@ -123,8 +123,9 @@ Start is allowed once the required checks pass (`dashboard/queries/ops.py`, `che
 database, it is Postgres, the configuration is seeded (brands, active prompts, domain labels), a tick heartbeat came in the last 2 hours from a service on the same database, that service has
 the Oxylabs key and the Azure settings. The other checks only warn: no LLM analysis is loaded and switched on
 for a prompt (an instance may run without one: collection and the text-search figures only), Azure has no monthly
-limit or a model in use has no price ([Spending](#spending)), a provider rejected its key or used up its quota, and
-Bright Data is being collected. So the pipeline can't be started on SQLite (a local database): a local
+limit or a model in use has no price ([Spending](#spending)), a provider rejected its key or used up its quota, an
+engine's latest run lost its sources (source health, below), and Bright Data is being collected. So the pipeline
+can't be started on SQLite (a local database): a local
 tick runs only with `tick.py --force`.
 
 **Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, commit, service, database,
@@ -141,7 +142,8 @@ start it creates the schema and seeds empty configuration tables, but it calls n
 2. **Polls** the pending collection jobs for up to `TICK["collect_poll_s"]` and stores the answers that are ready;
    later ticks fetch the rest. Every run the tick started, retried or polled is then finished (`runs.finish_run()`):
    `partial` while any of its jobs is failed, pending or queued, else `done`, with its count of failed jobs; later
-   ticks update it as they poll the rest.
+   ticks update it as they poll the rest. The summary then names each engine whose latest finished run lost its
+   sources (source health, under Alerts).
 3. **Re-derives** past data when a deploy changed the code that derives it (`collection/derived.py`: a hash of every
    extractor version, `light.VERSION` and `mentions.VERSION`, in `scheduler_state` row `rebuild`): re-extracts the
    answers an older parser read, rebuilds brand mentions and the light analyses, checks new quotes. Otherwise, when the
@@ -184,14 +186,30 @@ start it creates the schema and seeds empty configuration tables, but it calls n
 the SQLite file locally); a second tick, or `collect.py` (which takes the same lock), exits at once.
 
 **Records.** Each tick is a row in `ticks` (start, end, a summary line) and its whole output a row in `logs`
-([Logs and backups](#logs-and-backups)). The Pipeline page shows the checks, the next collection, runs, costs, the
-queue, Azure batches and the logs.
+([Logs and backups](#logs-and-backups)). The Pipeline page shows the checks, the next collection, runs, source health
+per engine, costs, the queue, Azure batches and the logs.
 
 **Alerts.** Above them, the Pipeline page shows a red alert per provider that refuses the account
 (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"
 (Oxylabs' HTTP 429 `QUOTA_EXCEEDED`, Bright Data's HTTP 402: the plan must renew or be raised;
 [providers.md](providers.md#retries)). The provider's work waits untouched, each tick sends one request to try
 again, and the first call that works clears the alert. The tick's summary line names them too.
+
+**Source health.** An engine can keep answering while its answers stop carrying their sources (a provider changes the
+shape of its reply, a parser no longer finds them): every run looks healthy, and only that engine's citation figures
+fall. `storage/health.py` judges each finished run (no job pending or queued) per engine, over its answered prompts:
+the share of answers with a source and sources per answer, against the median of the same provider and engine's
+previous runs (up to 4, each with at least 10 answers, leaving out runs flagged themselves, so a loss that lasts stays
+flagged). It flags **no sources** (none at all, red) or **sources fell** (either figure under 0.65 × its median, once 2
+earlier runs exist; amber). A run with fewer than 10 answers isn't judged, and an engine that cites in under 20% of its
+answers isn't either. The thresholds are `config.SOURCE_HEALTH`. Nothing is stored: a run repaired by re-extraction
+stops being flagged by itself. Where it shows: a banner per flagged engine on the Pipeline page (with the Google
+redirects of those answers still pending or failed, the usual cause:
+[configuration.md](configuration.md#proxy-and-robotstxt)), a warning check, the **Source health** table of the last 8
+runs per engine, the tick's summary, a note on the Overview and Sources pages when a flagged run falls in the window,
+and `source_health` in the MCP server's `get_overview`. When it fires: open a few of the run's answers for that engine
+(Explorer), compare with the provider's raw reply, and check the redirects and the parser
+([development.md](development.md#extraction)).
 
 ## Spending
 
@@ -248,7 +266,8 @@ SELECT batch_id, task, n_jobs, submitted_at FROM llm_batches WHERE status = 'gon
 SELECT task, last_started, version FROM scheduler_state;
 ```
 
-The Pipeline page should show "Next collection" one interval after the slot and no rejected key or used-up quota.
+The Pipeline page should show "Next collection" one interval after the slot, no rejected key or used-up quota and,
+after a parser change, no engine flagged in Source health.
 
 The failure paths for a provider outage, a rejected key, a used-up quota, a page that crashes the fetch and a batch that crashes or
 disappears are covered by tests only ([testing.md](testing.md)): check them on a deploy that changes them, and if one

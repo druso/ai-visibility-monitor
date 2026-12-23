@@ -39,7 +39,9 @@ whose figures they are; `perspective` picks another brand of yours, or `"Our bra
 headline figures leave out the prompts that name us and the searches where Google showed no AI answer; an LLM field "not yet evaluated" has unknown accuracy; an LLM
 analysis's figures are refused under a perspective it isn't about (an analysis of your main brand, read from a
 second brand's perspective: ask with `perspective: "Our brands"` or that brand); the analysis tools read the main analysis unless asked for another by name
-(`get_overview` names it). Ask Claude for the window and the `n` of any figure you plan to repeat.
+(`get_overview` names it); `get_overview` lists under `source_health` any engine whose latest run lost its sources
+([deployment.md](deployment.md#the-tick)), whose citation figures then read low. Ask Claude for the window and the `n`
+of any figure you plan to repeat.
 
 **Sizes.** Results are compact JSON. A tool's `limit` defaults to 50 rows, at most 500; a capped result says
 `truncated: true` and gives the total. Long texts come only from `get_answer` (cut at 6,000 characters by default) and

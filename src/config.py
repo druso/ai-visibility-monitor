@@ -204,6 +204,16 @@ REDIRECTS = {
     "obey_robots": True,
 }
 
+# Source health per engine (src/storage/health.py): a run whose answers lose their sources against the engine's own
+# earlier runs. Core constants, not settings.
+SOURCE_HEALTH = {
+    "baseline_runs": 4,     # earlier runs whose median is the baseline
+    "min_runs": 2,          # baseline runs needed to judge a fall (a run with no sources needs one)
+    "min_answers": 10,      # done answers a run needs to be judged, or to count in a baseline
+    "fall": 0.65,           # flagged under this share of the baseline (with sources, or sources per answer)
+    "min_share": 0.2,       # judged only if it usually cites in at least this share of answers
+}
+
 # The page scraper (src/tasks/fetch_page.py, src/scraping/). The scrape list is pages cited or inline (not only
 # listed) in answers from runs on or after `since`, minus aliases and skipped hosts.
 SCRAPER = {
