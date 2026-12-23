@@ -1,4 +1,4 @@
-"""One module per external service. Connectors know how to talk to their service (auth, endpoints, retries, prices)
+"""One module per external service. Connectors know how to talk to their service (auth, endpoints, retries)
 and nothing about the database or the pipeline."""
 from connectors import brightdata, oxylabs
 

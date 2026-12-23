@@ -166,12 +166,6 @@ def signature(data):
 
 # ---- Report -----------------------------------------------------------------------------------------------------------
 
-def price(model, i, o):
-    """Dollars at list price for a deployment, from config.LLM_PRICES (None when it isn't there)."""
-    p = config.LLM_PRICES.get(model)
-    return (i * p["input"] + o * p["output"]) / 1e6 if p else None
-
-
 def summarise(cases, results):
     """Per variant: totals, per problem and per case pass rates, failures, consistency, quotes, tokens.
     results: [{variant, case, run, outcome, rows}]."""
@@ -214,8 +208,8 @@ def summarise(cases, results):
         tin = sum(r["outcome"].get("input_tokens", 0) for r in rs)
         tout = sum(r["outcome"].get("output_tokens", 0) for r in rs)
         models = Counter(r["outcome"].get("model") for r in rs)
-        cost = sum(price(r["outcome"].get("model") or "", r["outcome"].get("input_tokens", 0),
-                         r["outcome"].get("output_tokens", 0)) or 0 for r in rs)
+        cost = sum(config.llm_cost(r["outcome"].get("model"), r["outcome"].get("input_tokens", 0),
+                                   r["outcome"].get("output_tokens", 0)) or 0 for r in rs)
         out[variant] = {
             "runs": runs, "cases": len(case_runs),
             "expectations": (sum(1 for x in expectations if x["ok"]), len(expectations)),

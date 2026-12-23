@@ -30,12 +30,12 @@ def test_no_settings_file_changes_nothing(tmp_path):
 def test_mappings_merge_and_others_replace(tmp_path):
     target = settings()
     config.apply_settings(write(tmp_path, "locations: [GB, DE]\n"
-                                          "providers:\n  oxylabs:\n    budget: 12\n"
+                                          "provider_prices:\n  oxylabs:\n    chatgpt: 0.002\n"
                                           "tasks:\n  analyse_answer:\n    batch_models: [my-batch]\n"
                                           "llm_prices:\n  my-batch: {input: 1, output: 2}\n"), target)
     assert target["LOCATIONS"] == ["GB", "DE"]
-    assert target["PROVIDERS"]["oxylabs"] == {**config.PROVIDERS["oxylabs"], "budget": 12}
-    assert target["PROVIDERS"]["brightdata"] == config.PROVIDERS["brightdata"]
+    assert target["PROVIDER_PRICES"] == {**config.PROVIDER_PRICES,
+                                         "oxylabs": {**config.PROVIDER_PRICES["oxylabs"], "chatgpt": 0.002}}
     assert target["TASKS"]["analyse_answer"]["batch_models"] == ["my-batch"]
     assert target["TASKS"]["analyse_answer"]["max_attempts"] == config.TASKS["analyse_answer"]["max_attempts"]
     assert target["LLM_PRICES"]["my-batch"] == {"input": 1, "output": 2}
@@ -43,7 +43,14 @@ def test_mappings_merge_and_others_replace(tmp_path):
 
 @pytest.mark.parametrize("text, message", [
     ("location: [GB]\n", "unknown setting 'location'"),
-    ("providers:\n  scrapingco:\n    budget: 1\n", "unknown providers entry 'scrapingco'"),
+    ("provider_prices:\n  scrapingco:\n    chatgpt: 1\n", "unknown provider_prices entry 'scrapingco'"),
+    ("provider_prices:\n  oxylabs:\n    chatgtp: 1\n", "provider_prices.oxylabs must give prices for chatgpt"),
+    ("llm_prices:\n  my-batch: {input: 1}\n", "llm_prices.my-batch needs both input and output"),
+    ("llm_prices:\n  my-batch: {input: 1, output: '2 USD'}\n", "llm_prices.my-batch must give prices"),
+    ("llm_monthly_limit_usd: 10 USD\n", "llm_monthly_limit_usd must be an amount in USD"),
+    ("llm_monthly_limit_usd: -1\n", "llm_monthly_limit_usd must be an amount in USD"),
+    ("providers:\n  oxylabs:\n    budget: 5\n", "unknown setting 'providers'"),
+    ("tasks:\n  analyse_page:\n    budget: 5\n", "use llm_monthly_limit_usd"),
     ("tasks:\n  analyse_everything: {}\n", "unknown tasks entry 'analyse_everything'"),
     ("tasks: 3\n", "tasks must be a mapping"),
     ("- a list\n", "expected a mapping"),
@@ -56,6 +63,15 @@ def test_mappings_merge_and_others_replace(tmp_path):
 def test_unknown_names_stop_the_start(tmp_path, text, message):
     with pytest.raises(config.SettingsError, match=message):
         config.apply_settings(write(tmp_path, text), settings())
+
+
+def test_the_azure_limit_is_an_amount_or_none(tmp_path):
+    assert config.LLM_MONTHLY_LIMIT_USD is None                  # the core sets none
+    target = settings()
+    config.apply_settings(write(tmp_path, "llm_monthly_limit_usd: 7.5\n"), target)
+    assert target["LLM_MONTHLY_LIMIT_USD"] == 7.5
+    config.apply_settings(write(tmp_path, "llm_monthly_limit_usd: null\n"), target)
+    assert target["LLM_MONTHLY_LIMIT_USD"] is None
 
 
 def test_the_default_perspective_is_a_name_or_null(tmp_path):

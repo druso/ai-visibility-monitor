@@ -25,7 +25,8 @@ DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_te
   `postgres` (a container reached by its service name; CI connects on `localhost:5432`), and a database name without
   `test`.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
-  `test_metrics.py`, `test_redirects.py`: collection end to end, the LLM queue and its batches, every dashboard metric and search), plus
+  `test_metrics.py`, `test_redirects.py`, `test_spend.py`: collection end to end, the LLM queue and its batches, every
+  dashboard metric and search, the recorded costs and the Azure limit), plus
   `test_postgres.py` (schema applied twice, claims that skip locked rows, the advisory lock, SQLite → Postgres →
   SQLite copies with every table and row).
 - To run another test module on both databases, give its database fixture `params=DATABASES` and open the

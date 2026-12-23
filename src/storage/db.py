@@ -107,7 +107,8 @@ def connect_sqlite(db_path):
 
 # Columns added after a table was first created: (table, column, SQLite definition). SQLite has no ADD COLUMN IF NOT
 # EXISTS, so they are added here when missing; schema_pg.sql uses ALTER TABLE ... ADD COLUMN IF NOT EXISTS.
-ADDED_COLUMNS = [("prompts", "intent", "TEXT"), ("prompts", "weight", "REAL NOT NULL DEFAULT 1")]
+ADDED_COLUMNS = [("prompts", "intent", "TEXT"), ("prompts", "weight", "REAL NOT NULL DEFAULT 1"),
+                 ("responses", "cost", "REAL"), ("responses", "cost_unit", "TEXT")]
 
 
 def _add_columns(con):

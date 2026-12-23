@@ -3,7 +3,6 @@ batches, logs), with the full export."""
 import pandas as pd
 import streamlit as st
 
-import config
 from dashboard.queries import ops
 from dashboard.views import common as c
 from storage import config_tables, db, export
@@ -48,7 +47,7 @@ def render(f=None):
     cols[1].metric("Next collection", (state["next_collection"] or "at the first running tick")[:16],
                    help=f"The slot plus the interval (every {state['collect_every_days']} days: Configuration › "
                         "Schedule), give or take 10 minutes, or at once if there has been none. If nothing can run "
-                        "then (budget, key), the next tick tries again.")
+                        "then (no key, key rejected), the next tick tries again.")
     beat = state["heartbeat"]
     cols[2].metric("Last tick heartbeat", (beat or {}).get("at", "none yet")[:16],
                    help="The cron service (python src/tick.py) runs every 15 minutes and records this even while paused.")
@@ -98,6 +97,26 @@ def render(f=None):
         st.caption(f"Run {latest}: answers by engine and status")
         st.dataframe(by.pivot_table(index="engine", columns="status", values="n", fill_value=0), width="stretch")
 
+    st.subheader("Costs")
+    azure = _fresh(ops.azure_month)
+    if azure["reached"]:
+        st.warning(f"**Azure's monthly limit is reached** ({azure['spent']:.2f} of {azure['limit']:.2f} USD). LLM work "
+                   "waits for next month; collection carries on.", icon=":material/money_off:")
+    st.metric("Azure this month", f"{azure['spent']:.2f} USD"
+              + (f" of {azure['limit']:.2f}" if azure["limit"] is not None else ", no limit set"),
+              help="LLM work waits for next month (UTC) once the limit is reached: llm_monthly_limit_usd in "
+                   "settings.yaml. Collection has no limit.")
+    per_month, per_collection = _fresh(ops.costs)
+    if per_month.empty:
+        st.caption("Nothing spent yet.")
+    else:
+        for col, table in zip(st.columns(2), (per_month, per_collection)):
+            col.dataframe(table, width="stretch", column_config={
+                k: st.column_config.NumberColumn(format="$%.3f" if k.endswith("USD") else "%d") for k in table})
+        st.caption("Estimates: the configured price of each request (Oxylabs, Bright Data) and of Azure's token counts, "
+                   "recorded as the replies arrive. Page fetches and LLM work count under the latest collection "
+                   "started by then.")
+
     st.subheader("Queue")
     jobs, spent = _fresh(ops.jobs)
     if jobs.empty:
@@ -105,8 +124,6 @@ def render(f=None):
     else:
         table = jobs.pivot_table(index="task", columns="status", values="jobs", aggfunc="sum", fill_value=0)
         table = table.join(spent.set_index("task"), how="left")
-        table["monthly budget"] = [f"{config.TASKS.get(t, {}).get('budget') or 'none'} "
-                                   f"{config.TASKS.get(t, {}).get('unit', '')}" for t in table.index]
         st.dataframe(table, width="stretch")
         errors = _fresh(ops.job_errors)
         if len(errors):

@@ -33,7 +33,7 @@ import sys
 from collections import Counter
 
 
-from storage import db, logs
+from storage import db, logs, spend
 import jobqueue
 from scraping.fetch import Context, cfg, fetch_page
 from common import urls
@@ -71,7 +71,7 @@ def print_status(con):
                     "SUM(CASE WHEN word_count >= ? THEN 1 ELSE 0 END) usable FROM page_versions",
                     (cfg()["min_words"],)).fetchone()
     print(f"  {v['n']} versions of {v['p']} pages, {v['usable'] or 0} with ≥{cfg()['min_words']} words; "
-          f"Oxylabs spend ${jobqueue.spent_this_month(con, TASK):.3f} this month")
+          f"Oxylabs spend ${spend.jobs_this_month(con, llm=False):.3f} this month")
     for r in con.execute("SELECT route, COUNT(*) n FROM pages WHERE status = 'ok' GROUP BY 1"):
         print(f"  fetched via {r['route']}: {r['n']}")
 
@@ -113,7 +113,7 @@ def print_versions(con, ref):
 
 
 def fetch_one_url(con, url, direct_only):
-    key, allowance = (None, 0) if direct_only else oxylabs_allowance(con)
+    key, allowance = (None, 0) if direct_only else oxylabs_allowance()
     ctx = Context(con, key, min(allowance, 2))
     out = fetch_page({"id": None, "url": url}, ctx)
     print(f"status={out['status']} route={out['route']} tried={out['tried']} http={out['http_status']} "

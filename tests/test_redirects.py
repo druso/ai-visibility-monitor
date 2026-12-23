@@ -12,7 +12,7 @@ from connectors import oxylabs, retry, web
 from conftest import DATABASES, database
 from extraction import parsers, store
 from extraction.parsers import common
-from storage import db, spend
+from storage import db
 
 GOTO = "https://www.google.com/goto?url="
 A, B = GOTO + "tokenA", GOTO + "tokenB"
@@ -125,11 +125,11 @@ def test_oxylabs_takes_over_when_google_refuses(con, monkeypatch):
             raise oxylabs.ScrapeError("Oxylabs HTTP 500")
         return {"metadata": {"url": PAGE_A}}
     monkeypatch.setattr(oxylabs, "scrape", scrape)
-    before = spend.spent(con, "oxylabs")
     direct = Direct({A: {"status": 429}})
     assert redirects.resolve(con, direct=direct) == {"resolved": 2, "to retry": 1, "left": 1}
     assert len(direct.calls) == 1 and urls_of(con, 2) == [PAGE_A]
-    assert spend.spent(con, "oxylabs") - before == pytest.approx(2 * oxylabs.PRICES["page"])   # the failure is free
+    spent = con.execute("SELECT SUM(cost) FROM source_redirects").fetchone()[0]
+    assert spent == pytest.approx(2 * config.PROVIDER_PRICES["oxylabs"]["page"])   # the failure is free
 
 
 def test_by_default_robots_txt_is_obeyed_and_nothing_is_lost(con, monkeypatch):

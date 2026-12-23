@@ -104,6 +104,8 @@ CREATE TABLE IF NOT EXISTS responses (
     raw_json      BLOB,                  -- gzip of the full Oxylabs response, or the Bright Data record minus its HTML
     extractor_version TEXT,              -- extraction.extractor_version() that wrote the extracted rows; NULL = never
     extracted_hash    TEXT,              -- hash of the extraction output: unchanged = nothing rewritten
+    cost          REAL,                  -- of every attempt, at the price of the day (storage/spend.py); NULL = not finished yet
+    cost_unit     TEXT,                  -- USD | credits
     UNIQUE (run_id, prompt_id, engine, location, sample_no)
 );
 CREATE INDEX IF NOT EXISTS ix_responses_status ON responses(status);
@@ -355,7 +357,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     output        TEXT,                  -- the result as JSON, for tasks that keep one
     input_tokens  INTEGER NOT NULL DEFAULT 0,   -- LLM tasks, summed over attempts
     output_tokens INTEGER NOT NULL DEFAULT 0,
-    cost          REAL NOT NULL DEFAULT 0,      -- in the task's unit (config.TASKS), summed over attempts
+    cost          REAL NOT NULL DEFAULT 0,      -- USD, summed over attempts (LLM: tokens x config.LLM_PRICES)
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at    TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (task, item_key, version)

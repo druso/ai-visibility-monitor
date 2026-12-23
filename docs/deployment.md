@@ -121,20 +121,22 @@ the last one is still going, so a long tick delays the next instead of overlappi
 **Start and pause.** The pipeline is off until started on the dashboard's **Pipeline** page (setting `scheduler`).
 Start is allowed once the required checks pass (`dashboard/queries/ops.py`, `checks()`): the dashboard reaches the
 database, it is Postgres, the configuration is seeded (brands, active prompts, domain labels), a tick heartbeat came in the last 2 hours from a service on the same database, that service has
-the Oxylabs key and the Azure settings, and the Oxylabs budget isn't spent. Three checks only warn: no LLM analysis is loaded and switched on
-for a prompt (an instance may run without one: collection and the text-search figures only), a provider rejected
-its key or used up its quota, and Bright Data is being collected. So the pipeline can't be started on SQLite (a local database): a local
+the Oxylabs key and the Azure settings. The other checks only warn: no LLM analysis is loaded and switched on
+for a prompt (an instance may run without one: collection and the text-search figures only), Azure has no monthly
+limit or a model in use has no price ([Spending](#spending)), a provider rejected its key or used up its quota, and
+Bright Data is being collected. So the pipeline can't be started on SQLite (a local database): a local
 tick runs only with `tick.py --force`.
 
 **Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, commit, service, database,
 which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then exits, unless
-a deploy changed a parser or rule: then it re-derives past data (below), which calls no API. `tick.py --force` runs a
+a deploy changed a parser or rule, or rows lack a cost: then it re-derives past data (below) and fills the costs
+([Spending](#spending)), which calls no API. `tick.py --force` runs a
 full tick while paused (and spends money); `tick.py --dry-run` shows what is due and what would be queued: like any
 start it creates the schema and seeds empty configuration tables, but it calls no API and writes nothing else.
 
 **A running tick**, in order:
 
-1. **Collection.** Starts one when its slot is due (below), for every provider with a key and budget left. Otherwise
+1. **Collection.** Starts one when its slot is due (below), for every provider with a key. Otherwise
    re-submits the failed jobs of each provider's latest run that have attempts left (`config.MAX_ATTEMPTS`).
 2. **Polls** the pending collection jobs for up to `TICK["collect_poll_s"]` and stores the answers that are ready;
    later ticks fetch the rest. Every run the tick started, retried or polled is then finished (`runs.finish_run()`):
@@ -157,8 +159,8 @@ start it creates the schema and seeds empty configuration tables, but it calls n
 7. **Drains the LLM queue.** While Azure batches are out or sync LLM jobs are queued, it stays (`drain_llm()`), up to
    `TICK["llm_drain_s"]`, in rounds: a round runs the sync jobs until the next batch check is due
    (`TICK["llm_poll_s"]`), then collects the finished batches and sends the next jobs that fit; with only batches
-   out, it waits `TICK["llm_poll_s"]` first. A round in which no queued sync job could run (backoff, budget, a
-   configuration stop) waits too, or ends the drain when no batch is out. The drain is longer than the cron interval
+   out, it waits `TICK["llm_poll_s"]` first. A round in which no queued sync job could run (backoff, the monthly
+   limit, a configuration stop) waits too, or ends the drain when no batch is out. The drain is longer than the cron interval
    on purpose: Azure's enqueued-token limit lets only about one batch out at a time
    ([llm_analysis.md](llm_analysis.md#on-the-queue)), so without the drain a run's batches would go out one per tick;
    and a week of sync analysis at ~500 prompts takes one or two drains. The cron's runs are skipped meanwhile.
@@ -173,7 +175,7 @@ start it creates the schema and seeds empty configuration tables, but it calls n
   shortens the next interval, and slots missed while paused are skipped, not caught up.
 - The slot is used only once a run exists for the day: started now, or run by hand earlier that day (a run by hand on
   the slot day makes the tick start nothing, and leaving the slot due would buy a second run the next day). A
-  collection that couldn't start (budget reached, no key, key rejected, quota used up) leaves the slot due, and the next tick tries
+  collection that couldn't start (no key, key rejected, quota used up) leaves the slot due, and the next tick tries
   again.
 - A failure stays with the item that caused it; an unreachable provider, a rejected key or a used-up quota leaves the work for a
   later tick ([development.md](development.md#collection), [development.md](development.md#job-queue)).
@@ -182,8 +184,8 @@ start it creates the schema and seeds empty configuration tables, but it calls n
 the SQLite file locally); a second tick, or `collect.py` (which takes the same lock), exits at once.
 
 **Records.** Each tick is a row in `ticks` (start, end, a summary line) and its whole output a row in `logs`
-([Logs and backups](#logs-and-backups)). The Pipeline page shows the checks, the next collection, runs, the queue,
-Azure batches and the logs.
+([Logs and backups](#logs-and-backups)). The Pipeline page shows the checks, the next collection, runs, costs, the
+queue, Azure batches and the logs.
 
 **Alerts.** Above them, the Pipeline page shows a red alert per provider that refuses the account
 (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"
@@ -193,25 +195,31 @@ again, and the first call that works clears the alert. The tick's summary line n
 
 ## Spending
 
-Budgets are estimates the code checks before it spends; the providers' own dashboards are the real bill. The defaults
-below are in `src/config.py`; an instance sets its own in `settings.yaml` (`providers`, `tasks`;
-[configuration.md](configuration.md), "settings.yaml").
+Costs are recorded, not managed: nothing stops collection for what it costs. A used-up scraping account makes its work
+wait until a new key is set (Alerts, above). Azure alone can have a limit.
 
-| What | Default budget | Setting |
+**What is recorded**, as each reply arrives, and shown on the Pipeline page per month and per collection
+(`storage/spend.py`):
+
+| What | Where | How |
 |---|---|---|
-| Oxylabs (answers and page fetches) | $5.00, all-time | `providers.oxylabs` |
-| Bright Data | 5,000 credits, all-time | `providers.brightdata` |
-| Oxylabs page fetches | $1.50 a month, and at most `SCRAPER["max_oxylabs_per_run"]` requests per tick | `tasks.fetch_page`, `scraper` |
-| Azure, answer analyses | 3M tokens a month | `tasks.analyse_answer` |
-| Azure, page analyses | 10M tokens a month | `tasks.analyse_page` |
+| Answers (Oxylabs, Bright Data) | `responses.cost`, `cost_unit` | the engine's price in `provider_prices`, per delivered reply: one that must be collected again counts, a failed job doesn't |
+| Page fetches and redirect lookups (Oxylabs) | `jobs.cost` of `fetch_page`, `source_redirects.cost` | the page prices in `provider_prices` |
+| LLM analyses (Azure) | `jobs.cost` | Azure's token counts × `llm_prices` |
 
-**A provider's estimated spend** (`storage.spend.spent()`) = `spent_outside_db` (spent outside the pipeline) + its
-price × every response in the database with a `request_id`, all-time whatever the key or month; Oxylabs adds the page
-fetches' cost (`jobs.cost` of `fetch_page`) and the redirect lookups' (`source_redirects.cost`). A new key doesn't reset it: raise `budget`.
+The providers' replies carry no cost, so these are estimates, as good as the prices
+([providers.md](providers.md#prices)); the providers' own dashboards are the real bill. Prices are the defaults of
+`src/config.py`, overridden in `settings.yaml`. A changed price counts from then on: what has a cost keeps it. Rows
+that have none (stored before costs were recorded, or by a deployment that had no price) get today's price at the
+next tick, paused or not.
 
-A collection is skipped for a provider whose estimated spend plus the new run would pass its budget; a queue task
-pauses for the month when its budget is reached (a batch already sent still counts once collected). Running two
-analyses side by side roughly doubles the tokens of the prompts they share: raise the Azure budgets to match.
+**The Azure limit:** `llm_monthly_limit_usd` in `settings.yaml`, for all LLM analyses together, per calendar month
+(UTC). The default is none, and the Pipeline page warns about it. Once it is reached, LLM work waits for the next month
+and collection carries on; the work of a batch already sent still counts, so the total can end slightly above. A
+deployment without a price in `llm_prices` has no known cost and escapes the limit: the Pipeline page names it.
+Cached input tokens are counted in full, so the figure is slightly above the bill.
+
+`SCRAPER["max_oxylabs_per_run"]` caps the page requests of one tick: a guard against a runaway bug, not a budget.
 
 **Cost of a weekly run**, for example 50 prompts × 4 engines, one sample, one analysis:
 
@@ -222,8 +230,7 @@ analyses side by side roughly doubles the tokens of the prompts they share: rais
 | Azure, answer analyses (gpt-4.1-mini batch) | ~370K tokens, ~$0.10 | |
 | Azure, page analyses | up to ~1.7M tokens, ~$0.45, when every page is new | |
 
-Roughly $3–4 a month in all, plus the hosting. Bright Data, when used: 200 credits a run. Oxylabs page prices are
-estimates; check them against the Oxylabs dashboard.
+Roughly $3–4 a month in all, plus the hosting. Bright Data, when used: 200 credits a run.
 
 ## Deploy checks
 

@@ -276,8 +276,8 @@ def analyses(editor):
         with st.form(f"cfg_backfill_{name}"):
             prompts_ = st.multiselect("Prompts (empty: those switched on)", list(label), format_func=label.get)
             since = st.date_input("Runs on or after (empty: all)", value=None)
-            st.caption("The next tick queues the earlier answers and their cited pages (Azure tokens: within the "
-                       "monthly budget).")
+            st.caption("The next tick queues the earlier answers and their cited pages (it costs Azure tokens, within "
+                       "the monthly limit if one is set).")
             if st.form_submit_button("Request the backfill"):
                 _write(config_tables.request_backfill, name, prompts_ or None,
                        since.isoformat() if since else None)
@@ -412,8 +412,8 @@ def schedule(editor):
                 f"slot {last}, next {nxt} (UTC). Late ticks and collections by hand don't move it. The ticks themselves run every 15 minutes (Railway "
                 "cron); start or pause the pipeline on the Pipeline page.")
     st.caption("Each collection spends on the providers (one request per prompt and engine) and on Azure for the "
-               "analyses: a shorter interval multiplies both. Collection skips a run its provider budget can't "
-               "cover, and the LLM tasks pause at their monthly token budget (Downloads › Fixed in code).")
+               "analyses: a shorter interval multiplies both. The LLM tasks pause at Azure's monthly limit, if one is "
+               "set (settings.yaml); what was spent is on the Pipeline page.")
     low, high = config_tables.COLLECT_EVERY_DAYS
     with st.form("cfg_schedule"):
         days = st.number_input("Collect every (days)", low, high, int(every), 1)
@@ -464,12 +464,12 @@ def downloads(editor):
             "SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]):
         st.download_button(f"analyses/{name}/ (zip)", _fresh(config_tables.analysis_zip, name), f"{name}.zip",
                            "application/zip", icon=":material/download:", key=f"cfg_zip_{name}")
-    with st.expander("Fixed in code (config.py): engines, budgets, models"):
+    with st.expander("Fixed in code (config.py, settings.yaml): engines, Azure limit, models"):
         st.markdown(f"- **Engines:** {', '.join(config.ENGINES)}\n"
-                    + "".join(f"- **{p} budget:** {v['budget']}\n" for p, v in config.PROVIDERS.items())
-                    + "".join(f"- **{t}:** budget {v.get('budget')} {v.get('unit', '')} a month"
-                              + (f"; models {', '.join(v['batch_models'])}" if v.get("batch_models") else "") + "\n"
-                              for t, v in config.TASKS.items()))
+                    + "- **Azure limit:** " + ("none" if config.LLM_MONTHLY_LIMIT_USD is None else
+                                               f"{config.LLM_MONTHLY_LIMIT_USD:.2f} USD a month") + "\n"
+                    + "".join(f"- **{t}:** models {', '.join(v['batch_models'])}\n"
+                              for t, v in config.TASKS.items() if v.get("batch_models")))
 
 
 def change_log(editor):
