@@ -58,8 +58,8 @@ def common_items(con, f, a, b, item_type="answer", engine=None):
 def shared_fields(con, a, b):
     """The fields both analyses' current schemas have, with the same kind (analyses.fields() entries of A), and the
     names of the others (not compared): (fields, others)."""
-    fa = {(x["name"], x["kind"]): x for x in qa.fields(qa.schema(con, a))}
-    fb = {(x["name"], x["kind"]): x for x in qa.fields(qa.schema(con, b))}
+    fa = {(x["name"], x["kind"]): x for x in qa.fields(con, a)}
+    fb = {(x["name"], x["kind"]): x for x in qa.fields(con, b)}
     shared = [x for k, x in fa.items() if k in fb and x["kind"] in KINDS]
     others = sorted({k[0] for k in set(fa) ^ set(fb)} | {k[0] for k, x in fa.items() if x["kind"] not in KINDS})
     return shared, others

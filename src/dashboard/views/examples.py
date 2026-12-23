@@ -116,7 +116,7 @@ def field(f):
     analysis = c.analysis_select(cols[0], names, "ex_analysis")
     if c.analysis_off(f, analysis):
         return
-    fields = qa.fields(c.q(qa.schema, analysis))
+    fields = c.q(qa.fields, analysis)
     by_name = {x["name"]: x for x in fields}
     name = cols[1].selectbox("Field", list(by_name), key="ex_field")
     fld = by_name[name]

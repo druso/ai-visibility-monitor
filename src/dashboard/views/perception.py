@@ -41,7 +41,7 @@ def block(f, analysis, rep, item_type, branded=0):
     if not n:
         st.info("No analysed items in the window.")
         return
-    fields = {x["name"]: x for x in qa.fields(c.q(qa.schema, analysis))}
+    fields = {x["name"]: x for x in c.q(qa.fields, analysis)}
     if head := rep.get("headline"):
         d = c.q(qa.distribution, f, analysis, "", head["field"], item_type=item_type, branded=branded,
                 values=fields.get(head["field"], {}).get("values"))

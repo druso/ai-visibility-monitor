@@ -1,21 +1,26 @@
-"""Eval cases for an analysis: load them, build each case's request as production would, check a reply
-against the case's expectations, and write the report. Pure: no database, no network (tasks/evaluate.py sends the
-requests).
+"""Eval cases for an analysis: load them, check their expectations against the scored variants' schemas, build each
+case's request as production would, score a reply, and write the report. Pure: no database, no network
+(tasks/evaluate.py sends the requests).
 
 A case is an entry of analyses/<name>/eval/cases.yaml plus its text, cases/<id>.md (YAML front matter: item_type,
-context, brands_found; then the text). Expectations (`expect`):
+context, brands_found; then the text). Its expectations (`expect`) go by the kind of each field, read from the
+variant's schema (flatten.fields()), never by its name:
 
-    prominence / sentiment: a value or a list of accepted values
-    risks: {present: [...], absent: [...]}
-    values: {<value>: positive | negative | none | not_none | not_negative | not_positive}
-    false_matches: [names]          ([] = none)
+    <enum>: <value>, or a list of accepted values
+    <list of objects with an enum>: {present: [values], absent: [values]}
+    <object of objects with an enum>: {<key>: <value> or not_<value>}
+    <list of strings>: [names]      (exactly these; [] = none)
+                       {present: [...], absent: [...]}   (folded; a listed name containing the name, or contained in
+                                    it, counts as listed. Exact when the schema fixes the list's values)
+
+An enum inside an object is named `<object>.<field>`. Two expectations are about the quotes, whatever the fields:
+
     quotes: first_attempt           (every quote passes the quote check on the first reply)
-    not_quoted: [phrases]           (no risk or value quote contains one, case and apostrophes folded)
-    missed_brands: {present: [...], absent: [...]}   (folded; a listed name containing the name, or contained in
-                                    it, counts as listed)
+    not_quoted: [phrases]           (no quote contains one, case and apostrophes folded)
 
-An expectation a variant can't express (a risk or value its schema lacks) is `n/a`, not a failure: that is how an
-older prompt is scored on the cases written for a newer one.
+An expectation a variant can't express (a field, key or value its schema lacks, or a field of another kind there) is
+`n/a`, not a failure: that is how an older prompt is scored on the cases written for a newer one. One that no scored
+variant can express is a mistake in the case: check() refuses it.
 """
 import json
 from collections import Counter, defaultdict
@@ -26,13 +31,9 @@ import yaml
 
 import config
 
-from llm import checks, templates
+from llm import checks, flatten, templates
 
-STANCE_TESTS = {
-    "positive": lambda s: s == "positive", "negative": lambda s: s == "negative", "none": lambda s: s == "none",
-    "not_none": lambda s: s != "none", "not_negative": lambda s: s != "negative",
-    "not_positive": lambda s: s != "positive",
-}
+LISTED = {"present", "absent"}
 
 
 # ---- Cases ------------------------------------------------------------------------------------------------------------
@@ -79,15 +80,102 @@ def build_request(d, case):
             "quote_fields": d["config"].get("quote_fields") or []}
 
 
-# ---- Expectations -------------------------------------------------------------------------------------------------
+# ---- Fields and the form of their expectations ----------------------------------------------------------------------
 
-def vocabulary(schema):
-    """The risks and values a variant's schema can express."""
+def testable(schema):
+    """What a case can test in a variant's schema: {field: {kind, ...}}, kinds as in flatten.fields(), plus `text`
+    for a field without fixed values (free text, a number, a yes/no), which no expectation fits.
+    enum: record, field, values. occurrence: enums {enum field: values}, values (of them all). stances: enum, keys
+    {key: values}. strings: values (None when the schema doesn't fix them), closed (it does, or per item)."""
     props = schema.get("properties", {})
-    risks = props.get("risks", {}).get("items", {}).get("properties", {}).get("risk", {}).get("enum", [])
-    values = list(props.get("values", {}).get("properties", {}))
-    return {"risks": set(risks), "values": set(values)}
+    out = {name: {"kind": "text"} for name in props}
+    for f in flatten.fields(schema):
+        name, kind = f["name"], f["kind"]
+        if kind == "enum":
+            out[name] = {"kind": kind, "record": f["record"], "field": f["field"], "values": f["values"]}
+        elif kind == "occurrence":
+            enums = {**out[name].get("enums", {}), f["enum"]: f["values"]}
+            out[name] = {"kind": kind, "enums": enums, "values": [v for vs in enums.values() for v in vs]}
+        elif kind == "stances":
+            inner = props[name]["properties"]
+            out[name] = {"kind": kind, "enum": f["enum"],
+                         "keys": {k: inner[k].get("properties", {}).get(f["enum"], {}).get("enum", []) for k in f["keys"]}}
+        elif f["record"]:
+            items = props[name].get("items") or {}
+            enum = items.get("enum")   # a list, or the placeholder of a list filled per item
+            if enum is not None or "string" in (items.get("type") or ()):
+                out[name] = {"kind": kind, "values": enum if isinstance(enum, list) else None,
+                             "closed": enum is not None}
+    return out
 
+
+def _listed(want):
+    """Whether the expectation has the form {present: [...], absent: [...]}."""
+    return isinstance(want, dict) and bool(want) and set(want) <= LISTED \
+        and all(isinstance(v, list) for v in want.values())
+
+
+def misfit(f, want):
+    """Why an expectation doesn't fit its field (a testable() entry), or None."""
+    kind = f["kind"]
+    if kind == "text":
+        return "the field has no fixed values to test (free text, a number or a yes/no): make it an enum"
+    if kind == "enum":
+        given = want if isinstance(want, list) else [want]
+        if not given or any(isinstance(v, (dict, list)) for v in given):
+            return "expected a value or a list of accepted values"
+        values = f["values"]
+    elif kind == "stances":
+        if not isinstance(want, dict) or not want or any(isinstance(v, (dict, list)) for v in want.values()):
+            return "expected {<key>: <value> or not_<value>}"
+        given, values = list(want.values()), [v for vs in f["keys"].values() for v in vs]
+    elif _listed(want):
+        given, values = [v for vs in want.values() for v in vs], f["values"] or []
+    elif kind == "strings" and isinstance(want, list):
+        given, values = want, f["values"] or []
+    else:
+        return "expected {present: [...], absent: [...]}" + (" or a list of names" if kind == "strings" else "")
+    if any(isinstance(v, bool) for v in given) and not any(isinstance(v, bool) for v in values):
+        return "YAML reads an unquoted yes, no, on, off, true or false as a boolean: quote it"
+    if kind == "strings" and any(not isinstance(v, str) or not v.strip() for v in given):
+        return "expected names as text"
+    return None
+
+
+def _quote_misfit(field, want):
+    if field == "quotes":
+        return None if want == "first_attempt" else "expected first_attempt"
+    ok = isinstance(want, list) and want and all(isinstance(p, str) and p.strip() for p in want)
+    return None if ok else "expected a list of phrases"
+
+
+def check(cases, schemas):
+    """Refuse (ValueError, naming every case and field) the expectations no scored variant can express: a field none
+    has, or a form that fits none. schemas: {variant: schema}. Returns the ones that are n/a in every variant because
+    none has the key or value (`<case>: <field>`): maybe a value still to come, maybe a typo."""
+    variants = [testable(s) for s in schemas.values()]
+    problems, never = [], []
+    for case in cases:
+        for field, want in case["expect"].items():
+            if field in ("quotes", "not_quoted"):
+                problem = _quote_misfit(field, want)
+            elif not (have := [v[field] for v in variants if field in v]):
+                problem = "no scored variant has this field"
+            else:
+                misfits = [misfit(f, want) for f in have]
+                problem = misfits[0] if all(misfits) else None
+            if problem:
+                problems.append(f"case {case['id']}: {field}: {problem}")
+                continue
+            per_variant = [score({**case, "expect": {field: want}}, {"data": None}, s, []) for s in schemas.values()]
+            never += [f"{case['id']}: {rows[0]['field']}" for rows in zip(*per_variant)
+                      if all(r["ok"] is None for r in rows)]
+    if problems:
+        raise ValueError("bad expectations:\n  " + "\n  ".join(problems))
+    return never
+
+
+# ---- Scoring ----------------------------------------------------------------------------------------------------------
 
 def _fold(s):
     return " ".join(str(s).lower().replace("’", "'").replace("‘", "'").split())
@@ -97,78 +185,141 @@ def quotes(data, quote_fields):
     return [q for path in quote_fields for _, q in checks.values_at(data, path) if isinstance(q, str) and q.strip()]
 
 
-def score(case, outcome, vocab, quote_fields):
-    """One row per expectation: {field, expect, ok (True / False / None = n/a), got}. outcome: {data (the accepted
-    reply or None), first_ok (the first reply passed every check)}."""
-    data, rows = outcome.get("data"), []
+def _value(data, f):
+    """An enum's value in a reply."""
+    return ((data.get(f["record"]) or {}) if f["record"] else data).get(f["field"])
 
-    def row(field, expect, ok, got):
-        rows.append({"field": field, "expect": expect, "ok": ok, "got": got})
 
-    for field, want in case["expect"].items():
-        if field in ("prominence", "sentiment"):
-            accepted = want if isinstance(want, list) else [want]
-            got = data.get(field) if data else None
-            row(field, "|".join(accepted), got in accepted if data else False, got)
-        elif field == "risks":
-            raised = {r.get("risk") for r in (data or {}).get("risks", [])}
-            for kind, names in want.items():
-                for name in names:
-                    if name not in vocab["risks"]:
-                        row(f"risks.{name}", kind, None, "n/a")
-                    elif data is None:
-                        row(f"risks.{name}", kind, False, "no reply")
-                    else:
-                        row(f"risks.{name}", kind, (name in raised) == (kind == "present"),
-                            "raised" if name in raised else "not raised")
-        elif field == "values":
-            for name, test in want.items():
-                if name not in vocab["values"]:
-                    row(f"values.{name}", test, None, "n/a")
-                    continue
-                stance = ((data or {}).get("values", {}).get(name) or {}).get("stance")
-                row(f"values.{name}", test, STANCE_TESTS[test](stance) if data else False, stance or "no reply")
-        elif field == "false_matches":
-            got = sorted((data or {}).get("false_matches", []))
-            row(field, ", ".join(sorted(want)) or "none", got == sorted(want) if data else False,
-                ", ".join(got) or "none")
-        elif field == "quotes":
-            row("quotes", want, bool(outcome.get("first_ok")),
-                "first reply passed" if outcome.get("first_ok") else (outcome.get("first_error") or "")[:160])
-        elif field == "missed_brands":
-            listed = [_fold(b) for b in (data or {}).get("missed_brands", [])]
-            for kind, names in want.items():
-                for name in names:
-                    n = _fold(name)
-                    hit = any(n in b or b in n for b in listed if b)
-                    row(f"missed_brands.{name}", kind, (hit == (kind == "present")) if data else False,
-                        ("listed" if hit else "not listed") if data else "no reply")
-        elif field == "not_quoted":
-            found = [p for p in want for q in quotes(data or {}, quote_fields) if _fold(p) in _fold(q)]
-            row("attribution", "not quoted: " + "; ".join(want), not found if data else False,
-                ("quoted: " + "; ".join(dict.fromkeys(found))) if found else ("ok" if data else "no reply"))
-        else:
-            raise ValueError(f"case {case['id']}: unknown expectation {field!r}")
+def _raised(data, name, enum_fields):
+    """The enum values the entries of a list of objects carry."""
+    return {entry.get(e) for entry in data.get(name) or [] for e in enum_fields}
+
+
+def _stance(data, name, key, enum):
+    return ((data.get(name) or {}).get(key) or {}).get(enum)
+
+
+def _accepted(test, values):
+    """The values a stance test accepts, None when the key can't have the one it names."""
+    if test in values:
+        return [test]
+    if isinstance(test, str) and test.startswith("not_") and test[4:] in values:
+        return [v for v in values if v != test[4:]]
+    return None
+
+
+def _text(values, sep):
+    return sep.join(str(v) for v in values)
+
+
+def _not_applicable(field, want):
+    """The rows of an expectation on a field the variant lacks, one per value or key as when it has it."""
+    if _listed(want):
+        parts = [(f"{field}.{v}", kind) for kind, vs in want.items() for v in vs]
+    elif isinstance(want, dict):
+        parts = [(f"{field}.{k}", test) for k, test in want.items()]
+    else:
+        parts = [(field, _text(want, "|") or "none" if isinstance(want, list) else str(want))]
+    return [(name, expect, None, "n/a") for name, expect in parts]
+
+
+def _score_field(field, want, f, data):
+    """An expectation's rows, as (field, expect, ok, got)."""
+    kind = f["kind"]
+    if kind == "enum":
+        accepted = want if isinstance(want, list) else [want]
+        if not any(v in f["values"] for v in accepted):
+            return [(field, _text(accepted, "|"), None, "n/a")]
+        got = _value(data, f) if data else None
+        return [(field, _text(accepted, "|"), bool(data) and got in accepted, got)]
+    if kind == "stances":
+        rows = []
+        for key, test in want.items():
+            accepted = _accepted(test, f["keys"].get(key, []))
+            if accepted is None:
+                rows.append((f"{field}.{key}", test, None, "n/a"))
+            else:
+                got = _stance(data or {}, field, key, f["enum"])
+                rows.append((f"{field}.{key}", test, bool(data) and got in accepted, got or "no reply"))
+        return rows
+    if kind == "strings" and isinstance(want, list):
+        if f["values"] is not None and any(v not in f["values"] for v in want):
+            return [(field, _text(sorted(want), ", "), None, "n/a")]
+        got = sorted((data or {}).get(field) or [])
+        return [(field, _text(sorted(want), ", ") or "none", bool(data) and got == sorted(want),
+                 _text(got, ", ") or "none")]
+    # {present, absent}, on a list of objects or of strings
+    if kind == "occurrence":
+        raised, words = _raised(data or {}, field, f["enums"]), ("raised", "not raised")
+        hit = lambda v: v in raised
+    else:
+        listed, words = (data or {}).get(field) or [], ("listed", "not listed")
+        folded = [n for n in map(_fold, listed) if n]
+        hit = (lambda v: v in listed) if f["values"] is not None else \
+            (lambda v: any(_fold(v) in n or n in _fold(v) for n in folded))
+    rows = []
+    for test, values in want.items():
+        for v in values:
+            if f["values"] is not None and v not in f["values"]:
+                rows.append((f"{field}.{v}", test, None, "n/a"))
+            elif not data:
+                rows.append((f"{field}.{v}", test, False, "no reply"))
+            else:
+                rows.append((f"{field}.{v}", test, hit(v) == (test == "present"), words[0] if hit(v) else words[1]))
     return rows
 
 
-def signature(data):
-    """What a reply decided, field by field, for the consistency of repeated runs."""
+def score(case, outcome, schema, quote_fields):
+    """One row per expectation: {field, expect, ok (True / False / None = n/a), got}. outcome: {data (the accepted
+    reply or None), first_ok (the first reply passed every check)}; schema: the variant's."""
+    data, fields, rows = outcome.get("data"), testable(schema), []
+    for field, want in case["expect"].items():
+        if field == "quotes":
+            ok = bool(outcome.get("first_ok"))
+            rows.append((field, want, ok, "first reply passed" if ok else (outcome.get("first_error") or "")[:160]))
+        elif field == "not_quoted":
+            found = [p for p in want for q in quotes(data or {}, quote_fields) if _fold(p) in _fold(q)]
+            rows.append(("attribution", "not quoted: " + "; ".join(want), bool(data) and not found,
+                         ("quoted: " + "; ".join(dict.fromkeys(found))) if found else ("ok" if data else "no reply")))
+        elif field not in fields or misfit(fields[field], want):
+            rows += _not_applicable(field, want)
+        else:
+            rows += _score_field(field, want, fields[field], data)
+    return [dict(zip(("field", "expect", "ok", "got"), r)) for r in rows]
+
+
+def signature(data, fields):
+    """What a reply decided, field by field (testable()), for the consistency of repeated runs. Free text, open lists
+    of names and quotes are left out: they vary without the reading changing."""
     if not data:
         return {}
-    sig = {k: data.get(k) for k in ("prominence", "sentiment")}
-    sig["risks"] = tuple(sorted({r.get("risk") for r in data.get("risks", [])}))
-    sig["false_matches"] = tuple(sorted(data.get("false_matches", [])))
-    for name, v in (data.get("values") or {}).items():
-        sig[f"values.{name}"] = (v or {}).get("stance")
+    sig = {}
+    for name, f in fields.items():
+        if f["kind"] == "enum":
+            sig[name] = _value(data, f)
+        elif f["kind"] == "occurrence":
+            sig[name] = frozenset(_raised(data, name, f["enums"]))
+        elif f["kind"] == "stances":
+            sig.update({f"{name}.{k}": _stance(data, name, k, f["enum"]) for k in f["keys"]})
+        elif f["kind"] == "strings" and f["closed"]:
+            sig[name] = tuple(sorted(data.get(name) or []))
     return sig
+
+
+def _whole(row_field, fields):
+    """The field whose rate a row on one of its values or keys also counts in, or None: lists of objects, objects and
+    lists of fixed strings. The dashboard's "evaluated" label looks up this rate."""
+    if row_field in fields:
+        return None
+    return next((n for n, f in fields.items() if row_field.startswith(f"{n}.")
+                 and (f["kind"] in ("occurrence", "stances") or f.get("values"))), None)
 
 
 # ---- Report -----------------------------------------------------------------------------------------------------------
 
-def summarise(cases, results):
+def summarise(cases, results, schemas):
     """Per variant: totals, per problem and per case pass rates, failures, consistency, quotes, tokens.
-    results: [{variant, case, run, outcome, rows}]."""
+    results: [{variant, case, run, outcome, rows}]; schemas: {variant: schema}."""
     by_case = {c["id"]: c for c in cases}
     out = {}
     for variant in dict.fromkeys(r["variant"] for r in results):
@@ -190,14 +341,14 @@ def summarise(cases, results):
                     if x["ok"] is False:
                         failures.append({"case": cid, "run": r["run"], **x})
         expectations = [x for r in rs for x in r["rows"] if x["ok"] is not None]
-        fields = defaultdict(list)
+        testables, fields = testable(schemas[variant]), defaultdict(list)
         for x in expectations:
-            fields[x["field"].split(".")[0] if x["field"].startswith(("risks", "values")) else x["field"]].append(x["ok"])
-            if x["field"].startswith(("risks.", "values.")):
-                fields[x["field"]].append(x["ok"])
+            fields[x["field"]].append(x["ok"])
+            if whole := _whole(x["field"], testables):
+                fields[whole].append(x["ok"])
         sigs = defaultdict(list)
         for r in rs:
-            sigs[r["case"]].append(signature(r["outcome"].get("data")))
+            sigs[r["case"]].append(signature(r["outcome"].get("data"), testables))
         same = total = 0
         for cid, ss in sigs.items():
             if len(ss) < 2:
@@ -233,9 +384,9 @@ def _pct(x):
     return "–" if x is None else f"{x:.0%}"
 
 
-def report(cases, results, title):
+def report(cases, results, title, schemas):
     """The report, as Markdown."""
-    s = summarise(cases, results)
+    s = summarise(cases, results, schemas)
     variants = list(s)
     problems = sorted({c["problem"] for c in cases}, key=lambda p: int(p[1:]) if p[1:].isdigit() else 99)
     lines = [f"# {title}", ""]

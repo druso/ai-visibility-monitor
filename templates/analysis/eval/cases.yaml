@@ -1,0 +1,38 @@
+# Eval cases of this analysis: one entry per case, its text in cases/<id>.md. The two below are examples, on a made-up
+# estate: replace them with yours. README.md in this folder: the principles and the problems the cases test.
+#
+# id:       the case's name and its text's file name. `--cases p1-` runs those whose id starts so.
+# problem:  the class of error it tests, listed in README.md; the report groups by it.
+# why:      what goes wrong, in one line.
+# source:   where the text comes from, for whoever checks it later: {answer: <id>}, {page: <page version id>} or
+#           {written: true}. Not read by the eval.
+# control:  true = here the label must fire, so a prompt can't pass by never firing.
+# expect:   what we expect. Only these fields are checked: a case asserts what it tests, nothing more. The form goes by
+#           the kind of the field in schema.json, whatever its name:
+#
+#   a field with an enum               sentiment: negative              or a list of accepted values: [negative, mixed]
+#   ... inside an object               <object>.<field>: <value>
+#   a list of objects with an enum     risks: {present: [price], absent: [booking]}
+#   an object of objects with an enum  values: {heritage: positive, setting: not_negative}      (a value, or not_<value>)
+#   a list of strings                  false_matches: [Orchard Hall]    exactly these names; [] = none
+#                                      missed_brands: {present: [...], absent: [...]}    case and apostrophes ignored; a
+#                                      longer or shorter form of the name counts (exact when the schema fixes the values)
+#   the quotes, whatever the fields    quotes: first_attempt            every quote passes the check on the first reply
+#                                      not_quoted: ["a phrase"]         no quote contains it (it is about something else)
+#
+# Quote a value YAML would read as something else ("yes", "no", "on", "off"). Free text and numbers can't be tested. A
+# field, key or value that only some of the scored prompts have is n/a for the others, not a failure.
+
+- id: p1-stated-price
+  problem: P1
+  why: "a price stated as a fact is not criticism"
+  source: {written: true}
+  expect:
+    sentiment: neutral
+- id: p1-overpriced-control
+  problem: P1
+  control: true
+  why: "the price called too high: criticism, and the tone must say so"
+  source: {written: true}
+  expect:
+    sentiment: [negative, mixed]
