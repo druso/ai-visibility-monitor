@@ -141,6 +141,7 @@ SCHEDULE = {
 TICK = {
     "time_budget_s": 600,     # stop claiming queue jobs after this; the next tick carries on
     "collect_poll_s": 300,    # poll pending collection jobs this long; later ticks fetch the rest
+    "redirects_s": 180,       # look up Google's source redirects this long; later ticks do the rest
     "lease_s": 1800,          # a job left running this long by a tick that died is queued again
     "llm_drain_s": 3000,      # then stay this long at most while LLM batches are out, to send the next ones as room
                               # frees (longer than the 15-minute cron: Railway skips a run while the last one is going)

@@ -88,8 +88,15 @@ Web Scraper API, `connectors/oxylabs.py`. Key `oxylab_key`.
 
 - `POST /v1/async/scrape/google/aimode`, `"output": ["json", "markdown"], "run_js": true` (`run_js` is required).
   About 20 s to 3 min per job.
-- Json: `response_text` (plain text), `citations[]` (`text`, `urls[]`; the cited sources), `links[]` (undecodable
-  `google.com/goto` redirects, not used).
+- Json: `response_text` (plain text), `citations[]` (`text`, `urls[]`; the cited sources), `links[]` (`url`, `text`,
+  `publisher`: the title and site name of those URLs).
+- **The URLs are Google redirects:** `https://www.google.com/goto?url=<token>`, mixed with real URLs at first, all of
+  them later. The token is opaque. A plain GET without cookies answers 302 with the page in `Location`, still six
+  weeks after the answer was collected. `POST /v1/scrape` works too (the page in `metadata.url`) but loads that page,
+  so it fails when the page does, and it can't be told to stop at the redirect. Google's robots.txt disallows `/goto`.
+  How they are resolved: [development.md](development.md#extraction).
+- Both Google engines leave `[Highlight start]` / `[Highlight end]` around the passage Google highlights, in the
+  markdown and the json: the parser drops them.
 - About half the answers show place cards (a title, a rating, Call/Directions/Website, a description):
   `response_text` drops the title, and the cards' citation urls are `google.com/searchviewer` links, often to the
   wrong place. The answer is read from the markdown instead, as for AI Overview.

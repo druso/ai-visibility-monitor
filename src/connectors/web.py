@@ -151,6 +151,13 @@ class Direct:
             return r
         return result("direct", final_url=url, error="too many redirects")
 
+    def hop(self, url):
+        """One request, no redirect followed: `location` in the result says where the URL leads."""
+        reason, ips = unsafe(url, self.resolve)
+        if reason:
+            return result("direct", final_url=url, error=f"unsafe: {reason}")
+        return self._get_with_retries(url, ips, browser_headers(), cfg()["max_bytes"])
+
     def _get_with_retries(self, url, ips, headers, max_bytes):
         """Retries rotate through the host's checked addresses, so one unreachable address (e.g. IPv6 where the
         machine has none) doesn't fail the page."""

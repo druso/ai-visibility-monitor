@@ -144,14 +144,16 @@ start it creates the schema and seeds empty configuration tables, but it calls n
    extractor version, `light.VERSION` and `mentions.VERSION`, in `scheduler_state` row `rebuild`): re-extracts the
    answers an older parser read, rebuilds brand mentions and the light analyses, checks new quotes. Otherwise, when the
    configuration changed in the app (brands, domain labels, active prompts), rebuilds mentions and the light analyses.
-4. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version)
+4. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s) and extracts those answers again with
+   the pages they lead to ([development.md](development.md#extraction)); later ticks do the rest.
+5. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version)
    and queues the backfills asked for in the app.
-5. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as
+6. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as
    batches until `TICK["time_budget_s"]`. The LLM tasks come first; their sync analyses (a pool of parallel requests)
    get at most `TICK["llm_sync_s"]` (180 s) each, so a sync backlog leaves `fetch_page` its share of the time. Each
    task runs in its own `try`: a crash is rolled back and printed, the next task still runs, and the tick ends as an
    error naming it.
-6. **Drains the LLM queue.** While Azure batches are out or sync LLM jobs are queued, it stays (`drain_llm()`), up to
+7. **Drains the LLM queue.** While Azure batches are out or sync LLM jobs are queued, it stays (`drain_llm()`), up to
    `TICK["llm_drain_s"]`, in rounds: a round runs the sync jobs until the next batch check is due
    (`TICK["llm_poll_s"]`), then collects the finished batches and sends the next jobs that fit; with only batches
    out, it waits `TICK["llm_poll_s"]` first. A round in which no queued sync job could run (backoff, budget, a
@@ -204,7 +206,7 @@ below are in `src/config.py`; an instance sets its own in `settings.yaml` (`prov
 
 **A provider's estimated spend** (`storage.spend.spent()`) = `spent_outside_db` (spent outside the pipeline) + its
 price × every response in the database with a `request_id`, all-time whatever the key or month; Oxylabs adds the page
-fetches' cost (`jobs.cost` of `fetch_page`). A new key doesn't reset it: raise `budget`.
+fetches' cost (`jobs.cost` of `fetch_page`) and the redirect lookups' (`source_redirects.cost`). A new key doesn't reset it: raise `budget`.
 
 A collection is skipped for a provider whose estimated spend plus the new run would pass its budget; a queue task
 pauses for the month when its budget is reached (a batch already sent still counts once collected). Running two
