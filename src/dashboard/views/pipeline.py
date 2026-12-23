@@ -154,6 +154,13 @@ def render(f=None):
                 st.dataframe(errors, hide_index=True, width="stretch")
     st.caption("Pages by scraper status")
     st.dataframe(_fresh(ops.pages).set_index("status").T, width="stretch")
+    thin = _fresh(ops.thin_pages)
+    if len(thin):
+        with st.expander(f"Thin pages ({len(thin)}): fetched, but under {config.SCRAPER['min_words']} words of text"):
+            st.caption("Page analyses skip them. Usually a bot or paywall page, or a page built in the browser that "
+                       "the rendered route couldn't read either; `python src/scraper.py --refetch-page <id or URL>` "
+                       "tries again.")
+            st.dataframe(thin, hide_index=True, width="stretch")
 
     st.subheader("Azure OpenAI batches")
     b = _fresh(ops.batches)

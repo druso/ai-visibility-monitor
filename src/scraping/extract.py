@@ -11,13 +11,15 @@ from trafilatura.utils import load_html
 import config
 from common.brands import brand_mentions
 
+# The extraction rules' version, recorded on each page version (page_versions.extractor_version). Bump it when a
+# change here would read stored pages differently: tasks/fetch_page.reextract() then reads the stored HTML again.
+VERSION = "2"
+
 
 def extract(body, final_url, brands=()):
     """Main text (Markdown), metadata, outbound links, content hash and brand mentions of an HTML page."""
-    tree = load_html(body)   # parsed twice: trafilatura.extract() changes the tree it is given
-    text = (trafilatura.extract(load_html(body), url=final_url, output_format="markdown", include_tables=True,
-                                include_links=False, include_comments=False, favor_recall=True) or "") \
-        if tree is not None else ""
+    tree = load_html(body)
+    text = main_text(body, final_url) if tree is not None else ""
     if tree is not None and len(text.split()) < config.SCRAPER["min_words"]:
         # Main-content detection found next to nothing (app-like layouts): fall back to all the visible text.
         alt = trafilatura.html2txt(body) or ""
@@ -51,6 +53,17 @@ def extract(body, final_url, brands=()):
     out["content_hash"] = content_hash(text)
     out["mentions"] = brand_mentions(text, brands) if brands else []
     return out
+
+
+def main_text(body, final_url):
+    """The main text as Markdown: trafilatura in recall mode and in its default mode, the longer of the two. Recall
+    mode alone can settle on one small block (a review quote on a shop's product page) and miss the main copy that
+    default mode finds; default mode is sometimes the shorter one (it leaves out more). Each run parses the HTML
+    afresh: trafilatura.extract() changes the tree it is given."""
+    texts = [trafilatura.extract(load_html(body), url=final_url, output_format="markdown", include_tables=True,
+                                 include_links=False, include_comments=False, **mode) or ""
+             for mode in ({"favor_recall": True}, {})]
+    return max(texts, key=lambda t: len(t.split()))
 
 
 def meta_types(tree):

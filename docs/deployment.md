@@ -148,6 +148,9 @@ start it creates the schema and seeds empty configuration tables, but it calls n
    extractor version, `light.VERSION` and `mentions.VERSION`, in `scheduler_state` row `rebuild`): re-extracts the
    answers an older parser read, rebuilds brand mentions and the light analyses, checks new quotes. Otherwise, when the
    configuration changed in the app (brands, domain labels, active prompts), rebuilds mentions and the light analyses.
+   Stored pages that older extraction rules read (`page_versions.extractor_version`) are read again from their HTML,
+   paused too, for up to `TICK["pages_reextract_s"]` (180 s), committed every 50 pages; later ticks carry on
+   ([development.md](development.md#page-scraper)).
 4. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s) and extracts those answers again with
    the pages they lead to ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
    ([configuration.md](configuration.md#proxy-and-robotstxt)).
@@ -187,7 +190,7 @@ the SQLite file locally); a second tick, or `collect.py` (which takes the same l
 
 **Records.** Each tick is a row in `ticks` (start, end, a summary line) and its whole output a row in `logs`
 ([Logs and backups](#logs-and-backups)). The Pipeline page shows the checks, the next collection, runs, source health
-per engine, costs, the queue, Azure batches and the logs.
+per engine, costs, the queue, the thin pages, Azure batches and the logs.
 
 **Alerts.** Above them, the Pipeline page shows a red alert per provider that refuses the account
 (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"
