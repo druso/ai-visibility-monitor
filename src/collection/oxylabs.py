@@ -26,8 +26,8 @@ def submit(rows):
 
 def fetch(request_id, rows):
     """None while the job runs, else [(response id, raw reply, error)] for its one row. Raises on failure. A reply to
-    collect again (an AI Overview Google hadn't loaded, or showed only part of) comes back as an error, so
-    --retry-failed requeues it; a truncated one is stored as it is on its last attempt."""
+    collect again (an AI Overview Google hadn't loaded, or showed only part of) comes back with an error (delivered, so
+    paid), so --retry-failed requeues it; a truncated one is stored as it is on its last attempt."""
     data = oxylabs.fetch(request_id)
     if data is None:
         return None
@@ -35,4 +35,4 @@ def fetch(request_id, rows):
     why = extraction.incomplete("oxylabs", row["engine"], data)
     if why == extraction.TRUNCATED and (row["attempts"] or 0) >= config.MAX_ATTEMPTS:
         why = None
-    return [(row["id"], None if why else data, why)]
+    return [(row["id"], data, why)]

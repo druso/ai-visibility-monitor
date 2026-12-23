@@ -110,10 +110,14 @@ CREATE TABLE IF NOT EXISTS responses (
     raw_json      bytea,                 -- gzip, as in SQLite
     extractor_version text,
     extracted_hash    text,
+    cost          double precision,
+    cost_unit     text,
     -- Full-text search over answers (SQLite uses the answers_fts table instead)
     answer_tsv    tsvector GENERATED ALWAYS AS (to_tsvector('english', coalesce(answer_md, ''))) STORED,
     UNIQUE (run_id, prompt_id, engine, location, sample_no)
 );
+ALTER TABLE responses ADD COLUMN IF NOT EXISTS cost double precision;
+ALTER TABLE responses ADD COLUMN IF NOT EXISTS cost_unit text;
 CREATE INDEX IF NOT EXISTS ix_responses_status ON responses(status);
 CREATE INDEX IF NOT EXISTS ix_responses_answer_tsv ON responses USING gin(answer_tsv);
 

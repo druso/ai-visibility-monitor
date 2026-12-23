@@ -6,7 +6,8 @@ looks them up and extracts the answer again, which then has its sources. The tic
 re-extraction, so the redirects a new parser version finds in stored answers are resolved the same way.
 
 Two routes: a direct GET that reads only the Location header (the page itself is the scraper's job), and Oxylabs' page
-endpoint, within the provider's budget. Oxylabs loads the target page, so it fails when that page does.
+endpoint, at most SCRAPER["max_oxylabs_per_run"] per call of resolve(). Oxylabs loads the target page, so it fails
+when that page does.
 config.REDIRECTS says which are used, in which order ("proxy"), and whether Google's robots.txt is obeyed
 ("obey_robots", the default): it disallows these links, so nothing is then looked up and they stay `pending`. One
 attempt per call of resolve(), MAX_ATTEMPTS in all; then the redirect is `failed` and its source stays out. When no
@@ -27,7 +28,6 @@ from common.urls import domain
 from connectors import oxylabs, retry, web
 from extraction import store
 from storage import alerts, db
-from storage.spend import spent
 
 MAX_ATTEMPTS = 3
 OXYLABS_TIMEOUT_S = 60
@@ -45,8 +45,7 @@ class Resolver:
         self.direct_open = True
         self.order = {"never": [self._direct], "fallback": [self._direct, self._oxylabs],
                       "first": [self._oxylabs, self._direct]}[config.REDIRECTS["proxy"]]
-        left = (config.PROVIDERS["oxylabs"]["budget"] - spent(con, "oxylabs")) / oxylabs.PRICES["page"]
-        self.oxylabs_left = min(config.SCRAPER["max_oxylabs_per_run"], int(left)) if oxylabs.authorize() else 0
+        self.oxylabs_left = config.SCRAPER["max_oxylabs_per_run"] if oxylabs.authorize() else 0
 
     def lookup(self, url):
         errors, cost = [], 0
@@ -79,6 +78,7 @@ class Resolver:
         if self.oxylabs_left <= 0:
             return None, None, 0
         self.oxylabs_left -= 1
+        price = config.PROVIDER_PRICES["oxylabs"]["page"]
         try:
             r = oxylabs.scrape(url, False, config.SCRAPER["location"], OXYLABS_TIMEOUT_S)
         except retry.KeyRejected as e:
@@ -88,10 +88,10 @@ class Resolver:
         except (oxylabs.ScrapeError, requests.RequestException) as e:   # a failed scrape isn't charged
             return None, f"{type(e).__name__}: {e}"[:300], 0
         except oxylabs.BadReply as e:
-            return None, f"Oxylabs reply: {e}"[:300], oxylabs.PRICES["page"]
+            return None, f"Oxylabs reply: {e}"[:300], price
         to = (r.get("metadata") or {}).get("url") or ""
-        return (to, None, oxylabs.PRICES["page"]) if store.is_page(to) else \
-            (None, "Oxylabs: no page in metadata.url", oxylabs.PRICES["page"])
+        return (to, None, price) if store.is_page(to) else \
+            (None, "Oxylabs: no page in metadata.url", price)
 
 
 def resolve(con, seconds=None, direct=None):

@@ -42,9 +42,9 @@ text changes, not when re-extraction changes only its sources) or
 `<analysis>:<page id>:<version id>` (a page is analysed again when its text changes); job version = the analysis's
 version. A new version is used for new items; with `reanalyse` (`config.TASKS`: on for both tasks, or
 `--reanalyse`) the items an older version analysed are queued again, so the figures stay on one version (a prompt
-saved in the app too); queued jobs of an old version are dropped and requeued under the current one. `budget`
-(`config.TASKS`) caps each task's tokens per month, counted on the jobs updated that month; a task over it pauses
-until the next month.
+saved in the app too); queued jobs of an old version are dropped and requeued under the current one. Each
+job keeps its tokens and their cost in USD; `llm_monthly_limit_usd` caps both tasks together per month, counted on the jobs
+updated that month: once reached, they wait for the next month ([deployment.md](deployment.md#spending)).
 
 Each request is the analysis's prompt as system message and its message template for the item type, both filled
 from the item's **context** (`{{content}}`, `{{question}}`, `{{brands_found}}`, …; list in the template README), and
@@ -64,7 +64,7 @@ queued jobs as one batch file per model.
 **Sync** runs through a pool of parallel requests (`jobqueue.work_pool()`, `tasks/llm.py`). The worker threads only
 call Azure; the main thread claims, builds the requests, checks and stores the replies, on its one database
 connection. It claims one job per free slot, so nothing sits claimed but not started, and stops claiming at the
-deadline, the task's limit or budget, or an empty queue; then it finishes the requests in flight (each bounded by the
+deadline, the task's limit, the monthly limit, or an empty queue; then it finishes the requests in flight (each bounded by the
 client's 180 s timeout). The pool's size is `config.LLM_SYNC["workers"]` for the analysis's first sync deployment
 (`gpt-6-luna-global-standard`: 8; others 4). The pool works one task at a time (answers, then pages), so a deployment
 never sees two pools. `llm_analysis.py --sync` sends every analysis's jobs through the pool, batch ones on their sync
@@ -178,11 +178,12 @@ A model change inside one folder is a new version that replaces its results; a s
   lists its disagreements with both quotes; a row opens the answer or page. **Cost per item:** the current version's
   done jobs per analysis (all, not only the window's; job keys start with `<analysis>:`): input and output tokens
   (reasoning included), the share retried, and $ per item from `config.LLM_PRICES` (per deployment; none shown for a
-  deployment missing there). The budgets stay per task (`config.TASKS`), shared by the analyses.
+  deployment missing there). At today's prices, so analyses run months apart
+  compare; the monthly limit is shared by all the analyses.
 - **Running a second analysis** next to the main one: add its folder (it loads with no prompt switched on: nothing
   runs); switch it on for a sample of prompts (Configuration › Analyses, or `--switch on --prompts ...`); backfill the
   runs to compare (the app's backfill, or `--backfill --from ...`), which queues the answers and the pages they cite;
-  check the task budgets against its tokens per item; read Compare analyses after the backfill and after each run.
+  check the monthly limit against its cost per item; read Compare analyses after the backfill and after each run.
 - **Switching** the main analysis: set `main_analysis`, switch the new one on for every prompt and backfill the
   history wanted, then switch the old one off for every prompt. Its results, settings and jobs stay (the comparison
   stays readable); readers follow the setting at once, and the coverage line says how much of the window the new one

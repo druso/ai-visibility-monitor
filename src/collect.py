@@ -20,8 +20,7 @@ were asked.
 
 Only one at a time with the tick (storage/lock.py): while a tick runs, collect.py exits.
 
-Budget: a provider is skipped if its estimated total spend in geo.db plus this run would exceed its budget.
-A provider without a key in .env/the environment is skipped too.
+A provider without a key in .env/the environment is skipped.
 """
 import argparse
 
@@ -33,7 +32,7 @@ from storage.lock import tick_lock
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--provider", choices=list(config.PROVIDERS), help="only this provider (default: all)")
+    ap.add_argument("--provider", choices=config.PROVIDERS, help="only this provider (default: all)")
     ap.add_argument("--prompts", help="comma-separated prompt numbers, e.g. 1,13,32")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="start a new run even if today already has one")
@@ -56,7 +55,7 @@ def collect(args):
     run_ids = runs.start(con, args)
     if args.dry_run:
         return
-    for run_id, provider in runs.pending_runs(con, [args.provider] if args.provider else list(config.PROVIDERS)).items():
+    for run_id, provider in runs.pending_runs(con, [args.provider] if args.provider else config.PROVIDERS).items():
         if run_id not in run_ids:
             print(f"[{provider}] Polling the pending jobs of earlier run {run_id}.")
             run_ids[run_id] = provider

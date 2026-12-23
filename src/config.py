@@ -94,20 +94,19 @@ ENGINES = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode"]   # Perp
 # that isn't one of our brands stops the dashboard's pages and the MCP tools. docs/configuration.md, "settings.yaml".
 PERSPECTIVE = None
 
-# Scraping providers that collect the answers, and the budget each may spend. Collection (collect.py, the tick)
-# runs every provider here whose key is set (each as its own run per day, so the dashboard can switch between them)
-# and skips one whose estimated spend (storage/spend.py: spent_outside_db + price x jobs in the database) plus the
-# new run would exceed its budget. Amounts are in the provider's unit (connectors/<provider>.py: UNIT, PRICES;
-# endpoints and datasets live there too).
-PROVIDERS = {
-    "oxylabs": {
-        "budget": 5.00,             # USD, all-time (an estimate: storage/spend.py)
-        "spent_outside_db": 0.00,   # spent before the database's first response
-    },
-    "brightdata": {
-        "budget": 5000,             # credits, all-time (an estimate: storage/spend.py)
-        "spent_outside_db": 0,      # spent outside the pipeline, not in the database
-    },
+# Scraping providers that collect the answers. Collection (collect.py, the tick) runs every provider here whose key is
+# set, each as its own run per day, so the dashboard can switch between them. What they spend is recorded, never
+# limited: a used-up account waits for a new key (storage/alerts.py). Endpoints and datasets: connectors/<provider>.py.
+PROVIDERS = ["oxylabs", "brightdata"]
+
+# What each request costs, in the provider's unit (connectors/<provider>.py UNIT: Oxylabs USD, Bright Data credits).
+# Their replies carry no cost, so it is recorded from here when the reply arrives (responses.cost, jobs.cost of
+# fetch_page, source_redirects.cost); a changed price counts from then on. Oxylabs: list prices for ChatGPT, Gemini
+# and AI Overview; AI Mode assumed to cost the same as ChatGPT; page prices are estimates (docs/providers.md, "Prices").
+PROVIDER_PRICES = {
+    "oxylabs": {"chatgpt": 0.0015, "gemini": 0.0015, "google_ai_overview": 0.00135, "google_ai_mode": 0.0015,
+                "page": 0.001, "page_js": 0.002},                                              # per answer, per page
+    "brightdata": {"chatgpt": 1, "gemini": 1, "google_ai_overview": 1, "google_ai_mode": 1},   # per record
 }
 
 # Brands to find in answers, as they seed an empty `brands` table: name -> (kind, regexes), matching case-insensitive.
@@ -157,8 +156,6 @@ TICK = {
 #                 ticks); an LLM analysis whose `models` has only `sync` runs sync whatever the task's mode
 #   max_attempts  attempts per job, the first included; backoff_s: wait before a retry, doubled each time
 #   limit         jobs claimed per tick (None = no cap); batch_size: jobs per claim in batch mode
-#   budget, unit  cap on the task's spend per calendar month (UTC), in `unit`; None = no cap. The task pauses when
-#                 it is reached; a batch already submitted still counts once collected.
 #   reanalyse     True = a new task version (prompt or schema change) queues again the items an older one did
 TASKS = {
     # src/tasks/analyse.py: the LLM analyses (analyses/<name>/), one job per analysis x answer / page version, through
@@ -171,9 +168,7 @@ TASKS = {
         "mode": "batch",                  # 24 h window; fine at weekly volume
         "max_attempts": 3,
         "batch_size": 10_000,             # per Azure batch file (limit 100,000 / 200 MB)
-        "budget": 3_000_000,              # tokens a month; ~2.1k per answer on gpt-4.1-mini
         "reanalyse": True,                # a new analysis version re-analyses earlier items
-        "unit": "tokens",
         "batch_models": ["gpt-4.1-mini-global-batch"],   # the evaluated model; others after their own eval
         "sync_models": ["gpt-4.1-mini-global-standard"],
     },
@@ -181,9 +176,7 @@ TASKS = {
         "mode": "batch",
         "max_attempts": 3,
         "batch_size": 10_000,
-        "budget": 10_000_000,             # tokens a month; 2–12k per page and analysis
         "reanalyse": True,                # a new analysis version re-analyses earlier items
-        "unit": "tokens",
         "batch_models": ["gpt-4.1-mini-global-batch"],   # the evaluated model; others after their own eval
         "sync_models": ["gpt-4.1-mini-global-standard"],
     },
@@ -195,9 +188,6 @@ TASKS = {
         "limit": 1000,                    # pages per tick
         "max_attempts": 2,                # queue retries are for crashes only: fetch errors are recorded on the
                                           # page and retried by the sweep (SCRAPER["retry_after_days"])
-        "budget": 1.50,                   # Oxylabs page fetches, USD a month (also counted in storage.spend.spent());
-                                          # a run whose pages are all new: ~$0.23
-        "unit": "USD",
     },
 }
 
@@ -228,7 +218,7 @@ SCRAPER = {
     "max_redirects": 5,
     "max_bytes": 5_000_000,
     "min_words": 50,                      # less main text = extraction failed or a JavaScript page: try oxylabs_js
-    "max_oxylabs_per_run": 200,           # Oxylabs requests per tick or CLI run
+    "max_oxylabs_per_run": 200,           # Oxylabs requests per tick or CLI run: a guard against a runaway bug
     "location": "US",                     # Oxylabs routes: the engines answer as US users
     "proxy": "fallback",                  # never | fallback | first (above)
     "obey_robots": True,
@@ -271,16 +261,6 @@ LLM_BATCH = {
 # (HTTP 429) that comes through the client's own retries waits rate_waits (seconds, one after the other) without
 # using an attempt; still refused, the job goes back to the queue and the pool halves (not below 1), then grows by
 # one after grow_after successes in a row.
-# USD per million tokens per Azure deployment (input, output), for the cost per item on Compare analyses only (the
-# budgets count tokens). List prices: gpt-4.1-mini Global Standard and Global Batch (half); gpt-6-luna Global
-# Standard from third-party price trackers (Dec 2026; no Microsoft page found), above 272k input tokens a request
-# costs more, which ours never reach. A deployment missing here shows no $.
-LLM_PRICES = {
-    "gpt-4.1-mini-global-standard": {"input": 0.40, "output": 1.60},
-    "gpt-4.1-mini-global-batch": {"input": 0.20, "output": 0.80},
-    "gpt-6-luna-global-standard": {"input": 0.10, "output": 0.50},
-}
-
 LLM_SYNC = {
     "workers": {"gpt-6-luna-global-standard": 8},
     "default_workers": 4,                 # gpt-4.1-mini-global-standard: 8 at a time hit HTTP 429 in the eval
@@ -288,14 +268,36 @@ LLM_SYNC = {
     "grow_after": 20,
 }
 
+# USD per million tokens per Azure deployment (input, output): what an LLM job costs (jobs.cost, from the token counts
+# of Azure's replies). List prices: gpt-4.1-mini Global Standard and Global Batch (half); gpt-6-luna Global Standard
+# from third-party price trackers (Dec 2026; no Microsoft page found), above 272k input tokens a request costs more,
+# which ours never reach. A deployment missing here has no known cost: the Pipeline page says so, since the monthly
+# limit can't count it.
+LLM_PRICES = {
+    "gpt-4.1-mini-global-standard": {"input": 0.40, "output": 1.60},
+    "gpt-4.1-mini-global-batch": {"input": 0.20, "output": 0.80},
+    "gpt-6-luna-global-standard": {"input": 0.10, "output": 0.50},
+}
+
+# What the LLM tasks together may spend on Azure per calendar month (UTC), in USD; None = no limit. Reached, their work
+# waits for the next month (a batch already sent still counts once collected) and collection carries on.
+LLM_MONTHLY_LIMIT_USD = None
+
+
+def llm_cost(model, input_tokens, output_tokens):
+    """USD of these tokens on a deployment (LLM_PRICES), or None when its price is unknown."""
+    p = LLM_PRICES.get(model)
+    return (input_tokens * p["input"] + output_tokens * p["output"]) / 1e6 if p else None
+
 
 # ---- The instance's overrides (CONFIG_DIR/settings.yaml) ---------------------------------------------------------
 # Each top-level key replaces or merges into the setting of the same name in capitals: a mapping merges key by key
 # (a nested mapping too), anything else replaces. An unknown top-level key, provider or task stops the start, so a
 # typo can't be ignored silently. docs/configuration.md, "settings.yaml".
-OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PERSPECTIVE", "PROVIDERS", "SCHEDULE",
-               "TICK", "TASKS", "SCRAPER", "REDIRECTS", "LLM_MODELS", "LLM_BATCH", "LLM_PRICES", "LLM_SYNC"]
-CLOSED = {"PROVIDERS", "TASKS", "REDIRECTS"}   # their keys are fixed by the code: an override can't add one
+OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PERSPECTIVE", "PROVIDER_PRICES",
+               "SCHEDULE", "TICK", "TASKS", "SCRAPER", "REDIRECTS", "LLM_MODELS", "LLM_BATCH", "LLM_SYNC",
+               "LLM_PRICES", "LLM_MONTHLY_LIMIT_USD"]
+CLOSED = {"PROVIDER_PRICES", "TASKS", "REDIRECTS"}   # their keys are fixed by the code: an override can't add one
 
 
 class SettingsError(ValueError):
@@ -316,6 +318,31 @@ def _check_web(path, key, value):
         raise SettingsError(f"{path}: {key}.obey_robots must be true or false")
     if "routes" in value:
         raise SettingsError(f"{path}: {key}.routes is not a setting: use {key}.proxy")
+
+
+def _amount(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
+
+
+def _check_costs(path, key, value, known):
+    """The prices and the Azure limit: a typo must not make work look free or leave the limit out."""
+    if key == "llm_monthly_limit_usd":
+        if value is not None and not _amount(value):
+            raise SettingsError(f"{path}: {key} must be an amount in USD, or null for no limit")
+        return
+    if key == "tasks":
+        for task, rules in value.items():
+            if isinstance(rules, dict) and "budget" in rules:
+                raise SettingsError(f"{path}: tasks.{task}.budget is not a setting: use llm_monthly_limit_usd")
+        return
+    if not isinstance(value, dict):
+        raise SettingsError(f"{path}: {key} must be a mapping")
+    for name, prices in value.items():
+        allowed = ("input", "output") if key == "llm_prices" else tuple(known[name])
+        if not isinstance(prices, dict) or not all(k in allowed and _amount(v) for k, v in prices.items()):
+            raise SettingsError(f"{path}: {key}.{name} must give prices for {', '.join(allowed)}")
+        if key == "llm_prices" and set(prices) | set(known.get(name, {})) != set(allowed):
+            raise SettingsError(f"{path}: {key}.{name} needs both input and output")
 
 
 def _merge(base, over):
@@ -346,6 +373,8 @@ def apply_settings(path=SETTINGS_FILE, target=None):
             raise SettingsError(f"{path}: perspective must be one of our brands' names, or null")
         if name in ("SCRAPER", "REDIRECTS"):
             _check_web(path, key, value)
+        if name in ("PROVIDER_PRICES", "LLM_PRICES", "LLM_MONTHLY_LIMIT_USD", "TASKS"):
+            _check_costs(path, name.lower(), value, target[name])
         target[name] = _merge(target[name], value)
     return data
 

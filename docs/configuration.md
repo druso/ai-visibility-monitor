@@ -40,14 +40,16 @@ Each top-level key names a setting of `src/config.py` in lower case and override
 
 - a mapping merges key by key (a nested mapping too), so only what differs needs writing;
 - anything else (a list, a number, a text) replaces the default;
-- an unknown setting, a provider or task the code doesn't have, or a wrong `proxy` or `obey_robots`, stops the start with an error naming it.
+- an unknown setting, a provider or task the code doesn't have, a wrong `proxy` or `obey_robots`, or a price or limit that
+  isn't an amount, stops the start with an error naming it.
 
-The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `perspective`, `providers`,
-`schedule`, `tick`, `tasks`, `scraper`, `redirects`, `llm_models`, `llm_batch`, `llm_prices`, `llm_sync`. What each means is in
-the comments of `src/config.py`.
+The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `perspective`,
+`provider_prices`, `schedule`, `tick`, `tasks`, `scraper`, `redirects`, `llm_models`, `llm_batch`, `llm_sync`, `llm_prices`,
+`llm_monthly_limit_usd` ([Spending](deployment.md#spending)). What each means is in the comments of `src/config.py`.
 
 ```yaml
 locations: [GB]                   # the engines answer as users in the United Kingdom
+llm_monthly_limit_usd: 10         # what the LLM analyses may spend on Azure a month (default: no limit)
 perspective: My Brand             # the dashboard and the MCP server open on this brand of ours (default: all ours as one)
 
 tasks:

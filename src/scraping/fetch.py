@@ -39,8 +39,7 @@ def routes():
 
 class OxylabsRoute:
     """The Oxylabs routes (connectors/oxylabs.py scrape(), without or with JavaScript rendering) with this run's
-    allowance: spend is capped per run (max_oxylabs_per_run) and by the budgets (fetch_page's monthly one, Oxylabs'
-    total). A rejected key or a used-up quota stops the run."""
+    allowance (max_oxylabs_per_run). A rejected key or a used-up quota stops the run."""
     def __init__(self, key, allowance):
         self.key, self.allowance, self.lock = key, allowance, threading.Lock()
         self.used = 0
@@ -58,7 +57,7 @@ class OxylabsRoute:
 
     def get(self, url, js):
         route = "oxylabs_js" if js else "oxylabs"
-        cost = oxylabs.PRICES["page_js" if js else "page"]
+        cost = config.PROVIDER_PRICES["oxylabs"]["page_js" if js else "page"]
         try:
             r = oxylabs.scrape(url, js, cfg()["location"], cfg()["oxylabs_timeout_s"])
         except KeyRejected as e:

@@ -1,9 +1,9 @@
 # Providers
 
 The paid services the pipeline calls: **Oxylabs** (answers and pages), **Bright Data** (answers, backup) and
-**Azure OpenAI** (LLM analyses). Each has one module in `src/connectors/` holding its auth, endpoints, payloads,
-retries and prices; no connector touches the database ([development.md](development.md#connectors)). Budgets and
-spend per run: [deployment.md](deployment.md#spending). Where each engine's sources are read in the replies:
+**Azure OpenAI** (LLM analyses). Each has one module in `src/connectors/` holding its auth, endpoints, payloads
+and retries; no connector touches the database ([development.md](development.md#connectors)). Prices are
+in `src/config.py`; costs and the Azure limit: [deployment.md](deployment.md#spending). Where each engine's sources are read in the replies:
 [database.md](database.md#source-types).
 
 ## Which provider
@@ -112,10 +112,10 @@ redirects is in `results[0].metadata.url`. One attempt per call. The routes and 
 
 ### Prices
 
-`PRICES` in `connectors/oxylabs.py`, in USD per job: list prices for ChatGPT, Gemini and AI Overview; AI Mode is
+`PROVIDER_PRICES["oxylabs"]` in `src/config.py`, in USD per job: list prices for ChatGPT, Gemini and AI Overview; AI Mode is
 assumed to cost the same as ChatGPT. Page prices (`page`, `page_js`) are not in Oxylabs' docs: they are estimates.
-Whether asking for json and markdown together costs more than json alone has not been checked on the bill. Spend is
-estimated from these prices and the database, not read from Oxylabs.
+Whether asking for json and markdown together costs more than json alone has not been checked on the bill. No
+reply carries a cost (nor does `/v2/stats`, which counts requests); a `faulted` job isn't charged.
 
 ## Bright Data
 
@@ -136,7 +136,8 @@ Scraper API, `connectors/brightdata.py`, collection in `collection/brightdata.py
 | AI Overview | `gd_mfz5x93lmsjjjylob` (Google SERP) | takes `keyword`; the overview in `aio_markdown` / `aio_citations`, often without citations; about one search at a time, ~3.5 min each |
 | AI Mode | `gd_mcswdt6z2elth3zqr2` | citation urls are home pages only |
 
-Prices are in credits, one per record; the budget: [deployment.md](deployment.md#spending).
+Prices are in credits, one per record (`PROVIDER_PRICES["brightdata"]` in `src/config.py`); the v3 replies carry no
+cost.
 
 ## Azure OpenAI
 
@@ -159,5 +160,5 @@ Prices are in credits, one per record; the budget: [deployment.md](deployment.md
   ([llm_analysis.md](llm_analysis.md#on-the-queue)).
 - **Errors:** a wrong key, endpoint or deployment name (`CONFIG_ERRORS`) stops the run without using an attempt;
   unreachable, 429 or 5xx (after the client's own 3 retries) leaves the jobs for a later tick.
-- **Cost:** the monthly budgets count tokens. Azure serves part of each batch's fixed prompt from its cache; the
-  budget counts cached input tokens in full, the bill doesn't, so the bill is lower than the estimate.
+- **Cost:** the tokens of each reply × `LLM_PRICES` in `src/config.py`. Azure serves part of each batch's fixed prompt
+  from its cache; cached input tokens are counted in full, the bill doesn't, so the bill is lower than the estimate.

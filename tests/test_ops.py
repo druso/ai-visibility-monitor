@@ -109,7 +109,7 @@ def test_analyses_are_optional_for_the_start(con):
     llm = checks["LLM analyses"]
     assert not llm["ok"] and not llm["required"] and llm["detail"].startswith("no LLM analysis")
     con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
-                "VALUES ('garden_tone', 'v1', 1, '{}', 'p', '{}')")
+                "VALUES ('garden_tone', 'v1', 1, '{\"applies_to\": [\"answer\"]}', 'p', '{}')")
     llm = by_name()["LLM analyses"]
     assert not llm["ok"] and "none switched on" in llm["detail"]   # loaded but never runs
     prompt = con.execute("SELECT MIN(id) FROM prompts").fetchone()[0]
@@ -267,7 +267,7 @@ def test_a_collection_that_did_not_start_keeps_the_slot_due(con, monkeypatch):
     monkeypatch.setattr(tick.jobqueue, "TASKS", {})
     slot = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=7, hours=1)
     tick.mark_collection(con, slot)
-    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})   # over budget, no key, key rejected
+    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})   # no key, key rejected
     tick.tick(con, False)
     assert tick.last_collection(con) == slot
 

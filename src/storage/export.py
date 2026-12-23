@@ -120,7 +120,7 @@ def _gzipped(raw):
 
 def replay_load(zip_path):
     """Copy an export's prompts, runs and raw responses (any age) into the app's empty database: the columns both
-    schemas have, request_id cleared so they don't count in storage.spend.spent(). Returns (connection, counts)."""
+    schemas have. Returns (connection, counts)."""
     with zipfile.ZipFile(zip_path) as z, tempfile.TemporaryDirectory() as tmp:
         if "geo.db" not in z.namelist():
             raise SystemExit(f"{zip_path} has no geo.db; is it an export from this tool?")
@@ -128,7 +128,7 @@ def replay_load(zip_path):
         src = sqlite3.connect(Path(tmp) / "geo.db")   # not db.connect: no schema check or upgrade on the old file
         dst = db.connect()
         counts = db.copy(src, dst, tables=["prompts", "runs", "responses"],
-                         convert={("responses", "request_id"): lambda v: None, ("responses", "raw_json"): _gzipped})
+                         convert={("responses", "raw_json"): _gzipped})
         src.close()
     return dst, counts
 

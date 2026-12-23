@@ -2,9 +2,8 @@
 the provider's adapter, poll until the answers are in, store each raw reply, extract it and match brands.
 
 One run per provider per day. A finished day is skipped, an interrupted one resumed, and a day's run lacking jobs
-for newly added engines/prompts is topped up (budget-checked). Every run also polls pending jobs from earlier runs.
-Budget: a provider is skipped if its estimated total spend (storage/spend.py) plus this run would exceed its
-budget (config.PROVIDERS). A provider without a key is skipped too.
+for newly added engines/prompts is topped up. Every run also polls pending jobs from earlier runs.
+A provider without a key is skipped. Each finished attempt adds its price to the answer's cost (storage/spend.py).
 """
 import gzip
 import json
@@ -21,14 +20,14 @@ from analysis import light, mentions
 from collection import brightdata, oxylabs
 from common.brands import load_brands
 from extraction import store
-from storage import alerts
-from storage.spend import fmt, spent
+from storage import alerts, spend
 
 POLL_EVERY_S = 15
 POLL_TIMEOUT_S = 4 * 3600   # Bright Data's Google dataset can take ~3 h for 50 prompts
 
 # The adapters, by the name stored in runs.provider: submit(rows) -> [(response id, request id, error)];
-# fetch(request id, rows) -> None (still running) | [(response id, raw reply, error)].
+# fetch(request id, rows) -> None (still running) | [(response id, raw reply, error)]; a reply with an error was
+# delivered (and paid) but is no use, no reply means nothing was delivered.
 PROVIDERS = {"oxylabs": oxylabs, "brightdata": brightdata}
 
 
@@ -67,6 +66,7 @@ def submit_queued(con, run_id, provider):
     rows = con.execute("SELECT r.id, r.engine, r.location, p.text FROM responses r JOIN prompts p ON p.id = r.prompt_id "
                        "WHERE r.run_id = ? AND r.status = 'queued'", (run_id,)).fetchall()
     results = PROVIDERS[provider].submit(rows)
+    engines = {r["id"]: r["engine"] for r in rows}
     n = {"sent": 0, "left": 0, "failed": 0}
     rejected = None
     for rid, request_id, err in results:
@@ -83,6 +83,7 @@ def submit_queued(con, run_id, provider):
         else:
             con.execute("UPDATE responses SET status = 'failed', error = ?, attempts = attempts + 1 WHERE id = ?",
                         (describe(err), rid))
+            spend.charge(con, rid, provider, engines[rid], paid=False)
             n["failed"] += 1
     con.commit()
     print(f"[{provider}] Submitted {n['sent']} of {len(rows)} jobs" + (f", {n['failed']} failed" if n["failed"] else "")
@@ -140,23 +141,23 @@ def poll_pending(con, run_ids, timeout_s=POLL_TIMEOUT_S):
                 # The provider is unreachable or failing: still pending, unless it has been so for too long.
                 for row in rows:
                     if age_s(row["submitted_at"]) > config.POLL_ERROR_GRACE_S:
-                        fail(con, row["id"], f"unanswered: polls still failing {config.POLL_ERROR_GRACE_S // 3600} h "
-                                             f"after submission ({describe(err)})")
+                        fail(con, row, provider, f"unanswered: polls still failing {config.POLL_ERROR_GRACE_S // 3600} "
+                                                 f"h after submission ({describe(err)})")
                         finished += 1
                     else:
                         unreachable += 1
             elif err is not None:
                 for row in rows:
-                    fail(con, row["id"], describe(err))
+                    fail(con, row, provider, describe(err))
                 finished += len(rows)
             elif outcomes is not None:
                 answered.add(provider)
-                engines = {row["id"]: row["engine"] for row in rows}
+                by_id = {row["id"]: row for row in rows}
                 for response_id, data, error in outcomes:
                     if error:
-                        fail(con, response_id, error)
+                        fail(con, by_id[response_id], provider, error, paid=data is not None)
                     else:
-                        store_result(con, response_id, engines[response_id], provider, data, brands)
+                        store_result(con, response_id, by_id[response_id]["engine"], provider, data, brands)
                 finished += len(rows)
             else:
                 answered.add(provider)
@@ -180,9 +181,10 @@ def age_s(ts):
     return (datetime.now(timezone.utc) - datetime.fromisoformat(ts)).total_seconds()
 
 
-def fail(con, response_id, err):
+def fail(con, row, provider, err, paid=False):
     con.execute("UPDATE responses SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
-                (err, now(), response_id))
+                (err, now(), row["id"]))
+    spend.charge(con, row["id"], provider, row["engine"], paid)
 
 
 def store_result(con, response_id, engine, provider, data, brands):
@@ -194,6 +196,7 @@ def store_result(con, response_id, engine, provider, data, brands):
     leaves it alone (it has a reply), and the next parser version bump re-extracts it (store.extract_all())."""
     con.execute("UPDATE responses SET status = 'done', completed_at = ?, raw_json = ?, error = NULL WHERE id = ?",
                 (now(), gzip.compress(json.dumps(data, ensure_ascii=False).encode()), response_id))
+    spend.charge(con, response_id, provider, engine)
     con.commit()
     try:
         store.extract(con, response_id, engine, provider, data)
@@ -215,8 +218,13 @@ def finish_run(con, run_id, provider):
     con.execute("UPDATE runs SET status = ?, finished_at = ?, n_failed = ? WHERE id = ?", (status, now(), n_failed, run_id))
     con.commit()
     print(f"[{provider}] Run {run_id}: {status}. " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
-    budget = config.PROVIDERS[provider]["budget"]
-    print(f"[{provider}] Estimated spend so far: {fmt(provider, spent(con, provider))} of {fmt(provider, budget)}")
+    cost = con.execute("SELECT COALESCE(SUM(cost), 0) FROM responses WHERE run_id = ?", (run_id,)).fetchone()[0]
+    print(f"[{provider}] Its answers cost about {spend.fmt(provider, cost)}.")
+
+
+def estimate(provider, jobs):
+    """What these planned jobs would cost, for the log."""
+    return spend.fmt(provider, sum(config.PROVIDER_PRICES[provider][j[2]] for j in jobs))
 
 
 def authorize(provider):
@@ -233,7 +241,6 @@ def pending_runs(con, providers):
 
 def prepare(con, provider, args, today):
     """Start or resume today's run for one provider. Returns its run id, or None if there is nothing to do."""
-    p = config.PROVIDERS[provider]
     if not authorize(provider):
         key = connectors.PROVIDERS[provider].KEY
         origin = config.source(key)[1]
@@ -245,7 +252,6 @@ def prepare(con, provider, args, today):
                            (today, provider)).fetchone()
     numbers = {int(n) for n in args.prompts.split(",")} if args.prompts else None
     jobs = plan_jobs(con, provider, numbers)
-    so_far = spent(con, provider)
 
     if existing and not args.force:
         # Top up today's run with jobs it lacks, e.g. an engine or prompt added after it ran.
@@ -253,12 +259,9 @@ def prepare(con, provider, args, today):
                                               "WHERE run_id = ?", (existing["id"],))}
         missing = [j for j in jobs if (j[0], j[2], j[3], j[4]) not in have]
         if missing:
-            cost = sum(connectors.PROVIDERS[provider].PRICES[j[2]] for j in missing)
             print(f"[{provider}] Today's run {existing['id']} lacks {len(missing)} jobs "
-                  f"({', '.join(sorted({j[2] for j in missing}))}), est. {fmt(provider, cost)}.")
-            if so_far + cost > p["budget"]:
-                print(f"[{provider}] Over budget: not adding them.")
-            elif not args.dry_run:
+                  f"({', '.join(sorted({j[2] for j in missing}))}), est. {estimate(provider, missing)}.")
+            if not args.dry_run:
                 add_jobs(con, existing["id"], missing)
                 con.execute("UPDATE runs SET n_jobs = n_jobs + ?, status = 'running', finished_at = NULL WHERE id = ?",
                             (len(missing), existing["id"]))
@@ -273,13 +276,8 @@ def prepare(con, provider, args, today):
         print(f"[{provider}] Today ({today}) already has run {existing['id']} ({existing['status']}). Use --force to run again.")
         return None
 
-    cost = sum(connectors.PROVIDERS[provider].PRICES[j[2]] for j in jobs)
     print(f"[{provider}] {len(jobs)} jobs ({len({j[0] for j in jobs})} prompts x {len(provider_engines(provider))} engines x "
-          f"{len(config.LOCATIONS)} locations x {config.SAMPLES_PER_PROMPT} samples), est. {fmt(provider, cost)}. "
-          f"Spent so far {fmt(provider, so_far)} of {fmt(provider, p['budget'])}.")
-    if so_far + cost > p["budget"]:
-        print(f"[{provider}] Over budget: skipping. Raise its budget in config.PROVIDERS or use --prompts to run fewer.")
-        return None
+          f"{len(config.LOCATIONS)} locations x {config.SAMPLES_PER_PROMPT} samples), est. {estimate(provider, jobs)}.")
     if args.dry_run or not jobs:
         return None
 
@@ -321,7 +319,7 @@ def start(con, args):
     provider's latest run instead) and submit its queued jobs. Returns {run_id: provider}."""
     today = datetime.now(timezone.utc).date().isoformat()
     run_ids = {}
-    for provider in [args.provider] if args.provider else list(config.PROVIDERS):
+    for provider in [args.provider] if args.provider else config.PROVIDERS:
         run_id = prepare_retry(con, provider, args) if args.retry_failed else prepare(con, provider, args, today)
         if run_id:
             run_ids[run_id] = provider

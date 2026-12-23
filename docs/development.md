@@ -20,7 +20,7 @@ and one package per layer.
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`), configuration tables, spend estimates, the tick lock, logs, rejected-key alerts, export / restore / replay. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables, recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, export / restore / replay. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -37,7 +37,7 @@ and one package per layer.
   | `config` | nothing |
   | `common` | `config` |
   | `connectors` | `common`, `config` |
-  | `storage` | `connectors` (prices, for spend), `config` |
+  | `storage` | `connectors` (each provider's unit, for costs), `config` |
   | `jobqueue` | `storage`, `config` |
   | `extraction.parsers` | `common` (pure) |
   | `extraction`, `analysis` | `storage`, `common`, `config` (`extraction` also its parsers) |
@@ -51,10 +51,10 @@ and one package per layer.
   `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `dashboard/queries/`, `stats.py` and
   `definitions.py` never import Streamlit. When it fails, move the code to the right layer; don't widen the rule.
 - **Adding a provider** = a connector, a collection adapter and a parser, one line in each of
-  `connectors.PROVIDERS`, `collection.runs.PROVIDERS` and `extraction.parsers.PARSERS`, and its budget in
-  `config.PROVIDERS`. **Adding an engine** = its name in `config.ENGINES` (a provider collects only the engines in
+  `connectors.PROVIDERS`, `collection.runs.PROVIDERS` and `extraction.parsers.PARSERS`, its name in
+  `config.PROVIDERS` and its prices in `config.PROVIDER_PRICES`. **Adding an engine** = its name in `config.ENGINES` (a provider collects only the engines in
   both that list and its connector's `ENGINES`); per provider, its endpoint or dataset and payload in the connector's
-  `ENGINES` and its price in `PRICES`, its branch in the provider's parser (`parse()`) with an entry in that module's
+  `ENGINES` and its price in `config.PROVIDER_PRICES`, its branch in the provider's parser (`parse()`) with an entry in that module's
   `VERSION` dict, and fixtures in `tests/fixtures/`; its source types in [database.md](database.md#source-types);
   its name and colour in the dashboard (`ENGINE_NAMES` in `views/home.py` and `views/actions.py`, `ENGINE_COLORS` in
   `views/common.py`). **Adding a queue task** = a module in `tasks/`, its import line in `tasks/__init__.py`, its
@@ -63,10 +63,11 @@ and one package per layer.
 ## Conventions
 
 - **Where a setting goes:**
-  - Facts about a service (base URLs, endpoints and payloads per engine, datasets, prices and billing unit, retry
+  - Facts about a service (base URLs, endpoints and payloads per engine, datasets, billing unit, retry
     policy, the name of its key): its connector module.
   - Our tunable choices: `config.py` (`ENGINES`, `LOCATIONS`, `MAX_ATTEMPTS`, `SCHEDULE`, `TICK`, `TASKS`,
-    `SCRAPER`, `LLM_MODELS`, `LLM_BATCH`). Per provider only `budget` and `spent_outside_db`.
+    `SCRAPER`, `LLM_MODELS`, `LLM_BATCH`), and the prices (`PROVIDER_PRICES`, `LLM_PRICES`), which change without the
+    code.
   - Constants of one stage: that module (`POLL_EVERY_S`, `POLL_TIMEOUT_S` in `collection/runs.py`, `BATCH` in
     `collection/brightdata.py`, each task's `TASK` and `VERSION`, the parsers' `VERSION`s).
 - **Terms.** A *source* is a row of `sources`, of any type; *cited* means only the `cited` type
@@ -117,8 +118,7 @@ and one package per layer.
 `collection/runs.py`, CLI `collect.py`; the tick calls the same functions ([deployment.md](deployment.md#the-tick)).
 
 - **One run per provider per day.** A finished day is skipped, an interrupted one resumed, and a day's run lacking
-  jobs for newly added engines or prompts is topped up (budget-checked). A provider without a key, or whose estimated
-  spend would pass its budget, is skipped.
+  jobs for newly added engines or prompts is topped up. A provider without a key is skipped.
 - **Polling:** up to `POLL_TIMEOUT_S` (4 h) per call, every `POLL_EVERY_S`; every call also polls pending jobs of
   earlier runs. A job that answers "still running" has no limit. Only poll *errors* have a grace period: a job whose
   polls keep failing (network, 429/5xx) for `config.POLL_ERROR_GRACE_S` (2 h) after submission is failed
@@ -137,13 +137,13 @@ and one package per layer.
   rejected" or "quota used up") for the Pipeline page until a call works. Each tick then sends one request.
 - `store_result()` is the one place collection calls extraction and analysis: `extract()`, then mentions and light
   analyses for that answer.
-- **Spend** is estimated by `storage.spend.spent()` from the connectors' `PRICES` and the database, against
-  `config.PROVIDERS[...]["budget"]`: how it counts, [deployment.md](deployment.md#spending). A retried job overwrites
-  `request_id`, so its failed first attempt drops out of the estimate.
+- **Costs:** `storage.spend.charge()` adds each finished attempt's price to `responses.cost`. An adapter's `fetch()`
+  returns the raw reply together with an error when the reply was delivered, so paid, but must be collected again; no
+  reply means nothing to pay. What is recorded: [deployment.md](deployment.md#spending).
 
 ## Connectors
 
-- One module per service: auth, endpoints, payloads, retries, prices. They know no database and no pipeline.
+- One module per service: auth, endpoints, payloads, retries. They know no database and no pipeline.
 - **`retry.py`** retries 429/5xx and network errors with backoff, a POST only when it never connected (a resent job
   could be paid twice); `transient()` says whether an error is worth waiting out; 401/403 raise `KeyRejected`, a
   used-up quota `QuotaExceeded` (its subclass), neither retried.
@@ -173,7 +173,7 @@ and one package per layer.
   extraction never makes. The parsers return them as they are; `extract()` swaps each for its page as far as
   `source_redirects` knows it, and records the others there as `pending`. `collection/redirects.py` `resolve()`, called
   by the tick (up to `TICK["redirects_s"]`) and by `collect.py`, looks them up, newest answers first: a direct GET that
-  reads only `Location`, and Oxylabs' page endpoint within the provider's budget, in the order `REDIRECTS["proxy"]`
+  reads only `Location`, and Oxylabs' page endpoint, in the order `REDIRECTS["proxy"]`
   gives; nothing while `REDIRECTS["obey_robots"]` is on, since Google's robots.txt disallows them
   ([configuration.md](configuration.md#proxy-and-robotstxt)). Each answer is then extracted
   again, with its mentions and light analyses. One attempt per call, `MAX_ATTEMPTS` in all, then `failed`. When no
@@ -263,7 +263,7 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
   the next route. Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no
   route does better. 404/410 → `gone`. A domain where direct was blocked twice starts at the route that worked
   (`domains.route`); `SCRAPER["domain_routes"]` presets some. Oxylabs routes run within the run's allowance
-  (`max_oxylabs_per_run`, `fetch_page`'s monthly budget, Oxylabs' total budget).
+  (`max_oxylabs_per_run`).
 - **Challenge pages** count as blocked: on an error status, a challenge pattern anywhere in the page's start; on a
   200, only in its `<title>` (real pages mention captchas).
 - **Retries:** a failed or blocked page is retried by the sweep after 1, 3, 7 days (`retry_after_days`), then given
@@ -363,8 +363,7 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 
 ## Replaying old data
 
-`python src/export.py replay <zip>` loads an export of any age (its prompts, runs and raw responses, `request_id`
-cleared so budgets don't count them) into an empty database and extracts it with today's parsers: the way to test new
+`python src/export.py replay <zip>` loads an export of any age (its prompts, runs and raw responses) into an empty database and extracts it with today's parsers: the way to test new
 code on old data, and to open a database whose schema is too old. Use a scratch folder
 (`DATABASE_URL= GEO_DATA_DIR=<scratch dir> python src/export.py replay <zip>`) or an empty test Postgres, never
 production. Export, restore and `to-postgres`: [deployment.md](deployment.md#logs-and-backups).

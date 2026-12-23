@@ -39,8 +39,9 @@ import json
 import os
 import sys
 
+import config
 import jobqueue
-from storage import db, logs
+from storage import db, logs, spend
 import tasks  # noqa: F401  (registers the queue tasks)
 from connectors import azure_openai
 from llm import definitions
@@ -57,9 +58,10 @@ def print_status(con):
     for name in TASKS:
         n = con.execute("SELECT COUNT(DISTINCT external_id) FROM jobs WHERE task = ? AND status = 'waiting'",
                         (name,)).fetchone()[0]
-        r = jobqueue.rules(name)
-        print(f"[{name}] {n} open batches; {jobqueue.spent_this_month(con, name):,.0f} of {r['budget']:,} "
-              f"{r['unit']} used this month")
+        print(f"[{name}] {n} open batches")
+    limit = config.LLM_MONTHLY_LIMIT_USD
+    print(f"Azure this month: ${spend.jobs_this_month(con, llm=True):.2f}, "
+          + (f"limit ${limit:.2f}" if limit is not None else "no limit set") + " (llm_monthly_limit_usd)")
     for (model,) in con.execute("SELECT DISTINCT model FROM llm_batches ORDER BY 1").fetchall():
         print(f"[{model}] ~{llm.enqueued(con, model):,} of {azure_openai.enqueued_limit(model):,} enqueued tokens "
               f"in open batches (config.LLM_BATCH)")
@@ -203,6 +205,8 @@ def main():
         n = analyse.switch(con, d["name"], args.switch == "on", prompt_ids(con, args.prompts))
         return print(f"{d['name']} switched {args.switch} for {n} prompts" + (" from today." if args.switch == "on" else "."))
 
+    if not args.dry_run:
+        spend.fill(con)   # the monthly limit reads every LLM job's cost
     for item_type, name in analyse.ITEM_TASKS.items():
         if args.backfill:
             if item_type not in d["config"]["applies_to"]:

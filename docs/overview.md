@@ -44,8 +44,8 @@ Once a week by default, each active prompt is asked once, from the United States
 `settings.yaml`), on ChatGPT (with web search), Gemini, Google AI Overviews and Google AI Mode. The answers come
 through a scraping service rather than the engines' APIs, so they are what a real user sees, with web search and
 citations. **Oxylabs** is the main route; **Bright Data** is the alternative ([providers.md](providers.md#which-provider)).
-Each provider runs as its own collection; a provider without a key, or whose spend would exceed its budget, is
-skipped ([deployment.md](deployment.md#spending)).
+Each provider runs as its own collection; a provider without a key is
+skipped.
 
 ### 2. Parse
 
@@ -127,7 +127,7 @@ all your brands. An LLM analysis's figures show only under a perspective the ana
   evidence, a suggested step and the figure that would show it worked. Actions are deterministic: SQL rules plus a
   score, no LLM call. They are computed for the selected window each time, no status is stored, and an action's id (a
   hash of its rule and subject) stays the same across windows.
-- **Operations:** **Pipeline** (checks, start or pause, runs, queue, batches, logs, a download of the logs), **Data
+- **Operations:** **Pipeline** (checks, start or pause, runs, costs, queue, batches, logs, a download of the logs), **Data
   quality** (what may skew the figures), **Compare analyses** (two LLM analyses of the same items: agreement per
   field, the disagreements with both quotes, cost per item) and **Configuration**: brands (new or changed patterns are
   tested on the latest 500 answers and 500 page versions before saving, showing every text that gains or loses a
@@ -143,11 +143,11 @@ all your brands. An LLM analysis's figures show only under a perspective the ana
 The pipeline runs in **ticks**: `src/tick.py`, started every 15 minutes by a cron service from the same image as the
 dashboard, does one pass and exits, so nothing has to stay on. A tick starts a collection when its slot comes round
 (the interval is set in Configuration › Schedule, weekly by default), otherwise retries failed answers; polls pending
-answers; works the **job queue** (`src/jobqueue.py`, table `jobs`: page fetches and LLM analyses, with retries and a
-monthly budget per task); and, while LLM batches are out at Azure or sync LLM jobs are queued, stays up to about 50
+answers; works the **job queue** (`src/jobqueue.py`, table `jobs`: page fetches and LLM analyses, with retries;
+Azure can have a monthly limit); and, while LLM batches are out at Azure or sync LLM jobs are queued, stays up to about 50
 minutes to collect them and send the next ones. After a deploy that changes a parser or an analysis rule, the next
 tick re-derives past data. The pipeline is started and paused on the dashboard's **Pipeline** page. Details:
-[deployment.md](deployment.md#the-tick); costs per run: [deployment.md](deployment.md#spending); setup and commands:
+[deployment.md](deployment.md#the-tick); costs and the Azure limit: [deployment.md](deployment.md#spending); setup and commands:
 the [README](../README.md).
 
 **Failures** stay with the item that caused them and are visible on its row (`responses.error`, `jobs.last_error`)

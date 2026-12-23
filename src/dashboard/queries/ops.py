@@ -1,11 +1,15 @@
 """Operations: is the pipeline ready and running. The database check, the tick service's heartbeat, the readiness
 checklist the Pipeline page gates its Start button on, collection runs, queue jobs, Azure batches, run logs. No
 Streamlit."""
+import json
 import time
 from datetime import datetime, timedelta, timezone
 
+import pandas as pd
+
 import config
 from dashboard.queries import frame
+from llm import definitions
 from storage import alerts, config_tables, db, spend
 
 HEARTBEAT_MAX_AGE = timedelta(hours=2)    # the cron runs every 15 min; a tick can last ~1 h (LLM drain): older means it isn't running
@@ -45,8 +49,7 @@ def checks(con):
     beat = config_tables.heartbeat(con)
     age = _age(beat["at"]) if beat else None
     keys = (beat or {}).get("keys", {})
-    oxy = config.PROVIDERS["oxylabs"]
-    oxy_spent = spend.spent(con, "oxylabs")
+    unpriced = unpriced_models(con)
     out = [
         {"check": "Dashboard reaches the database", "ok": True, "required": True,
          "detail": f"{d['location']} · {d['version']} · {d['ms']} ms"},
@@ -77,9 +80,13 @@ def checks(con):
          "detail": UNKNOWN if not beat else ", ".join(
              f"{env} {'set' if keys.get(k) else 'missing'}"
              for k, env in (("azure_endpoint", "AZURE_OPENAI_ENDPOINT"), ("azure_key", "AZURE_API_KEY")))},
-        {"check": "Oxylabs budget left", "required": True, "ok": oxy_spent < oxy["budget"],
-         "detail": f"estimated {spend.fmt('oxylabs', oxy_spent)} spent of {spend.fmt('oxylabs', oxy['budget'])} "
-                   "(config.PROVIDERS)"},
+        # Not required: both are the owner's choice (docs/deployment.md, "Spending").
+        {"check": "Azure has a monthly limit", "required": False, "ok": config.LLM_MONTHLY_LIMIT_USD is not None,
+         "detail": "no limit is set (llm_monthly_limit_usd in settings.yaml)" if config.LLM_MONTHLY_LIMIT_USD is None
+                   else f"${config.LLM_MONTHLY_LIMIT_USD:.2f}"},
+        {"check": "Every LLM model in use has a price", "required": False, "ok": not unpriced,
+         "detail": f"no price in llm_prices for {', '.join(unpriced)}: its cost is unknown, and the monthly limit "
+                   "doesn't count it" if unpriced else "every running analysis's cost is counted"},
         # Not required: only a running pipeline makes the call that clears it.
         {"check": "No provider rejected its key or used up its quota", "required": False,
          "ok": not (rejected := alerts.rejected_keys(con)),
@@ -117,11 +124,57 @@ def responses(con, run_id):
                  (run_id,))
 
 
+def unpriced_models(con):
+    """The deployments without a price (config.LLM_PRICES) that the running analyses use, or that LLM jobs used this
+    month."""
+    used = {r[0] for r in con.execute(f"SELECT DISTINCT model FROM jobs WHERE {spend.LLM_JOB} AND model IS NOT NULL "
+                                      "AND updated_at >= ?", (datetime.now(timezone.utc).strftime("%Y-%m-01"),))}
+    for name, cfg in con.execute("SELECT DISTINCT a.name, a.config FROM analyses a JOIN prompt_analyses pa "
+                                 "ON pa.analysis = a.name WHERE a.is_current = 1").fetchall():
+        d = {"name": name, "config": json.loads(cfg)}
+        for item_type in d["config"]["applies_to"]:
+            mode = definitions.mode(d) or config.TASKS[f"analyse_{item_type}"]["mode"]
+            used |= set(definitions.models(d, item_type, sync=mode == "sync"))
+    return sorted(used - set(config.LLM_PRICES))
+
+
+def azure_month(con):
+    """{spent, limit, reached}: the LLM jobs' cost this calendar month (UTC) against config.LLM_MONTHLY_LIMIT_USD."""
+    spent, limit = spend.jobs_this_month(con, llm=True), config.LLM_MONTHLY_LIMIT_USD
+    return {"spent": spent, "limit": limit, "reached": limit is not None and spent >= limit}
+
+
+def costs(con):
+    """What was spent, as (per month, per collection), newest first: a column per service and unit, e.g. "oxylabs USD"
+    (answers, page fetches, redirect lookups), "azure USD". An answer counts under its own collection and, per month, on
+    the day it arrived; everything else on its day, so per collection it goes to the latest one started by then."""
+    parts = [frame(con, sql) for sql in (
+        "SELECT u.run_date AS collection, substr(r.completed_at, 1, 10) AS day, u.provider AS service, "
+        "r.cost_unit AS unit, SUM(r.cost) AS cost FROM responses r JOIN runs u ON u.id = r.run_id WHERE r.cost > 0 "
+        "GROUP BY 1, 2, 3, 4",
+        f"SELECT substr(updated_at, 1, 10) AS day, CASE WHEN {spend.LLM_JOB} THEN 'azure' ELSE 'oxylabs' END AS service, "
+        "'USD' AS unit, SUM(cost) AS cost FROM jobs WHERE cost > 0 GROUP BY 1, 2",
+        "SELECT substr(checked_at, 1, 10) AS day, 'oxylabs' AS service, 'USD' AS unit, SUM(cost) AS cost "
+        "FROM source_redirects WHERE cost > 0 GROUP BY 1")]
+    parts = [p for p in parts if len(p)]
+    if not parts:
+        return pd.DataFrame(), pd.DataFrame()
+    df = pd.concat(parts, ignore_index=True)
+    if "collection" not in df:
+        df["collection"] = None
+    dates = [r[0] for r in con.execute("SELECT DISTINCT run_date FROM runs ORDER BY run_date DESC")]
+    df["collection"] = [c if isinstance(c, str) else next((d for d in dates if d <= day), "before the first")
+                        for c, day in zip(df["collection"], df["day"])]
+    df["month"], df["what"] = df["day"].str[:7], df["service"] + " " + df["unit"]
+    return tuple(df.pivot_table(index=by, columns="what", values="cost", aggfunc="sum", fill_value=0)
+                 .sort_index(ascending=False).rename_axis(columns=None) for by in ("month", "collection"))
+
+
 def jobs(con):
-    """Queue jobs per task and status, with this month's spend (in each task's unit)."""
+    """Queue jobs per task and status, with what they cost this month (USD)."""
     month = datetime.now(timezone.utc).strftime("%Y-%m-01")
     df = frame(con, "SELECT task, status, COUNT(*) AS jobs FROM jobs GROUP BY task, status")
-    spent = frame(con, "SELECT task, COALESCE(SUM(cost), 0) AS spent, SUM(input_tokens) AS input_tokens, "
+    spent = frame(con, "SELECT task, COALESCE(SUM(cost), 0) AS usd_this_month, SUM(input_tokens) AS input_tokens, "
                        "SUM(output_tokens) AS output_tokens FROM jobs WHERE updated_at >= ? GROUP BY task", (month,))
     return df, spent
 
