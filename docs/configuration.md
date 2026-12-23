@@ -40,10 +40,10 @@ Each top-level key names a setting of `src/config.py` in lower case and override
 
 - a mapping merges key by key (a nested mapping too), so only what differs needs writing;
 - anything else (a list, a number, a text) replaces the default;
-- an unknown setting, or a provider or task the code doesn't have, stops the start with an error naming it.
+- an unknown setting, a provider or task the code doesn't have, or a wrong `proxy` or `obey_robots`, stops the start with an error naming it.
 
 The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `perspective`, `providers`,
-`schedule`, `tick`, `tasks`, `scraper`, `llm_models`, `llm_batch`, `llm_prices`, `llm_sync`. What each means is in
+`schedule`, `tick`, `tasks`, `scraper`, `redirects`, `llm_models`, `llm_batch`, `llm_prices`, `llm_sync`. What each means is in
 the comments of `src/config.py`.
 
 ```yaml
@@ -60,6 +60,27 @@ tasks:
 
 scraper:
   since: "2026-01-15"             # only pages cited by answers from runs on or after this date
+```
+
+### Proxy and robots.txt
+
+The tool makes two kinds of web request besides collecting answers: it fetches the pages the
+answers cite (`scraper`), and it looks up the Google redirects AI Mode gives as its sources (`redirects`,
+[providers.md](providers.md#ai-mode)). Each has the same two settings, set apart:
+
+| Setting | Values | Default |
+|---|---|---|
+| `proxy` | `never`: only direct requests. `fallback`: through Oxylabs (paid) when the direct request is refused or fails. `first`: through Oxylabs, the direct request as the fallback | `fallback` |
+| `obey_robots` | `true`: what a site's robots.txt disallows is left alone, on either route. `false`: robots.txt is not read | `true` |
+
+**With the defaults, AI Mode answers lack the sources Google gives as redirects**, since its robots.txt disallows
+those links: they are kept as `pending`, the tick's summary counts them, and they are looked up once `obey_robots` is
+off for `redirects`. Whether to do that is the instance's decision:
+
+```yaml
+redirects:
+  proxy: first
+  obey_robots: false
 ```
 
 ## Secrets

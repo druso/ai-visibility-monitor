@@ -27,6 +27,7 @@ erDiagram
     quotes ||--o{ quote_checks : "checked in"
     page_versions ||--o{ quote_checks : "checks"
     responses ||--o{ organic_results : "SEO results"
+    responses ||--o{ source_redirects : "cites through"
     responses ||--o{ mentions : "names"
     brands ||--o{ mentions : "named in"
     pages ||--o{ page_versions : "fetched as"
@@ -82,6 +83,10 @@ erDiagram
         int id PK
         int response_id FK
         text url_key "matches pages.url_key, no FK"
+    }
+    source_redirects {
+        int id PK
+        int response_id FK
     }
     mentions {
         int response_id PK,FK
@@ -231,6 +236,7 @@ The `responses.status` values (collection sets them; extraction only switches an
 | `source_urls` | distinct URL the engine gave for a source's page | `id`, `source_id`, `url` (raw: tracking tags and `#:~:text=` fragments kept), `position` (1 = first seen) |
 | `quotes` | quote attached to a source | `id`, `source_id`, `kind` (`page` = a passage of the page the engine pointed at, from `#:~:text=`; `answer` = answer text this page backs), `text`, `position` |
 | `organic_results` | Google organic result of an AI Overview search | `id`, `response_id`, `rank` (Google's position, unique per answer), `url`, `url_key` (to compare with `pages.url_key`; no `pages` row), `domain`, `title`. SEO, kept apart from AI sources |
+| `source_redirects` | Google redirect (`google.com/goto`) among an answer's sources | `id`, `response_id`, `url` (the redirect), `target` (the page it leads to), `status` (`pending`, `resolved`, `failed` = no attempt left: the answer lacks that source), `attempts`, `error`, `cost` (USD, lookups through Oxylabs), `checked_at`. Unique: `response_id`, `url`. Added by `extract()`, resolved by `collection/redirects.py`, never deleted: the raw reply has only the redirect ([development.md](development.md#extraction)) |
 | search index | answer | SQLite: the FTS5 table `answers_fts`. Postgres: the generated column `responses.answer_tsv` (English stemming, GIN index). |
 
 The dashboard's search reads the text as a phrase (`phraseto_tsquery` on Postgres, a quoted FTS5 phrase on SQLite).
@@ -322,7 +328,7 @@ engine, whichever provider scrapes it; this is the one place that defines them.
 | ChatGPT | the source list under the answer | links in the text (e.g. "Official website") | none |
 | Gemini | the source list | links in the text | the Sources panel |
 | AI Overview | the sources beside the overview and each paragraph's or bullet's references | none | none |
-| AI Mode | the sources of each passage | none (its links are `google.com/goto` redirects) | none |
+| AI Mode | the sources of each passage | none (its links repeat the source list) | none |
 
 A page has at most one row per type in an answer; `rank` is its first position within that type. Google organic
 results are not sources: they are SEO, in `organic_results`. The scraper fetches pages that are `cited` or `inline`;
@@ -335,7 +341,7 @@ Where the parsers read them (`extraction/parsers/oxylabs.py` / `brightdata.py`, 
 | ChatGPT | `cited`: `citations[]` (`text` = the site's name), plus `links[]` entries neither inline nor cited (`links[]` repeats the source list). `inline`: `markdown_json` link nodes minus `ads[]`, ad URLs (`oppref`, `olref`, `utm_medium=cpc/paid`) and `help.openai.com` | `cited`: `citations[]`. `inline`: `links_attached[]` |
 | Gemini | `cited`: `citations[]` (`text` = the answer sentence it backs). `inline`: Markdown links in `markdown_text`, minus images and Google hosts (`gstatic.com`, Maps, search). `listed`: `additional_results.sources_results[]` | `cited`: `citations[]`. `inline`: `links_attached[]` |
 | AI Overview | `cited`: `source_panel.items[]`, then every fragment's and bullet point's `references` (that text as the answer quote). An AI Overview in an unknown shape: every link in it. (The answer text comes from the `markdown` output when the reply has one: see [Google answer text](#google-answer-text-oxylabs)) | `cited`: `aio_citations` |
-| AI Mode | `cited`: `citations[].urls[]` (`text` as the answer quote when it is in the answer) | `cited`: `citations[]` (home pages only) |
+| AI Mode | `cited`: `citations[].urls[]` (`text` as the answer quote when it is in the answer), redirects swapped for their page; title and site name from `links[]` | `cited`: `citations[]` (home pages only) |
 
 ### Google answer text (Oxylabs)
 
@@ -355,6 +361,7 @@ and the organic results.
   text ends "Go to product viewer dialog for this item.": inline in an AI Overview, the product name glued to that
   phrase; in AI Mode a block (image, name, price, merchant). Only the product name stays: it is the answer naming the
   product, while price and merchant are shopping data.
+- **Highlight marks** (`[Highlight start]`, `[Highlight end]`) are dropped with the spaces Google puts around them.
 - **Read from the json** (answers without markdown, and the AI Overview quotes of its sources): the local-pack
   button labels glued before a text ("Call Directions Website Best for…") are stripped only before a capitalised
   word, so "Call ahead to book" keeps its first word (`strip_buttons()` in `extraction/parsers/common.py`).

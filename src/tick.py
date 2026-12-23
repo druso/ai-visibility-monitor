@@ -16,10 +16,12 @@ runs while the pipeline is paused (setting `scheduler`, started and paused on th
    light analyses), else rebuilds mentions, page mentions and the light analyses when the configuration (brands,
    domain labels, active prompts: storage/config_tables.py) changed; queues the backfills requested in the app.
    The re-derivation runs while the pipeline is paused too (it calls nothing outside the database);
-5. queues each task's new items and works the queue until TICK["time_budget_s"] is up (jobqueue.py); the LLM
+5. looks up Google's redirects among the answers' sources for up to TICK["redirects_s"] and extracts those answers
+   again with the pages they lead to (collection/redirects.py);
+6. queues each task's new items and works the queue until TICK["time_budget_s"] is up (jobqueue.py); the LLM
    tasks come first, and their sync work (a pool of parallel calls) gets at most TICK["llm_sync_s"] each, so
    fetch_page keeps its share of the time;
-6. while LLM batches are out on Azure or sync LLM jobs are queued, stays to keep them moving (drain_llm()): each
+7. while LLM batches are out on Azure or sync LLM jobs are queued, stays to keep them moving (drain_llm()): each
    round runs the sync jobs until the next batch check is due (TICK["llm_poll_s"]), then collects the finished
    batches and submits the next queued jobs, until nothing is waiting or queued or TICK["llm_drain_s"] is up. Azure's
    enqueued-token limit lets only ~200K tokens be in batches at once, and a batch takes minutes, so without this a
@@ -43,7 +45,7 @@ from datetime import datetime, timedelta, timezone
 import analysis
 import config
 import connectors
-from collection import derived, runs
+from collection import derived, redirects, runs
 from storage import alerts, config_tables, db, logs
 from storage.lock import tick_lock
 import jobqueue
@@ -128,6 +130,17 @@ def tick(con, dry_run):
     elif not dry_run and analysis.config_changed(con):
         counts = analysis.apply_config(con)   # brands, labels or prompts edited in the app
         summary.append("configuration applied (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
+
+    if not dry_run:
+        try:
+            looked_up = redirects.resolve(con, config.TICK["redirects_s"])
+            if looked_up:
+                summary.append("source redirects (" + ", ".join(f"{k} {v}" for k, v in looked_up.items()) + ")")
+        except Exception as e:   # like a queue task below: the tick goes on and ends as an error
+            con.rollback()
+            traceback.print_exc()
+            FAILED.append("redirects")
+            summary.append(f"redirects: ERROR {type(e).__name__}: {str(e)[:200]}")
 
     try:
         if not dry_run:

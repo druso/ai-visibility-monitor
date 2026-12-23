@@ -2,7 +2,7 @@
 quotes, and Google organic results, stored. Runs once when an answer arrives, and again only when a parser changes
 (extractor versions, extraction/__init__.py): rows are then updated in place on their natural key, so their ids,
 which the analyses point at, survive. `pages` is only added to, except by remap_pages() after url_key()'s rules
-change. Writes only extracted tables and pages.
+change. Writes only extracted tables and pages (source_redirects: only new rows).
 """
 import gzip
 import hashlib
@@ -63,13 +63,31 @@ def _sync(con, table, parent_col, parent_id, key_cols, rows, update_cols):
     return ids, len(set(ids) - before), len(gone)
 
 
+def is_page(url):
+    """The URL can be a source's page: readable, http(s), not Google's own."""
+    return bool(url) and not common.is_redirect(url) and bool(common.usable([common.source(url)]))
+
+
+def _follow_redirects(con, response_id, norm):
+    """The parser's output with Google's redirects swapped for the pages they lead to, as far as they are resolved.
+    New ones are recorded as pending: collection/redirects.py looks them up, then the answer is extracted again."""
+    redirects = dict.fromkeys(x["url"] for t in common.SOURCE_TYPES for x in norm[t] if common.is_redirect(x["url"]))
+    if not redirects:
+        return norm
+    con.executemany("INSERT INTO source_redirects (response_id, url) VALUES (?,?) ON CONFLICT (response_id, url) "
+                    "DO NOTHING", [(response_id, u) for u in redirects])
+    targets = dict(con.execute("SELECT url, target FROM source_redirects WHERE response_id = ? "
+                               "AND status = 'resolved'", (response_id,)).fetchall())
+    return {**norm, **{t: common.follow(norm[t], targets) for t in common.SOURCE_TYPES}}
+
+
 def extract(con, response_id, engine, provider, raw):
     """Extract one answer from its raw reply and store it: answer text, sources (one per page and source type),
     their URLs and quotes, organic results, and any new page. Rows are updated in place on their natural key, so
     their ids survive a re-extraction; only rows the parser no longer produces are deleted (with what hangs off
     them). If the output's hash is unchanged nothing is rewritten. The caller commits.
     Returns {"result": "unchanged" | "changed", "added", "removed"} (sources)."""
-    norm = parsers.parse(provider, engine, raw)
+    norm = _follow_redirects(con, response_id, parsers.parse(provider, engine, raw))
     ext, h = extraction(norm)
     version = extractor_version(provider, engine)
     status = "done" if ext["has_answer"] else "no_answer"

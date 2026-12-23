@@ -26,7 +26,7 @@ A provider without a key in .env/the environment is skipped too.
 import argparse
 
 import config
-from collection import runs
+from collection import redirects, runs
 from storage import db, logs
 from storage.lock import tick_lock
 
@@ -65,6 +65,7 @@ def collect(args):
     runs.poll_pending(con, run_ids)
     for run_id, provider in run_ids.items():
         runs.finish_run(con, run_id, provider)
+    redirects.resolve(con)
 
 
 if __name__ == "__main__":

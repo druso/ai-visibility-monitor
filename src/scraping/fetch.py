@@ -1,6 +1,6 @@
-"""Fetch one page through its routes and extract it: skip rules (social hosts, files), robots.txt (obeyed on
-every route), then `direct` (connectors/web.py) -> `oxylabs` -> `oxylabs_js` (connectors/oxylabs.py, within this
-run's allowance). Runs in worker threads: no database. Context is built once per run, in the main thread."""
+"""Fetch one page through its routes and extract it: skip rules (social hosts, files), robots.txt (on
+every route, unless SCRAPER["obey_robots"] is off), then the routes in order (routes()): `direct` (connectors/web.py),
+`oxylabs` and `oxylabs_js` (connectors/oxylabs.py, within this run's allowance). Runs in worker threads: no database. Context is built once per run, in the main thread."""
 import re
 import threading
 from urllib.parse import urlsplit
@@ -29,6 +29,12 @@ REFUSED = "Oxylabs refused the account"   # starts a page's error when the key w
 
 def cfg():
     return config.SCRAPER
+
+
+def routes():
+    """The routes in the order they are tried (SCRAPER["proxy"])."""
+    return {"never": ["direct"], "fallback": ["direct", "oxylabs", "oxylabs_js"],
+            "first": ["oxylabs", "oxylabs_js", "direct"]}[cfg()["proxy"]]
 
 
 class OxylabsRoute:
@@ -103,11 +109,11 @@ def fetch_page(page, ctx, start_route=None):
     reason, _ = web.unsafe(url, ctx.direct.resolve)
     if reason:
         return {**out, "status": "skipped:unsafe", "error": reason}
-    if not ctx.robots.allowed(url):
+    if cfg()["obey_robots"] and not ctx.robots.allowed(url):
         return {**out, "status": "skipped:robots"}
-    routes = cfg()["routes"]
+    order = routes()
     start = start_route or ctx.route_for(urls.domain(url))
-    queue = routes[routes.index(start):] if start in routes else routes
+    queue = order[order.index(start):] if start in order else order
     fallback = None   # a thin but usable result, kept in case no route does better
     i = 0
     while i < len(queue):
@@ -115,7 +121,7 @@ def fetch_page(page, ctx, start_route=None):
         i += 1
         if route != "direct":
             if not ctx.oxylabs.reserve():
-                break
+                continue
             r = ctx.oxylabs.get(url, js=route == "oxylabs_js")
         else:
             r = ctx.direct.get(url)
@@ -134,7 +140,7 @@ def fetch_page(page, ctx, start_route=None):
             # retries): try the next route.
             out.update(status="blocked" if r["status"] in (401, 403, 429) or challenge else "failed",
                        error=r["error"] or f"HTTP {r['status']}" + (" (challenge page)" if challenge else ""))
-            if ctx.oxylabs.rejected:
+            if ctx.oxylabs.rejected and "direct" not in queue[i:]:
                 break
             continue
         ctype = r["content_type"].split(";")[0].strip().lower()
@@ -170,4 +176,4 @@ class Context:
         for name, route in cfg()["domain_routes"].items():
             if in_domains(domain, [name]):
                 return route
-        return self.routes.get(domain, "direct")
+        return self.routes.get(domain, routes()[0])

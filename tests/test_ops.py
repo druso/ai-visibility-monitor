@@ -320,3 +320,19 @@ def test_a_rejected_key_shows_on_the_pipeline_page(con):
     assert ops.status(con)["rejected_keys"]["oxylabs"]["error"] == "HTTP 401: bad key"
     alerts.key_ok(con, "oxylabs")
     assert check()["ok"]
+
+
+def test_the_tick_looks_up_redirects_and_survives_their_crash(con, monkeypatch):
+    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})
+    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
+    monkeypatch.setattr(tick.jobqueue, "TASKS", {})
+    monkeypatch.setattr(tick.redirects, "resolve", lambda c, seconds: {"resolved": seconds})
+    assert f"source redirects (resolved {tick.config.TICK['redirects_s']})" in tick.tick(con, False)
+
+    def crash(c, seconds):
+        raise ValueError("a bug")
+    monkeypatch.setattr(tick.redirects, "resolve", crash)
+    assert "redirects: ERROR ValueError: a bug" in tick.tick(con, False) and tick.FAILED == ["redirects"]
+    tick.FAILED.clear()
+    monkeypatch.setattr(tick.redirects, "resolve", lambda *a: pytest.fail("a dry run must not look anything up"))
+    tick.tick(con, True)

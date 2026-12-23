@@ -197,6 +197,33 @@ def test_robots_disallow_is_obeyed_on_every_route():
     assert out["status"] == "skipped:robots" and oxy.used == 0
 
 
+def test_robots_can_be_switched_off(monkeypatch):
+    monkeypatch.setitem(fetch.cfg(), "obey_robots", False)
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(robots=b"User-agent: *\nDisallow: /best")))
+    assert (out["status"], out["route"]) == ("ok", "direct")
+
+
+def test_proxy_never_stays_direct(monkeypatch):
+    monkeypatch.setitem(fetch.cfg(), "proxy", "never")
+    oxy = FakeOxylabs({"oxylabs": LISTICLE})
+    c = ctx(FakeDirect(status=403, body=b"no"), oxy)
+    c.routes = {"guide.example": "oxylabs"}   # learned while the proxy was on
+    out = fetch.fetch_page(PAGE, c)
+    assert (out["status"], out["tried"], oxy.used) == ("blocked", ["direct"], 0)
+
+
+def test_proxy_first_falls_back_to_direct(monkeypatch):
+    monkeypatch.setitem(fetch.cfg(), "proxy", "first")
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(), FakeOxylabs({"oxylabs": LISTICLE})))
+    assert (out["status"], out["tried"]) == ("ok", ["oxylabs"])
+    failing = FakeOxylabs({})
+    monkeypatch.setattr(failing, "get", lambda url, js: web.result("oxylabs", final_url=url, error="Oxylabs HTTP 500"))
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(), failing))
+    assert (out["status"], out["tried"]) == ("ok", ["oxylabs", "oxylabs_js", "direct"])
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect()))   # no key, or the allowance is used up
+    assert (out["status"], out["tried"]) == ("ok", ["direct"])
+
+
 def test_robots_for_another_agent_only_is_ignored():
     out = fetch.fetch_page(PAGE, ctx(FakeDirect(robots=b"User-agent: GPTBot\nDisallow: /")))
     assert out["status"] == "ok"
