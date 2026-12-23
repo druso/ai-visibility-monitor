@@ -253,6 +253,12 @@ def _markdown(resp):
         return ""
 
 
+# Google's inline links: redirects, relative in the markdown ("[Orchard Hall](/goto?url=<token>)"). Only their text stays:
+# the link leads nowhere outside Google's page, and the json lists the sources. Some are
+# written as images ("![Site · 1 year ago](/goto?…)", the credit of a quoted post).
+GOOGLE_INLINE_REDIRECT = re.compile(r"!?\[!?((?:[^\[\]]|\[[^\[\]]*\])*)\]\((?:https?://www\.google\.com)?/goto\?[^)\s]*\)")
+
+
 def _google_md(resp):
     """Google's answer (AI Mode, or an expanded AI Overview) in Oxylabs' markdown output: the first loaded section
     after an "AI Mode reply…" heading, up to the copy button, follow-up quiz or sources panel, skipping the answers
@@ -262,7 +268,8 @@ def _google_md(resp):
     None when the reply has no markdown (answers stored without the markdown output) or no loaded section."""
     for section in filter(None, _google_md_sections(_markdown(resp))):
         lines = [l for l in google_answer_clean(section).splitlines() if not GOOGLE_MD_DROP.match(l)]
-        text = re.sub(r"\n{3,}", "\n\n", re.sub(r"</?u>", "", "\n".join(lines))).strip()
+        text = GOOGLE_INLINE_REDIRECT.sub(r"\1", re.sub(r"</?u>", "", "\n".join(lines)))
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
         if text:
             return text
     return None

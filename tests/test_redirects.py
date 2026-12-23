@@ -210,3 +210,15 @@ def test_highlight_marks_are_dropped_from_both_google_engines(marked, clean):
     j = {"response_text": marked, "citations": [{"text": marked, "urls": [REAL]}]}
     out = parsers.parse("oxylabs", "google_ai_mode", {"results": [{"json": j}]})
     assert out["answer_md"] == clean and out["cited"][0]["answer_quotes"] == [clean]
+
+
+def test_inline_redirect_links_keep_only_their_text():
+    md = ("# AI Mode reply for gardens\n\nVisit **[Orchard Hall](/goto?url=CAES_x-1)** or [the [old] mill]"
+          "(https://www.google.com/goto?url=CAES2), see [the guide](https://gardenguide.example/a).\n\n"
+          "“A quiet walk.” ![Garden Forum · 1 year ago](/goto?url=CAES4)\n\n"
+          "[Website](/goto?url=CAES3)\n\nCopied to clipboard\n")
+    for engine, block in (("google_ai_mode", {}), ("google_ai_overview", {"results": {}})):
+        out = parsers.parse("oxylabs", engine, {"results": [{"json": block, "markdown": md}]})
+        assert out["answer_md"] == ("Visit **Orchard Hall** or the [old] mill, see "
+                                    "[the guide](https://gardenguide.example/a).\n\n"
+                                    "“A quiet walk.” Garden Forum · 1 year ago")
