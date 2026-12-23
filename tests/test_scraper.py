@@ -517,3 +517,18 @@ def test_thin_pages_are_listed_for_the_pipeline_page(scon):
     assert list(thin["url"]) == [SHOP_URL] and thin["words"][0] == 13 and thin["answers"][0] == 1
     fetch_page.reextract(scon)
     assert ops.thin_pages(scon).empty
+
+
+def test_reading_again_stops_at_its_time_budget_and_the_next_call_carries_on(scon, monkeypatch):
+    stored_with_old_reading(scon)
+    second = cited_page(scon, "https://guide.example/best-gardens")
+    fetched(scon, second, LISTICLE)
+    scon.execute("UPDATE page_versions SET extractor_version = NULL")
+    scon.commit()
+    counts = fetch_page.reextract(scon, seconds=-1, batch=1)   # the budget is up after the first batch
+    assert counts["read"] == 1 and counts["left"] == 1
+    assert scon.execute("SELECT COUNT(*) FROM page_versions WHERE extractor_version IS NULL").fetchone()[0] == 1
+    scon.rollback()   # what was read is committed already
+    assert scon.execute("SELECT COUNT(*) FROM page_versions WHERE extractor_version IS NULL").fetchone()[0] == 1
+    counts = fetch_page.reextract(scon, seconds=-1, batch=1)
+    assert counts["read"] == 1 and "left" not in counts and not fetch_page.reextract_due(scon)

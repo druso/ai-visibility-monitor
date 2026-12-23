@@ -291,7 +291,11 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 - **After changing the extraction,** bump `scraping/extract.py`'s `VERSION` (recorded per version as
   `extractor_version`). `python src/rebuild.py pages --dry-run` reads the stored HTML of the stale versions and rolls
   back, printing how many changed, are no longer (or now) thin, and already had an LLM analysis of the old text; then
-  `python src/rebuild.py pages` (or let the tick do it: it checks `reextract_due()` every tick, paused too). Each
+  `python src/rebuild.py pages` (all in one go, committed every 50 pages), or let the tick do it: it checks
+  `reextract_due()` every tick, paused too, and reads for up to `TICK["pages_reextract_s"]` (180 s); the
+  `extractor_version` stamp keeps what is done, so the next tick carries on. A page takes about 0.2 s to read again
+  (both modes, measured on 200 stored pages, database writes not included), so ~3,000 stored pages take about
+  10 minutes: four ticks or a few more, about an hour at the 15-minute cron. Each
   version is read again in place: same id, date and route, new text, hash, metadata, mentions, quote checks and page
   facts, since the page didn't change, only the reading of it. Only current versions keep their HTML; older ones keep
   their text. LLM analyses of a re-read version are not redone.

@@ -18,6 +18,7 @@ By hand: src/scraper.py. Fetching and extraction of one page: scraping/.
 import gzip
 import json
 import re
+import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -188,20 +189,28 @@ def reextract_due(con):
     return con.execute(f"SELECT 1 FROM page_versions WHERE {STALE} LIMIT 1", (extract.VERSION,)).fetchone() is not None
 
 
-def reextract(con, everything=False, dry_run=False):
+def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
     """Read the stored HTML of the page versions that older extraction rules read (all of them with everything)
     again, in place: the page didn't change, only the reading of it, so the version keeps its id, date, route and
     cost, and gets the new text, word count, hash, metadata, links, brand mentions, quote checks and page facts.
     Only versions with stored HTML (each page's current one) can be read again; older versions keep their text. A new
     text equal to another version of the same page (its hash taken) keeps the old text, stamped as read. Makes no
-    request. Commits, or with dry_run rolls everything back. Returns counts."""
+    request. Commits after every `batch` versions, so the stamp (extractor_version) keeps what is done; with seconds,
+    stops once they are up (the tick: TICK["pages_reextract_s"]) and a later call carries on. With dry_run, reads
+    everything and rolls it all back. Returns counts ("left": versions not reached)."""
     brands = load_brands(con)
     where = "html_gz IS NOT NULL" if everything else STALE
     ids = [r[0] for r in con.execute(f"SELECT id FROM page_versions WHERE {where} ORDER BY id",
                                      () if everything else (extract.VERSION,))]
     counts = Counter()
     min_words = cfg()["min_words"]
-    for vid in ids:
+    until = time.monotonic() + seconds if seconds is not None and not dry_run else None
+    for n, vid in enumerate(ids):
+        if n and n % batch == 0 and not dry_run:
+            con.commit()
+            if until and time.monotonic() > until:
+                counts["left"] = len(ids) - n
+                break
         v = con.execute("SELECT v.id, v.page_id, v.final_url, v.content_hash, v.word_count, v.html_gz, p.url "
                         "FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = ?", (vid,)).fetchone()
         try:

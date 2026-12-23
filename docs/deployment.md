@@ -147,7 +147,8 @@ start it creates the schema and seeds empty configuration tables, but it calls n
    answers an older parser read, rebuilds brand mentions and the light analyses, checks new quotes. Otherwise, when the
    configuration changed in the app (brands, domain labels, active prompts), rebuilds mentions and the light analyses.
    Stored pages that older extraction rules read (`page_versions.extractor_version`) are read again from their HTML,
-   paused too ([development.md](development.md#page-scraper)).
+   paused too, for up to `TICK["pages_reextract_s"]` (180 s), committed every 50 pages; later ticks carry on
+   ([development.md](development.md#page-scraper)).
 4. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s) and extracts those answers again with
    the pages they lead to ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
    ([configuration.md](configuration.md#proxy-and-robotstxt)).

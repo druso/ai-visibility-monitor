@@ -15,7 +15,8 @@ runs while the pipeline is paused (setting `scheduler`, started and paused on th
 4. re-derives past data when a deploy changed a parser or rule (collection/derived.py: re-extraction, mentions,
    light analyses), else rebuilds mentions, page mentions and the light analyses when the configuration (brands,
    domain labels, active prompts: storage/config_tables.py) changed; reads stored pages again when the
-   page-extraction rules changed (tasks/fetch_page.reextract()); queues the backfills requested in the app.
+   page-extraction rules changed (tasks/fetch_page.reextract(), for up to TICK["pages_reextract_s"], later ticks
+   carry on); queues the backfills requested in the app.
    The re-derivation runs while the pipeline is paused too (it calls nothing outside the database);
 5. looks up Google's redirects among the answers' sources for up to TICK["redirects_s"] and extracts those answers
    again with the pages they lead to (collection/redirects.py);
@@ -134,7 +135,8 @@ def tick(con, dry_run):
         counts = analysis.apply_config(con)   # brands, labels or prompts edited in the app
         summary.append("configuration applied (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
     if not dry_run and fetch_page.reextract_due(con):
-        counts = fetch_page.reextract(con)   # the page-extraction rules changed in a deploy: read stored pages again
+        # the page-extraction rules changed in a deploy: read stored pages again; later ticks do the rest
+        counts = fetch_page.reextract(con, seconds=config.TICK["pages_reextract_s"])
         summary.append("pages re-extracted (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
 
     if not dry_run:
@@ -298,7 +300,7 @@ def main():
                     counts = derived.rebuild(con)
                     print("Rebuilt: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".")
                 if fetch_page.reextract_due(con):
-                    counts = fetch_page.reextract(con)
+                    counts = fetch_page.reextract(con, seconds=config.TICK["pages_reextract_s"])
                     print("Pages re-extracted: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".")
             con.close()
             return
