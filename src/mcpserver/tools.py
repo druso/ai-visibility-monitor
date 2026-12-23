@@ -130,7 +130,7 @@ def _applies(con, f, analysis):
 
 
 def _field(con, analysis, field):
-    fields = qa.fields(qa.schema(con, analysis))
+    fields = qa.fields(con, analysis)
     hit = next((x for x in fields if x["name"] == field), None)
     if hit is None:
         raise Invalid(f"unknown field {field!r} of {analysis}; fields: {[x['name'] for x in fields]}")
@@ -272,7 +272,7 @@ def get_analysis(con, analysis: Annotated[str | None, Field(description="Default
     version = con.execute("SELECT version FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()[0]
     out = {**scope(f), "analysis": analysis, "version": version, "item_type": item_type}
     if field is None:
-        fields = qa.fields(qa.schema(con, analysis))
+        fields = qa.fields(con, analysis)
         out["coverage"] = (m.coverage(con, f, analysis) if item_type == "answer" else qa.page_coverage(con, f, analysis))
         out["report"] = m.report(con, analysis)
         out["fields"] = [{**{k: x.get(k) for k in ("name", "kind", "values", "keys")},

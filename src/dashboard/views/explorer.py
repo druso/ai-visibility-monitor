@@ -38,7 +38,7 @@ def render(f):
         st.info("No analysed items for these filters.")
         return
     kw = {"item_type": item_type, "versions": tuple(versions)}
-    for fld in qa.fields(c.q(qa.schema, name, current[0] if current else None)):
+    for fld in c.q(qa.fields, name, current[0] if current else None):
         st.divider()
         st.subheader(fld["name"])
         c.not_evaluated(c.q(qa.evaluated, name, fld["name"]) is not None)

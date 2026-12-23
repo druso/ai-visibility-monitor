@@ -13,12 +13,31 @@ from tasks import evaluate as runner
 
 ROOT = Path(__file__).parent.parent
 ANALYSIS = config.ANALYSES_DIR / "orchard_hall"
-V1_VOCAB = {"risks": {"crowds", "price", "touristy", "authenticity", "closures", "booking", "other"},
-            "values": {"heritage", "one_of_a_kind", "wellbeing", "origin", "well_kept",
-                       "setting", "flexibility"}}
-V2_VOCAB = {"risks": {"crowded", "price", "authenticity", "closures", "booking", "other"},
-            "values": {"signature", "wellbeing", "nature", "setting",
-                       "flexibility"}}
+
+
+def obj(**props):
+    return {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}
+
+
+def enum(*values):
+    return {"type": "string", "enum": list(values)}
+
+
+TEXT = {"type": "string"}
+
+
+def main_schema(risks, values):
+    """The test analysis's schema with other risks and values (an older or newer version of it)."""
+    s = json.loads((ANALYSIS / "schema.json").read_text())
+    s["properties"]["risks"]["items"]["properties"]["risk"] = enum(*risks)
+    s["properties"]["values"] = obj(**{v: obj(stance=enum("positive", "negative", "none"), quote=TEXT) for v in values})
+    return s
+
+
+V2_VALUES = ["signature", "wellbeing", "nature", "setting", "flexibility"]
+V1 = main_schema(["crowds", "price", "touristy", "authenticity", "closures", "booking", "other"],
+                 ["heritage", "one_of_a_kind", "wellbeing", "origin", "well_kept", "setting", "flexibility"])
+V2 = main_schema(["crowded", "price", "authenticity", "closures", "booking", "other"], V2_VALUES)
 
 
 def reply(schema_values, **over):
@@ -33,14 +52,13 @@ def test_every_case_loads_and_builds_a_request():
     cases = evaluate.load_cases(ANALYSIS / "eval")
     assert len(cases) >= 3 and len({c["id"] for c in cases}) == len(cases)
     d = definitions.load(ANALYSIS)
-    vocab = evaluate.vocabulary(d["schema"])
+    assert evaluate.check(cases, {"current": d["schema"]}) == []
     for c in cases:
         req = evaluate.build_request(d, c)
         assert c["text"][:40] in req["user"] and "{{" not in req["system"] + req["user"]
         assert req["schema"]["properties"]["false_matches"]["items"].get("enum", []) == c["brands_found"]
-        for v in (V1_VOCAB, V2_VOCAB):   # every expectation kind is known, whatever the variant
-            evaluate.score(c, {"data": None}, v, req["quote_fields"])
-        assert vocab   # the current folder has a vocabulary
+        for v in (V1, V2):   # every expectation scores, whatever the variant
+            assert evaluate.score(c, {"data": None}, v, req["quote_fields"])
 
 
 def case(**expect):
@@ -50,40 +68,144 @@ def case(**expect):
 QF = ["risks.quote", "values.*.quote"]
 
 
-def test_score_risks_values_and_not_applicable():
-    data = reply(V2_VOCAB["values"], risks=[{"risk": "price", "quote": "Rosewood Gardens is cheaper"}],
-                 values={**{v: {"stance": "none", "quote": ""} for v in V2_VOCAB["values"]},
+def test_score_a_list_of_objects_stances_and_not_applicable():
+    data = reply(V2_VALUES, risks=[{"risk": "price", "quote": "Rosewood Gardens is cheaper"}],
+                 values={**{v: {"stance": "none", "quote": ""} for v in V2_VALUES},
                          "nature": {"stance": "negative", "quote": "man-made"}})
     c = case(risks={"present": ["price", "crowded"], "absent": ["booking"]},
              values={"nature": "negative", "signature": "not_none"}, sentiment=["positive", "mixed"])
-    rows = {r["field"]: r["ok"] for r in evaluate.score(c, {"data": data}, V2_VOCAB, QF)}
+    rows = {r["field"]: r["ok"] for r in evaluate.score(c, {"data": data}, V2, QF)}
     assert rows == {"risks.price": True, "risks.crowded": False, "risks.booking": True,
                     "values.nature": True, "values.signature": False, "sentiment": True}
-    v1 = {r["field"]: r["ok"] for r in evaluate.score(c, {"data": data}, V1_VOCAB, QF)}
+    v1 = {r["field"]: r["ok"] for r in evaluate.score(c, {"data": data}, V1, QF)}
     assert v1["risks.crowded"] is None and v1["values.nature"] is None   # n/a for v1
 
 
 def test_score_attribution_quotes_and_false_matches():
-    data = reply(V2_VOCAB["values"], risks=[{"risk": "booking", "quote": "We do advise that you book Rosewood Gardens "
+    data = reply(V2_VALUES, risks=[{"risk": "booking", "quote": "We do advise that you book Rosewood Gardens "
                                                                          "tickets in advance"}],
                  false_matches=["Orchard Hall"])
     c = case(not_quoted=["book Rosewood Gardens tickets"], false_matches=["Orchard Hall"], quotes="first_attempt")
     rows = {r["field"]: r for r in evaluate.score(c, {"data": data, "first_ok": False, "first_error": "x"},
-                                                  V2_VOCAB, QF)}
+                                                  V2, QF)}
     assert rows["attribution"]["ok"] is False and "book Rosewood Gardens tickets" in rows["attribution"]["got"]
     assert rows["false_matches"]["ok"] is True and rows["quotes"]["ok"] is False
     # no valid reply: every applicable expectation fails
-    assert all(r["ok"] is False for r in evaluate.score(c, {"data": None}, V2_VOCAB, QF))
+    assert all(r["ok"] is False for r in evaluate.score(c, {"data": None}, V2, QF))
 
 
 def test_score_missed_brands():
     """Listed names are matched folded and either way round ("Quillibrand Church" counts as Quillibrand)."""
-    data = reply(V2_VOCAB["values"], missed_brands=["Quillibrand Church", "Mazeworld (Tollan)"])
+    data = reply(V2_VALUES, missed_brands=["Quillibrand Church", "Mazeworld (Tollan)"])
     c = case(missed_brands={"present": ["Mazeworld"], "absent": ["Quillibrand", "The Gatehouse"]})
-    rows = {r["field"]: r["ok"] for r in evaluate.score(c, {"data": data}, V2_VOCAB, QF)}
+    rows = {r["field"]: r["ok"] for r in evaluate.score(c, {"data": data}, V2, QF)}
     assert rows == {"missed_brands.Mazeworld": True, "missed_brands.Quillibrand": False,
                     "missed_brands.The Gatehouse": True}
-    assert all(r["ok"] is False for r in evaluate.score(c, {"data": None}, V2_VOCAB, QF))
+    assert all(r["ok"] is False for r in evaluate.score(c, {"data": None}, V2, QF))
+
+
+# ---- Any analysis: fields named and shaped unlike the test analysis's --------------------------------------------------
+
+GARDEN = obj(
+    verdict=enum("go", "maybe", "skip"),
+    entries={"type": "array", "items": obj(plant=enum("rose", "yew"), season=enum("spring", "autumn"), words=TEXT)},
+    themes=obj(maze=obj(view=enum("praised", "panned", "unmentioned"), words=TEXT),
+               tearoom=obj(view=enum("praised", "unmentioned"), words=TEXT)),
+    visit=obj(length=enum("short", "long"), note=TEXT),
+    topics={"type": "array", "items": enum("tour", "tour_guide")},
+    confused_with={"type": "array", "items": {"type": "string", "enum": "{{brands_found_list}}"}},
+    neighbours={"type": "array", "items": TEXT},
+    years={"type": "array", "items": {"type": "integer"}},
+    summary=TEXT, stars={"type": "integer"}, open_now={"type": "boolean"})
+SEEN = {"verdict": "maybe", "entries": [{"plant": "rose", "season": "autumn", "words": "late roses"}],
+        "themes": {"maze": {"view": "praised", "words": "a clever maze"}, "tearoom": {"view": "unmentioned", "words": ""}},
+        "visit": {"length": "short", "note": ""}, "topics": ["tour_guide"], "confused_with": ["Orchard Hall"],
+        "neighbours": ["Rosewood Gardens (Ellerton)"], "years": [], "summary": "", "stars": 4, "open_now": True}
+
+
+def scored(expect, data=SEEN, schema=GARDEN):
+    return {r["field"]: r["ok"] for r in evaluate.score(case(**expect), {"data": data}, schema, ["entries.words"])}
+
+
+@pytest.mark.parametrize("expect, rows", [
+    ({"verdict": "maybe"}, {"verdict": True}),
+    ({"verdict": ["go", "skip"]}, {"verdict": False}),
+    ({"verdict": "closed"}, {"verdict": None}),
+    ({"verdict": ["closed", "maybe"]}, {"verdict": True}),             # one accepted value it has is enough
+    ({"visit.length": "short"}, {"visit.length": True}),               # an enum inside an object
+    ({"entries": {"present": ["rose", "yew"], "absent": ["spring", "tulip"]}},     # values of either enum
+     {"entries.rose": True, "entries.yew": False, "entries.spring": True, "entries.tulip": None}),
+    ({"themes": {"maze": "praised", "tearoom": "not_praised", "lake": "praised"}},
+     {"themes.maze": True, "themes.tearoom": True, "themes.lake": None}),
+    ({"themes": {"maze": "not_praised", "tearoom": "panned"}},         # each key has its own values
+     {"themes.maze": False, "themes.tearoom": None}),
+    ({"confused_with": ["Orchard Hall"]}, {"confused_with": True}),
+    ({"confused_with": []}, {"confused_with": False}),
+    ({"neighbours": {"present": ["rosewood gardens"], "absent": ["Quillibrand"]}},
+     {"neighbours.rosewood gardens": True, "neighbours.Quillibrand": True}),
+    ({"topics": {"present": ["tour_guide"], "absent": ["tour", "shop"]}},   # fixed values: exact, never contained
+     {"topics.tour_guide": True, "topics.tour": True, "topics.shop": None}),
+    ({"topics": ["shop"]}, {"topics": None}),
+    ({"not_quoted": ["Late roses"]}, {"attribution": False}),
+])
+def test_each_field_kind_scores_whatever_its_name(expect, rows):
+    assert scored(expect) == rows
+    # no valid reply: what applies fails, what doesn't stays n/a
+    assert scored(expect, None) == {k: None if v is None else False for k, v in rows.items()}
+
+
+def test_a_field_the_variant_lacks_or_shapes_otherwise_is_not_applicable():
+    older = obj(verdict={"type": "array", "items": enum("go")}, summary=TEXT)
+    expect = {"verdict": "go", "entries": {"present": ["rose"]}, "themes": {"maze": "praised"}, "neighbours": ["A"]}
+    assert scored(expect, {"verdict": ["go"], "summary": ""}, older) == {
+        "verdict": None, "entries.rose": None, "themes.maze": None, "neighbours": None}
+    assert evaluate.check([case(**expect)], {"old": older, "new": GARDEN}) == []
+
+
+@pytest.mark.parametrize("field, want, problem", [
+    ("weather", "fine", "no scored variant has this field"),
+    ("summary", "short", "no fixed values"),
+    ("stars", 4, "no fixed values"),
+    ("open_now", True, "no fixed values"),
+    ("years", [1890], "no fixed values"),
+    ("verdict", {"present": ["go"]}, "a value or a list"),
+    ("verdict", [], "a value or a list"),
+    ("verdict", True, "quote it"),                                     # `verdict: yes`
+    ("entries", ["rose"], "present"),
+    ("entries", {"absent": "rose"}, "present"),                        # not a list: would go letter by letter
+    ("themes", "praised", "<key>"),
+    ("themes", {"maze": ["praised"]}, "<key>"),
+    ("neighbours", "Quillibrand", "list of names"),
+    ("neighbours", {"present": [""]}, "names as text"),
+    ("quotes", "always", "first_attempt"),
+    ("not_quoted", "late roses", "list of phrases"),
+])
+def test_an_expectation_no_variant_can_express_is_refused(field, want, problem):
+    with pytest.raises(ValueError) as e:
+        evaluate.check([case(verdict="go"), {**case(**{field: want}), "id": "c2"}], {"a": GARDEN, "b": GARDEN})
+    assert f"case c2: {field}: " in str(e.value) and problem in str(e.value) and "case c:" not in str(e.value)
+
+
+def test_a_value_no_variant_has_is_reported_not_refused():
+    never = evaluate.check([case(verdict="mabye", themes={"maze": "not_prased", "lake": "praised"},
+                                 entries={"absent": ["rose", "tulip"]})], {"a": GARDEN})
+    assert never == ["c: verdict", "c: themes.maze", "c: themes.lake", "c: entries.tulip"]
+
+
+def test_rates_and_consistency_go_by_kind():
+    expect = {"entries": {"present": ["rose", "yew"]}, "themes": {"maze": "praised"}, "visit.length": "short",
+              "neighbours": {"present": ["Rosewood Gardens"]}, "topics": {"absent": ["tour"]}}
+    c = case(**expect)
+    other = {**SEEN, "verdict": "go", "neighbours": [], "summary": "Other words",
+             "entries": [{"plant": "rose", "season": "autumn", "words": "other"}] * 2}
+    results = [{"variant": "v", "case": "c", "run": i, "outcome": {"data": d},
+                "rows": evaluate.score(c, {"data": d}, GARDEN, [])} for i, d in enumerate((SEEN, other), 1)]
+    s = evaluate.summarise([c], results, {"v": GARDEN})["v"]
+    assert s["fields"] == {"entries": 0.5, "entries.rose": 1.0, "entries.yew": 0.0, "themes": 1.0, "themes.maze": 1.0,
+                           "visit.length": 1.0, "neighbours.Rosewood Gardens": 0.5, "topics": 1.0, "topics.tour": 1.0}
+    # verdict, entries, two themes, visit.length, topics, confused_with; only the verdict changed. Free text, open
+    # lists of names and quotes don't count.
+    assert s["consistency"] == 6 / 7
 
 
 class FakeAzure:
@@ -122,6 +244,28 @@ def test_run_retries_a_bad_quote_and_writes_the_report(tmp_path, monkeypatch):
     assert "| P2 | 0% |" in md and (out / "report.md").exists()
 
 
+def test_a_bad_expectation_stops_the_run_before_any_request(tmp_path, monkeypatch):
+    root = tmp_path / "analyses"
+    shutil.copytree(ANALYSIS, root / "orchard_hall")
+    cases = root / "orchard_hall" / "eval" / "cases.yaml"
+    cases.write_text(cases.read_text().replace("sentiment: [negative, mixed]", "mood: negative"))
+    monkeypatch.setattr(definitions, "ROOT", root)
+    cl = FakeAzure([{}])
+    with pytest.raises(ValueError, match="p3-crowded-control: mood: no scored variant has this field"):
+        runner.run(cl, "orchard_hall", None, out_dir=tmp_path / "out", log=lambda *_: None)
+    assert not cl.bodies and not (tmp_path / "out").exists()
+
+
+def test_the_templates_eval_starter_works_with_the_template():
+    folder = ROOT / "templates" / "analysis"
+    d = definitions.from_parts(**{**definitions.read_folder(folder), "name": "my_analysis"})
+    cases = evaluate.load_cases(folder / "eval")
+    assert [bool(c.get("control")) for c in cases] == [False, True]
+    assert evaluate.check(cases, {"template": d["schema"]}) == []
+    for c in cases:
+        assert "{{" not in evaluate.build_request(d, c)["user"]
+
+
 def test_a_rate_limit_waits_without_using_an_attempt(monkeypatch):
     from connectors import azure_openai
     monkeypatch.setattr(runner.time, "sleep", lambda s: None)
@@ -147,8 +291,8 @@ def test_publish_writes_the_current_versions_pass_rates_and_the_dashboard_reads_
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "geo.db")
     con = db.connect()
     d = definitions.load(ANALYSIS)
-    con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES (?,?,1,'{}','','{}')",
-                ("orchard_hall", d["version"]))
+    add = "INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES (?,?,1,'{}','',?)"
+    con.execute(add, ("orchard_hall", d["version"], json.dumps(d["schema"])))
     con.commit()
     case_id = evaluate.load_cases(ANALYSIS / "eval")[0]["id"]
     run = tmp_path / "20261113T170706Z"
@@ -160,7 +304,8 @@ def test_publish_writes_the_current_versions_pass_rates_and_the_dashboard_reads_
               "outcome": {"data": {}, "model": "gpt-6-luna-global-standard"}, "rows": [{"field": "prominence", "ok": False}]}]
     (run / "results.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
     value = runner.publish(con, "orchard_hall", run, "tester")
-    assert value["fields"]["prominence"] == 1.0 and value["fields"]["risks.booking"] == 0.0   # the current one only
+    # the current version only; the list of risks also gets a rate of its own, what the dashboard's label looks up
+    assert value["fields"] == {"prominence": 1.0, "risks": 0.0, "risks.booking": 0.0}
     assert qa.evaluated(con, "orchard_hall", "prominence") == 1.0
     assert set(qq.evaluation(con)["current"]) == {True}
     con.execute("UPDATE analyses SET version = 'newer'")   # a new prompt: the evaluation no longer applies
@@ -170,8 +315,7 @@ def test_publish_writes_the_current_versions_pass_rates_and_the_dashboard_reads_
     with pytest.raises(ValueError, match="no variant"):
         runner.publish(con, "orchard_hall", run, "tester")
     # an analysis without cases of its own, scored as a variant on orchard_hall's cases
-    con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES (?,?,1,'{}','','{}')",
-                ("orchard_hall_luna", "0fd6046338"))
+    con.execute(add, ("orchard_hall_luna", "0fd6046338", json.dumps(d["schema"])))
     value = runner.publish(con, "orchard_hall", run, "tester", "orchard_hall_luna")
     assert value["version"] == "0fd6046338" and value["fields"] == {"prominence": 0.0}
     assert con.execute("SELECT 1 FROM config_changes WHERE key = 'eval.orchard_hall_luna'").fetchone()

@@ -52,8 +52,9 @@ state or a one-line reason, never an exception. A new page or tool belongs in it
 **An instance's own configuration** is not tested here. An instance can keep checks of its own next to its
 configuration folder and run them against the core's code (a core checkout, or the image's `/app/src` on the path,
 with `GEO_CONFIG_DIR` set): for example that its brands compile, its seed files fill an empty database
-(`storage.db.seed`), every analysis loads (`llm.definitions.load`) and every eval case builds a request and scores
-(`llm.evaluate`), and that the core's files name none of its brands, sites or places.
+(`storage.db.seed`), every analysis loads (`llm.definitions.load`), every eval case builds a request and its
+expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()`), and the core's files name none of
+its brands, sites or places.
 
 ## Checks on the code and the docs
 

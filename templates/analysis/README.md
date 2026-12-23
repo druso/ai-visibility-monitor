@@ -14,7 +14,7 @@ How the pipeline runs them: [docs/llm_analysis.md](../../docs/llm_analysis.md).
 | `views.sql` (optional) | SQL views over its results, created on load, e.g. one row per result with a column per field |
 | `explain.yaml` (optional) | what each field and value means, for the dashboard's explanations; seeds the setting `explain.<name>` |
 | `report.yaml` (optional) | how the dashboard reports the fields; seeds the setting `report.<name>` |
-| `eval/` (optional) | eval cases: `cases.yaml`, the texts in `cases/`, prompt drafts in `variants/` ([llm_analysis.md](../../docs/llm_analysis.md#evaluation)) |
+| `eval/` (optional) | eval cases: `cases.yaml` (its header lists the kinds of expectation), the texts in `cases/`, prompt drafts in `variants/` ([eval/README.md](eval/README.md), [llm_analysis.md](../../docs/llm_analysis.md#evaluation)) |
 
 Only `analysis.yaml`, `prompt.md`, `schema.json` and `views.sql` are loaded as the analysis; `explain.yaml` and
 `report.yaml` seed their settings only in a database that lacks them (then they are edited in the app and downloaded
@@ -84,7 +84,8 @@ python src/llm_analysis.py --analysis my_analysis --item 3087        # one sync 
 python src/llm_analysis.py --analysis my_analysis --item p1120       # ... on page version 1120
 ```
 
-To score a prompt on a fixed set of hard cases, write eval cases in `eval/` and run
+To score a prompt on a fixed set of hard cases, replace the two example cases in `eval/`
+([eval/README.md](eval/README.md)) and run
 `python src/llm_analysis.py --eval my_analysis [--variant <draft folder> ...]` (no database: every case is sent as
 production would, 3 times; the report compares the variants). How cases are written, how the eval runs and gates a
 change: [llm_analysis.md](../../docs/llm_analysis.md#evaluation).

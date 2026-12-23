@@ -45,7 +45,7 @@ and one package per layer.
   | `collection` | `extraction`, `analysis`, `connectors`, `storage`, `common`, `config` |
   | `llm` | `common`, `config` (pure: no connection) |
   | `tasks` | `jobqueue`, `llm`, `scraping`, `analysis`, `connectors`, `storage`, `common`, `config` |
-  | `dashboard` | `llm` (to validate an analysis edited in the app), `storage`, `common`, `config` |
+  | `dashboard` | `llm` (to validate an analysis edited in the app; the kinds of its schema's fields), `storage`, `common`, `config` |
   | `mcpserver` | `dashboard` (queries, definitions, statistics), `storage`, `config` |
 
   `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `dashboard/queries/`, `stats.py` and
@@ -312,8 +312,9 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). The code:
 
 - `llm/` is pure: `definitions.py` (read and validate an analysis folder; version = hash of the parsed YAML + prompt
-  + schema), `templates.py`, `checks.py` (schema, quotes), `flatten.py`, `triggers.py` (trigger and stopper as SQL),
-  `evaluate.py` (eval cases: load, build the request as production does, score, report).
+  + schema), `templates.py`, `checks.py` (schema, quotes), `flatten.py` (a reply as rows, and the kinds of a schema's
+  fields), `triggers.py` (trigger and stopper as SQL), `evaluate.py` (eval cases: load, check against the schemas,
+  build the request as production does, score by field kind, report).
 - `tasks/analyse.py`: the tasks `analyse_answer` and `analyse_page` (sweep, request, check, store).
   `tasks/llm.py`: the queue machinery every LLM task shares (requests, sync calls, batch files, reply validation,
   tokens, the enqueued-token limit). `connectors/azure_openai.py`: the client.

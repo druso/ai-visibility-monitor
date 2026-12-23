@@ -23,7 +23,7 @@ ALLOWED = {
     "collection": {"extraction", "analysis", "connectors", "storage", "common", "config"},
     "llm": {"common", "config"},                   # pure: no connection
     "tasks": {"jobqueue", "llm", "scraping", "analysis", "connectors", "storage", "common", "config"},
-    "dashboard": {"llm", "storage", "common", "config"},   # llm: to validate an analysis edited in the app
+    "dashboard": {"llm", "storage", "common", "config"},   # llm: validate an edited analysis; field kinds
     "mcpserver": {"dashboard", "storage", "config"},       # dashboard: its queries only (test_mcp.py checks)
 }
 FIRST_PARTY = {p.stem for p in SRC.glob("*.py")} | {p.name for p in SRC.iterdir() if (p / "__init__.py").exists()}

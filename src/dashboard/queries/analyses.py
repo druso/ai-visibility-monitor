@@ -4,11 +4,7 @@ settings (Perception). Only results with status `ok` count; items are restricted
 - pages: the current version of the pages cited or linked inline by those answers.
 Every rate is k items of n analysed items, with its Wilson interval. No Streamlit.
 
-Field kinds (fields(), from the shape rule of llm/flatten.py):
-- enum:        a scalar with an enum (top level, or inside a top-level object) -> distribution of its values;
-- occurrence:  a list of objects with an enum -> share of items with each value, and the quotes;
-- stances:     an object of objects that each have an enum -> per key, the distribution of that enum, and quotes;
-- strings:     a list of strings, or a scalar without enum -> the most frequent values.
+The fields and their kinds (enum, occurrence, stances, strings) are llm/flatten.py's.
 """
 import json
 
@@ -18,6 +14,7 @@ import config
 from dashboard import stats
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
+from llm import flatten
 from storage import config_tables
 
 
@@ -34,47 +31,9 @@ def schema(con, analysis, version=None):
     return json.loads(row[0]) if row else None
 
 
-def _enum(node):
-    return isinstance(node, dict) and isinstance(node.get("enum"), list)
-
-
-def _quote_field(props):
-    return next((k for k, v in props.items() if v.get("type") == "string" and not _enum(v) and "quote" in k),
-                next((k for k, v in props.items() if v.get("type") == "string" and not _enum(v)), None))
-
-
-def fields(schema_):
-    """The schema's fields as [{name, kind, record, field, enum, values, quote, keys}] (see the module docstring)."""
-    out = []
-    for name, node in (schema_ or {}).get("properties", {}).items():
-        t = node.get("type")
-        if t == "array" and node.get("items", {}).get("type") == "object":
-            props = node["items"].get("properties", {})
-            for k, v in props.items():
-                if _enum(v):
-                    out.append({"name": name, "kind": "occurrence", "record": name, "enum": k, "values": v["enum"],
-                                "quote": _quote_field(props)})
-        elif t == "array":
-            out.append({"name": name, "kind": "strings", "record": name, "field": ""})
-        elif t == "object":
-            props = node.get("properties", {})
-            inner = {k: v for k, v in props.items() if v.get("type") == "object"}
-            if inner:
-                first = next(iter(inner.values()))
-                enum = next((k for k, v in first.get("properties", {}).items() if _enum(v)), None)
-                if enum:
-                    out.append({"name": name, "kind": "stances", "record": name, "enum": enum,
-                                "values": first["properties"][enum]["enum"], "keys": list(inner),
-                                "quote": _quote_field(first.get("properties", {}))})
-            for k, v in props.items():
-                if _enum(v):
-                    out.append({"name": f"{name}.{k}", "kind": "enum", "record": name, "field": k,
-                                "values": v["enum"]})
-        elif _enum(node):
-            out.append({"name": name, "kind": "enum", "record": "", "field": name, "values": node["enum"]})
-        else:
-            out.append({"name": name, "kind": "strings", "record": "", "field": name})
-    return out
+def fields(con, analysis, version=None):
+    """The fields of an analysis's schema (llm.flatten.fields()); version: default the current one."""
+    return flatten.fields(schema(con, analysis, version))
 
 
 def items_sql(f, analysis, item_type, versions, branded):
