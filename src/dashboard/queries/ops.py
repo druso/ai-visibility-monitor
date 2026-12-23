@@ -10,7 +10,7 @@ import pandas as pd
 import config
 from dashboard.queries import frame
 from llm import definitions
-from storage import alerts, config_tables, db, spend
+from storage import alerts, config_tables, db, health, spend
 
 HEARTBEAT_MAX_AGE = timedelta(hours=2)    # the cron runs every 15 min; a tick can last ~1 h (LLM drain): older means it isn't running
 UNKNOWN = "unknown until the tick service's first heartbeat (its keys are its own variables, not the dashboard's)"
@@ -92,6 +92,11 @@ def checks(con):
          "ok": not (rejected := alerts.rejected_keys(con)),
          "detail": "; ".join(f"{p}: {v.get('reason', 'key rejected')} since {v['since'][:16]} (last {v['last'][:16]}): "
                              f"{v['error']}" for p, v in rejected.items()) or "every call so far was accepted"},
+        # Not required: an engine losing its sources is a data problem, not a reason to stop (storage/health.py).
+        {"check": "Every engine's latest run has its usual sources", "required": False,
+         "ok": not (flagged := health.alerts(con)),
+         "detail": "; ".join(health.describe(r) for r in flagged) or
+                   "no engine's latest finished run lost its sources (Source health, below)"},
         {"check": "Bright Data not collected", "required": False, "ok": not keys.get("brightdata"),
          "detail": UNKNOWN if not beat else "brightdata_key not set on the tick service" if not keys.get("brightdata")
                    else "brightdata_key is set: the tick collects Bright Data too"},
@@ -116,6 +121,27 @@ def status(con):
 def runs(con, limit=10):
     return frame(con, "SELECT id, run_date, provider, status, started_at, finished_at, n_jobs, n_failed FROM runs "
                       "ORDER BY id DESC LIMIT ?", (limit,))
+
+
+def source_health_alerts(con):
+    """The engines whose latest finished run lost its sources: [{"line", "state"}], the line naming the Google
+    redirects of those answers never looked up or failed (the likely cause)."""
+    return [{"line": health.describe(row), "state": row["state"]} for row in health.alerts(con)]
+
+
+def source_health(con, last=8):
+    """Source health of the last `last` finished runs of each provider and engine, newest first: run, date, provider,
+    engine, answers, no_answer, failed, share with sources, sources per answer, their baselines, state, and the Google
+    redirects still pending or failed."""
+    rows = health.history(con)
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows).sort_values(["provider", "engine", "run_date", "run_id"])
+    df = df.groupby(["provider", "engine"]).tail(last).sort_values(["run_date", "run_id", "engine"],
+                                                                    ascending=[False, False, True])
+    return df[["run_id", "run_date", "provider", "engine", "state", "answers", "no_answer", "failed", "share",
+               "per_answer", "base_share", "base_per_answer", "redirects_pending", "redirects_failed"]
+              ].reset_index(drop=True)
 
 
 def responses(con, run_id):

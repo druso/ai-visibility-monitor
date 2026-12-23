@@ -61,6 +61,7 @@ def render(f):
     st.title("Overview")
     st.caption(f"{f.window.label} · {f.provider} · non-branded prompts unless noted · perspective: "
                f"{f.perspective or 'our brands, as one'}")
+    c.source_health_note(f)
     analysis = headline_analysis()
     off = analysis and not c.q(m.analysis_applies, f, analysis)   # a perspective the analysis is not about
     tiles = st.columns(6)

@@ -16,7 +16,7 @@ import streamlit as st
 import config
 from dashboard import definitions, stats
 from dashboard.queries import metrics as m
-from storage import config_tables, db
+from storage import config_tables, db, health
 
 TTL = 600
 ENGINE_COLORS = {"chatgpt": "#2a78d6", "gemini": "#eb6834", "google_ai_overview": "#1baf7a",
@@ -243,6 +243,17 @@ def not_evaluated(field_ok):
     """The 'not yet evaluated' label of an LLM figure (definitions: not_evaluated)."""
     if not field_ok:
         st.caption("⚠ LLM figure, not yet evaluated", help=definitions.tooltip("not_evaluated"))
+
+
+def source_health_note(f):
+    """A small note where an engine's figures are shown, for its runs in the window that lost their sources
+    (storage/health.py): its citation figures read low there."""
+    rows = q(health.flagged, f.provider, f.window.start, f.window.end, f.engines)
+    if rows:
+        st.caption(":material/link_off: **Source health:** " + "; ".join(
+            f"{r['engine']}, run of {r['run_date']}: {r['state']} ({r['with_sources']} of {r['answers']} answers with "
+            f"a source, usually {r['base_share']:.0%})" for r in rows)
+            + ". That engine's citation figures in this window read low (Pipeline › Source health).")
 
 
 # ---- Editing -------------------------------------------------------------------------------------------------------

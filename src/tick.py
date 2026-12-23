@@ -11,7 +11,8 @@ runs while the pipeline is paused (setting `scheduler`, started and paused on th
    exists for the day (a missing or refused key leaves the collection due for the next tick);
 2. otherwise re-submits the failed collection jobs of each provider's latest run, while they have attempts left;
 3. polls every pending collection job for up to TICK["collect_poll_s"] and stores the answers that are ready;
-   later ticks fetch the rest;
+   later ticks fetch the rest; then names, in its summary, each engine whose latest finished run lost its sources
+   (storage/health.py);
 4. re-derives past data when a deploy changed a parser or rule (collection/derived.py: re-extraction, mentions,
    light analyses), else rebuilds mentions, page mentions and the light analyses when the configuration (brands,
    domain labels, active prompts: storage/config_tables.py) changed; queues the backfills requested in the app.
@@ -46,7 +47,7 @@ import analysis
 import config
 import connectors
 from collection import derived, redirects, runs
-from storage import alerts, config_tables, db, logs, spend
+from storage import alerts, config_tables, db, health, logs, spend
 from storage.lock import tick_lock
 import jobqueue
 import tasks  # noqa: F401  (registers the queue tasks)
@@ -125,6 +126,9 @@ def tick(con, dry_run):
         if rejected := alerts.rejected_keys(con):
             summary.append(", ".join(f"{p} {v.get('reason', 'key rejected')} (since {v['since'][:16]})"
                                      for p, v in rejected.items()))
+        for row in health.alerts(con):   # an engine whose answers lost their sources (storage/health.py)
+            print(f"Source health: {health.describe(row)}.")
+            summary.append(f"source health: {row['engine']} {row['state']} ({row['provider']} run {row['run_id']})")
 
     if not dry_run and derived.due(con):
         counts = derived.rebuild(con)   # a parser or rule changed in a deploy: re-derive past data (configuration too)
