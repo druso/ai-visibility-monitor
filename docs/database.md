@@ -380,6 +380,15 @@ and the organic results.
 Provider gaps (answers with at least one source of the type): Bright Data has no Gemini Sources panel (no `listed`),
 and its AI Overview sources are often empty (about 4 answers in 10, against 3% on Oxylabs).
 
+### Gemini answer text (Oxylabs)
+
+Gemini's `markdown_text` shows pictures and videos between the paragraphs: an image whose alt text is the page's
+title, then a caption line ("<caption>. Source: <site> / <page title>"), and video cards (the platform's logo, the
+duration, the video's title, "YouTube · <channel>"). `gemini_md_clean()` in `extraction/parsers/oxylabs.py` drops
+them and every other image from `answer_md`, as the Google engines' source chips are dropped: a site or creator
+naming a brand isn't the answer naming it. A "Source:" line not under an image stays; inline links are still read
+from the full markdown. An answer without images is stored as it is.
+
 **Page content.** Written by the `fetch_page` task (`tasks/fetch_page.py`).
 
 | Table | One row per | Main columns |

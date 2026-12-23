@@ -1,7 +1,11 @@
 """Source parsing (extraction/parsers/) and merging per page (extraction/store.py). Run with:
 DATABASE_URL= .venv/bin/pytest"""
+import re
+
 import pytest
 
+import config
+from common.brands import brand_mentions
 from extraction import parsers, store
 from extraction.parsers import brightdata, common, oxylabs
 
@@ -107,6 +111,37 @@ def test_types_oxylabs_gemini():
         "inline": ["https://safetravel.example", "https://www.orchardhall.com/garden",       # images and Google hosts dropped
                    "https://en.wikipedia.org/wiki/Orchard_Hall_(historic_garden)"]}
     assert [x["title"] for x in n["inline"]] == ["Safe Travel", "the garden", "the garden"]
+
+
+GEMINI_PICTURES = (
+    "Orchard Hall is a walled garden with a [rose walk](https://www.orchardhall.com/roses).\n\n"
+    "![Rose Walk | Orchard Hall Valdoria](https://encrypted-tbn0.gstatic.com/images?q=tbn:a&s=10)\n\n"
+    "The rose walk in June. Source: Orchard Hall / Rose Walk | Orchard Hall Valdoria\n\n"
+    "![Rosewood Gardens [REVIEW] - Valdoria Weekends](https://encrypted-tbn0.gstatic.com/images?q=tbn:b&s=10)\n\n"
+    "Lawns near Ellerton. Source: Valdoria Weekends / Rosewood Gardens [REVIEW] - Valdoria Weekends\n\n"
+    "### Getting there\n\nSource: the Ellerton bus timetable, line 4.\n\n"
+    "The video below walks the garden.\n\n"
+    "![](https://www.gstatic.com/images/branding/productlogos/youtube/v9/192px.svg)\n\n7:07\n\n"
+    "A day at Rosewood Gardens\n\nYouTube · Valdoria Walks\n\n"
+    "![](https://www.gstatic.com/images/branding/productlogos/youtube/v9/192px.svg)\n\n"
+    "Orchard Hall in spring\n\nYouTube · Garden Days\n\n"
+    "![Orchard Hall gate](https://encrypted-tbn0.gstatic.com/images?q=tbn:c&s=10)\n\nOpen all year.")
+
+
+def test_oxylabs_gemini_drops_captions_videos_and_images():
+    n = parsers.parse("oxylabs", "gemini", oxy({"markdown_text": GEMINI_PICTURES}))
+    assert n["answer_md"] == (
+        "Orchard Hall is a walled garden with a [rose walk](https://www.orchardhall.com/roses).\n\n"
+        "### Getting there\n\nSource: the Ellerton bus timetable, line 4.\n\n"   # a "Source:" in the answer stays
+        "The video below walks the garden.\n\nOpen all year.")
+    assert types(n)["inline"] == ["https://www.orchardhall.com/roses"]
+    brands = [(i, name, [re.compile(p, re.I) for p in pats]) for i, (name, (_, pats)) in enumerate(config.BRANDS.items())]
+    assert [(h["brand"], h["count"]) for h in brand_mentions(n["answer_md"], brands)] == [("Orchard Hall", 1)]
+
+
+def test_oxylabs_gemini_without_images_is_kept_as_is():
+    md = "Orchard Hall opens at 9.\n\n\n\nSource: Valdoria Weekends / spring guide  \n"
+    assert parsers.parse("oxylabs", "gemini", oxy({"markdown_text": md}))["answer_md"] == md
 
 
 def test_types_oxylabs_ai_overview():
