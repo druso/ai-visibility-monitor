@@ -362,6 +362,7 @@ and the organic results.
   phrase; in AI Mode a block (image, name, price, merchant). Only the product name stays: it is the answer naming the
   product, while price and merchant are shopping data.
 - **Highlight marks** (`[Highlight start]`, `[Highlight end]`) are dropped with the spaces Google puts around them.
+- **Inline links** to Google's redirects (`[text](/goto?url=…)`) keep only their text.
 - **Read from the json** (answers without markdown, and the AI Overview quotes of its sources): the local-pack
   button labels glued before a text ("Call Directions Website Best for…") are stripped only before a capitalised
   word, so "Call ahead to book" keeps its first word (`strip_buttons()` in `extraction/parsers/common.py`).
