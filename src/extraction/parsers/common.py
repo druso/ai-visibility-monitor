@@ -6,12 +6,13 @@ in docs/database.md): cited (the engine's source list), inline (links in the ans
 extraction/store.py merges them per page.
 """
 import re
+from urllib.parse import urlsplit
 
 from common.urls import domain, text_fragment, url_key
 
 # Bump after changing anything here (source(), usable(), the quote rules) or extraction/store.py's by_page():
 # every answer is then re-extracted (see extraction/__init__.py).
-VERSION = 4
+VERSION = 5
 
 
 def source(url, title="", source_name="", description="", answer_quote=""):
@@ -80,11 +81,28 @@ def dedupe(links):
     return out
 
 
+def is_redirect(url):
+    """Google's redirect to a source's page (google.com/goto?url=<opaque token>)."""
+    return domain(url) == "google.com" and urlsplit(url).path == "/goto"
+
+
 def usable(sources):
-    """Drop sources without an http(s) URL, URLs url_key() can't read and google.com links (redirects, searches,
-    map links)."""
-    return [x for x in sources
-            if x["url"].startswith("http") and readable(x["url"]) and domain(x["url"]) != "google.com"]
+    """Drop sources without an http(s) URL, URLs url_key() can't read and google.com links (searches, map links),
+    except Google's redirects to a page: extraction/store.py swaps those for the page."""
+    return [x for x in sources if x["url"].startswith("http") and readable(x["url"])
+            and (domain(x["url"]) != "google.com" or is_redirect(x["url"]))]
+
+
+def follow(sources, targets):
+    """The sources with each redirect swapped for its page ({redirect: page URL}); one not resolved is left out."""
+    out = []
+    for x in sources:
+        if is_redirect(x["url"]):
+            if x["url"] not in targets:
+                continue
+            x = {**x, "url": targets[x["url"]], "page_quotes": text_fragment(targets[x["url"]])}
+        out.append(x)
+    return out
 
 
 def plain(md):

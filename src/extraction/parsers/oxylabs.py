@@ -7,7 +7,24 @@ from common.urls import domain
 from extraction.parsers import common
 
 # Bump an engine's number after changing its parser: its answers are then re-extracted (extraction/__init__.py).
-VERSION = {"chatgpt": 2, "gemini": 2, "google_ai_overview": 3, "google_ai_mode": 4}
+VERSION = {"chatgpt": 2, "gemini": 2, "google_ai_overview": 4, "google_ai_mode": 5}
+
+
+# Google's marks around the passage it highlights, in the markdown and the json text of both engines, each with a space
+# of its own on both sides ("from  [Highlight start] **8 AM** [Highlight end]  on"); sometimes between two bold marks.
+HIGHLIGHT_IN_BOLD = re.compile(r"\*\* ?\[Highlight (?:start|end)\] ?\*\*")
+HIGHLIGHT = re.compile(r" ?\[Highlight (?:start|end)\] ?")
+
+
+def _no_highlights(o):
+    """A string, or every string of a nested block, without Google's highlight marks."""
+    if isinstance(o, str):
+        return HIGHLIGHT.sub("", HIGHLIGHT_IN_BOLD.sub("**", o)) if "[Highlight " in o else o
+    if isinstance(o, dict):
+        return {k: _no_highlights(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_no_highlights(v) for v in o]
+    return o
 
 
 def parsed(resp):
@@ -231,9 +248,15 @@ def _google_md_still_loading(md):
 
 def _markdown(resp):
     try:
-        return resp["results"][0].get("markdown") or ""
+        return _no_highlights(resp["results"][0].get("markdown") or "")
     except (KeyError, IndexError, TypeError, AttributeError):
         return ""
+
+
+# Google's inline links: redirects, relative in the markdown ("[Orchard Hall](/goto?url=<token>)"). Only their text stays:
+# the link leads nowhere outside Google's page, and the json lists the sources. Some are
+# written as images ("![Site · 1 year ago](/goto?…)", the credit of a quoted post).
+GOOGLE_INLINE_REDIRECT = re.compile(r"!?\[!?((?:[^\[\]]|\[[^\[\]]*\])*)\]\((?:https?://www\.google\.com)?/goto\?[^)\s]*\)")
 
 
 def _google_md(resp):
@@ -245,7 +268,8 @@ def _google_md(resp):
     None when the reply has no markdown (answers stored without the markdown output) or no loaded section."""
     for section in filter(None, _google_md_sections(_markdown(resp))):
         lines = [l for l in google_answer_clean(section).splitlines() if not GOOGLE_MD_DROP.match(l)]
-        text = re.sub(r"\n{3,}", "\n\n", re.sub(r"</?u>", "", "\n".join(lines))).strip()
+        text = GOOGLE_INLINE_REDIRECT.sub(r"\1", re.sub(r"</?u>", "", "\n".join(lines)))
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
         if text:
             return text
     return None
@@ -267,13 +291,16 @@ def parse(engine, resp):
         return {"answer_md": md, "answer_text": j.get("response_text") or "", "model": j.get("model"),
                 "has_answer": bool(md.strip()), "cited": common.usable(cits), "inline": common.usable(links),
                 "listed": common.usable(panel), "organic": []}
+    j = _no_highlights(j)
     if engine == "google_ai_mode":
-        # Plain text; local-pack cards leave "Call Directions Website" in it. links[] are google.com/goto
-        # redirects, so citations[].urls are the cited sources. A citation's text becomes the answer quote of its
-        # urls when the answer contains it.
+        # Plain text; local-pack cards leave "Call Directions Website" in it. citations[].urls are the cited sources,
+        # real URLs or google.com/goto redirects (common.is_redirect()); links[] names them (title, site). A citation's
+        # text becomes the answer quote of its urls when the answer contains it.
         # The answer itself comes from the markdown output when the reply has it (_google_md: place-card names).
         text = re.sub(r"\s*(?:Call )?Directions Website\s*", " ", j.get("response_text") or "").strip()
-        cits = [common.source(u, answer_quote=c["text"] if c.get("text") and c["text"].strip() in text else "")
+        named = {l.get("url"): l for l in j.get("links") or []}
+        cits = [common.source(u, named.get(u, {}).get("text"), named.get(u, {}).get("publisher"),
+                              answer_quote=c["text"] if c.get("text") and c["text"].strip() in text else "")
                 for c in j.get("citations") or [] for u in c.get("urls") or []]
         md = _google_md(resp)
         if md:

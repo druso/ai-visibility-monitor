@@ -6,7 +6,7 @@ minus aliases; a page is due when new, when a failed or blocked fetch's retry is
 (refetch(): scraper.py --refetch / --refetch-page). A fetched page is done: nothing refetches it on a schedule (each
 refetch of a dynamic page would make a new version and a new LLM analysis of near-identical text). Each claimed group is fetched in parallel (SCRAPER["workers"]), then stored.
 
-Per page: skip rules (social hosts, PDFs and other files) -> robots.txt (obeyed on every route) -> routes in order
+Per page: skip rules (social hosts, PDFs and other files) -> robots.txt (SCRAPER["obey_robots"]) -> routes in order
 `direct` (requests, SSRF-checked on every redirect hop, pinned to the checked IP, a delay per host) -> `oxylabs`
 (Web Scraper API, when direct is blocked) -> `oxylabs_js` (rendered, when the text is too thin). A domain where
 direct was blocked twice starts at the route that worked (`domains.route`). Extraction: trafilatura (main text as

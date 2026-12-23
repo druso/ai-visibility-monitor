@@ -222,6 +222,21 @@ CREATE TABLE IF NOT EXISTS organic_results (
     UNIQUE (response_id, rank)
 );
 
+-- Google's redirects (google.com/goto) among an answer's sources, and the page each leads to. extract() adds them,
+-- collection/redirects.py resolves them. Durable: the raw reply holds only the redirect.
+CREATE TABLE IF NOT EXISTS source_redirects (
+    id           INTEGER PRIMARY KEY,
+    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    url          TEXT NOT NULL,          -- the redirect
+    target       TEXT,                   -- the page's URL, once resolved
+    status       TEXT NOT NULL DEFAULT 'pending',  -- pending | resolved | failed (no attempt left: no source)
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    error        TEXT,                   -- of the last attempt
+    cost         REAL NOT NULL DEFAULT 0,          -- USD, Oxylabs lookups
+    checked_at   TEXT,
+    UNIQUE (response_id, url)
+);
+
 -- Analysis (rebuildable: never touches the extracted tables) -----------------------
 
 CREATE TABLE IF NOT EXISTS mentions (

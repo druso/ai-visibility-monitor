@@ -14,7 +14,7 @@ and one package per layer.
 | Package | What it holds |
 |---|---|
 | `connectors/` | One module per external service: `oxylabs` (AI-engine jobs and page scrapes), `brightdata`, `azure_openai`, `web` (the direct route: SSRF guard, robots.txt, throttle), `retry`. Auth, endpoints, retries, prices; no database. |
-| `collection/` | Collection runs (`runs.py`: plan, submit, poll, store), one adapter per provider, `derived.py` (re-derivation after a version change). |
+| `collection/` | Collection runs (`runs.py`: plan, submit, poll, store), one adapter per provider, `derived.py` (re-derivation after a version change), `redirects.py` (Google's source redirects). |
 | `extraction/` | Raw reply → answer, sources, URL variants, quotes, organic results (`store.py`), through one parser per provider (`parsers/`, each with its extractor versions). |
 | `analysis/` | Rebuildable analyses of extracted data: brand mentions, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`); no database (worker threads). |
@@ -169,6 +169,15 @@ and one package per layer.
 - **Rows keep their ids:** every row is upserted on its natural key. `extracted_hash` is the first 16 hex characters
   of the sha1 of the canonical JSON of the whole extraction; an unchanged re-extraction only updates
   `extractor_version` and writes nothing else.
+- **Google's source redirects** (`google.com/goto`, [providers.md](providers.md#ai-mode)) need a request, which
+  extraction never makes. The parsers return them as they are; `extract()` swaps each for its page as far as
+  `source_redirects` knows it, and records the others there as `pending`. `collection/redirects.py` `resolve()`, called
+  by the tick (up to `TICK["redirects_s"]`) and by `collect.py`, looks them up, newest answers first: a direct GET that
+  reads only `Location`, and Oxylabs' page endpoint within the provider's budget, in the order `REDIRECTS["proxy"]`
+  gives; nothing while `REDIRECTS["obey_robots"]` is on, since Google's robots.txt disallows them
+  ([configuration.md](configuration.md#proxy-and-robotstxt)). Each answer is then extracted
+  again, with its mentions and light analyses. One attempt per call, `MAX_ATTEMPTS` in all, then `failed`. When no
+  route can be used, it stops without using an attempt.
 - **After changing a parser,** bump its engine's number in that parser module's `VERSION` (or `parsers/common.py`'s
   `VERSION` for shared code). `extractor_version` is `c<common>.e<engine>`. Then:
   1. `python src/rebuild.py extract --dry-run`: re-extracts the stale answers and rolls back, printing how many are
@@ -249,7 +258,8 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
   analysed again. `scraper.py --versions <page>` prints a page's versions and how each differs from the previous.
 - **Per page:** skip rules (social hosts in `skip_hosts`, PDFs and other files, `skipped:*`) → SSRF check →
   robots.txt → routes.
-- **Routes** escalate `direct` → `oxylabs` → `oxylabs_js`. Blocked (401/403/429, a challenge page) or failed →
+- **Routes** escalate `direct` → `oxylabs` → `oxylabs_js` (`SCRAPER["proxy"]`: `never` keeps only `direct`, `first`
+  puts it last). Blocked (401/403/429, a challenge page) or failed →
   the next route. Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no
   route does better. 404/410 → `gone`. A domain where direct was blocked twice starts at the route that worked
   (`domains.route`); `SCRAPER["domain_routes"]` presets some. Oxylabs routes run within the run's allowance
@@ -266,7 +276,7 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
   private, link-local, CGNAT, multicast or ULA address. Checked on every redirect hop and on every route (so all
   routes refuse the same URLs); the connection goes to the checked IP (SNI and certificate checked against the
   host). Keep it that way.
-- **robots.txt** is obeyed on every route: `*` rules, cached per host. A disallowed page is `skipped:robots` and never
+- **robots.txt** is obeyed on every route unless `SCRAPER["obey_robots"]` is off: `*` rules, cached per host. A disallowed page is `skipped:robots` and never
   goes through Oxylabs either (so Reddit is skipped).
 - **Aliases:** a redirect, or a `rel=canonical` on the same domain, makes the page an alias of the target page
   (created if new), which gets the content. A canonical that switches the path's language segment (`/en/` → `/it/`)

@@ -17,7 +17,7 @@ SRC = Path(__file__).parent
 
 # Tables in foreign-key order, for copy(). answers_fts (SQLite only) is rebuilt by extraction instead.
 TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "analysis_backfills", "config_changes", "analyses", "prompt_analyses", "runs", "responses", "scheduler_state", "pages", "page_versions", "page_mentions",
-          "sources", "source_urls", "quotes", "quote_checks", "organic_results", "mentions", "domains", "page_facts", "answer_facts", "source_facts", "jobs",
+          "sources", "source_urls", "quotes", "quote_checks", "organic_results", "source_redirects", "mentions", "domains", "page_facts", "answer_facts", "source_facts", "jobs",
           "ticks", "logs", "llm_batches", "analysis_results", "analysis_fields", "confirmed_false_matches"]
 
 _schema_done = set()   # databases whose schema this process has already applied
