@@ -1,5 +1,7 @@
 """Source health per engine (storage/health.py): a run whose answers lose their sources against the engine's own
 earlier runs, on the Pipeline page, in the tick's summary and on the Overview and Sources pages."""
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 import config
@@ -131,7 +133,7 @@ def test_the_pipeline_page_the_window_notes_and_the_tick(con, monkeypatch):
     check = next(x for x in ops.checks(con) if x["check"] == "Every engine's latest run has its usual sources")
     assert not check["ok"] and not check["required"] and "google_ai_mode: no sources" in check["detail"]
     (a,) = ops.source_health_alerts(con)
-    assert a["state"] == "no sources" and a["redirects_failed"] == 0
+    assert a["state"] == "no sources" and "redirects" not in a["line"]
     table = ops.source_health(con, last=2)
     assert len(table) == 4 and table.iloc[0]["run_date"] == DATES[3]
     assert [r["engine"] for r in health.flagged(con, "oxylabs", DATES[2], DATES[3])] == ["google_ai_mode"]
@@ -154,27 +156,62 @@ def redirect(con, run, engine, status):
     con.commit()
 
 
-def test_sources_pending_are_not_judged_yet(con):
+def at(date, hours):
+    """`hours` after midnight UTC of `date`."""
+    return datetime.fromisoformat(date).replace(tzinfo=timezone.utc) + timedelta(hours=hours)
+
+
+def ai_mode_states(con, now):
+    return [r["state"] for r in health.history(con, now=now) if r["engine"] == "google_ai_mode"]
+
+
+def test_sources_pending_wait_for_the_grace_period(con):
     runs = [add_run(con, date, {"google_ai_mode": (20, cited, 2), "chatgpt": (20, 18, 2)})
             for date, cited in zip(DATES, [18, 18, 18, 4])]
     redirect(con, runs[3], "google_ai_mode", "pending")
     redirect(con, runs[3], "google_ai_mode", "resolved")
-    assert states(con, "google_ai_mode")[-1] == "sources pending" and states(con)[-1] == "ok"
-    assert health.alerts(con) == []
-    # still pending next week: that run stays out of the baseline
+    soon, later = at(DATES[3], 6), at(DATES[3], config.SOURCE_HEALTH["pending_grace_h"] + 1)
+    assert ai_mode_states(con, soon)[-1] == "sources pending"
+    assert [r["state"] for r in health.history(con, now=soon) if r["engine"] == "chatgpt"][-1] == "ok"
+    # after the grace period, still pending: judged with those sources missing, and named
+    assert ai_mode_states(con, later)[-1] == "sources fell"
+    (row,) = [r for r in health.history(con, now=later) if r["state"] == "sources fell"]
+    assert health.describe(row).endswith("; 1 redirects never looked up")
+    # a pending run stays out of the baseline of the next one while pending, and once flagged
     add_run(con, DATES[4], {"google_ai_mode": (20, 18, 2)})
-    row = health.history(con)[-1]
-    assert (row["engine"], row["state"], row["base_runs"]) == ("google_ai_mode", "ok", 3)
-    # looked up, but it failed: a real loss
-    con.execute("UPDATE source_redirects SET status = 'failed' WHERE status = 'pending'")
+    for now in (soon, later):
+        row = health.history(con, now=now)[-1]
+        assert (row["engine"], row["state"], row["base_runs"]) == ("google_ai_mode", "ok", 3)
+
+
+def test_the_grace_counts_from_the_runs_finish(con):
+    for date in DATES[:3]:
+        add_run(con, date, {"google_ai_mode": (20, 18, 2)})
+    run = add_run(con, DATES[3], {"google_ai_mode": (20, 0, 0)})
+    redirect(con, run, "google_ai_mode", "pending")
+    con.execute("UPDATE runs SET finished_at = ? WHERE id = ?",
+                ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds"), run))
     con.commit()
-    assert states(con, "google_ai_mode")[3] == "sources fell"
-    assert [a["redirects_failed"] for a in ops.source_health_alerts(con)] == []   # the latest run is fine again
-    con.execute("DELETE FROM responses WHERE run_id = (SELECT MAX(id) FROM runs)")
-    con.execute("DELETE FROM runs WHERE id = (SELECT MAX(id) FROM runs)")
-    con.commit()
-    (a,) = ops.source_health_alerts(con)
-    assert a["state"] == "sources fell" and a["redirects_failed"] == 1
+    assert states(con, "google_ai_mode")[-1] == "sources pending" and health.alerts(con) == []
+
+
+def test_redirects_that_are_never_looked_up_raise_the_alert_after_the_grace(con):
+    """obey_robots (the default), Google refusing or no Oxylabs: every redirect stays pending for good."""
+    for date in DATES[:3]:
+        add_run(con, date, {"google_ai_mode": (20, 18, 2)})
+    run = add_run(con, DATES[3], {"google_ai_mode": (20, 0, 0)})
+    for _ in range(3):
+        redirect(con, run, "google_ai_mode", "pending")
+    assert ai_mode_states(con, at(DATES[3], 1))[-1] == "sources pending"
+    (a,) = ops.source_health_alerts(con)   # now: long after the run
+    assert a["state"] == "no sources" and "3 redirects never looked up" in a["line"]
+
+
+def test_failed_redirects_are_a_loss_at_once(con):
+    runs = [add_run(con, date, {"google_ai_mode": (20, cited, 2)}) for date, cited in zip(DATES, [18, 18, 18, 4])]
+    redirect(con, runs[3], "google_ai_mode", "failed")
+    assert ai_mode_states(con, at(DATES[3], 1))[-1] == "sources fell"
+    assert "1 redirects failed" in ops.source_health_alerts(con)[0]["line"]
 
 
 @pytest.mark.parametrize("view", ["pipeline", "overview", "sources"])

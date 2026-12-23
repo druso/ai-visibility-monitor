@@ -44,9 +44,7 @@ def render(f=None):
     for a in _fresh(ops.source_health_alerts):
         (st.error if a["state"] == "no sources" else st.warning)(
             f"**Source health: {a['line']}.** Its answers arrive but lost their sources, so its citation figures "
-            "fall." + (f" {a['redirects_failed']} Google redirects of those answers couldn't be looked up."
-                       if a["redirects_failed"] else "")
-            + " See Source health below.", icon=":material/link_off:")
+            "fall. See Source health below.", icon=":material/link_off:")
     cols = st.columns(3)
     cols[0].metric("Collection slot", (state["last_collection"] or "none yet")[:16],
                    help="The time of the last scheduled collection's slot: the first one's start, moved forward by "
@@ -118,8 +116,9 @@ def render(f=None):
         st.caption(f"Per finished run and engine, over its answered prompts: the share of answers with a source and "
                    f"sources per answer, against the median of the engine's previous {rule['baseline_runs']} "
                    f"unflagged runs. Flagged under {rule['fall']:.0%} of it (from {rule['min_runs']} earlier runs), "
-                   f"or with no source at all; runs with fewer than {rule['min_answers']} answers, or with Google "
-                   "redirects still to look up (sources pending), aren't judged.")
+                   f"or with no source at all; runs with fewer than {rule['min_answers']} answers aren't judged, nor, "
+                   f"for {rule['pending_grace_h']} hours after the run, those with Google redirects still to look "
+                   "up (sources pending).")
 
     st.subheader("Costs")
     azure = _fresh(ops.azure_month)

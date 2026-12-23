@@ -124,10 +124,9 @@ def runs(con, limit=10):
 
 
 def source_health_alerts(con):
-    """The engines whose latest finished run lost its sources: [{"line", "state", "redirects_failed"}], the last the
-    Google redirects of those answers that couldn't be looked up (the likely cause)."""
-    return [{"line": health.describe(row), "state": row["state"], "redirects_failed": row["redirects_failed"]}
-            for row in health.alerts(con)]
+    """The engines whose latest finished run lost its sources: [{"line", "state"}], the line naming the Google
+    redirects of those answers never looked up or failed (the likely cause)."""
+    return [{"line": health.describe(row), "state": row["state"]} for row in health.alerts(con)]
 
 
 def source_health(con, last=8):

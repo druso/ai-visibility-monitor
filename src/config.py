@@ -212,6 +212,7 @@ SOURCE_HEALTH = {
     "min_answers": 10,      # done answers a run needs to be judged, or to count in a baseline
     "fall": 0.65,           # flagged under this share of the baseline (with sources, or sources per answer)
     "min_share": 0.2,       # judged only if it usually cites in at least this share of answers
+    "pending_grace_h": 48,  # a run with Google redirects still pending waits this long after it finished to be judged
 }
 
 # The page scraper (src/tasks/fetch_page.py, src/scraping/). The scrape list is pages cited or inline (not only
