@@ -19,7 +19,7 @@ from dashboard.queries import ops
 from dashboard.queries import sources as qs
 from mcpserver import jsonify
 from mcpserver.jsonify import table
-from storage import config_tables, health
+from storage import config_tables
 
 LIMIT, MAX_LIMIT = 50, 500
 MAX_CHARS = 50_000
@@ -160,10 +160,7 @@ def get_overview(con):
     out = {"project": project, "runs_by_provider": runs, "engines": config.ENGINES,
            "last_collection": status["last_collection"], "next_collection": status["next_collection"],
            "collect_every_days": status["collect_every_days"], "main_analysis": config_tables.main_analysis(con),
-           "default_perspective": _default_perspective(con),
-           "source_health": [{k: r[k] for k in ("provider", "engine", "run_date", "state", "answers", "with_sources",
-                                                 "share", "per_answer", "base_share", "base_per_answer")}
-                             for r in health.alerts(con)]}
+           "default_perspective": _default_perspective(con)}
     if runs:
         out["default_scope"] = scope(filters(con))
     return jsonify.value(out)

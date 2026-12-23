@@ -1,12 +1,11 @@
 """Source health per engine (storage/health.py): a run whose answers lose their sources against the engine's own
-earlier runs, on the Pipeline page, in the tick's summary, on the Overview and Sources pages and in get_overview."""
+earlier runs, on the Pipeline page, in the tick's summary and on the Overview and Sources pages."""
 import pytest
 
 import config
 import tick
 from conftest import DATABASES, database
 from dashboard.queries import ops
-from mcpserver import tools
 from storage import db, health
 
 DATES = ["2026-10-05", "2026-10-12", "2026-10-19", "2026-10-26", "2026-11-02", "2026-11-09", "2026-11-16"]
@@ -132,7 +131,7 @@ def test_the_pipeline_page_the_window_notes_and_the_tick(con, monkeypatch):
     check = next(x for x in ops.checks(con) if x["check"] == "Every engine's latest run has its usual sources")
     assert not check["ok"] and not check["required"] and "google_ai_mode: no sources" in check["detail"]
     (a,) = ops.source_health_alerts(con)
-    assert a["state"] == "no sources" and a["redirects"] == ""
+    assert a["state"] == "no sources" and a["redirects_failed"] == 0
     table = ops.source_health(con, last=2)
     assert len(table) == 4 and table.iloc[0]["run_date"] == DATES[3]
     assert [r["engine"] for r in health.flagged(con, "oxylabs", DATES[2], DATES[3])] == ["google_ai_mode"]
@@ -147,24 +146,35 @@ def test_the_pipeline_page_the_window_notes_and_the_tick(con, monkeypatch):
     assert f"source health: google_ai_mode no sources (oxylabs run {run})" in tick.tick(con, False)
 
 
-def test_the_redirects_left_are_the_hint(con):
-    for date, cited in zip(DATES, [18, 18, 0]):
-        run = add_run(con, date, {"google_ai_mode": (20, cited, 2)})
-    answer = con.execute("SELECT id FROM responses WHERE run_id = ? LIMIT 1", (run,)).fetchone()[0]
-    con.executemany("INSERT INTO source_redirects (response_id, url, status) VALUES (?, ?, ?)",
-                    [(answer, "https://www.google.com/goto?url=a", "pending"),
-                     (answer, "https://www.google.com/goto?url=b", "failed"),
-                     (answer, "https://www.google.com/goto?url=c", "resolved")])
+def redirect(con, run, engine, status):
+    answer = con.execute("SELECT id FROM responses WHERE run_id = ? AND engine = ? LIMIT 1", (run, engine)).fetchone()[0]
+    n = con.execute("SELECT COUNT(*) FROM source_redirects").fetchone()[0]
+    con.execute("INSERT INTO source_redirects (response_id, url, status) VALUES (?, ?, ?)",
+                (answer, f"https://www.google.com/goto?url=t{n}", status))
     con.commit()
-    assert ops.source_health_alerts(con)[0]["redirects"] == "1 failed, 1 pending"
 
 
-def test_get_overview_names_the_flagged_engines(con):
-    for date, cited in zip(DATES, [18, 18, 18, 8]):
-        add_run(con, date, {"chatgpt": (20, cited, 2)})
-    (sh,) = tools.get_overview(con)["source_health"]
-    assert (sh["engine"], sh["state"], sh["with_sources"], sh["share"]) == ("chatgpt", "sources fell", 8, 0.4)
-    assert "redirects" not in sh
+def test_sources_pending_are_not_judged_yet(con):
+    runs = [add_run(con, date, {"google_ai_mode": (20, cited, 2), "chatgpt": (20, 18, 2)})
+            for date, cited in zip(DATES, [18, 18, 18, 4])]
+    redirect(con, runs[3], "google_ai_mode", "pending")
+    redirect(con, runs[3], "google_ai_mode", "resolved")
+    assert states(con, "google_ai_mode")[-1] == "sources pending" and states(con)[-1] == "ok"
+    assert health.alerts(con) == []
+    # still pending next week: that run stays out of the baseline
+    add_run(con, DATES[4], {"google_ai_mode": (20, 18, 2)})
+    row = health.history(con)[-1]
+    assert (row["engine"], row["state"], row["base_runs"]) == ("google_ai_mode", "ok", 3)
+    # looked up, but it failed: a real loss
+    con.execute("UPDATE source_redirects SET status = 'failed' WHERE status = 'pending'")
+    con.commit()
+    assert states(con, "google_ai_mode")[3] == "sources fell"
+    assert [a["redirects_failed"] for a in ops.source_health_alerts(con)] == []   # the latest run is fine again
+    con.execute("DELETE FROM responses WHERE run_id = (SELECT MAX(id) FROM runs)")
+    con.execute("DELETE FROM runs WHERE id = (SELECT MAX(id) FROM runs)")
+    con.commit()
+    (a,) = ops.source_health_alerts(con)
+    assert a["state"] == "sources fell" and a["redirects_failed"] == 1
 
 
 @pytest.mark.parametrize("view", ["pipeline", "overview", "sources"])

@@ -124,19 +124,16 @@ def runs(con, limit=10):
 
 
 def source_health_alerts(con):
-    """The engines whose latest finished run lost its sources: [{"line", "state", "redirects"}], "redirects" naming the
-    Google redirects of those answers still pending or failed (the likely cause), or ''."""
-    out = []
-    for row in health.alerts(con):
-        left = health.redirects_left(con, row)
-        out.append({"line": health.describe(row), "state": row["state"],
-                    "redirects": ", ".join(f"{n} {s}" for s, n in sorted(left.items()))})
-    return out
+    """The engines whose latest finished run lost its sources: [{"line", "state", "redirects_failed"}], the last the
+    Google redirects of those answers that couldn't be looked up (the likely cause)."""
+    return [{"line": health.describe(row), "state": row["state"], "redirects_failed": row["redirects_failed"]}
+            for row in health.alerts(con)]
 
 
 def source_health(con, last=8):
     """Source health of the last `last` finished runs of each provider and engine, newest first: run, date, provider,
-    engine, answers, no_answer, failed, share with sources, sources per answer, their baselines, state."""
+    engine, answers, no_answer, failed, share with sources, sources per answer, their baselines, state, and the Google
+    redirects still pending or failed."""
     rows = health.history(con)
     if not rows:
         return pd.DataFrame()
@@ -144,7 +141,8 @@ def source_health(con, last=8):
     df = df.groupby(["provider", "engine"]).tail(last).sort_values(["run_date", "run_id", "engine"],
                                                                     ascending=[False, False, True])
     return df[["run_id", "run_date", "provider", "engine", "state", "answers", "no_answer", "failed", "share",
-               "per_answer", "base_share", "base_per_answer"]].reset_index(drop=True)
+               "per_answer", "base_share", "base_per_answer", "redirects_pending", "redirects_failed"]
+              ].reset_index(drop=True)
 
 
 def responses(con, run_id):

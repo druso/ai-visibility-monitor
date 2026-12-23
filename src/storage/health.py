@@ -2,23 +2,26 @@
 changed shape, a parser no longer finds them) looks healthy everywhere else, so its citation figures fall silently.
 
 Per finished run (no job pending or queued) and engine, over its `done` answers: the share with at least one source,
-and sources per answer. Each is set against the engine's baseline: the median over the same provider and engine's
-previous runs, up to config.SOURCE_HEALTH["baseline_runs"], leaving out runs with too few answers and runs flagged
-themselves (so a loss that lasts stays flagged instead of becoming the norm). An engine whose baseline share is under
+and sources per answer. A run × engine with Google redirects still `pending` (collection/redirects.py) isn't judged
+yet: its sources arrive as the redirects are looked up, a few ticks after the answers ("sources pending"). Failed
+redirects are a real loss and count as such. Each is set against the engine's baseline: the median over the same provider and engine's
+previous runs, up to config.SOURCE_HEALTH["baseline_runs"], leaving out runs with too few answers, runs with
+sources pending and runs flagged themselves (so a loss that lasts stays flagged instead of becoming the norm). An engine whose baseline share is under
 `min_share` cites too rarely to judge, and is ok. States:
 - "no sources": none of its answers has a source;
 - "sources fell": with at least `min_runs` baseline runs, either figure under `fall` × its baseline;
 - "ok", "not enough history" (no baseline run, or fewer than `min_runs` for a fall), "too few answers" (fewer than
-  `min_answers`).
+  `min_answers`), "sources pending".
 
-Computed on read from runs, responses and sources, nothing stored: a run repaired by re-extraction stops being
-flagged by itself. Shown on the Pipeline page, in the tick's summary, on the Overview and Sources pages, and by the MCP
-server's get_overview (docs/deployment.md, "Alerts")."""
+Computed on read from runs, responses, sources and source_redirects, nothing stored: a run repaired by re-extraction
+stops being flagged by itself. Shown on the Pipeline page, in the tick's summary and on the Overview and Sources pages
+(docs/deployment.md, "Source health"); not by the MCP server, whose role doesn't read source_redirects."""
 import statistics
 
 import config
 
 FLAGGED = ("no sources", "sources fell")
+PENDING = "sources pending"
 
 _RUNS = """
 SELECT u.id AS run_id, u.run_date, u.provider, r.engine,
@@ -26,10 +29,15 @@ SELECT u.id AS run_id, u.run_date, u.provider, r.engine,
        SUM(CASE WHEN r.status = 'no_answer' THEN 1 ELSE 0 END) AS no_answer,
        SUM(CASE WHEN r.status = 'failed' THEN 1 ELSE 0 END) AS failed,
        SUM(CASE WHEN r.status = 'done' AND s.n > 0 THEN 1 ELSE 0 END) AS with_sources,
-       SUM(CASE WHEN r.status = 'done' THEN COALESCE(s.n, 0) ELSE 0 END) AS sources
+       SUM(CASE WHEN r.status = 'done' THEN COALESCE(s.n, 0) ELSE 0 END) AS sources,
+       SUM(COALESCE(sr.pending, 0)) AS redirects_pending,
+       SUM(COALESCE(sr.failed, 0)) AS redirects_failed
 FROM runs u
 JOIN responses r ON r.run_id = u.id
 LEFT JOIN (SELECT response_id, COUNT(*) AS n FROM sources GROUP BY response_id) s ON s.response_id = r.id
+LEFT JOIN (SELECT response_id, SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+                  SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+           FROM source_redirects GROUP BY response_id) sr ON sr.response_id = r.id
 WHERE u.status <> 'running'
   AND NOT EXISTS (SELECT 1 FROM responses p WHERE p.run_id = u.id AND p.status IN ('pending', 'queued'))
 GROUP BY u.id, u.run_date, u.provider, r.engine
@@ -40,13 +48,15 @@ ORDER BY u.provider, r.engine, u.run_date, u.id
 def _assess(row, earlier):
     """The state of one run against the engine's earlier runs (already assessed), with its baseline figures."""
     rule = config.SOURCE_HEALTH
-    base = [e for e in earlier if e["answers"] >= rule["min_answers"] and e["state"] not in FLAGGED]
+    base = [e for e in earlier if e["answers"] >= rule["min_answers"] and e["state"] not in (*FLAGGED, PENDING)]
     base = base[-rule["baseline_runs"]:]
     out = {"base_share": statistics.median(e["share"] for e in base) if base else None,
            "base_per_answer": statistics.median(e["per_answer"] for e in base) if base else None,
            "base_runs": len(base)}
     if row["answers"] < rule["min_answers"]:
         return {**out, "state": "too few answers"}
+    if row["redirects_pending"]:
+        return {**out, "state": PENDING}
     if not base:
         return {**out, "state": "not enough history"}
     if out["base_share"] < rule["min_share"]:
@@ -62,11 +72,12 @@ def _assess(row, earlier):
 
 def history(con):
     """Every finished run × engine, oldest first per provider and engine: run_id, run_date, provider, engine, answers,
-    no_answer, failed, with_sources, sources, share, per_answer, base_share, base_per_answer, base_runs, state."""
+    no_answer, failed, with_sources, sources, redirects_pending, redirects_failed, share, per_answer, base_share,
+    base_per_answer, base_runs, state."""
     out, earlier = [], {}
     for r in con.execute(_RUNS).fetchall():
         row = dict(zip(r.keys(), r))
-        for k in ("answers", "no_answer", "failed", "with_sources", "sources"):
+        for k in ("answers", "no_answer", "failed", "with_sources", "sources", "redirects_pending", "redirects_failed"):
             row[k] = int(row[k])   # Postgres sums a count as numeric (Decimal)
         n = row["answers"]
         row["share"] = row["with_sources"] / n if n else 0.0
@@ -99,12 +110,3 @@ def describe(row):
             f"{row['with_sources']} of {row['answers']} answers have a source ({row['share']:.0%}), "
             f"{row['per_answer']:.1f} per answer; usually {row['base_share']:.0%}, {row['base_per_answer']:.1f}")
 
-
-def redirects_left(con, row):
-    """Google redirects of the run's answers for this engine not turned into sources ({status: n}, pending or
-    failed): the likely cause when an engine's sources fall (config.REDIRECTS). Not for the MCP server, whose role
-    doesn't read source_redirects."""
-    return dict(con.execute(
-        "SELECT sr.status, COUNT(*) FROM source_redirects sr JOIN responses r ON r.id = sr.response_id "
-        "WHERE r.run_id = ? AND r.engine = ? AND sr.status IN ('pending', 'failed') GROUP BY sr.status",
-        (row["run_id"], row["engine"])).fetchall())
