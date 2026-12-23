@@ -8,7 +8,8 @@ each task, a tick:
 2. polls (batch mode): jobs `waiting` on an external batch are handed back to the task with the batch's id;
 3. works: queued jobs are claimed (`running`, `locked_until` = now + lease) and submitted as a group (batch mode) or
    run through a pool of parallel requests (sync mode, work_pool()), until the tick's time is up, the task's limit
-   or its monthly budget. Each version has a mode (the task's, or its own from register(modes=)): the batch
+   or the task's own hold (register(hold=): the LLM tasks' monthly limit). Each version has a mode (the task's, or
+   its own from register(modes=)): the batch
    versions are worked first, then the sync ones.
 
 A job whose task raises one of its declared `errors` goes back to `queued`, after backoff_s × 2^(attempts - 1),
@@ -37,8 +38,8 @@ from datetime import datetime, timedelta, timezone
 import config
 from storage import db
 
-DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000, "budget": None,
-            "unit": "", "priority": 0, "reanalyse": False}
+DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000,
+            "priority": 0, "reanalyse": False}
 TASKS = {}   # name -> the task's functions, filled by register()
 
 
@@ -65,7 +66,7 @@ class Busy(Exception):
 
 
 def register(name, *, version, sweep, errors=(), setup=None, modes=None, workers=None, prepare=None, call=None,
-             finish=None, submit=None, poll=None):
+             finish=None, submit=None, poll=None, hold=None):
     """Add a task. version(con) -> its current version, or a list of them; sweep(con, version, reanalyse) -> item
     keys to queue (with several versions: (key, version) pairs; `version` is then the list); setup() -> a context
     passed to the others (e.g. an API client), or None when the task isn't configured (jobs then stay queued).
@@ -75,10 +76,11 @@ def register(name, *, version, sweep, errors=(), setup=None, modes=None, workers
     event, e.g. a rate-limit wait; raises Busy); finish(con, ctx, job, prepared, result) -> output (stored as JSON in
     jobs.output) or None (main thread); workers(con, versions) -> the pool's size (default 1). Batch mode needs
     submit(con, ctx, jobs), which calls wait(), and poll(con, ctx, external_id, jobs) -> Counter of outcomes, which
-    calls complete() or fail() for each finished job. `errors`: the exception types worth a retry."""
+    calls complete() or fail() for each finished job. hold(con) -> why no more jobs may be claimed now, or None (batches
+    already sent are still polled). `errors`: the exception types worth a retry."""
     TASKS[name] = {"version": version, "sweep": sweep, "errors": tuple(errors), "setup": setup or (lambda: True),
                    "modes": modes, "workers": workers, "prepare": prepare, "call": call, "finish": finish,
-                   "submit": submit, "poll": poll}
+                   "submit": submit, "poll": poll, "hold": hold}
 
 
 def rules(name):
@@ -183,12 +185,6 @@ def release_stale(con, name):
     return n
 
 
-def spent_this_month(con, name):
-    month = datetime.now(timezone.utc).strftime("%Y-%m-01")
-    return con.execute("SELECT COALESCE(SUM(cost), 0) FROM jobs WHERE task = ? AND updated_at >= ?",
-                       (name, month)).fetchone()[0]
-
-
 # ---- Sweep and work ----------------------------------------------------------------------------------------------
 
 def sweep(con, name, reanalyse=None, dry_run=False):
@@ -211,7 +207,7 @@ def sweep(con, name, reanalyse=None, dry_run=False):
 
 def work(con, name, deadline=None, mode=None, limit=None, workers=None, sync_s=None):
     """Poll the task's waiting batches, then submit the queued jobs of its batch versions and run those of its sync
-    versions through the pool, until `deadline` (a time.time()), its limit or its monthly budget. mode: "sync" runs
+    versions through the pool, until `deadline` (a time.time()), its limit or its hold. mode: "sync" runs
     every version sync (tests, small backfills); "batch" every version that can (a sync-only one stays sync).
     workers: the pool's size (default: the task's). sync_s: the sync versions get at most this many seconds.
     Returns a Counter of outcomes."""
@@ -262,14 +258,13 @@ def work(con, name, deadline=None, mode=None, limit=None, workers=None, sync_s=N
 
 
 def _room(con, name, deadline, limit, claimed):
-    """How many more jobs may be claimed now (0: none): the deadline, the limit, the monthly budget."""
-    r = rules(name)
+    """How many more jobs may be claimed now (0: none): the deadline, the limit, the task's hold."""
     if deadline is not None and time.time() >= deadline:
         return 0
     if limit is not None and len(claimed) >= limit:
         return 0
-    if r["budget"] is not None and (spent := spent_this_month(con, name)) >= r["budget"]:
-        print(f"[{name}] Monthly budget reached ({spent:,.0f} of {r['budget']:,} {r['unit']}); paused.")
+    if TASKS[name]["hold"] and (why := TASKS[name]["hold"](con)):
+        print(f"[{name}] {why}")
         return 0
     return (limit - len(claimed)) if limit is not None else 1_000_000
 
@@ -311,7 +306,7 @@ def submit_batches(con, name, ctx, vs, deadline, limit, counts, claimed):
 def work_pool(con, name, ctx, vs, deadline, limit, size, counts, claimed):
     """Run the queued jobs of the versions `vs` through `size` parallel calls. The worker threads only run the
     task's call(); this thread claims, prepares, finishes and fails jobs, on its one connection. It claims one job per
-    free slot, so nothing sits claimed but not started, and stops claiming at the deadline, the limit, the budget, an
+    free slot, so nothing sits claimed but not started, and stops claiming at the deadline, the limit, the hold, an
     empty queue or a Stop; then it waits for the calls in flight (each bounded by the client's timeout) and finishes
     them. A Busy releases its job without using an attempt and halves the pool; every config.LLM_SYNC["grow_after"]
     successes in a row it grows by one again, up to `size`. A Busy at a pool of 1, or one with no time left to wait,

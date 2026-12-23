@@ -1,6 +1,5 @@
 """Bright Data Scraper API (the backup provider): one dataset per AI engine; a job (snapshot) takes many inputs and
-is downloaded once all its records are done. One session, one key, the shared retry policy, the price table. No
-database.
+is downloaded once all its records are done. One session, one key, the shared retry policy. No database.
 
 Notes on the API: docs/providers.md, "Bright Data"; full schemas:
 https://docs.brightdata.com/scrapers-full.json."""
@@ -13,8 +12,7 @@ from connectors.retry import request as _request
 
 BASE = "https://api.brightdata.com/datasets/v3"
 KEY = "brightdata_key"
-UNIT = "credits"
-PRICES = {"chatgpt": 1, "gemini": 1, "google_ai_overview": 1, "google_ai_mode": 1}   # per record
+UNIT = "credits"   # of config.PROVIDER_PRICES["brightdata"]
 
 # Scraper API datasets. `prompt_field` is the input field that takes the prompt; `input` is sent with every input.
 ENGINES = {

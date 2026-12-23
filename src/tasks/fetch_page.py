@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 import requests
 
 import config
-from storage import alerts, db, spend
+from storage import alerts, db
 import jobqueue
 from analysis import light, quotes
 from common import urls
@@ -234,18 +234,9 @@ def sweep(con, version, reanalyse):
     return [r["key"] for r in scatter(scrape_list(con)) if r["key"] not in queued]
 
 
-def oxylabs_allowance(con):
-    """How many Oxylabs page fetches this run may make: per-run cap, fetch_page's monthly budget, Oxylabs' total."""
-    if not oxylabs.authorize():
-        return None, 0
-    key = config.secret(oxylabs.KEY)
-    price = oxylabs.PRICES["page_js"]
-    rules = jobqueue.rules(TASK)
-    left = [cfg()["max_oxylabs_per_run"]]
-    if rules["budget"] is not None:
-        left.append((rules["budget"] - jobqueue.spent_this_month(con, TASK)) / price)
-    left.append((config.PROVIDERS["oxylabs"]["budget"] - spend.spent(con, "oxylabs")) / price)
-    return key, max(0, int(min(left)))
+def oxylabs_allowance():
+    """The key, and how many Oxylabs page fetches this run may make."""
+    return (config.secret(oxylabs.KEY), cfg()["max_oxylabs_per_run"]) if oxylabs.authorize() else (None, 0)
 
 
 def setup(direct_only=False):
@@ -254,7 +245,7 @@ def setup(direct_only=False):
 
 def submit(con, ctx_args, jobs):
     """Fetch a claimed group in parallel, store each page and complete its job at once."""
-    key, allowance = (None, 0) if ctx_args.get("direct_only") else oxylabs_allowance(con)
+    key, allowance = (None, 0) if ctx_args.get("direct_only") else oxylabs_allowance()
     ctx = ctx_args.get("ctx") or Context(con, key, allowance)
     ctx_args["ctx"] = ctx   # one context per run: robots.txt cache, Oxylabs allowance
     ids = [int(j["item_key"].split(":")[0]) for j in jobs]

@@ -38,8 +38,7 @@ def restore(zip_path):
 
 def replay(zip_path):
     """Load the raw answers of an export of any age into the app's empty database (SQLite or Postgres) and extract
-    them with today's parsers: prompts, runs and responses only, the columns both schemas have, request_id cleared
-    so they don't count in storage.spend.spent(). For testing new code on old data: use a scratch GEO_DATA_DIR (or an
+    them with today's parsers: prompts, runs and responses only, the columns both schemas have. For testing new code on old data: use a scratch GEO_DATA_DIR (or an
     empty test Postgres), never production."""
     dst, counts = export.replay_load(zip_path)
     db.seed(dst)

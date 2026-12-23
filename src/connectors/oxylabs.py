@@ -1,6 +1,5 @@
 """Oxylabs Web Scraper API: the AI engines as async jobs (submit, then poll) and single pages through the realtime
-endpoint. One session, one key, one retry policy (connectors/retry.py), one price table. No database: spend is
-counted from the database by storage/spend.py with these prices.
+endpoint. One session, one key, one retry policy (connectors/retry.py). No database.
 
 Notes on the API (endpoints, payloads, response fields): docs/providers.md, "Oxylabs"."""
 import json
@@ -12,11 +11,7 @@ from connectors.retry import request as _request
 
 BASE = "https://webapi.oxylabs.io"
 KEY = "oxylab_key"   # the secret's name in .env / the environment
-UNIT = "USD"
-# List prices (check them against the current price list). AI Mode is assumed to cost the same as ChatGPT; check the invoice. Page fetches (/v1/scrape)
-# are not in the docs: estimates; check the dashboard.
-PRICES = {"chatgpt": 0.0015, "gemini": 0.0015, "google_ai_overview": 0.00135, "google_ai_mode": 0.0015,
-          "page": 0.001, "page_js": 0.002}
+UNIT = "USD"   # of config.PROVIDER_PRICES["oxylabs"]
 
 # One async job per answer. `payload` is sent with the prompt as `query` and the country code as `location`.
 ENGINES = {

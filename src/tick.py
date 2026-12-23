@@ -8,7 +8,7 @@ runs while the pipeline is paused (setting `scheduler`, started and paused on th
    (setting `schedule`, Configuration › Schedule; default config.SCHEDULE) after the current slot, give or take
    SLACK, or at once if there has been none. The slot is kept in scheduler_state and moves forward by whole
    intervals (next_slot()), so late ticks and manual runs don't shift the schedule; it is used only once a run
-   exists for the day (a budget or key problem leaves the collection due for the next tick);
+   exists for the day (a missing or refused key leaves the collection due for the next tick);
 2. otherwise re-submits the failed collection jobs of each provider's latest run, while they have attempts left;
 3. polls every pending collection job for up to TICK["collect_poll_s"] and stores the answers that are ready;
    later ticks fetch the rest;
@@ -46,7 +46,7 @@ import analysis
 import config
 import connectors
 from collection import derived, redirects, runs
-from storage import alerts, config_tables, db, logs
+from storage import alerts, config_tables, db, logs, spend
 from storage.lock import tick_lock
 import jobqueue
 import tasks  # noqa: F401  (registers the queue tasks)
@@ -93,6 +93,8 @@ def tick(con, dry_run):
     deadline = time.time() + config.TICK["time_budget_s"]
     summary = []
     now = datetime.now(timezone.utc)
+    if not dry_run and (n := spend.fill(con)):
+        summary.append(f"costs added to {n} rows")
 
     slot = last_collection(con)
     every = timedelta(days=config_tables.collect_every_days(con))
@@ -101,7 +103,7 @@ def tick(con, dry_run):
         touched = runs.start(con, collect_args(dry_run=dry_run))
         summary.append(f"collection started ({', '.join(f'{p} run {r}' for r, p in touched.items()) or 'nothing to run'})")
         # The slot is used only once a run exists for today (started now, or by hand earlier today). Nothing ran
-        # (budget reached, no key, key rejected): the next tick tries again.
+        # (no key, key rejected): the next tick tries again.
         today = now.date().isoformat()
         if not dry_run and (touched or con.execute("SELECT 1 FROM runs WHERE run_date = ?", (today,)).fetchone()):
             mark_collection(con, next_slot(slot, every, now))
@@ -114,7 +116,7 @@ def tick(con, dry_run):
             summary.append(f"retrying failed jobs of {', '.join(f'{p} run {r}' for r, p in touched.items())}")
 
     if not dry_run:
-        pending = runs.pending_runs(con, list(config.PROVIDERS))
+        pending = runs.pending_runs(con, config.PROVIDERS)
         if pending:
             stored, left = runs.poll_pending(con, pending, config.TICK["collect_poll_s"])
             summary.append(f"{stored} answers stored, {left} pending")
@@ -240,7 +242,7 @@ def drain_llm(con, until, sleep=time.sleep):
             add_counts(totals, counts)
             ran += sum(v for k, v in counts.items() if k not in ("pool lowest", "stopped"))
         out, queued = left()
-        stalled = bool(queued) and not ran   # backoff, budget or a stopped task: no sync job could run
+        stalled = bool(queued) and not ran   # backoff, the monthly limit or a stopped task: no sync job could run
         if stalled and not out:
             break
     line = ", ".join(f"{k}={v}" for k, v in sorted(totals.items()))
@@ -276,7 +278,7 @@ def main():
     if not args.dry_run:
         heartbeat(con, enabled)
     paused = not (enabled or args.force or args.dry_run)
-    if paused and not derived.due(con):
+    if paused and not (derived.due(con) or spend.due(con)):
         print("Paused (start the pipeline on the dashboard's Pipeline page): no collection or queue work.")
         con.close()
         return
@@ -284,11 +286,13 @@ def main():
         if not got:
             print("Another tick is running; exiting.")
             return
-        if paused:   # a deploy changed a parser or rule: re-derive past data, which spends nothing
+        if paused:   # a deploy changed a parser, a rule or a price: past data brought up to date, which spends nothing
             with logs.capture("rebuild"):
-                print("Paused: no collection or queue work; re-deriving past data after a code change.")
-                counts = derived.rebuild(con)
-                print("Rebuilt: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".")
+                print("Paused: no collection or queue work; bringing past data up to date after a code change.")
+                print(f"Costs added to {spend.fill(con)} rows.")
+                if derived.due(con):
+                    counts = derived.rebuild(con)
+                    print("Rebuilt: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".")
             con.close()
             return
         if args.dry_run:

@@ -184,12 +184,6 @@ def summary(con, f, a, b, item_type="answer", engine=None):
 
 # ---- Cost per item ---------------------------------------------------------------------------------------------------
 
-def price(model):
-    """(USD per million input tokens, per million output) of a deployment (config.LLM_PRICES), or None."""
-    p = config.LLM_PRICES.get(model)
-    return (p["input"], p["output"]) if p else None
-
-
 def cost(con, analyses, item_type="answer"):
     """Per analysis, its current version's done jobs of this item type (all of them, not only the window's): analysis,
     model (the most used), items, input and output tokens per item (median and mean), retried (share of jobs needing
@@ -203,10 +197,9 @@ def cost(con, analyses, item_type="answer"):
         if jobs.empty:
             rows.append({"analysis": name, "model": None, "items": 0})
             continue
-        prices = [price(mdl) for mdl in jobs["model"]]
-        usd = None if any(p is None for p in prices) else sum(
-            (i * p[0] + o * p[1]) / 1e6 for p, i, o in zip(prices, jobs["input_tokens"], jobs["output_tokens"])
-        ) / len(jobs)
+        # At today's prices, not jobs.cost: analyses run months apart compare on the same prices.
+        costs = [config.llm_cost(*j) for j in zip(jobs["model"], jobs["input_tokens"], jobs["output_tokens"])]
+        usd = None if None in costs else sum(costs) / len(costs)
         rows.append({"analysis": name, "model": jobs["model"].mode().iloc[0], "items": len(jobs),
                      "input_median": float(jobs["input_tokens"].median()),
                      "input_mean": float(jobs["input_tokens"].mean()),

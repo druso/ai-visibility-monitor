@@ -65,7 +65,6 @@ def test_replay_extracts_old_export(old_export, target):
     r = {x["id"]: x for x in con.execute("SELECT id, run_id, prompt_id, request_id, status, extractor_version "
                                          "FROM responses")}
     assert r[11]["run_id"] == 3 and r[11]["prompt_id"] == 7      # ids kept
-    assert r[11]["request_id"] is None and r[12]["request_id"] is None   # not counted in storage.spend.spent()
     assert r[11]["status"] == "done" and r[11]["extractor_version"]
     assert r[12]["status"] == "failed"
     n = con.execute("SELECT source_type, COUNT(*) FROM sources WHERE response_id = 11 GROUP BY 1").fetchall()

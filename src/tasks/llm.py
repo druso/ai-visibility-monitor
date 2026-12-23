@@ -33,7 +33,7 @@ import jobqueue
 import config
 from connectors import azure_openai
 from llm import checks
-from storage import alerts, db
+from storage import alerts, db, spend
 
 REJECTED_MAX = 8192
 ENDED = ("completed", "failed", "expired", "cancelled", "gone")   # batch statuses that free the enqueued tokens;
@@ -108,11 +108,20 @@ def keep_rejected(con, job_id, e):
         con.execute("UPDATE jobs SET rejected = ? WHERE id = ?", (e.reply[:REJECTED_MAX], job_id))
 
 
-def add_usage(con, job_id, completion):
-    """Token use of one attempt; the task's cost is its total tokens (config.TASKS unit 'tokens')."""
+def monthly_limit(con):
+    """Why no more LLM work may start: config.LLM_MONTHLY_LIMIT_USD is spent, all LLM tasks together. None: it may."""
+    limit = config.LLM_MONTHLY_LIMIT_USD
+    if limit is None or (spent := spend.jobs_this_month(con, llm=True)) < limit:
+        return None
+    return f"Azure's monthly limit is reached (${spent:.2f} of ${limit:.2f}): LLM work waits for next month."
+
+
+def add_usage(con, job_id, model, completion):
+    """Tokens and cost of one attempt (cost 0 when the deployment has no price: storage/spend.py fill() adds it once
+    it has one)."""
     usage = (completion or {}).get("usage") or {}
     i, o = usage.get("prompt_tokens") or 0, usage.get("completion_tokens") or 0
-    jobqueue.add_usage(con, job_id, i, o, i + o)
+    jobqueue.add_usage(con, job_id, i, o, config.llm_cost(model, i, o) or 0)
 
 
 def stop(e, con=None):
@@ -179,7 +188,7 @@ def call_waiting(cl, prepared, deadline=None, note=lambda key: None, sleep=time.
 def finish(con, task, job, prepared, completion):
     """Main thread: the tokens, then the reply checked and stored. Raises Rejected for the queue to retry."""
     req, model = prepared["req"], prepared["model"]
-    add_usage(con, job["id"], completion)
+    add_usage(con, job["id"], model, completion)
     con.commit()   # keep the token count even if the reply is then rejected
     try:
         data = parse_reply(completion, req, lambda d: task["check"](con, job, d, req))
@@ -278,7 +287,7 @@ def collect(con, task, job, line):
     """Store or requeue one job from its batch output line (None if missing). Returns the job's new status."""
     response = (line or {}).get("response") or {}
     body = response.get("body") or {}
-    add_usage(con, job["id"], body)
+    add_usage(con, job["id"], job["model"], body)
     try:
         if not line:
             raise ValueError("no result for this request in the batch output")
@@ -335,7 +344,7 @@ def poll_batch(con, cl, task, batch_id, jobs):
                     status = collect(con, task, job, lines.get(f"job-{job['id']}-{job['attempts']}"))
             except Exception as e:
                 line = lines.get(f"job-{job['id']}-{job['attempts']}") or {}
-                add_usage(con, job["id"], (line.get("response") or {}).get("body"))   # rolled back with the rest
+                add_usage(con, job["id"], job["model"], (line.get("response") or {}).get("body"))   # rolled back with the rest
                 status = jobqueue.item_failed(con, job, "store", e)
             counts[status] += 1
         con.commit()
@@ -380,4 +389,5 @@ def register(name, *, versions, sweep, request, check, store, modes=None, sync_m
         call=lambda cl, prepared, deadline, note: call_waiting(cl, prepared, deadline, note),
         finish=lambda con, cl, job, prepared, completion: finish(con, task, job, prepared, completion),
         submit=lambda con, cl, jobs: submit_batches(con, cl, task, jobs),
-        poll=lambda con, cl, batch_id, jobs: poll_batch(con, cl, task, batch_id, jobs))
+        poll=lambda con, cl, batch_id, jobs: poll_batch(con, cl, task, batch_id, jobs),
+        hold=monthly_limit)

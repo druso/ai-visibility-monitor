@@ -318,7 +318,8 @@ def test_good_reply_is_stored_and_flattened(con, fake):
     assert fields[("risks", 1, "risk", 0)] == REPLY["risks"][0]["risk"]
     assert fields[("values", 0, "nature.stance", 0)] == "negative"
     job = con.execute("SELECT * FROM jobs").fetchone()
-    assert (job["status"], job["input_tokens"], job["output_tokens"], job["cost"]) == ("done", 100, 50, 150)
+    assert (job["status"], job["input_tokens"], job["output_tokens"]) == ("done", 100, 50)
+    assert job["cost"] == pytest.approx((100 * 0.40 + 50 * 1.60) / 1e6)   # USD: the sync deployment's prices
     # The request: system prompt, the message and the per-item schema.
     body = fake.bodies[0]
     assert body["response_format"]["json_schema"]["strict"] is True
