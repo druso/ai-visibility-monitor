@@ -94,7 +94,8 @@ Web Scraper API, `connectors/oxylabs.py`. Key `oxylab_key`.
   them later. The token is opaque. A plain GET without cookies answers 302 with the page in `Location`, still six
   weeks after the answer was collected. `POST /v1/scrape` works too (the page in `metadata.url`) but loads that page,
   so it fails when the page does, and it can't be told to stop at the redirect. Google's robots.txt disallows `/goto`.
-  How they are resolved: [development.md](development.md#extraction).
+  How they are resolved: [development.md](development.md#extraction); switching it on:
+  [configuration.md](configuration.md#proxy-and-robotstxt).
 - Both Google engines leave `[Highlight start]` / `[Highlight end]` around the passage Google highlights, in the
   markdown and the json: the parser drops them.
 - About half the answers show place cards (a title, a rating, Call/Directions/Website, a description):

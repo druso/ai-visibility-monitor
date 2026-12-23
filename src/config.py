@@ -201,6 +201,19 @@ TASKS = {
     },
 }
 
+# Web requests outside the answers' collection: Google's source redirects (REDIRECTS) and cited pages (SCRAPER). Each
+# has the same two keys:
+#   proxy         when a request goes through Oxylabs (paid) instead of straight from this machine: "never";
+#                 "fallback": when the direct request is refused or fails; "first": before the direct one, which is
+#                 then the fallback
+#   obey_robots   leave alone what the site's robots.txt disallows, on either route
+# Google's source redirects (src/collection/redirects.py): AI Mode's sources are google.com/goto links. Google's
+# robots.txt disallows them: with obey_robots they are not looked up, and those answers lack these sources.
+REDIRECTS = {
+    "proxy": "fallback",
+    "obey_robots": True,
+}
+
 # The page scraper (src/tasks/fetch_page.py, src/scraping/). The scrape list is pages cited or inline (not only
 # listed) in answers from runs on or after `since`, minus aliases and skipped hosts.
 SCRAPER = {
@@ -217,7 +230,8 @@ SCRAPER = {
     "min_words": 50,                      # less main text = extraction failed or a JavaScript page: try oxylabs_js
     "max_oxylabs_per_run": 200,           # Oxylabs requests per tick or CLI run
     "location": "US",                     # Oxylabs routes: the engines answer as US users
-    "routes": ["direct", "oxylabs", "oxylabs_js"],   # escalation order
+    "proxy": "fallback",                  # never | fallback | first (above)
+    "obey_robots": True,
     "domain_routes": {"tripadvisor.com": "oxylabs_js", "reddit.com": "oxylabs"},   # start there; learned ones in `domains`
     "skip_hosts": ["facebook.com", "instagram.com", "tiktok.com", "youtube.com", "youtu.be", "x.com", "twitter.com",
                    "linkedin.com", "pinterest.com", "threads.net"],
@@ -280,13 +294,28 @@ LLM_SYNC = {
 # (a nested mapping too), anything else replaces. An unknown top-level key, provider or task stops the start, so a
 # typo can't be ignored silently. docs/configuration.md, "settings.yaml".
 OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PERSPECTIVE", "PROVIDERS", "SCHEDULE",
-               "TICK", "TASKS", "SCRAPER", "LLM_MODELS", "LLM_BATCH", "LLM_PRICES", "LLM_SYNC"]
-CLOSED = {"PROVIDERS", "TASKS"}   # their keys are fixed by the code: an override can't add one
+               "TICK", "TASKS", "SCRAPER", "REDIRECTS", "LLM_MODELS", "LLM_BATCH", "LLM_PRICES", "LLM_SYNC"]
+CLOSED = {"PROVIDERS", "TASKS", "REDIRECTS"}   # their keys are fixed by the code: an override can't add one
 
 
 class SettingsError(ValueError):
-    """settings.yaml names a setting, provider or task that doesn't exist, isn't a mapping, or (perspective) isn't a
-    name."""
+    """settings.yaml names a setting, provider or task that doesn't exist, isn't a mapping, or holds a value
+    the setting can't take."""
+
+
+PROXY = ("never", "fallback", "first")
+
+
+def _check_web(path, key, value):
+    """proxy and obey_robots, of scraper and redirects: a typo must not switch robots.txt off or spend money."""
+    if not isinstance(value, dict):
+        raise SettingsError(f"{path}: {key} must be a mapping")
+    if "proxy" in value and value["proxy"] not in PROXY:
+        raise SettingsError(f"{path}: {key}.proxy must be one of {', '.join(PROXY)}")
+    if "obey_robots" in value and not isinstance(value["obey_robots"], bool):
+        raise SettingsError(f"{path}: {key}.obey_robots must be true or false")
+    if "routes" in value:
+        raise SettingsError(f"{path}: {key}.routes is not a setting: use {key}.proxy")
 
 
 def _merge(base, over):
@@ -315,6 +344,8 @@ def apply_settings(path=SETTINGS_FILE, target=None):
                 raise SettingsError(f"{path}: unknown {key} entry {unknown[0]!r} (known: {', '.join(target[name])})")
         if name == "PERSPECTIVE" and value is not None and not (isinstance(value, str) and value.strip()):
             raise SettingsError(f"{path}: perspective must be one of our brands' names, or null")
+        if name in ("SCRAPER", "REDIRECTS"):
+            _check_web(path, key, value)
         target[name] = _merge(target[name], value)
     return data
 

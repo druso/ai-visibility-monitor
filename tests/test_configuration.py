@@ -47,6 +47,11 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("tasks:\n  analyse_everything: {}\n", "unknown tasks entry 'analyse_everything'"),
     ("tasks: 3\n", "tasks must be a mapping"),
     ("- a list\n", "expected a mapping"),
+    ("redirects: first\n", "redirects must be a mapping"),
+    ("redirects:\n  robots: false\n", "unknown redirects entry 'robots'"),
+    ("redirects:\n  proxy: off\n", "redirects.proxy must be one of never, fallback, first"),
+    ("scraper:\n  obey_robots: 'no'\n", "scraper.obey_robots must be true or false"),
+    ("scraper:\n  routes: [direct]\n", "use scraper.proxy"),
 ])
 def test_unknown_names_stop_the_start(tmp_path, text, message):
     with pytest.raises(config.SettingsError, match=message):

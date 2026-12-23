@@ -6,8 +6,9 @@ import json
 import pytest
 import requests
 
+import config
 from collection import redirects
-from connectors import oxylabs, retry
+from connectors import oxylabs, retry, web
 from conftest import DATABASES, database
 from extraction import parsers, store
 from extraction.parsers import common
@@ -32,7 +33,11 @@ MIXED = reply(("Orchard Hall is open from 8 AM.", [A, REAL]), ("Rosewood Gardens
 class Direct:
     """The direct route: {redirect: hop result}; counts the requests."""
     def __init__(self, hops):
-        self.hops, self.calls = hops, []
+        self.hops, self.calls, self.robots = hops, [], b"User-agent: *\nDisallow: /search\nDisallow: /goto?\n"
+
+    def get(self, url, max_bytes=None):
+        assert url == "https://www.google.com/robots.txt"
+        return web.result("direct", status=200, final_url=url, body=self.robots)
 
     def hop(self, url):
         self.calls.append(url)
@@ -46,6 +51,7 @@ def to(url):
 @pytest.fixture(params=DATABASES)
 def con(request, tmp_path, monkeypatch):
     monkeypatch.setattr(oxylabs, "authorize", lambda: False)
+    monkeypatch.setitem(config.REDIRECTS, "obey_robots", False)
     with database(request.param, tmp_path / "t.db") as c:
         db.seed(c)
         run = c.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES "
@@ -124,6 +130,41 @@ def test_oxylabs_takes_over_when_google_refuses(con, monkeypatch):
     assert redirects.resolve(con, direct=direct) == {"resolved": 2, "to retry": 1, "left": 1}
     assert len(direct.calls) == 1 and urls_of(con, 2) == [PAGE_A]
     assert spend.spent(con, "oxylabs") - before == pytest.approx(2 * oxylabs.PRICES["page"])   # the failure is free
+
+
+def test_by_default_robots_txt_is_obeyed_and_nothing_is_lost(con, monkeypatch):
+    monkeypatch.setitem(config.REDIRECTS, "obey_robots", True)
+    monkeypatch.setattr(oxylabs, "authorize", lambda: True)
+    monkeypatch.setattr(oxylabs, "scrape", lambda *a: pytest.fail("not through the proxy either"))
+    direct = Direct({A: to(PAGE_A), B: to(PAGE_B)})
+    for proxy in config.PROXY:
+        monkeypatch.setitem(config.REDIRECTS, "proxy", proxy)
+        assert redirects.resolve(con, direct=direct) == {"not looked up (robots.txt)": 3}
+    assert not direct.calls and all(s[1:] == ("pending", 0) for s in states(con, 1) + states(con, 2))
+    direct.robots = b"User-agent: *\nDisallow: /search\n"   # allowed: looked up
+    monkeypatch.setitem(config.REDIRECTS, "proxy", "never")
+    assert redirects.resolve(con, direct=direct) == {"resolved": 3, "left": 0}
+
+
+def test_proxy_first_asks_google_only_for_what_oxylabs_misses(con, monkeypatch):
+    monkeypatch.setitem(config.REDIRECTS, "proxy", "first")
+    monkeypatch.setattr(oxylabs, "authorize", lambda: True)
+
+    def scrape(url, js, location, timeout):
+        if url == B:
+            raise oxylabs.ScrapeError("Oxylabs HTTP 500")
+        return {"metadata": {"url": PAGE_A}}
+    monkeypatch.setattr(oxylabs, "scrape", scrape)
+    direct = Direct({B: to(PAGE_B)})
+    assert redirects.resolve(con, direct=direct) == {"resolved": 3, "left": 0}
+    assert direct.calls == [B] and urls_of(con, 1) == [PAGE_A, REAL, PAGE_B]
+
+
+def test_proxy_never_makes_no_paid_request(con, monkeypatch):
+    monkeypatch.setitem(config.REDIRECTS, "proxy", "never")
+    monkeypatch.setattr(oxylabs, "authorize", lambda: True)
+    monkeypatch.setattr(oxylabs, "scrape", lambda *a: pytest.fail("proxy: never"))
+    assert redirects.resolve(con, direct=Direct({A: {"status": 429}})) == {"left": 3}
 
 
 def test_a_used_up_quota_stops_without_an_attempt(con, monkeypatch):

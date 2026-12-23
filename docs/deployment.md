@@ -145,7 +145,8 @@ start it creates the schema and seeds empty configuration tables, but it calls n
    answers an older parser read, rebuilds brand mentions and the light analyses, checks new quotes. Otherwise, when the
    configuration changed in the app (brands, domain labels, active prompts), rebuilds mentions and the light analyses.
 4. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s) and extracts those answers again with
-   the pages they lead to ([development.md](development.md#extraction)); later ticks do the rest.
+   the pages they lead to ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
+   ([configuration.md](configuration.md#proxy-and-robotstxt)).
 5. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version)
    and queues the backfills asked for in the app.
 6. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as

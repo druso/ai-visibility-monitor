@@ -5,10 +5,12 @@ extraction stays offline: store.extract() records an answer's redirects in `sour
 looks them up and extracts the answer again, which then has its sources. The tick calls it after collection and any
 re-extraction, so the redirects a new parser version finds in stored answers are resolved the same way.
 
-Per redirect: a direct GET that reads only the Location header (the page itself is the scraper's job), then Oxylabs'
-page endpoint, within the provider's budget. Oxylabs loads the target page, so it fails when that page does. One
-attempt per call of resolve(), MAX_ATTEMPTS in all; then the redirect is `failed` and its source stays out. When Google
-refuses us and Oxylabs can't be used, nothing is lost: resolve() stops without using an attempt."""
+Two routes: a direct GET that reads only the Location header (the page itself is the scraper's job), and Oxylabs' page
+endpoint, within the provider's budget. Oxylabs loads the target page, so it fails when that page does.
+config.REDIRECTS says which are used, in which order ("proxy"), and whether Google's robots.txt is obeyed
+("obey_robots", the default): it disallows these links, so nothing is then looked up and they stay `pending`. One
+attempt per call of resolve(), MAX_ATTEMPTS in all; then the redirect is `failed` and its source stays out. When no
+route can be used (Google refuses us, Oxylabs isn't available), resolve() stops without using an attempt."""
 import time
 import traceback
 from collections import Counter
@@ -32,43 +34,50 @@ OXYLABS_TIMEOUT_S = 60
 
 
 class Resolver:
-    """The two routes, for one resolve() call. lookup() returns (target or None, error, cost); raises Refused when no
-    route can be used any more."""
+    """The routes config.REDIRECTS allows, for one resolve() call. lookup() returns (target or None, error, cost); raises
+    Refused when no route can be used any more."""
 
     class Refused(Exception):
         pass
 
-    def __init__(self, con, direct=None):
-        self.con, self.direct = con, direct or web.Direct()
+    def __init__(self, con, direct):
+        self.con, self.direct = con, direct
         self.direct_open = True
+        self.order = {"never": [self._direct], "fallback": [self._direct, self._oxylabs],
+                      "first": [self._oxylabs, self._direct]}[config.REDIRECTS["proxy"]]
         left = (config.PROVIDERS["oxylabs"]["budget"] - spent(con, "oxylabs")) / oxylabs.PRICES["page"]
         self.oxylabs_left = min(config.SCRAPER["max_oxylabs_per_run"], int(left)) if oxylabs.authorize() else 0
 
     def lookup(self, url):
-        error = None
-        if self.direct_open:
-            target, error = self._direct(url)
+        errors, cost = [], 0
+        for route in self.order:
+            target, error, spent_now = route(url)
+            cost += spent_now
             if target:
-                return target, None, 0
-        if self.oxylabs_left > 0:
-            target, oxylabs_error, cost = self._oxylabs(url)
-            if target or oxylabs_error:
-                return target, oxylabs_error, cost
-        if not self.direct_open:
-            raise self.Refused("Google refuses direct requests and Oxylabs can't be used")
-        return None, error, 0
+                return target, None, cost
+            if error:
+                errors.append(error)
+        if not errors:
+            raise self.Refused("Google refuses direct requests or they are off, and Oxylabs can't be used or is off")
+        return None, "; ".join(errors), cost
+
+    # Each route returns (target, error, cost); all empty when it can't be used (now).
 
     def _direct(self, url):
+        if not self.direct_open:
+            return None, None, 0
         r = self.direct.hop(url)
         to = r.get("location") or ""
         if r["status"] in (403, 429) or (domain(to).endswith("google.com") and urlsplit(to).path.startswith("/sorry")):
-            print(f"[redirects] Google refuses direct requests (HTTP {r['status']}): using Oxylabs.")
+            print(f"[redirects] Google refuses direct requests (HTTP {r['status']}).")
             self.direct_open = False
-            return None, None
-        return (to, None) if store.is_page(to) else (None, r["error"] or f"HTTP {r['status']}, no page in Location")
+            return None, None, 0
+        return (to, None, 0) if store.is_page(to) else \
+            (None, r["error"] or f"HTTP {r['status']}, no page in Location", 0)
 
     def _oxylabs(self, url):
-        """(target, error, cost); all empty when Oxylabs refuses the account."""
+        if self.oxylabs_left <= 0:
+            return None, None, 0
         self.oxylabs_left -= 1
         try:
             r = oxylabs.scrape(url, False, config.SCRAPER["location"], OXYLABS_TIMEOUT_S)
@@ -95,6 +104,10 @@ def resolve(con, seconds=None, direct=None):
     counts = Counter()
     if not rows:
         return counts
+    direct = direct or web.Direct()
+    if config.REDIRECTS["obey_robots"] and not web.Robots(direct).allowed(rows[0]["url"]):
+        print(f"[redirects] {len(rows)} not looked up: Google's robots.txt disallows them (redirects.obey_robots).")
+        return Counter({"not looked up (robots.txt)": len(rows)})
     resolver, brands = Resolver(con, direct), load_brands(con)
     until = time.monotonic() + seconds if seconds is not None else None
     refused = False
