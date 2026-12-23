@@ -32,6 +32,8 @@ from analysis import light, quotes
 from common import urls
 from connectors import oxylabs
 from scraping.fetch import REFUSED, Context, cfg, fetch_page, skip_reason
+from scraping import extract
+from common.brands import load_brands
 
 
 TASK = "fetch_page"
@@ -136,17 +138,14 @@ def store(con, page, out):
             version_id = con.execute(
                 "INSERT INTO page_versions (page_id, fetched_at, content_hash, final_url, title, description, "
                 "site_name, lang, published, modified, word_count, text_md, links, meta_types, html_gz, route, "
-                "location, cost) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+                "location, cost, extractor_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
                 (target["id"], ts, ex["content_hash"], out["final_url"], ex["title"], ex["description"],
                  ex["site_name"], ex["lang"], ex["published"], ex["modified"], ex["word_count"], ex["text_md"],
                  json.dumps(ex["links"], ensure_ascii=False), json.dumps(ex.get("meta_types") or []),
                  gzip.compress(out["body"]), out["route"],
-                 None if out["route"] == "direct" else cfg()["location"], out["cost"])).fetchone()[0]
-            con.executemany(
-                "INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count, snippet) "
-                "VALUES (?,?,?,?,?,?)",
-                [(version_id, h["brand_id"], h["first_pos"], h["first_char"], h["count"], h["snippet"])
-                 for h in ex["mentions"]])
+                 None if out["route"] == "direct" else cfg()["location"], out["cost"],
+                 extract.VERSION)).fetchone()[0]
+            add_mentions(con, version_id, ex["mentions"])
         # Raw HTML is kept for the current version only.
         con.execute("UPDATE page_versions SET html_gz = NULL WHERE page_id = ? AND id != ? AND html_gz IS NOT NULL",
                     (target["id"], version_id))
@@ -171,6 +170,76 @@ def store(con, page, out):
         con.execute("UPDATE pages SET status = ?, route = ?, http_status = ?, last_fetched = ?, next_fetch = NULL, "
                     "last_error = ? WHERE id = ?",
                     (status, out["route"], out["http_status"], ts, out["error"], page["id"]))
+
+
+def add_mentions(con, version_id, found):
+    """A page version's brand mentions (common.brands.brand_mentions() of its text)."""
+    con.executemany(
+        "INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count, snippet) "
+        "VALUES (?,?,?,?,?,?)",
+        [(version_id, h["brand_id"], h["first_pos"], h["first_char"], h["count"], h["snippet"]) for h in found])
+
+
+STALE = "html_gz IS NOT NULL AND (extractor_version IS NULL OR extractor_version != ?)"
+
+
+def reextract_due(con):
+    """Whether a stored page version was read by older extraction rules (scraping/extract.py VERSION)."""
+    return con.execute(f"SELECT 1 FROM page_versions WHERE {STALE} LIMIT 1", (extract.VERSION,)).fetchone() is not None
+
+
+def reextract(con, everything=False, dry_run=False):
+    """Read the stored HTML of the page versions that older extraction rules read (all of them with everything)
+    again, in place: the page didn't change, only the reading of it, so the version keeps its id, date, route and
+    cost, and gets the new text, word count, hash, metadata, links, brand mentions, quote checks and page facts.
+    Only versions with stored HTML (each page's current one) can be read again; older versions keep their text. A new
+    text equal to another version of the same page (its hash taken) keeps the old text, stamped as read. Makes no
+    request. Commits, or with dry_run rolls everything back. Returns counts."""
+    brands = load_brands(con)
+    where = "html_gz IS NOT NULL" if everything else STALE
+    ids = [r[0] for r in con.execute(f"SELECT id FROM page_versions WHERE {where} ORDER BY id",
+                                     () if everything else (extract.VERSION,))]
+    counts = Counter()
+    min_words = cfg()["min_words"]
+    for vid in ids:
+        v = con.execute("SELECT v.id, v.page_id, v.final_url, v.content_hash, v.word_count, v.html_gz, p.url "
+                        "FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = ?", (vid,)).fetchone()
+        try:
+            ex = extract.extract(gzip.decompress(v["html_gz"]), v["final_url"] or v["url"], brands)
+        except Exception as e:   # one bad stored page must not stop the rebuild
+            print(f"[{TASK}] page version {vid}: extraction failed ({type(e).__name__}: {e}); left as it was.")
+            counts["failed"] += 1
+            continue
+        counts["read"] += 1
+        if ex["content_hash"] == v["content_hash"]:
+            con.execute("UPDATE page_versions SET extractor_version = ? WHERE id = ?", (extract.VERSION, vid))
+            continue
+        if con.execute("SELECT 1 FROM page_versions WHERE page_id = ? AND content_hash = ? AND id != ?",
+                       (v["page_id"], ex["content_hash"], vid)).fetchone():
+            con.execute("UPDATE page_versions SET extractor_version = ? WHERE id = ?", (extract.VERSION, vid))
+            counts["kept (text of an older version)"] += 1
+            continue
+        counts["changed"] += 1
+        if v["word_count"] < min_words <= ex["word_count"]:
+            counts["no longer thin"] += 1
+        elif ex["word_count"] < min_words <= v["word_count"]:
+            counts["now thin"] += 1
+        if con.execute("SELECT 1 FROM analysis_results WHERE version_id = ?", (vid,)).fetchone():
+            counts["changed with an LLM analysis of the old text"] += 1
+        con.execute("UPDATE page_versions SET content_hash = ?, title = ?, description = ?, site_name = ?, lang = ?, "
+                    "published = ?, modified = ?, word_count = ?, text_md = ?, links = ?, meta_types = ?, "
+                    "extractor_version = ? WHERE id = ?",
+                    (ex["content_hash"], ex["title"], ex["description"], ex["site_name"], ex["lang"],
+                     ex["published"], ex["modified"], ex["word_count"], ex["text_md"],
+                     json.dumps(ex["links"], ensure_ascii=False), json.dumps(ex.get("meta_types") or []),
+                     extract.VERSION, vid))
+        con.execute("DELETE FROM page_mentions WHERE version_id = ?", (vid,))
+        add_mentions(con, vid, ex["mentions"])
+        con.execute("DELETE FROM quote_checks WHERE version_id = ?", (vid,))
+        quotes.check_quotes(con, [v["page_id"]])
+        light.page(con, v["page_id"])
+    (con.rollback if dry_run else con.commit)()
+    return dict(counts)
 
 
 def learn_route(con, domain, route):

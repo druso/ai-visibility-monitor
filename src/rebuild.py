@@ -1,12 +1,15 @@
 """Rebuild what is derived from the stored raw replies: re-extract the answers a changed parser makes stale
-(extraction/), then rebuild the analyses (analysis/). Makes no API calls. The tick does the same by itself when a
+(extraction/) and the pages changed extraction rules make stale (scraping/extract.py, from their stored HTML), then
+rebuild the analyses (analysis/). Makes no API calls. The tick does the same by itself when a
 deploy changes a parser or rule (collection/derived.py); this is the manual way.
 
-    python src/rebuild.py                     # re-extract stale answers, rebuild answer and page mentions,
+    python src/rebuild.py                     # re-extract stale answers and pages, rebuild answer and page mentions,
                                               # prompts.branded and the light analyses (analysis.apply_config()),
                                               # check new quotes, record the code version, load the analyses
     python src/rebuild.py extract --dry-run   # what a parser change (a bumped parser VERSION) would change
     python src/rebuild.py extract --all       # re-extract every answer
+    python src/rebuild.py pages --dry-run     # what newer page-extraction rules would change in the stored pages
+    python src/rebuild.py pages [--all]       # read the stored HTML of pages again (all: even those already current)
     python src/rebuild.py mentions            # answer and page mentions only
     python src/rebuild.py quotes              # check page quotes against the fetched page versions
     python src/rebuild.py light               # rebuild the light analyses (after changing a rule)
@@ -21,7 +24,7 @@ from collection import derived
 from extraction.store import extract_all, remap_pages
 from storage import db, logs
 from llm import definitions
-from tasks import analyse
+from tasks import analyse, fetch_page
 
 
 def main():
@@ -30,6 +33,9 @@ def main():
     ex = sub.add_parser("extract", help="re-extract answers written by an older extractor version")
     ex.add_argument("--all", action="store_true", help="every answer, whatever its version")
     ex.add_argument("--dry-run", action="store_true", help="count what would change, write nothing")
+    pg = sub.add_parser("pages", help="read the stored HTML of pages again with the current extraction rules")
+    pg.add_argument("--all", action="store_true", help="every stored page, whatever its extraction version")
+    pg.add_argument("--dry-run", action="store_true", help="count what would change, write nothing")
     sub.add_parser("mentions", help="rebuild answer and page mentions")
     sub.add_parser("quotes", help="check page quotes against the fetched page versions")
     sub.add_parser("analyses", help="load the LLM analysis definitions (analyses/<name>/) and their views")
@@ -43,6 +49,11 @@ def main():
     if args.cmd is None:
         counts = derived.rebuild(con)
         print("Rebuilt: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + f" ({db.location()}).")
+    if args.cmd in (None, "pages"):
+        counts = fetch_page.reextract(con, everything=getattr(args, "all", False),
+                                      dry_run=getattr(args, "dry_run", False))
+        print(("Pages, would re-extract: " if getattr(args, "dry_run", False) else "Pages re-extracted: ")
+              + (", ".join(f"{k} {v}" for k, v in counts.items()) or "nothing to do") + f" ({db.location()})")
     if args.cmd == "extract":
         counts = remap_pages(con)
         counts.update(extract_all(con, force=args.all, dry_run=args.dry_run))   # a dry run rolls the remap back too

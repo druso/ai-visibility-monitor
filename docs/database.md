@@ -384,7 +384,7 @@ and its AI Overview sources are often empty (about 4 answers in 10, against 3% o
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `page_versions` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (gzip HTML, current version only), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs), `cost` (Oxylabs routes: estimated USD) |
+| `page_versions` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (gzip HTML, current version only), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs), `cost` (Oxylabs routes: estimated USD), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; NULL = before versions: read again by `rebuild.py pages`) |
 | `page_mentions` | tracked brand named in a page version | `version_id`, `brand_id`, `first_pos`, `first_char`, `mention_count`, `snippet` |
 
 **Job queue.** Written by `jobqueue.py` and the tasks, worked by `tick.py`.

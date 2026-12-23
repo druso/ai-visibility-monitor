@@ -217,7 +217,8 @@ SCRAPER = {
     "oxylabs_timeout_s": 180,
     "max_redirects": 5,
     "max_bytes": 5_000_000,
-    "min_words": 50,                      # less main text = extraction failed or a JavaScript page: try oxylabs_js
+    "min_words": 50,                      # less main text = a thin page (a JavaScript page, a bot or paywall page):
+                                          # try oxylabs_js; page analyses skip it; listed on the Pipeline page
     "max_oxylabs_per_run": 200,           # Oxylabs requests per tick or CLI run: a guard against a runaway bug
     "location": "US",                     # Oxylabs routes: the engines answer as US users
     "proxy": "fallback",                  # never | fallback | first (above)

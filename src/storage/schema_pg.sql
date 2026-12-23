@@ -166,8 +166,10 @@ CREATE TABLE IF NOT EXISTS page_versions (
     route         text NOT NULL,
     location      text,
     cost          double precision NOT NULL DEFAULT 0,
+    extractor_version text,
     UNIQUE (page_id, content_hash)
 );
+ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS extractor_version text;
 
 CREATE TABLE IF NOT EXISTS page_mentions (
     version_id     integer NOT NULL REFERENCES page_versions(id) ON DELETE CASCADE,
