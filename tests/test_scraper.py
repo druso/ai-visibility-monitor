@@ -2,6 +2,7 @@
 Run with:  DATABASE_URL= .venv/bin/pytest"""
 import re
 import socket
+from pathlib import Path
 
 import pytest
 
@@ -430,3 +431,104 @@ def test_used_up_quota_stops_the_page_fetches(scon, monkeypatch):
     jobs = scon.execute("SELECT status, attempts FROM jobs WHERE task = 'fetch_page'").fetchall()
     assert [tuple(j) for j in jobs] == [("queued", 0)]
     assert alerts.rejected_keys(scon)["oxylabs"]["reason"] == "quota used up"
+
+
+# ---- Main text: both trafilatura modes, stored pages read again -------------------------------------------------
+
+SHOP = (Path(__file__).parent / "fixtures" / "pages" / "shop_product.html").read_bytes()
+SHOP_URL = "https://shop.orchardhall.com/products/rose-walk-day-pass"
+
+
+def test_a_shop_page_keeps_its_product_text_not_one_review():
+    """A product page whose copy sits in accordions, with one customer review in an <article>: recall mode alone
+    returns only the review; the page's text is the product copy."""
+    ex = extract.extract(SHOP, SHOP_URL, BRANDS)
+    assert "guided walk at eleven" in ex["text_md"] and "step-free paths" in ex["text_md"]
+    assert ex["word_count"] > 300
+
+
+@pytest.mark.parametrize("recall, default, kept", [("one two three", "one two", "one two three"),
+                                                   ("one", "one two three four", "one two three four")])
+def test_the_longer_of_the_two_modes_is_kept(monkeypatch, recall, default, kept):
+    monkeypatch.setattr(extract.trafilatura, "extract",
+                        lambda *a, favor_recall=False, **k: recall if favor_recall else default)
+    assert extract.main_text(b"<html><body><p>x</p></body></html>", "https://a.example/") == kept
+
+
+def stored_with_old_reading(con):
+    """The shop page fetched and stored, then made to look as an older extraction left it: only the review as
+    text, no extraction version, its mentions and quote checks of that text."""
+    page = cited_page(con, SHOP_URL)
+    con.execute("INSERT INTO quotes (source_id, kind, text, position) SELECT id, 'page', ?, 1 FROM sources "
+                "WHERE page_id = ?", ("The pass includes a guided walk at eleven with one of the head gardeners", page["id"]))
+    p = fetched(con, page, SHOP)
+    old = "We came for the roses and stayed for the cakes at Rosewood Gardens."
+    con.execute("UPDATE page_versions SET text_md = ?, word_count = ?, content_hash = ?, extractor_version = NULL "
+                "WHERE id = ?", (old, len(old.split()), extract.content_hash(old), p["current_version_id"]))
+    from analysis import mentions, light
+    mentions.page_mentions(con, [p["current_version_id"]])
+    con.execute("UPDATE quote_checks SET found = 0 WHERE version_id = ?", (p["current_version_id"],))
+    light.page(con, page["id"])
+    con.commit()
+    return p["current_version_id"]
+
+
+def version_state(con, vid):
+    v = con.execute("SELECT word_count, extractor_version FROM page_versions WHERE id = ?", (vid,)).fetchone()
+    brands = sorted(r[0] for r in con.execute("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id "
+                                              "WHERE m.version_id = ?", (vid,)))
+    found = con.execute("SELECT found FROM quote_checks WHERE version_id = ?", (vid,)).fetchone()[0]
+    words = con.execute("SELECT words FROM page_facts WHERE version_id = ?", (vid,)).fetchone()[0]
+    return v["word_count"], v["extractor_version"], brands, found, words
+
+
+def test_stored_pages_are_read_again_in_place(scon):
+    vid = stored_with_old_reading(scon)
+    before = version_state(scon, vid)
+    assert before[0] < 20 and before[1] is None and before[2] == ["Rosewood Gardens"] and before[3] == 0
+    assert fetch_page.reextract_due(scon)
+    assert fetch_page.reextract(scon, dry_run=True) == {"read": 1, "changed": 1, "no longer thin": 1}
+    assert version_state(scon, vid) == before and fetch_page.reextract_due(scon)   # a dry run writes nothing
+    counts = fetch_page.reextract(scon)
+    assert counts == {"read": 1, "changed": 1, "no longer thin": 1}
+    words, version, brands, found, fact_words = version_state(scon, vid)
+    assert words > 300 and version == extract.VERSION and brands == ["Orchard Hall"] and found == 1
+    assert fact_words == words
+    assert scon.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 1   # the same version, read again
+    assert not fetch_page.reextract_due(scon) and fetch_page.reextract(scon) == {}
+    assert fetch_page.reextract(scon, everything=True) == {"read": 1}   # read again: nothing changes
+
+
+def test_a_new_reading_equal_to_an_older_version_keeps_the_text(scon):
+    vid = stored_with_old_reading(scon)
+    page_id = scon.execute("SELECT page_id FROM page_versions WHERE id = ?", (vid,)).fetchone()[0]
+    new_hash = extract.extract(SHOP, SHOP_URL, BRANDS)["content_hash"]
+    scon.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, route) "
+                 "VALUES (?, '2026-11-01', ?, 1, 'direct')", (page_id, new_hash))
+    scon.commit()
+    assert fetch_page.reextract(scon) == {"read": 1, "kept (text of an older version)": 1}
+    assert version_state(scon, vid)[:2] == (13, extract.VERSION)
+
+
+def test_thin_pages_are_listed_for_the_pipeline_page(scon):
+    from dashboard.queries import ops
+    stored_with_old_reading(scon)
+    thin = ops.thin_pages(scon)
+    assert list(thin["url"]) == [SHOP_URL] and thin["words"][0] == 13 and thin["answers"][0] == 1
+    fetch_page.reextract(scon)
+    assert ops.thin_pages(scon).empty
+
+
+def test_reading_again_stops_at_its_time_budget_and_the_next_call_carries_on(scon, monkeypatch):
+    stored_with_old_reading(scon)
+    second = cited_page(scon, "https://guide.example/best-gardens")
+    fetched(scon, second, LISTICLE)
+    scon.execute("UPDATE page_versions SET extractor_version = NULL")
+    scon.commit()
+    counts = fetch_page.reextract(scon, seconds=-1, batch=1)   # the budget is up after the first batch
+    assert counts["read"] == 1 and counts["left"] == 1
+    assert scon.execute("SELECT COUNT(*) FROM page_versions WHERE extractor_version IS NULL").fetchone()[0] == 1
+    scon.rollback()   # what was read is committed already
+    assert scon.execute("SELECT COUNT(*) FROM page_versions WHERE extractor_version IS NULL").fetchone()[0] == 1
+    counts = fetch_page.reextract(scon, seconds=-1, batch=1)
+    assert counts["read"] == 1 and "left" not in counts and not fetch_page.reextract_due(scon)

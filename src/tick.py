@@ -11,10 +11,13 @@ runs while the pipeline is paused (setting `scheduler`, started and paused on th
    exists for the day (a missing or refused key leaves the collection due for the next tick);
 2. otherwise re-submits the failed collection jobs of each provider's latest run, while they have attempts left;
 3. polls every pending collection job for up to TICK["collect_poll_s"] and stores the answers that are ready;
-   later ticks fetch the rest;
+   later ticks fetch the rest; then names, in its summary, each engine whose latest finished run lost its sources
+   (storage/health.py);
 4. re-derives past data when a deploy changed a parser or rule (collection/derived.py: re-extraction, mentions,
    light analyses), else rebuilds mentions, page mentions and the light analyses when the configuration (brands,
-   domain labels, active prompts: storage/config_tables.py) changed; queues the backfills requested in the app.
+   domain labels, active prompts: storage/config_tables.py) changed; reads stored pages again when the
+   page-extraction rules changed (tasks/fetch_page.reextract(), for up to TICK["pages_reextract_s"], later ticks
+   carry on); queues the backfills requested in the app.
    The re-derivation runs while the pipeline is paused too (it calls nothing outside the database);
 5. looks up Google's redirects among the answers' sources for up to TICK["redirects_s"] and extracts those answers
    again with the pages they lead to (collection/redirects.py);
@@ -46,12 +49,12 @@ import analysis
 import config
 import connectors
 from collection import derived, redirects, runs
-from storage import alerts, config_tables, db, logs, spend
+from storage import alerts, config_tables, db, health, logs, spend
 from storage.lock import tick_lock
 import jobqueue
 import tasks  # noqa: F401  (registers the queue tasks)
 from llm import definitions
-from tasks import analyse
+from tasks import analyse, fetch_page
 
 FAILED = []           # queue tasks that crashed in this tick (tick() carries on with the others)
 SLACK = timedelta(minutes=10)   # a collection is due this much before its slot: ticks start a few seconds early or late
@@ -125,6 +128,9 @@ def tick(con, dry_run):
         if rejected := alerts.rejected_keys(con):
             summary.append(", ".join(f"{p} {v.get('reason', 'key rejected')} (since {v['since'][:16]})"
                                      for p, v in rejected.items()))
+        for row in health.alerts(con):   # an engine whose answers lost their sources (storage/health.py)
+            print(f"Source health: {health.describe(row)}.")
+            summary.append(f"source health: {row['engine']} {row['state']} ({row['provider']} run {row['run_id']})")
 
     if not dry_run and derived.due(con):
         counts = derived.rebuild(con)   # a parser or rule changed in a deploy: re-derive past data (configuration too)
@@ -132,6 +138,10 @@ def tick(con, dry_run):
     elif not dry_run and analysis.config_changed(con):
         counts = analysis.apply_config(con)   # brands, labels or prompts edited in the app
         summary.append("configuration applied (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
+    if not dry_run and fetch_page.reextract_due(con):
+        # the page-extraction rules changed in a deploy: read stored pages again; later ticks do the rest
+        counts = fetch_page.reextract(con, seconds=config.TICK["pages_reextract_s"])
+        summary.append("pages re-extracted (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
 
     if not dry_run:
         try:
@@ -278,7 +288,7 @@ def main():
     if not args.dry_run:
         heartbeat(con, enabled)
     paused = not (enabled or args.force or args.dry_run)
-    if paused and not (derived.due(con) or spend.due(con)):
+    if paused and not (derived.due(con) or spend.due(con) or fetch_page.reextract_due(con)):
         print("Paused (start the pipeline on the dashboard's Pipeline page): no collection or queue work.")
         con.close()
         return
@@ -293,6 +303,9 @@ def main():
                 if derived.due(con):
                     counts = derived.rebuild(con)
                     print("Rebuilt: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".")
+                if fetch_page.reextract_due(con):
+                    counts = fetch_page.reextract(con, seconds=config.TICK["pages_reextract_s"])
+                    print("Pages re-extracted: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".")
             con.close()
             return
         if args.dry_run:

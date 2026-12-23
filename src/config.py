@@ -141,6 +141,7 @@ TICK = {
     "time_budget_s": 600,     # stop claiming queue jobs after this; the next tick carries on
     "collect_poll_s": 300,    # poll pending collection jobs this long; later ticks fetch the rest
     "redirects_s": 180,       # look up Google's source redirects this long; later ticks do the rest
+    "pages_reextract_s": 180, # read stored pages again (new extraction rules) this long; later ticks do the rest
     "lease_s": 1800,          # a job left running this long by a tick that died is queued again
     "llm_drain_s": 3000,      # then stay this long at most while LLM batches are out, to send the next ones as room
                               # frees (longer than the 15-minute cron: Railway skips a run while the last one is going)
@@ -204,6 +205,17 @@ REDIRECTS = {
     "obey_robots": True,
 }
 
+# Source health per engine (src/storage/health.py): a run whose answers lose their sources against the engine's own
+# earlier runs. Core constants, not settings.
+SOURCE_HEALTH = {
+    "baseline_runs": 4,     # earlier runs whose median is the baseline
+    "min_runs": 2,          # baseline runs needed to judge a fall (a run with no sources needs one)
+    "min_answers": 10,      # done answers a run needs to be judged, or to count in a baseline
+    "fall": 0.65,           # flagged under this share of the baseline (with sources, or sources per answer)
+    "min_share": 0.2,       # judged only if it usually cites in at least this share of answers
+    "pending_grace_h": 48,  # a run with Google redirects still pending waits this long after it finished to be judged
+}
+
 # The page scraper (src/tasks/fetch_page.py, src/scraping/). The scrape list is pages cited or inline (not only
 # listed) in answers from runs on or after `since`, minus aliases and skipped hosts.
 SCRAPER = {
@@ -217,7 +229,8 @@ SCRAPER = {
     "oxylabs_timeout_s": 180,
     "max_redirects": 5,
     "max_bytes": 5_000_000,
-    "min_words": 50,                      # less main text = extraction failed or a JavaScript page: try oxylabs_js
+    "min_words": 50,                      # less main text = a thin page (a JavaScript page, a bot or paywall page):
+                                          # try oxylabs_js; page analyses skip it; listed on the Pipeline page
     "max_oxylabs_per_run": 200,           # Oxylabs requests per tick or CLI run: a guard against a runaway bug
     "location": "US",                     # Oxylabs routes: the engines answer as US users
     "proxy": "fallback",                  # never | fallback | first (above)

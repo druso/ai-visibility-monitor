@@ -380,11 +380,20 @@ and the organic results.
 Provider gaps (answers with at least one source of the type): Bright Data has no Gemini Sources panel (no `listed`),
 and its AI Overview sources are often empty (about 4 answers in 10, against 3% on Oxylabs).
 
+### Gemini answer text (Oxylabs)
+
+Gemini's `markdown_text` shows pictures and videos between the paragraphs: an image whose alt text is the page's
+title, then a caption line ("<caption>. Source: <site> / <page title>"), and video cards (the platform's logo, the
+duration, the video's title, "YouTube · <channel>"). `gemini_md_clean()` in `extraction/parsers/oxylabs.py` drops
+them and every other image from `answer_md`, as the Google engines' source chips are dropped: a site or creator
+naming a brand isn't the answer naming it. A "Source:" line not under an image stays; inline links are still read
+from the full markdown. An answer without images is stored as it is.
+
 **Page content.** Written by the `fetch_page` task (`tasks/fetch_page.py`).
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `page_versions` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (gzip HTML, current version only), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs), `cost` (Oxylabs routes: estimated USD) |
+| `page_versions` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (gzip HTML, current version only), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs), `cost` (Oxylabs routes: estimated USD), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; NULL = before versions: read again by `rebuild.py pages`) |
 | `page_mentions` | tracked brand named in a page version | `version_id`, `brand_id`, `first_pos`, `first_char`, `mention_count`, `snippet` |
 
 **Job queue.** Written by `jobqueue.py` and the tasks, worked by `tick.py`.

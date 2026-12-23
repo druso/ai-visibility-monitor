@@ -3,6 +3,7 @@ batches, logs), with the full export."""
 import pandas as pd
 import streamlit as st
 
+import config
 from dashboard.queries import ops
 from dashboard.views import common as c
 from storage import config_tables, db, export
@@ -40,6 +41,10 @@ def render(f=None):
             st.error(f"**{provider} rejected its key** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
                      "untouched, and each tick tries again; fix the key (Railway variables) and it carries on.",
                      icon=":material/key_off:")
+    for a in _fresh(ops.source_health_alerts):
+        (st.error if a["state"] == "no sources" else st.warning)(
+            f"**Source health: {a['line']}.** Its answers arrive but lost their sources, so its citation figures "
+            "fall. See Source health below.", icon=":material/link_off:")
     cols = st.columns(3)
     cols[0].metric("Collection slot", (state["last_collection"] or "none yet")[:16],
                    help="The time of the last scheduled collection's slot: the first one's start, moved forward by "
@@ -97,6 +102,24 @@ def render(f=None):
         st.caption(f"Run {latest}: answers by engine and status")
         st.dataframe(by.pivot_table(index="engine", columns="status", values="n", fill_value=0), width="stretch")
 
+    st.subheader("Source health")
+    sh = _fresh(ops.source_health)
+    if sh.empty:
+        st.caption("No finished run yet.")
+    else:
+        pct = st.column_config.NumberColumn(format="percent")
+        st.dataframe(sh, hide_index=True, width="stretch", column_config={
+            "share": pct, "base_share": pct,
+            "per_answer": st.column_config.NumberColumn("sources per answer", format="%.1f"),
+            "base_per_answer": st.column_config.NumberColumn(format="%.1f")})
+        rule = config.SOURCE_HEALTH
+        st.caption(f"Per finished run and engine, over its answered prompts: the share of answers with a source and "
+                   f"sources per answer, against the median of the engine's previous {rule['baseline_runs']} "
+                   f"unflagged runs. Flagged under {rule['fall']:.0%} of it (from {rule['min_runs']} earlier runs), "
+                   f"or with no source at all; runs with fewer than {rule['min_answers']} answers aren't judged, nor, "
+                   f"for {rule['pending_grace_h']} hours after the run, those with Google redirects still to look "
+                   "up (sources pending).")
+
     st.subheader("Costs")
     azure = _fresh(ops.azure_month)
     if azure["reached"]:
@@ -131,6 +154,13 @@ def render(f=None):
                 st.dataframe(errors, hide_index=True, width="stretch")
     st.caption("Pages by scraper status")
     st.dataframe(_fresh(ops.pages).set_index("status").T, width="stretch")
+    thin = _fresh(ops.thin_pages)
+    if len(thin):
+        with st.expander(f"Thin pages ({len(thin)}): fetched, but under {config.SCRAPER['min_words']} words of text"):
+            st.caption("Page analyses skip them. Usually a bot or paywall page, or a page built in the browser that "
+                       "the rendered route couldn't read either; `python src/scraper.py --refetch-page <id or URL>` "
+                       "tries again.")
+            st.dataframe(thin, hide_index=True, width="stretch")
 
     st.subheader("Azure OpenAI batches")
     b = _fresh(ops.batches)

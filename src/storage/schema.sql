@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS page_versions (
     route         TEXT NOT NULL,
     location      TEXT,                  -- Oxylabs routes: the country asked for (SCRAPER["location"]); NULL on the direct route
     cost          REAL NOT NULL DEFAULT 0,
+    extractor_version TEXT,              -- scraping/extract.py VERSION that read the text; NULL = before versions
     UNIQUE (page_id, content_hash)
 );
 

@@ -69,6 +69,8 @@ Web Scraper API, `connectors/oxylabs.py`. Key `oxylab_key`.
 - Fields: `markdown_text`, `response_text`, `citations[]` (with the answer sentence each backs),
   `additional_results.sources_results[]` (the Sources panel), `model`.
 - Inline links are only in `markdown_text` (Markdown links, minus images and Google hosts).
+- `markdown_text` carries image captions and video cards, dropped from the answer
+  ([database.md](database.md#gemini-answer-text-oxylabs)).
 
 ### AI Overview (Google search)
 

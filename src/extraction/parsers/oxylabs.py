@@ -7,7 +7,7 @@ from common.urls import domain
 from extraction.parsers import common
 
 # Bump an engine's number after changing its parser: its answers are then re-extracted (extraction/__init__.py).
-VERSION = {"chatgpt": 2, "gemini": 2, "google_ai_overview": 4, "google_ai_mode": 5}
+VERSION = {"chatgpt": 2, "gemini": 3, "google_ai_overview": 4, "google_ai_mode": 5}
 
 
 # Google's marks around the passage it highlights, in the markdown and the json text of both engines, each with a space
@@ -117,6 +117,27 @@ def _md_links(md):
             continue
         out.append(common.source(url, common.plain(text)))
     return out
+
+
+# Gemini's markdown carries pictures and videos (database.md, "Gemini answer text"): an image whose alt text is the
+# page's title, then a caption line "<caption>. Source: <site> / <page title>"; a video card: the platform's logo, the
+# duration (not always), the video's title, "YouTube · <channel>". Neither is the answer naming a brand, so both are
+# dropped, then every other image (its alt text).
+GEMINI_IMAGE = r"!\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\([^)\n]*\)"   # alt text may hold "[REVIEW]"
+GEMINI_BLANKS = r"[ \t]*\n(?:[ \t]*\n)*"
+GEMINI_CAPTION = re.compile(rf"^[ \t]*{GEMINI_IMAGE}{GEMINI_BLANKS}[^\n]*\. Source: [^\n]*$", re.M)
+GEMINI_VIDEO = re.compile(rf"^[ \t]*!\[\]\([^)\n]*\){GEMINI_BLANKS}(?:[ \t]*\d{{1,2}}:\d{{2}}(?::\d{{2}})?{GEMINI_BLANKS})?"
+                          rf"[^\n]+\n(?:[ \t]*\n)*[ \t]*\S[^\n·]* · [^\n]*$", re.M)
+
+
+def gemini_md_clean(md):
+    """Gemini's answer markdown without image captions, video cards and images. An answer without images is returned
+    as it is, so its text (and the LLM analyses keyed on it) stays the same."""
+    if not re.search(GEMINI_IMAGE, md):
+        return md
+    md = GEMINI_VIDEO.sub("", GEMINI_CAPTION.sub("", md))
+    md = re.sub(GEMINI_IMAGE, "", md)
+    return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", md).strip()
 
 
 AD_URL = re.compile(r"[?&;](oppref|olref)=|utm_medium=(cpc|paid)")   # ChatGPT ad links not listed in ads[]
@@ -284,6 +305,7 @@ def parse(engine, resp):
             md = DATA_IMAGE.sub("", md)
             cits, links, panel = *_chatgpt_oxylabs(j), []
         else:
+            md = gemini_md_clean(md)
             # citations[].text is the answer sentence the source backs; sources_results is the Sources panel;
             # inline links are only in the Markdown.
             cits, links = common.cits(j.get("citations"), quote_field="text"), _md_links(j.get("markdown_text") or "")

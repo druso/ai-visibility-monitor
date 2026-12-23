@@ -70,6 +70,7 @@ def page_detail(page_id):
 def render(f):
     st.title("Sources")
     st.caption(f"{f.window.label} · {f.provider} · sources of answered non-branded answers")
+    c.source_health_note(f)
     mix = c.q(qs.mix, f)
     if mix.empty:
         st.info("No sources in the window.")

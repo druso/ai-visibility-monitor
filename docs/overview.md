@@ -127,7 +127,8 @@ all your brands. An LLM analysis's figures show only under a perspective the ana
   evidence, a suggested step and the figure that would show it worked. Actions are deterministic: SQL rules plus a
   score, no LLM call. They are computed for the selected window each time, no status is stored, and an action's id (a
   hash of its rule and subject) stays the same across windows.
-- **Operations:** **Pipeline** (checks, start or pause, runs, costs, queue, batches, logs, a download of the logs), **Data
+- **Operations:** **Pipeline** (checks, start or pause, runs, source health per engine, costs, queue, batches, logs, a
+  download of the logs), **Data
   quality** (what may skew the figures), **Compare analyses** (two LLM analyses of the same items: agreement per
   field, the disagreements with both quotes, cost per item) and **Configuration**: brands (new or changed patterns are
   tested on the latest 500 answers and 500 page versions before saving, showing every text that gains or loses a
@@ -153,7 +154,9 @@ the [README](../README.md).
 **Failures** stay with the item that caused them and are visible on its row (`responses.error`, `jobs.last_error`)
 and in the tick's log. An answer the parser can't read keeps its raw reply and is re-extracted after the fix, never
 bought again; an unreachable provider, a rejected key or a used-up quota leaves the work for a later tick (the
-Pipeline page shows the last two as alerts). The rules:
+Pipeline page shows the last two as alerts). An engine whose answers keep arriving without their sources is flagged
+by **source health** against its own earlier runs, on the Pipeline page and the Overview and Sources pages
+([deployment.md](deployment.md#the-tick)). The rules:
 [development.md](development.md#collection), [development.md](development.md#job-queue).
 
 ## Code layout

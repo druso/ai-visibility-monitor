@@ -20,7 +20,7 @@ and one package per layer.
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`), configuration tables, recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, export / restore / replay. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables, recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -281,9 +281,24 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 - **Aliases:** a redirect, or a `rel=canonical` on the same domain, makes the page an alias of the target page
   (created if new), which gets the content. A canonical that switches the path's language segment (`/en/` → `/it/`)
   or points to another domain is ignored.
-- **Extraction** (`scraping/extract.py`): trafilatura's main text as Markdown (tables kept), falling back to the
-  page's visible text; metadata, structured-data types, outbound links, brand mentions, and `content_hash` of the
-  normalised text (a new version only when it changes).
+- **Extraction** (`scraping/extract.py`): trafilatura's main text as Markdown (tables kept), run in recall mode and in
+  its default mode, the longer kept (recall mode alone can settle on one block, such as a customer review on a shop's
+  product page, and miss the copy default mode finds), falling back to the page's visible text under `min_words`;
+  metadata, structured-data types, outbound links, brand mentions, and `content_hash` of the normalised text (a new
+  version only when it changes).
+- **Thin pages:** fetched, but under `min_words` words even rendered (a bot or paywall page, a page built in the
+  browser): page analyses skip them, and the Pipeline page lists them, most cited first.
+- **After changing the extraction,** bump `scraping/extract.py`'s `VERSION` (recorded per version as
+  `extractor_version`). `python src/rebuild.py pages --dry-run` reads the stored HTML of the stale versions and rolls
+  back, printing how many changed, are no longer (or now) thin, and already had an LLM analysis of the old text; then
+  `python src/rebuild.py pages` (all in one go, committed every 50 pages), or let the tick do it: it checks
+  `reextract_due()` every tick, paused too, and reads for up to `TICK["pages_reextract_s"]` (180 s); the
+  `extractor_version` stamp keeps what is done, so the next tick carries on. A page takes about 0.2 s to read again
+  (both modes, measured on 200 stored pages, database writes not included), so ~3,000 stored pages take about
+  10 minutes: four ticks or a few more, about an hour at the 15-minute cron. Each
+  version is read again in place: same id, date and route, new text, hash, metadata, mentions, quote checks and page
+  facts, since the page didn't change, only the reading of it. Only current versions keep their HTML; older ones keep
+  their text. LLM analyses of a re-read version are not redone.
 - **No headless browser:** `oxylabs_js` covers JavaScript pages and challenges; Chromium would add ~400 MB to the
   image.
 - **Workers never touch the database** (SQLite connections are per thread): `scraping.fetch.fetch_page()` returns an
