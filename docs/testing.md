@@ -46,17 +46,17 @@ DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_te
 .venv/bin/python scripts/release_check.py --image vX.Y.Z <instance folder>...   # once the image is published
 ```
 
-- **Before the tag,** from a checkout of `develop`: the core's tests in parallel on SQLite and on a throwaway Postgres
-  it starts itself, then each instance's `instance_tests` against this code. It doesn't start unless the branch is
-  `develop`, equal to `origin/develop`. It ends with the commit it checked and a draft of the tag's message: the merges
-  since the highest version tag. For an instance that must adapt to the release, pass the worktree of the branch that
-  raises its pin.
+- **Before the tag,** from a checkout of `develop`: [brand neutrality](#brand-neutrality), which fails without a word
+  list, the core's tests in parallel on SQLite and on a throwaway Postgres it starts itself, then each instance's
+  `instance_tests` against this code. It doesn't start unless the branch is `develop`, equal to `origin/develop`. It
+  ends with the commit it checked and a draft of the tag's message: the merges since the highest version tag. For an
+  instance that must adapt to the release, pass the worktree of the branch that raises its pin.
 - **With `--image`,** each instance's image is built on that release and its tests run inside it. The instance's
   `Dockerfile` must take the version from `ARG CORE_VERSION` in its `FROM`. It warns when the `Dockerfile` pins another
   version, since that one is what gets deployed.
 - **In both,** it doesn't start if a checkout it tests has uncommitted changes, and the result is void if one changes
-  while it runs. A skipped or deselected test counts as a failure. The shell's `GEO_*`, `PYTEST_*` and database
-  variables don't reach the tests.
+  while it runs. A skipped or deselected test counts as a failure. The shell's `GEO_*`, `PYTEST_*`, database
+  and `NEUTRAL_WORDS` variables don't reach the checks.
 - Every check runs even if one fails, with a line each and the output of those that failed; the exit code is 1 on any
   failure. A command that hangs is stopped at its time limit. However the script ends, Ctrl-C and `kill -9` included,
   the processes, containers, images and temporary files it made are removed.
@@ -83,9 +83,8 @@ state or a one-line reason, never an exception. A new page or tool belongs in it
 configuration folder, in `instance_tests/`, and run them against the core's code with `GEO_CONFIG_DIR` set: `src/` of
 the core checkout that `GEO_CORE_DIR` names (their `conftest.py` puts it on the path), or the image's `/app/src`. For
 example that its brands compile, its seed files fill an empty database
-(`storage.db.seed`), every analysis loads (`llm.definitions.load`), every eval case builds a request and its
-expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()`), and the core's files name none of
-its brands, sites or places.
+(`storage.db.seed`), every analysis loads (`llm.definitions.load`), and every eval case builds a request and its
+expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()`).
 
 ## Checks on the code and the docs
 
@@ -97,12 +96,56 @@ Some tests read files rather than run code:
 - `tests/test_docs.py`: every relative link and anchor in the tracked Markdown resolves, and no tracked file points
   at local, untracked notes (everything needed is in these docs and the README).
 
+## Brand neutrality
+
+`scripts/check_neutral.py` checks that this repository names nothing of the instances built on it: no brand,
+competitor, site or place. It is the maintainer's tool: the words are private, so they are never in the repository, and
+without them it says `SKIPPED: no word list`. It needs only Python and git.
+
+```bash
+python3 scripts/check_neutral.py --require                 # before a push
+python3 scripts/check_neutral.py --text message.txt        # one text, before it is published
+python3 scripts/check_neutral.py --print-words | gh secret set NEUTRAL_WORDS   # when the words change
+```
+
+- **Where the words come from:** `neutral-words.txt` in the folder above the checkout, and the brand names in the
+  `config/brands.json` of every instance next to the checkout (linked worktrees are skipped) or given as an argument.
+  A brand's `patterns` are not read: add the spellings worth guarding to the file. If the environment has
+  `NEUTRAL_WORDS`, as in CI, only that: separated by commas, as `--print-words` prints it. `--require` fails when there
+  is no word, and locally when the file or the instances' brands are missing. If `--print-words` fails it prints no
+  words, so the secret ends up empty and CI fails.
+- **The list:** one entry per line; `#` starts a comment. An entry of 8 letters or more is found anywhere, a shorter
+  one only as whole words: `name*` and `*name` lift that at that end (needed for a script written without spaces).
+  `!name` drops a brand name that is an everyday word. An entry without letters is an error.
+- **What counts as the same name:** any case, accents or none, joined or with up to 40 characters that aren't letters
+  between its words (`orchard-hall`, `OrchardHall`, a name over two lines of indented code), HTML tags or a string
+  prefix there (`f"`), and `\uXXXX`, `%XX` or HTML codes for its letters.
+- **What it reads:** the tracked files as they are on disk, and their paths; every commit since the last release
+  (message, paths and each version of each file, so also a name added and then removed); the messages of the tags since
+  then. The last release is the highest version tag (`v1.2.3`) that doesn't contain the commit being checked, so a
+  release's own tag is checked too. `--since REF` starts after another commit, `--since root` reads the whole history.
+- **What it says:** `path:line: word` for each place, and always the number of words with a short code of the list. A
+  place marked `(blob …)` is in an earlier version: `git log --find-object=<blob>` names its commits. With `CI` set it
+  says only how many places there are, since a place in a public file gives the word away: run it locally to see them.
+  The code tells whether CI's list is the local one. The exit code is 0 when clean, 1 when it found a name, 2 when it
+  couldn't check.
+- **Its limits:** CI finds a name once it is already public. A git `pre-push` hook can run it before: it should
+  check the commits being pushed (each in a temporary worktree, with `NEUTRAL_WORDS` set from `--print-words`), since
+  the script reads the checkout it is in and its `HEAD`. A name in a pushed commit keeps the check failing until the
+  next release even once the file is fixed. It doesn't read binary files (images), branch names, commit authors or
+  pull request texts, and it can't know a name nobody listed.
+
 ## CI
 
 `.github/workflows/tests.yml` runs the whole suite on every push to `main`, `develop` or `task/**` and on pull
-requests to `main` or `develop`: Python 3.12, the pinned versions, SQLite and a Postgres 16 service. `.github/workflows/release.yml` builds
-the Docker image on a version tag (`v1.2.3`) and publishes it to GitHub Container Registry
-([deployment.md](deployment.md)).
+requests to `main` or `develop`: Python 3.12, the pinned versions, SQLite and a Postgres 16 service.
+
+`.github/workflows/neutral.yml` runs the [brand neutrality](#brand-neutrality) check on every pushed branch and on pull
+requests to `main` or `develop`, with the words from the repository secret `NEUTRAL_WORDS`. It fails if the secret is
+missing, except on a fork or a pull request from one, where GitHub gives no secret: it only warns.
+
+`.github/workflows/release.yml` runs that check on a version tag (`v1.2.3`), then builds the Docker image and publishes
+it to GitHub Container Registry ([deployment.md](deployment.md)). If the check fails, no image is built.
 
 ## Dependencies
 

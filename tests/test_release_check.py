@@ -86,7 +86,9 @@ def commands(monkeypatch):
 def test_all_passed(core, instance, commands, capsys):
     assert release_check.main([str(instance)]) == 0
     out = capsys.readouterr().out
+    assert "ok     brand neutrality: " in out
     assert "ok     core tests: 5 passed" in out and "ok     orchard_hall tests: 5 passed" in out
+    assert commands.ran[0][0][1:] == ("scripts/check_neutral.py", "--require", str(instance))
     core_run, instance_run = commands.ran[-2:]
     assert "-n" in core_run[0]
     assert core_run[1] == {"limit": 600, "TEST_DATABASE_URL": "postgresql://postgres:test@127.0.0.1:5999/geo_test"}
@@ -97,7 +99,7 @@ def test_all_passed(core, instance, commands, capsys):
 
 
 def test_the_shell_s_settings_do_not_reach_the_commands(docker_log, tmp_path, monkeypatch):
-    for name in ("GEO_DB", "PYTEST_ADDOPTS", "TEST_DATABASE_URL", "DATABASE_URL"):
+    for name in ("GEO_DB", "PYTEST_ADDOPTS", "TEST_DATABASE_URL", "DATABASE_URL", "NEUTRAL_WORDS"):
         monkeypatch.setenv(name, "from the shell")
     with release_check.Steps([]) as steps:
         _, output = steps.run("env", cwd=tmp_path)
@@ -146,13 +148,17 @@ def test_does_not_start(core, instance, commands, change, reason):
     ("instance_tests", (1, "1 failed, 4 passed in 1.00s"), "FAILED orchard_hall tests: 1 failed, 4 passed"),
     ("instance_tests", (5, "no tests ran in 0.01s"), "FAILED orchard_hall tests: no tests ran"),
     ("-n", (None, "5 passed in 1.00s\nstopped at the time limit"), "FAILED core tests: stopped at the time limit"),
+    ("--require", (1, "a.md:1: ivy\n1 places name a private word"),
+     "FAILED brand neutrality: 1 places name a private word"),
+    ("--require", (2, "FAILED: no word list"), "FAILED brand neutrality: FAILED: no word list"),
+    ("--require", (None, "stopped at the time limit"), "FAILED brand neutrality: stopped at the time limit"),
     ("run", (125, "no such image"), "FAILED core tests: Postgres did not start"),
 ])
 def test_a_failed_check_fails_the_run_and_the_others_still_run(core, instance, commands, capsys, word, answer, line):
     commands.answers[word] = answer
     assert release_check.main([str(instance)]) == 1
     out = capsys.readouterr().out
-    assert line in out and out.count("ok  ") == 1
+    assert line in out and out.count("ok  ") == 2
 
 
 def passes_while(change, core, instance):
@@ -227,6 +233,7 @@ def test_tag_message_starts_from_the_highest_version(core, docker_log):
     git(core, "checkout", "-b", "main", "v0.9.0")
     git(core, "merge", "--no-ff", "-m", "Release", "develop")
     git(core, "tag", "v0.10.0")
+    git(core, "tag", "vnext", "v0.9.0")
     git(core, "checkout", "develop")
     merge(core, "Merge task/new: not released")
     with release_check.Steps([]) as steps:
