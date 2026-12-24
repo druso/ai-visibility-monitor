@@ -63,11 +63,12 @@ def owner(type_, brand_kind):
 
 
 def sync(con, domains=None):
-    """Classify these domains (all known ones by default: pages, organic results, the scraper's) into `domains`.
-    The caller commits. Returns the number of domains written."""
+    """Classify these domains (all known ones by default: pages, organic results, offers, ads, places, the scraper's)
+    into `domains`. The caller commits. Returns the number of domains written."""
     if domains is None:
         domains = [r[0] for r in con.execute(
-            "SELECT domain FROM pages UNION SELECT domain FROM organic_results UNION SELECT domain FROM domains")]
+            "SELECT domain FROM pages UNION SELECT domain FROM organic_results UNION SELECT domain FROM offers "
+            "UNION SELECT domain FROM ads UNION SELECT domain FROM places UNION SELECT domain FROM domains")]
     domains = sorted({d for d in domains if d})
     if not domains:
         return 0

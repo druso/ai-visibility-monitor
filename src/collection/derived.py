@@ -3,7 +3,8 @@ when the code that derives it changes. The tick runs rebuild() when due() (under
 or rule change applies to past data on the next tick; `python src/rebuild.py` runs it by hand. The dashboard never
 does (a Serverless dashboard wakes often, and a rebuild there would race the tick).
 
-The code version is a hash of every parser's extractor version, urls.VERSION (url_key()'s rules: pages are
+The code version is a hash of every parser's extractor version and of what it declares (COVERS, which extract_all()
+writes to the coverage table), urls.VERSION (url_key()'s rules: pages are
 remapped first, extraction/store.remap_pages()), light.VERSION and mentions.VERSION, kept in
 scheduler_state row `rebuild`. Bump those numbers next to the code they version; configuration changes (brands,
 labels, prompts) are config_tables.config_version(), applied by analysis.apply_config() on its own."""
@@ -21,8 +22,8 @@ TASK = "rebuild"
 
 
 def code_version():
-    blob = json.dumps({"extractors": extraction.all_versions(), "light": light.VERSION, "mentions": mentions.VERSION,
-                       "urls": urls.VERSION})
+    blob = json.dumps({"extractors": extraction.all_versions(), "covers": extraction.declared(),
+                       "light": light.VERSION, "mentions": mentions.VERSION, "urls": urls.VERSION})
     return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
 

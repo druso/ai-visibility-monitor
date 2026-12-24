@@ -17,8 +17,8 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 |---|---|
 | `connectors/` | One module per external service: `oxylabs` (AI-engine jobs and page scrapes), `brightdata`, `azure_openai`, `web` (the direct route: SSRF guard, robots.txt, throttle), `retry`. Auth, endpoints, retries, prices; no database. |
 | `collection/` | Collection runs (`runs.py`: plan, submit, poll, store), one adapter per provider, `derived.py` (re-derivation after a version change), `redirects.py` (Google's source redirects). |
-| `extraction/` | Raw reply → answer, sources, URL variants, quotes, organic results (`store.py`), through one parser per provider (`parsers/`, each with its extractor versions); what a parser returns is `model.py`. |
-| `analysis/` | Rebuildable analyses of extracted data: brand mentions, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
+| `extraction/` | Raw reply → answer, sources, URL variants, quotes, organic results, products, ads, places, search queries (`store.py`), through one parser per provider (`parsers/`, each with its extractor versions); what a parser returns is `model.py`. |
+| `analysis/` | Rebuildable analyses of extracted data: brand mentions, the brands of products, ads and places, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
@@ -165,7 +165,7 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 - **Giving up on Oxylabs for this tick:** after `GIVE_UP_AFTER` (8) submits in a row refused as unreachable or failing,
   each after its own retries, the rest aren't sent: they stay `queued` without using an attempt, and the next tick sends
   them. An accepted submit starts the count again. So an outage costs a tick a few minutes, whatever the number of rows.
-- `store_result()` is the one place collection calls extraction and analysis: `extract()`, then mentions and light
+- `store_result()` is the one place collection calls extraction and analysis: `extract()`, then brand matches and light
   analyses for that answer.
 - **Costs:** `storage.spend.charge()` adds each finished attempt's price to `responses.cost`. An adapter's `fetch()`
   returns the raw reply together with an error when the reply was delivered, so paid, but must be collected again; no
@@ -196,10 +196,14 @@ place that knows the shape of its replies; what belongs to an engine whoever scr
 - **A parser says what it can't tell.** `COVERS` declares, per engine, the objects its replies hold and the date of
   the first reply known to hold them (none: only documented); `Answer.not_told` lists those one reply couldn't tell. A
   role is never guessed: when a reply doesn't settle it, the sources have role NULL and `cited` is in `not_told`.
-
+- **`COVERS` is the truth, the `coverage` table its copy,** for SQL. `store.write_coverage()` rewrites it at the start of
+  `extract_all()`, which every rebuild, restore and replay goes through; the declarations are part of
+  `collection.derived.code_version()`, so a change to one alone makes the next tick rebuild.
 - **Extraction is not analysis.** `store.extract()` runs once per answer: it merges the uses of a page (`url_key`)
   into one row of `sources`, with `source_urls` and `quotes`, adds new pages to `pages` (never deleted or rewritten: the
   scraper's state hangs off it), and writes Google organic results to `organic_results` (SEO, never in `sources`).
+  Products, offers, ads, places and search queries go to their own tables, numbered in the reply's order; their URLs
+  add no page.
   `analysis/` never writes extracted rows.
 - **Rows keep their ids:** every row is upserted on its natural key. `extracted_hash` is the first 16 hex characters
   of the sha1 of the canonical JSON of the whole extraction; an unchanged re-extraction only updates
@@ -211,7 +215,7 @@ place that knows the shape of its replies; what belongs to an engine whoever scr
   reads only `Location`, and Oxylabs' page endpoint, in the order `REDIRECTS["proxy"]`
   gives; nothing while `REDIRECTS["obey_robots"]` is on, since Google's robots.txt disallows them
   ([configuration.md](configuration.md#proxy-and-robotstxt)). An answer's redirects are all looked up first, then stored
-  in one transaction with the answer extracted again, its mentions and light analyses. One attempt per call,
+  in one transaction with the answer extracted again, its brand matches and light analyses. One attempt per call,
   `MAX_ATTEMPTS` in all, then `failed`. When no route can be used, it stops without using an attempt.
 - **After changing a parser,** bump its engine's number in that parser module's `VERSION` (for `google.py` and
   `chatgpt.py`: their engines' numbers in every provider's module; for `common.py`, `model.py` and `store.by_page()`:
@@ -236,8 +240,8 @@ place that knows the shape of its replies; what belongs to an engine whoever scr
 - **Where they run:** `light.answer()` from `collection.runs.store_result()`, `light.page()` after each page fetch,
   `light.rebuild()` in full (`rebuild.py light`, the tick after a version change, `apply_config()`).
 - **Version** = `light.VERSION` + a hash of the `brands` and `domain_labels` tables. Bump `VERSION` after changing a
-  rule (in any of the four modules); the tick then rebuilds. Mentions have their own `analysis/mentions.VERSION`
-  (bump after changing a matching rule, there or in `common/brands.py`).
+  rule (in any of the four modules); the tick then rebuilds. Mentions, and the brands of products, ads and places, have
+  `analysis/mentions.VERSION` (bump after changing a matching rule, there or in `common/brands.py`).
 - Pure functions take plain values; only `light.py` and `domains.sync()` touch the database.
 - `analysis` may not import `scraping`: helpers both need (`in_domains()`) live in `common/`.
 - **The owner rule exists twice:** in `domains.owner()` and in SQL in the `source_details` view. A test checks they

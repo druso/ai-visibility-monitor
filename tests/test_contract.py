@@ -9,6 +9,7 @@ import pytest
 
 import config
 import connectors
+from card_replies import AI_MODE, CHATGPT, OVERVIEW
 from chatgpt_reply import Cite, reply
 from common.urls import url_key
 from extraction import model, parsers, store
@@ -42,6 +43,8 @@ REPLIES = [
         "organic": [{"url": ORGANIC, "title": "O"}]}})),
     ("oxylabs", "google_ai_mode", oxy({"response_text": "Orchard Hall is warm.",
                                        "citations": [{"text": "Orchard Hall is warm.", "urls": [A, B]}]})),
+    ("oxylabs", "chatgpt", CHATGPT), ("oxylabs", "google_ai_mode", AI_MODE),
+    ("oxylabs", "google_ai_overview", OVERVIEW),
     ("oxylabs", "google_ai_overview", stored("oxylabs_ai_overview_cards")),
     ("oxylabs", "google_ai_overview", stored("oxylabs_ai_overview_two_sections")),
     ("oxylabs", "google_ai_mode", stored("oxylabs_ai_mode_cards")),
@@ -54,7 +57,13 @@ REPLIES = [
     ("brightdata", "google_ai_mode", {**BRIGHT, "citations": [{"url": A}]}),
 ]
 EMPTY = [(p, e, {} if p == "brightdata" else oxy({})) for p, mod in parsers.PARSERS.items() for e in mod.VERSION]
+CARDS = {"products": model.Product, "ads": model.Ad, "places": model.Place, "search_queries": str}
 every_reply = pytest.mark.parametrize("provider,engine,raw", REPLIES + EMPTY)
+
+
+def returned(out):
+    """The model.OBJECTS an Answer holds."""
+    return {x.role for x in out.sources if x.role} | {o for o in ("organic", *CARDS) if getattr(out, o)}
 
 
 def test_every_provider_and_engine_is_read_here():
@@ -68,13 +77,27 @@ def test_a_parser_returns_typed_objects(provider, engine, raw):
     assert type(out) is model.Answer and isinstance(out.answer_md, str) and isinstance(out.answer_text, str)
     assert out.model is None or isinstance(out.model, str)
     assert all(type(x) is model.Source for x in out.sources) and all(type(x) is model.Organic for x in out.organic)
-    for x in [*out.sources, *out.organic]:
+    for name, kind in CARDS.items():
+        assert all(type(x) is kind for x in getattr(out, name))
+    offers = [o for p in out.products for o in p.offers]
+    for x in [*out.sources, *out.organic, *out.products, *offers, *out.ads, *out.places]:
         for f in fields(x):
-            if f.type in (str, bool | None):
+            if f.type in (str, str | None, bool | None, int | None, float | None):
                 assert isinstance(getattr(x, f.name), f.type), (f.name, x)
     assert set(out.not_told) <= set(model.OBJECTS)
     if (provider, engine, raw) in EMPTY:
-        assert not out.has_answer and not out.sources
+        assert not out.has_answer and not returned(out)
+
+
+@every_reply
+def test_a_card_says_what_it_is(provider, engine, raw):
+    out = parsers.parse(provider, engine, raw)
+    assert all(x.placement in (model.ANSWER, model.RESULTS_PAGE) for x in [*out.products, *out.ads, *out.places])
+    assert all(x.name for x in [*out.products, *out.places]) and all(a.title or a.advertiser for a in out.ads)
+    assert all(o.merchant or o.price is not None for p in out.products for o in p.offers)
+    for x in [*(o for p in out.products for o in p.offers), *out.ads]:   # an amount is one, or not there
+        assert all(n is None or n >= 0 for n in (x.price, x.price_before))
+    assert "" not in [v for x in [*out.products, *out.ads, *out.places] for v in vars(x).values()]
 
 
 @every_reply
@@ -105,8 +128,7 @@ def test_an_answers_page_is_stored_once_and_ranked_within_its_role(provider, eng
 @every_reply
 def test_a_parser_declares_what_it_returns(provider, engine, raw):
     out, covers = parsers.parse(provider, engine, raw), parsers.PARSERS[provider].COVERS[engine]
-    returned = {x.role for x in out.sources if x.role} | ({"organic"} if out.organic else set())
-    assert returned | set(out.not_told) <= set(covers)
+    assert returned(out) | set(out.not_told) <= set(covers)
 
 
 def test_what_is_declared_is_known_and_seen():
@@ -116,5 +138,4 @@ def test_what_is_declared_is_known_and_seen():
             assert set(covers) <= set(model.OBJECTS) and "cited" in covers
             assert all(since is None or date.fromisoformat(since) for since in covers.values())
             outs = [parsers.parse(p, e, raw) for p, e, raw in REPLIES if (p, e) == (provider, engine)]
-            seen = {x.role for o in outs for x in o.sources} | {"organic" for o in outs if o.organic}
-            assert set(covers) <= seen, (provider, engine)
+            assert set(covers) <= set().union(*map(returned, outs)), (provider, engine)

@@ -128,7 +128,9 @@ def replay_load(zip_path):
         src = sqlite3.connect(Path(tmp) / "geo.db")   # not db.connect: no schema check or upgrade on the old file
         dst = db.connect()
         counts = db.copy(src, dst, tables=["prompts", "runs", "responses"],
-                         convert={("responses", "raw_json"): _gzipped})
+                         convert={("responses", "raw_json"): _gzipped,
+                                  # Nothing extracted comes along: every answer is extracted here.
+                                  ("responses", "extracted_hash"): lambda _: None})
         src.close()
     return dst, counts
 

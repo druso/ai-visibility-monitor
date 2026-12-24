@@ -60,7 +60,7 @@ Web Scraper API, `connectors/oxylabs.py`. Key `oxylab_key`.
 - `POST /v1/async/scrape/chatgpt`, `"output": ["json"], "search": true` (web browsing and citations).
 - Fields under `results[0].json`: `markdown_text`, `markdown_json` (the same answer as a tree), `response_text`,
   `citations[]` (`title`, `url`, `text` = the site's name, `source`), `links[]`, `ads[]`, `shopping_products[]`,
-  `raw_response`, `llm_model` (the model that answered; not in every reply).
+  `places`, `search_queries[]`, `raw_response`, `llm_model` (the model that answered; not in every reply).
 - **`citations[]` is every page Oxylabs found anywhere in the reply,** not the pages the answer cites. `source` (from 18
   November 2026) says where it found each: `text` (a source mark in the answer), `search` (found by ChatGPT's search),
   `images`, `shopping`, `offers`. A page found in two places has two entries.
@@ -73,7 +73,7 @@ Web Scraper API, `connectors/oxylabs.py`. Key `oxylab_key`.
 - The parser's mapping: [database.md](database.md#where-each-reply-gives-its-sources).
 - `markdown_text` embeds product and transfer cards as `![](data:image/png;base64,…)` (over half the answers, up to
   ~23k characters each): the parser drops them.
-- `ads[]` (sponsored tours) is not stored, and a link of one in the text is no source.
+- A link in the text to a page of `ads[]` is no source.
 
 ### Gemini
 
@@ -116,6 +116,31 @@ Web Scraper API, `connectors/oxylabs.py`. Key `oxylab_key`.
   `response_text` drops the title, and the cards' citation urls are `google.com/searchviewer` links, often to the
   wrong place. The answer is read from the markdown instead, as for AI Overview.
 
+### Products, ads and places
+
+What `extraction/parsers/oxylabs.py` reads into the tables of [database.md](database.md#tables). Oxylabs leaves an empty
+field out, so the date a field is known since (`COVERS`) tells "none" from "not provided". It marks no ad as served and
+not shown.
+
+| Object | Engine, placement | Field | Known since |
+|---|---|---|---|
+| Product, offer | ChatGPT, `answer` | `shopping_products[]`: `title`, `description`, `rating`, `reviews_count`, `badge`; `offers[]`: `merchant`, `price`, `price_str`, `currency`, `url` | 2026-12-22 |
+| | AI Mode, `answer` | `products.items[]`: the same, one merchant on the card itself, and `price_old`; `url` is Google's product viewer | 2026-12-22 |
+| | AI Overview, `results_page` | `popular_products[].items[]`: `title`, `description`, `rating`, `rating_count`, `currency`; `sellers[]`: `seller_name`, `price_str`, `price_old_str` | 2026-12-22 |
+| Ad | ChatGPT, `answer` | `ads[]`: `ad_type` (not in the first replies), `advertiser_info.name`, `title`, `description`, `price`, `price_strikethrough`, `currency`, `url` | 2026-11-11 |
+| | AI Overview, `results_page` | `paid[]`: `title`, `desc`, `url`, `url_shown`; always of kind `text`, and names no advertiser | 2026-11-11 |
+| Place | ChatGPT, `answer` | `places.items[]`: `title`, `category`, `rating`, `rating_count`, `price`, `address`, `website`, `url` | 2026-12-09 |
+| Search query | ChatGPT | `search_queries[]` | 2026-12-22 |
+
+- A ChatGPT product card repeats its first offer (sometimes with the shop's name where the offer has the seller's), so
+  the card's own merchant and price are read only when it has no `offers[]`.
+- An ad keeps the link the reply gives, a Google redirect for some `paid[]` (`/goto`). Its `domain` is the site the ad
+  shows (`url_shown`), else its link's, and NULL for Google's.
+- A card without a name is dropped, as is an ad with neither title nor advertiser. A field that is missing or of another
+  type than expected is NULL: a half-empty card never fails an answer.
+- Not read: images, product ids, delivery notes, a place's description, phone and coordinates; AI Mode's `places` and
+  `sponsored_results[]`; the results page's `pla` (shopping ads), `hotels`, `local_pack` and `paid[].sitelinks`.
+
 ### Pages
 
 The page scraper's `oxylabs` and `oxylabs_js` routes use the realtime endpoint, one page per call:
@@ -145,6 +170,7 @@ Scraper API, `connectors/brightdata.py`, collection in `collection/brightdata.py
   are read as documented there; no reply with them has been read yet (`COVERS` in `extraction/parsers/brightdata.py`
   has no dates).
 - `links_attached[]` are the links in the answer's text.
+- No products, ads, places or search queries are read from its replies.
 
 | Engine | Dataset | Notes |
 |---|---|---|

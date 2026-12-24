@@ -10,7 +10,7 @@ deploy changes a parser or rule (collection/derived.py); this is the manual way.
     python src/rebuild.py extract --all       # re-extract every answer
     python src/rebuild.py pages --dry-run     # what newer page-extraction rules would change in the stored pages
     python src/rebuild.py pages [--all]       # read the stored HTML of pages again (all: even those already current)
-    python src/rebuild.py mentions            # answer and page mentions only
+    python src/rebuild.py mentions            # answer and page mentions, and the brands of products, ads and places
     python src/rebuild.py quotes              # check page quotes against the fetched page versions
     python src/rebuild.py light               # rebuild the light analyses (after changing a rule)
     python src/rebuild.py domains             # classify domains only
@@ -36,7 +36,7 @@ def main():
     pg = sub.add_parser("pages", help="read the stored HTML of pages again with the current extraction rules")
     pg.add_argument("--all", action="store_true", help="every stored page, whatever its extraction version")
     pg.add_argument("--dry-run", action="store_true", help="count what would change, write nothing")
-    sub.add_parser("mentions", help="rebuild answer and page mentions")
+    sub.add_parser("mentions", help="rebuild answer and page mentions, and the brands of products, ads and places")
     sub.add_parser("quotes", help="check page quotes against the fetched page versions")
     sub.add_parser("analyses", help="load the LLM analysis definitions (analyses/<name>/) and their views")
     sub.add_parser("light", help="rebuild the light analyses (after changing a rule)")
@@ -60,9 +60,10 @@ def main():
         print(("Would re-extract: " if args.dry_run else "Re-extracted: ")
               + (", ".join(f"{k} {v}" for k, v in counts.items()) or "nothing to do") + f" ({db.location()})")
     if args.cmd == "mentions":
-        n, v = mentions.mentions(con), mentions.page_mentions(con)
+        n, v, o = mentions.mentions(con), mentions.page_mentions(con), mentions.object_brands(con)
         con.commit()
-        print(f"Brand mentions rebuilt for {n} answers and {v} page versions.")
+        print(f"Brand mentions rebuilt for {n} answers and {v} page versions; brands matched in {o} products, "
+              "ads and places.")
     if args.cmd == "quotes":
         print(f"Quote checks added: {quotes.check_quotes(con)}.")
         con.commit()

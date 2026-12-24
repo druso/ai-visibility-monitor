@@ -4,7 +4,7 @@ highlight marks, the buttons and product cards inside the answer, and the answer
 VERSION."""
 import re
 from dataclasses import replace
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from common.urls import domain, text_fragment
 
@@ -21,6 +21,11 @@ def strip_buttons(text):
 def is_redirect(url):
     """Google's redirect to a source's page (google.com/goto?url=<opaque token>)."""
     return domain(url) == "google.com" and urlsplit(url).path == "/goto"
+
+
+def absolute(url):
+    """A link of Google's page, which can be relative ("/goto?url=…"), as a whole URL."""
+    return urljoin("https://www.google.com/", url) if url and url.startswith("/") else url
 
 
 def follow(sources, targets):

@@ -19,12 +19,15 @@ SRC = Path(__file__).parent
 
 # Tables in foreign-key order, for copy(). answers_fts (SQLite only) is rebuilt by extraction instead.
 TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "analysis_backfills", "config_changes", "analyses", "prompt_analyses", "runs", "responses", "scheduler_state", "pages", "page_versions", "page_mentions",
-          "sources", "source_urls", "quotes", "quote_checks", "organic_results", "source_redirects", "mentions", "domains", "page_facts", "answer_facts", "source_facts", "jobs",
-          "ticks", "logs", "llm_batches", "analysis_results", "analysis_fields", "confirmed_false_matches"]
+          "sources", "source_urls", "quotes", "quote_checks", "organic_results", "source_redirects",
+          "products", "offers", "ads", "places", "search_queries", "coverage",
+          "mentions", "product_brands", "ad_brands", "place_brands", "domains", "page_facts",
+          "answer_facts", "source_facts", "jobs", "ticks", "logs", "llm_batches", "analysis_results",
+          "analysis_fields", "confirmed_false_matches"]
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
 # lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.
