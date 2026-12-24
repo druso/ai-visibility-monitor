@@ -1,8 +1,9 @@
-"""Extraction: a raw reply -> the answer text, its sources (one per page), their URL variants and quotes, and Google
-organic results, stored: what extraction/model.py holds, whoever the provider. Runs once when an answer arrives, and
-again only when a parser changes (extractor versions, extraction/__init__.py): rows are then updated in place on their
-natural key, so their ids, which the analyses point at, survive. `pages` is only added to, except by remap_pages() after
-url_key()'s rules change. Writes only extracted tables and pages (source_redirects: only new rows).
+"""Extraction: a raw reply -> the answer text, its sources (one per page), their URL variants and quotes, Google organic
+results, products with their offers, ads, places and search queries, stored: what extraction/model.py holds, whoever the
+provider. Runs once when an answer arrives, and again only when a parser changes (extractor versions,
+extraction/__init__.py): rows are then updated in place on their natural key, so their ids, which the analyses point at,
+survive. `pages` is only added to, except by remap_pages() after url_key()'s rules change. Writes only extracted tables
+and pages (source_redirects: only new rows).
 """
 import gzip
 import hashlib
@@ -12,7 +13,7 @@ from collections import Counter
 from dataclasses import asdict, replace
 
 from common.urls import clean_url, domain, url_key
-from extraction import extractor_version, parsers
+from extraction import declared, extractor_version, parsers
 from extraction.model import CITED, LISTED
 from extraction.parsers import common, google
 from storage import db
@@ -81,6 +82,32 @@ def _sync(con, table, parent_col, parent_id, key_cols, rows, update_cols):
     return ids, len(set(ids) - before), len(gone)
 
 
+def _site(url):
+    """(url_key, domain) of an offer's, an ad's or a place's page, to compare with the pages answers use; it becomes no
+    page itself. Both None without a URL, for one that can't be read and for Google's own links (its product viewer)."""
+    if not url or not url.startswith("http") or not common.readable(url) or domain(url) == "google.com":
+        return None, None
+    return url_key(url), domain(url)
+
+
+def _sync_cards(con, table, parent_col, parent_id, cards, url=None):
+    """_sync() for objects whose fields are their table's columns: numbered in the reply's order, within their placement
+    if they have one. url: the field that url_key and domain are of; the site an ad shows, if any, comes before its
+    link's domain. Returns the ids."""
+    seen, rows = Counter(), []
+    for card in cards:
+        seen[card.get("placement")] += 1
+        row = {**card, "position": seen[card.get("placement")]}
+        if url:
+            shown = row.pop("site", None)
+            row["url_key"], row["domain"] = _site(card[url])
+            row["domain"] = shown or row["domain"]
+        rows.append(row)
+    keys = [k for k in ("placement", "position") if rows and k in rows[0]]
+    fields = [c for c in (rows[0] if rows else ()) if c not in keys]
+    return _sync(con, table, parent_col, parent_id, keys, rows, fields)[0]
+
+
 def is_page(url):
     """The URL can be a source's page: readable, http(s), not Google's own."""
     return bool(url) and not google.is_redirect(url) and bool(common.usable([common.source(url, common.UNKNOWN)]))
@@ -101,10 +128,11 @@ def _follow_redirects(con, response_id, answer):
 
 def extract(con, response_id, engine, provider, raw):
     """Extract one answer from its raw reply and store it: answer text, sources (one per page), their URLs and
-    quotes, organic results, what the reply couldn't tell, and any new page. Rows are updated in place on their
-    natural key, so their ids survive a re-extraction; only rows the parser no longer produces are deleted (with what
-    hangs off them). If the output's hash is unchanged nothing is rewritten. The caller commits.
-    Returns {"result": "unchanged" | "changed", "new_text": whether answer_md changed, "added", "removed"} (sources)."""
+    quotes, organic results, products and offers, ads, places, search queries, what the reply couldn't tell, and any new
+    page. Rows are updated in place on their natural key, so their ids survive a re-extraction; only rows the parser no
+    longer produces are deleted (with what hangs off them). If the output's hash is unchanged nothing is rewritten. The
+    caller commits. Returns {"result": "unchanged" | "changed", "new_text": whether answer_md changed, "added",
+    "removed"} (sources)."""
     ext, h = extraction(_follow_redirects(con, response_id, parsers.parse(provider, engine, raw)))
     version = extractor_version(provider, engine)
     status = "done" if ext["has_answer"] else "no_answer"
@@ -153,6 +181,13 @@ def extract(con, response_id, engine, provider, raw):
     _sync(con, "organic_results", "response_id", response_id, ["rank"],
           [{"rank": i, "url": o["url"], "url_key": url_key(o["url"]), "domain": o["domain"], "title": o["title"]}
            for i, o in enumerate(ext["organic"], 1)], ["url", "url_key", "domain", "title"])
+    product_ids = _sync_cards(con, "products", "response_id", response_id,
+                              [{k: v for k, v in p.items() if k != "offers"} for p in ext["products"]])
+    for pid, p in zip(product_ids, ext["products"]):
+        _sync_cards(con, "offers", "product_id", pid, p["offers"], url="url")
+    _sync_cards(con, "ads", "response_id", response_id, ext["ads"], url="url")
+    _sync_cards(con, "places", "response_id", response_id, ext["places"], url="website")
+    _sync_cards(con, "search_queries", "response_id", response_id, [{"text": q} for q in ext["search_queries"]])
     return {"result": "changed", "new_text": (before["answer_md"] or "") != ext["answer_md"], "added": added,
             "removed": removed}
 
@@ -162,8 +197,15 @@ def raw_reply(con, response_id):
                                                   (response_id,)).fetchone()[0]))
 
 
+def write_coverage(con):
+    """The coverage table as the parsers declare it. The caller commits."""
+    con.execute("DELETE FROM coverage")
+    con.executemany("INSERT INTO coverage (provider, engine, object, since) VALUES (?,?,?,?)", declared())
+
+
 def extract_all(con, force=False, dry_run=False):
-    """Re-extract the answers written by an older extractor version (every answer with force). dry_run rolls
+    """Re-extract the answers written by an older extractor version (every answer with force), and write what the
+    parsers declare (write_coverage()): every rebuild, restore and replay comes through here. dry_run rolls
     everything back: it shows what a parser change would change, and how many analysed answers it would send back
     to the LLM analysis. Returns the counts."""
     rows = con.execute("SELECT r.id, r.engine, u.provider, r.extractor_version, r.status, r.error FROM responses r "
@@ -172,6 +214,7 @@ def extract_all(con, force=False, dry_run=False):
     analysed = {r[0] for r in con.execute("SELECT DISTINCT response_id FROM analysis_results "
                                          "WHERE response_id IS NOT NULL")}
     counts = Counter()
+    write_coverage(con)
     for i, r in enumerate(todo, 1):
         # One answer that fails (a parser bug) is marked and skipped: the others are still re-extracted.
         try:
@@ -198,9 +241,9 @@ def extract_all(con, force=False, dry_run=False):
 
 
 def remap_pages(con):
-    """Bring pages.url_key (and pages.url, organic_results.url_key) to url_key()'s current rules, before
-    re-extraction: a page whose key changes takes the new key in place; if a page already has it, the two are one
-    page: the one with a fetched version keeps or takes the new key, the other becomes its alias (as a redirect
+    """Bring pages.url_key (and pages.url, and the url_key of the tables that point at no page) to url_key()'s current
+    rules, before re-extraction: a page whose key changes takes the new key in place; if a page already has it, the two
+    are one page: the one with a fetched version keeps or takes the new key, the other becomes its alias (as a redirect
     would). Ids stay, so versions, analyses and sources keep pointing at them; nothing is fetched again. Idempotent.
     docs/database.md, "Tables", after `pages`. Returns counts."""
     pages = {r["id"]: dict(r) for r in con.execute(
@@ -247,11 +290,12 @@ def remap_pages(con):
                 p["alias_of"] = target
         drop["alias_of"] = target
         counts["pages merged"] += 1
-    for r in con.execute("SELECT id, url, url_key FROM organic_results").fetchall():
-        key = url_key(r["url"])
-        if key != r["url_key"]:
-            con.execute("UPDATE organic_results SET url_key = ? WHERE id = ?", (key, r["id"]))
-            counts["organic results re-keyed"] += 1
+    for table, url in (("organic_results", "url"), ("offers", "url"), ("ads", "url"), ("places", "website")):
+        for r in con.execute(f"SELECT id, {url} AS url, url_key FROM {table} WHERE url_key IS NOT NULL").fetchall():
+            key = url_key(r["url"])
+            if key != r["url_key"]:
+                con.execute(f"UPDATE {table} SET url_key = ? WHERE id = ?", (key, r["id"]))
+                counts[f"{table} re-keyed"] += 1
     return counts
 
 

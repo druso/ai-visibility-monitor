@@ -28,8 +28,8 @@ DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_te
 - **In parallel:** add `-n 4` (pytest-xdist; about half the CPUs). Each worker is a process of its own, so it gets its
   own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
-  `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`: collection end to end, the LLM queue and its
-  batches, every dashboard metric and search, the recorded costs and the Azure limit, source health per engine), plus
+  `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`, `test_objects.py`: collection end to end, the LLM queue and its
+  batches, every dashboard metric and search, the recorded costs and the Azure limit, source health per engine, products, ads and places), plus
   `test_schema.py` (what a start does at each schema version), `test_transactions.py` (a whole tick, below) and
   `test_postgres.py` (the schema applied twice, next to a held table and by four processes at once, claims that skip
   locked rows, the advisory lock, SQLite → Postgres → SQLite copies with every table and row).

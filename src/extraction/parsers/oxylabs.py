@@ -4,15 +4,19 @@ import re
 from urllib.parse import unquote
 
 from common.urls import domain, url_key
-from extraction.model import CITED, LISTED, Answer
+from extraction.model import ANSWER, CITED, LISTED, RESULTS_PAGE, Ad, Answer, Place, Product
 from extraction.parsers import chatgpt, common, google
 
 # Bump an engine's number after changing its parser: its answers are then re-extracted (extraction/__init__.py).
-VERSION = {"chatgpt": 3, "gemini": 4, "google_ai_overview": 4, "google_ai_mode": 5}
+VERSION = {"chatgpt": 4, "gemini": 4, "google_ai_overview": 5, "google_ai_mode": 7}
 
 FIRST = "2026-11-11"   # the first reply read
-COVERS = {"chatgpt": {"cited": FIRST, "listed": FIRST}, "gemini": {"cited": FIRST, "listed": FIRST},
-          "google_ai_overview": {"cited": FIRST, "organic": FIRST}, "google_ai_mode": {"cited": FIRST}}
+# Oxylabs leaves an empty field out, so a reply without one doesn't tell "none" from "not provided": these dates do.
+COVERS = {"chatgpt": {"cited": FIRST, "listed": FIRST, "ads": FIRST, "places": "2026-12-09", "products": "2026-12-22",
+                      "search_queries": "2026-12-22"},
+          "gemini": {"cited": FIRST, "listed": FIRST},
+          "google_ai_overview": {"cited": FIRST, "organic": FIRST, "ads": FIRST, "products": "2026-12-22"},
+          "google_ai_mode": {"cited": FIRST, "ads": "2026-11-18", "places": "2026-12-02", "products": "2026-12-22"}}
 
 UNLOADED = "AI Overview not loaded"
 TRUNCATED = "AI Overview truncated"
@@ -200,7 +204,7 @@ def _chatgpt(j):
                 [common.source(names[k]["url"], how, names[k].get("title"), names[k].get("source_name"))]
         return out
 
-    ads = {a.get("url") for a in j.get("ads") or [] if isinstance(a, dict)}
+    ads = {common.text(a.get("url")) for a in common.cards(j.get("ads"))}
     links = [common.source(u, common.LINKED, t) for u, t in text_links if u not in ads and chatgpt.own_link(u)]
     if cited is None:
         everything = [k for k, entries in pages.items()
@@ -216,7 +220,41 @@ def _chatgpt(j):
             chatgpt.mark_quotes(stream.marks, marked, md)
         used = marked + links + sources(found or [], common.IN_LIST)
         not_told = [LISTED] if found is None else []
-    return Answer(md, j.get("response_text") or "", j.get("llm_model"), common.usable(used), not_told=not_told)
+    return Answer(md, j.get("response_text") or "", j.get("llm_model"), common.usable(used), not_told=not_told,
+                  products=_chatgpt_products(j), ads=_chatgpt_ads(j), places=_places(j),
+                  search_queries=common.texts(j.get("search_queries")))
+
+
+def _chatgpt_products(j):
+    """A card repeats its first offer (with the shop's name where the offer has the seller's), so its own merchant and
+    price count only when it has no offers."""
+    def offer(x):
+        return common.offer(x.get("merchant"), x.get("url"), (x.get("price"), x.get("price_str")), (None, None),
+                            x.get("currency"))
+    return [Product(name, ANSWER, common.text(p.get("description")), common.amount(p.get("rating")),
+                    common.count(p.get("reviews_count")), common.text(p.get("badge")),
+                    [o for x in common.cards(p.get("offers")) for o in offer(x)] or offer(p))
+            for p in common.cards(j.get("shopping_products")) if (name := common.text(p.get("title")))]
+
+
+def _chatgpt_ads(j):
+    out = []
+    for a in common.cards(j.get("ads")):
+        n, currency = common.price(a.get("price"), a.get("price_str"), a.get("currency"))
+        before, _ = common.price(a.get("price_strikethrough"), a.get("price_strikethrough_str"), None)
+        info = a.get("advertiser_info")
+        out.append(Ad(ANSWER, common.text(a.get("ad_type")),
+                      common.text(info.get("name")) if isinstance(info, dict) else None, common.text(a.get("title")),
+                      common.text(a.get("description")), n, before, currency, common.text(a.get("url"))))
+    return [a for a in out if a.advertiser or a.title]
+
+
+def _places(j):
+    """The places of a ChatGPT or an AI Mode answer; AI Mode gives no listing URL."""
+    return [Place(name, ANSWER, common.text(p.get("category")), common.amount(p.get("rating")),
+                  common.count(p.get("rating_count")), common.text(p.get("price")), common.text(p.get("address")),
+                  common.text(p.get("website")), common.text(p.get("url")))
+            for p in common.cards(j.get("places")) if (name := common.text(p.get("title")))]
 
 
 def _gemini(j):
@@ -240,14 +278,32 @@ def _ai_mode(j, page):
                           answer_quote=c["text"] if c.get("text") and c["text"].strip() in text else "")
             for c in j.get("citations") or [] for u in c.get("urls") or []]
     md = google.answer_md(page)
-    return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used))
+    products = [Product(name, ANSWER, common.text(p.get("description")), common.amount(p.get("rating")),
+                        common.count(p.get("reviews_count")),
+                        offers=common.offer(p.get("merchant"), p.get("url"), (p.get("price"), p.get("price_str")),
+                                            (p.get("price_old"), p.get("price_old_str")), p.get("currency")))
+                for p in common.cards(j.get("products")) if (name := common.text(p.get("title")))]
+    return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used), products=products,
+                  ads=_sponsored(j), places=_places(j))
+
+
+def _sponsored(j):
+    """The text ads under "Sponsored" in an AI Mode answer. Their links are Google's ad redirects, and they show no
+    site."""
+    out = []
+    for a in common.cards(j.get("sponsored_results")):
+        source = a.get("source") if isinstance(a.get("source"), dict) else {}
+        url, site = common.ad_link(source.get("url"))
+        out.append(Ad(ANSWER, "text", common.text(source.get("title")), common.text(a.get("title")),
+                      common.text(a.get("description")), url=url, site=site))
+    return [a for a in out if a.advertiser or a.title]
 
 
 def _ai_overview(j, page):
-    """An AI Overview and the search's organic results. The answer comes from the page's markdown when the reply has it:
-    the json drops the names of the places Google shows as cards or links. The sources are always the json's: the
-    source panel when there is one (rare), then every fragment's and bullet point's references, each with that text as
-    its answer quote; in an unknown shape, every link."""
+    """An AI Overview, and the search's organic results, products and ads, which Google shows around it. The answer
+    comes from the page's markdown when the reply has it: the json drops the names of the places Google shows as cards
+    or links. The sources are always the json's: the source panel when there is one (rare), then every fragment's and
+    bullet point's references, each with that text as its answer quote; in an unknown shape, every link."""
     aio = _find_aio(j)
     if isinstance(aio, list):
         aio = aio[0] if aio else None
@@ -268,7 +324,30 @@ def _ai_overview(j, page):
     md = google.answer_md(page)
     serp = j.get("results") if isinstance(j.get("results"), dict) else {}
     return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used),
-                  organic=common.organic(serp.get("organic")))
+                  organic=common.organic(serp.get("organic")), products=_popular_products(serp), ads=_paid(serp))
+
+
+def _popular_products(serp):
+    """The page's product carousels, in order. A card's link is Google's product viewer; a few give their seller's
+    instead, as a redirect."""
+    out = []
+    for p in [p for block in common.cards(serp.get("popular_products")) for p in common.cards(block)]:
+        offers = [o for s in common.cards(p.get("sellers")) for o in common.offer(
+            s.get("seller_name"), s.get("url") or p.get("url"), (None, s.get("price_str")),
+            (None, s.get("price_old_str")), p.get("currency"))]
+        out.append(Product(common.text(p.get("title")), RESULTS_PAGE, common.text(p.get("description")),
+                           common.amount(p.get("rating")), common.count(p.get("rating_count")), offers=offers))
+    return [p for p in out if p.name]
+
+
+def _paid(serp):
+    """The page's text ads. They name no advertiser, only the site they show."""
+    out = []
+    for a in common.cards(serp.get("paid")):
+        url, site = common.ad_link(a.get("url"), a.get("url_shown"))
+        out.append(Ad(RESULTS_PAGE, "text", title=common.text(a.get("title")), description=common.text(a.get("desc")),
+                      url=url, site=site))
+    return [a for a in out if a.title]
 
 
 def parse(engine, resp):

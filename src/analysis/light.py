@@ -214,12 +214,15 @@ def page(con, page_id):
 
 
 def answer(con, response_id):
-    """After an answer was extracted (and its mentions matched): the domains of its pages and organic results,
-    facts for its pages that have none yet, its answer facts and its source facts. The caller commits."""
+    """After an answer was extracted (and its mentions matched): the domains of its pages, organic results, offers, ads
+    and places, facts for its pages that have none yet, its answer facts and its source facts. The caller commits."""
     page_ids = [r[0] for r in con.execute("SELECT DISTINCT page_id FROM sources WHERE response_id = ?", (response_id,))]
     domains.sync(con, [r[0] for r in con.execute(
         "SELECT p.domain FROM sources s JOIN pages p ON p.id = s.page_id WHERE s.response_id = ? "
-        "UNION SELECT domain FROM organic_results WHERE response_id = ?", (response_id, response_id))])
+        "UNION SELECT domain FROM organic_results WHERE response_id = ? "
+        "UNION SELECT o.domain FROM offers o JOIN products p ON p.id = o.product_id WHERE p.response_id = ? "
+        "UNION SELECT domain FROM ads WHERE response_id = ? UNION SELECT domain FROM places WHERE response_id = ?",
+        (response_id,) * 5)])
     if page_ids:
         have = {r[0] for r in con.execute(f"SELECT page_id FROM page_facts WHERE page_id IN ({_in(page_ids)})",
                                           page_ids)}

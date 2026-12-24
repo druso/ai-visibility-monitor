@@ -77,12 +77,12 @@ itself for a moment, so on Postgres:
   `SELECT pid, state, xact_start, left(query, 80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
 - **Going back to an earlier release:** its code leaves a database with a newer schema as it is and says so in its
   output. Whether it can work with that schema depends on the change: the release's notes say. **No release up to
-  `v0.7.0` can read schema version 2** (`sources.role`). So take a backup before raising the pin over it ([Logs and
+  `v0.7.0` can read schema version 3** (`sources.role`). So take a backup before raising the pin over it ([Logs and
   backups](#logs-and-backups)): going back is restoring that backup with the old release. What an old release does when
-  it is started on version 2 without that:
+  it is started on version 3 without that:
   - `v0.7.0` starts and its queries fail; the database isn't changed.
   - An earlier one, on Postgres, stops at start; the database isn't changed.
-  - An earlier one, on SQLite, starts, puts its own `source_details` view back and leaves the version at 2; its queries
+  - An earlier one, on SQLite, starts, puts its own `source_details` view back and leaves the version at 3; its queries
     fail, and so do the new release's afterwards (`no such column: s.source_type`). No data is lost: apply the schema
     again (next point) with the new release.
 - **Applying it again:** a database with the current version isn't checked, so a view or an index dropped or replaced
@@ -199,8 +199,8 @@ start it creates the schema and seeds empty configuration tables, but it calls n
    ticks update it as they poll the rest. The summary then names each engine whose latest finished run lost its
    sources (source health, under Alerts).
 3. **Re-derives** past data when a deploy changed the code that derives it (`collection/derived.py`: a hash of every
-   extractor version, `light.VERSION` and `mentions.VERSION`, in `scheduler_state` row `rebuild`): re-extracts the
-   answers an older parser read, rebuilds brand mentions and the light analyses, checks new quotes. Otherwise, when the
+   extractor version and declared coverage, `light.VERSION` and `mentions.VERSION`, in `scheduler_state` row `rebuild`): re-extracts the
+   answers an older parser read, rebuilds brand matches and the light analyses, checks new quotes. Otherwise, when the
    configuration changed in the app (brands, domain labels, active prompts), rebuilds mentions and the light analyses.
    Stored pages that older extraction rules read (`page_versions.extractor_version`) are read again from their HTML,
    paused too, for up to `TICK["pages_reextract_s"]` (180 s), committed every 50 pages; later ticks carry on

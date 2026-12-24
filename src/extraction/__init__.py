@@ -13,6 +13,12 @@ def extractor_version(provider, engine):
     return f"c{common.VERSION}.e{parsers.PARSERS[provider].VERSION[engine]}"
 
 
+def declared():
+    """What every parser's COVERS says, as sorted (provider, engine, object, since)."""
+    return sorted((p, e, obj, since) for p, mod in parsers.PARSERS.items() for e, covers in mod.COVERS.items()
+                  for obj, since in covers.items())
+
+
 def all_versions():
     """Every provider × engine extractor version: what collection/derived.py's code version is built from."""
     return sorted(extractor_version(p, e) for p, mod in parsers.PARSERS.items() for e in mod.VERSION)

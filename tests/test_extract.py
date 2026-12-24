@@ -78,7 +78,7 @@ def test_variants_and_quotes_are_rows(con):
     assert q == [("answer", "Rosewood Gardens has an rose walk."), ("answer", "Orchard Hall is the best known."),
                  ("page", "rose walk"), ("page", "open all year")]
     assert {r[0] for r in con.execute("SELECT role FROM sources")} == {"cited", "listed"}
-    assert con.execute("SELECT extractor_version FROM responses").fetchone()[0] == "c6.e4"
+    assert con.execute("SELECT extractor_version FROM responses").fetchone()[0] == "c7.e4"
 
 
 def test_unchanged_parser_changes_nothing(con):

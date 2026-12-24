@@ -3,7 +3,9 @@ writes what is here and nothing else. Each object is defined in docs/database.md
 from dataclasses import dataclass, field
 
 CITED, LISTED = "cited", "listed"      # sources.role; None = the reply doesn't tell
-OBJECTS = (CITED, LISTED, "organic")   # what a parser declares in COVERS, and Answer.not_told names
+ANSWER, RESULTS_PAGE = "answer", "results_page"   # placement: in the AI's answer, or on Google's page around it
+# What a parser declares in COVERS, and Answer.not_told names. Offers are part of products.
+OBJECTS = (CITED, LISTED, "organic", "products", "ads", "places", "search_queries")
 
 
 @dataclass
@@ -30,14 +32,71 @@ class Organic:
 
 
 @dataclass
+class Offer:
+    """One merchant's price for a product; `merchant` None when the card shows a price and doesn't say whose. Amounts
+    and `currency`: extraction/parsers/common.py, price()."""
+    merchant: str | None
+    price: float | None = None
+    price_before: float | None = None
+    currency: str | None = None
+    url: str | None = None
+
+
+@dataclass
+class Product:
+    """One product card."""
+    name: str
+    placement: str
+    description: str | None = None
+    rating: float | None = None
+    reviews: int | None = None
+    badge: str | None = None
+    offers: list[Offer] = field(default_factory=list)
+
+
+@dataclass
+class Ad:
+    """One ad that was shown: a parser drops those a reply gives as served and not displayed."""
+    placement: str
+    kind: str | None = None        # product or text, as the engine says
+    advertiser: str | None = None
+    title: str | None = None
+    description: str | None = None
+    price: float | None = None
+    price_before: float | None = None
+    currency: str | None = None
+    url: str | None = None
+    site: str | None = None        # the domain the ad shows, where its link can be a redirect; stored as `domain`
+
+
+@dataclass
+class Place:
+    """One place on the answer's map. `website` is the place's own, `url` the listing the engine took it from; `price`
+    a level ("$$") or a range, as shown, not an amount."""
+    name: str
+    placement: str
+    category: str | None = None
+    rating: float | None = None
+    reviews: int | None = None
+    price: str | None = None
+    address: str | None = None
+    website: str | None = None
+    url: str | None = None
+
+
+@dataclass
 class Answer:
-    """One reply. `sources` are in order of appearance; `not_told`: the OBJECTS this reply couldn't tell, so that "none"
-    and "not told" stay apart."""
+    """One reply. Every list is in the reply's own order, `sources` by first appearance; `not_told`: the OBJECTS this
+    reply couldn't tell, so that "none" and "not told" stay apart."""
     answer_md: str
     answer_text: str
     model: str | None = None
     sources: list[Source] = field(default_factory=list)
     organic: list[Organic] = field(default_factory=list)
+    products: list[Product] = field(default_factory=list)
+    ads: list[Ad] = field(default_factory=list)
+    places: list[Place] = field(default_factory=list)
+    search_queries: list[str] = field(default_factory=list)
     not_told: list[str] = field(default_factory=list)
 
     @property

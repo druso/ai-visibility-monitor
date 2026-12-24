@@ -147,6 +147,7 @@ def _extract(con, response_id, engine, provider, brands):
         with db.savepoint(con):
             store.extract(con, response_id, engine, provider, store.raw_reply(con, response_id))
             mentions.mentions(con, [response_id], brands)
+            mentions.object_brands(con, [response_id], brands)
             light.answer(con, response_id)
     except Exception as e:
         traceback.print_exc()

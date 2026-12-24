@@ -100,6 +100,16 @@ def test_resolved_redirects_become_sources(con):
     assert redirects.resolve(con, direct=Direct({})) == {}
 
 
+def test_the_brands_of_what_the_answer_shows_follow(con):
+    """An older parser read no products: the extraction that follows a redirect does, and their brands are matched."""
+    raw = reply(("Orchard Hall is open from 8 AM.", [A]))
+    raw["results"][0]["json"]["products"] = {"items": [{"title": "Orchard Hall Seed Box"}]}
+    con.execute("UPDATE responses SET raw_json = ? WHERE id = 2", (gzip.compress(json.dumps(raw).encode()),))
+    redirects.resolve(con, direct=Direct({A: to(PAGE_A), B: to(PAGE_B)}))
+    assert [r[0] for r in con.execute("SELECT b.name FROM product_brands j JOIN brands b ON b.id = j.brand_id")] == [
+        "Orchard Hall"]
+
+
 def test_a_dead_redirect_fails_after_its_attempts(con):
     direct = Direct({A: to(PAGE_A), B: {"status": 200}})
     for attempt in (1, 2, 3):

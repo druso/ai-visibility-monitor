@@ -245,6 +245,91 @@ CREATE TABLE IF NOT EXISTS source_redirects (
     UNIQUE (response_id, url)
 );
 
+-- The product cards of an answer, or of Google's results page around it (placement); docs/database.md, "Product".
+CREATE TABLE IF NOT EXISTS products (
+    id           INTEGER PRIMARY KEY,
+    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    placement    TEXT NOT NULL CHECK (placement IN ('answer', 'results_page')),
+    position     INTEGER NOT NULL,       -- order in the reply, within the placement
+    name         TEXT NOT NULL,
+    description  TEXT,
+    rating       REAL,
+    reviews      INTEGER,
+    badge        TEXT,                   -- the engine's label on the card ("Gardener's choice")
+    UNIQUE (response_id, placement, position)
+);
+
+-- One merchant's price for a product: the only place a product's price is.
+CREATE TABLE IF NOT EXISTS offers (
+    id            INTEGER PRIMARY KEY,
+    product_id    INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    position      INTEGER NOT NULL,
+    merchant      TEXT,                  -- NULL = the card has a price and doesn't say whose
+    price         REAL,                  -- NULL = none, or not readable as one amount
+    price_before  REAL,                  -- the price struck through
+    currency      TEXT,                  -- the code the reply gives; without one, the sign as shown ("$")
+    url           TEXT,
+    url_key       TEXT,                  -- to compare with pages.url_key; no pages row
+    domain        TEXT,                  -- NULL (as url_key) for Google's own links
+    UNIQUE (product_id, position)
+);
+
+-- The ads shown in an answer, or on Google's results page around it.
+CREATE TABLE IF NOT EXISTS ads (
+    id            INTEGER PRIMARY KEY,
+    response_id   INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    placement     TEXT NOT NULL CHECK (placement IN ('answer', 'results_page')),
+    position      INTEGER NOT NULL,
+    kind          TEXT,                  -- product | text, as the engine says; NULL = it doesn't
+    advertiser    TEXT,
+    title         TEXT,
+    description   TEXT,
+    price         REAL,                  -- price, price_before, currency: as in offers
+    price_before  REAL,
+    currency      TEXT,
+    url           TEXT,
+    url_key       TEXT,
+    domain        TEXT,
+    UNIQUE (response_id, placement, position)
+);
+
+-- The places on an answer's map.
+CREATE TABLE IF NOT EXISTS places (
+    id           INTEGER PRIMARY KEY,
+    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    placement    TEXT NOT NULL CHECK (placement IN ('answer', 'results_page')),
+    position     INTEGER NOT NULL,
+    name         TEXT NOT NULL,
+    category     TEXT,
+    rating       REAL,
+    reviews      INTEGER,
+    price        TEXT,                   -- a level ("$$") or a range, as shown: not an amount
+    address      TEXT,
+    website      TEXT,                   -- the place's own site; url_key and domain are its
+    url_key      TEXT,
+    domain       TEXT,
+    url          TEXT,                   -- the listing the engine took the place from
+    UNIQUE (response_id, placement, position)
+);
+
+-- The searches the assistant ran for an answer.
+CREATE TABLE IF NOT EXISTS search_queries (
+    id           INTEGER PRIMARY KEY,
+    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    text         TEXT NOT NULL,
+    UNIQUE (response_id, position)
+);
+
+-- What each parser declares its replies hold (COVERS): written from the code by extraction.store.write_coverage().
+CREATE TABLE IF NOT EXISTS coverage (
+    provider  TEXT NOT NULL,
+    engine    TEXT NOT NULL,
+    object    TEXT NOT NULL,             -- extraction.model.OBJECTS
+    since     TEXT,                      -- date of the first reply known to hold it; NULL = only documented
+    PRIMARY KEY (provider, engine, object)
+);
+
 -- Analysis (rebuildable: never touches the extracted tables) -----------------------
 
 CREATE TABLE IF NOT EXISTS mentions (
@@ -255,6 +340,26 @@ CREATE TABLE IF NOT EXISTS mentions (
     mention_count  INTEGER NOT NULL,
     snippet        TEXT,                 -- text around the first match, to spot false positives
     PRIMARY KEY (response_id, brand_id)
+);
+
+-- Tracked brands in a product's name, an ad's advertiser or title, a place's name (common.brands.brand_mentions).
+-- Never mentions: those are the answer's text.
+CREATE TABLE IF NOT EXISTS product_brands (
+    product_id  INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    PRIMARY KEY (product_id, brand_id)
+);
+
+CREATE TABLE IF NOT EXISTS ad_brands (
+    ad_id       INTEGER NOT NULL REFERENCES ads(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    PRIMARY KEY (ad_id, brand_id)
+);
+
+CREATE TABLE IF NOT EXISTS place_brands (
+    place_id    INTEGER NOT NULL REFERENCES places(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    PRIMARY KEY (place_id, brand_id)
 );
 
 -- Whether a page quote is on a page version (scraper.check_quotes): every version of the source's page, or of

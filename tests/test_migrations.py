@@ -1,10 +1,14 @@
 """storage/migrations.py on a database made by an earlier release: tests/fixtures/schema_v1/ is the schema of version 1,
 on either database. The releases before it have the same tables and no schema_version."""
+import gzip
+import json
 import sqlite3
 from pathlib import Path
 
 import pytest
 
+from card_replies import CHATGPT
+from collection import derived
 from conftest import DATABASES, postgres
 from dashboard.queries import metrics, sources
 from storage import db, health
@@ -68,6 +72,8 @@ def upgrade(request, tmp_path):
             with psycopg.connect(url) as raw:
                 raw.execute((V1 / "schema_pg.sql").read_text())
                 fill(raw.execute)
+                for table in ("pages", "sources", "quotes"):   # filled with their ids: new rows come after them
+                    raw.execute(f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), 100)")
                 raw.execute(versions[release])
             opened.append(db.connect())
             return opened[-1]
@@ -115,6 +121,27 @@ def test_the_migration_runs_again_without_effect(upgrade):
     con.commit()
     db.ensure_schema(con, "test")
     assert everything(con) == before
+
+
+@pytest.mark.parametrize("release", ["v0.7.0", "v0.6.0"])
+def test_the_first_rebuild_fills_the_new_tables(upgrade, release):
+    """The migration leaves them empty: what they hold comes from the stored replies, once, and a second one changes
+    nothing."""
+    con = upgrade(release)
+    tables = ("products", "offers", "ads", "places", "search_queries", "coverage", "ad_brands", "place_brands")
+    assert not any(rows(con, f"SELECT * FROM {t}") for t in tables)
+    con.execute("UPDATE responses SET raw_json = ?", (gzip.compress(json.dumps(CHATGPT).encode()),))
+    con.commit()
+    db.seed(con)
+    assert derived.due(con)
+    derived.rebuild(con)
+    first = {t: sorted(rows(con, f"SELECT * FROM {t}"), key=repr) for t in tables}
+    assert all(first.values()) and len(first["products"]) == 4 and len(first["ads"]) == 3
+    assert not derived.due(con)
+    con.execute("UPDATE responses SET extractor_version = NULL, extracted_hash = NULL")
+    con.commit()
+    derived.rebuild(con)
+    assert {t: sorted(rows(con, f"SELECT * FROM {t}"), key=repr) for t in tables} == first
 
 
 def test_the_dashboard_reads_a_migrated_database_before_the_first_tick(upgrade):
