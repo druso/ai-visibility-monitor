@@ -10,6 +10,7 @@ import inspect
 import json
 import re
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -24,6 +25,8 @@ from storage import db
 CALL_LOG = config.DATA_DIR / "mcp_calls.jsonl"   # stdio only; None over HTTP (the container's disk is temporary)
 LOG_STREAM = sys.stderr                           # stdio: stdout is the MCP channel; HTTP: stdout
 caller = contextvars.ContextVar("caller", default="local")   # the token's name over HTTP
+MAX_OPEN = 3   # calls (so connections) open at once per process: three processes fit in a login's limit (role_sql())
+_slots = threading.BoundedSemaphore(MAX_OPEN)
 
 
 def log(event):
@@ -46,7 +49,8 @@ def _rows(result):
 
 
 def wrap(fn, connect=db.connect_readonly):
-    """The tool as MCP sees it: fn's parameters without `con`; runs fn on a fresh read-only connection."""
+    """The tool as MCP sees it: fn's parameters without `con`; runs fn on a fresh read-only connection.
+    At most MAX_OPEN calls run at once in the process; the others wait their turn (the logged ms include the wait)."""
     sig = inspect.signature(fn)
     public = sig.replace(parameters=list(sig.parameters.values())[1:])
 
@@ -55,11 +59,12 @@ def wrap(fn, connect=db.connect_readonly):
         t = time.perf_counter()
         event = {"tool": fn.__name__, "args": kwargs}
         try:
-            con = connect()
-            try:
-                result = fn(con, **kwargs)
-            finally:
-                con.close()
+            with _slots:
+                con = connect()
+                try:
+                    result = fn(con, **kwargs)
+                finally:
+                    con.close()
         except tools.Invalid as e:
             log({**event, "ms": round((time.perf_counter() - t) * 1000), "outcome": "invalid", "error": str(e)})
             raise ToolError(str(e)) from e

@@ -16,13 +16,10 @@ GRANTED = (
 GROUP = "geo_mcp"   # holds the grants; each person logs in with their own role in it
 
 
-SERVICE = "service"   # the hosted server's login: more connections (two people's parallel calls each open one)
-
-
 def role_sql(name=None, database="railway"):
     """The SQL creating the group role and its grants (idempotent), and with `name` the login role
-    geo_mcp_<name> with a generated password (3 connections; the service 10). Run with the admin URL
-    (docs/mcp.md, "The database roles")."""
+    geo_mcp_<name> with a generated password (10 connections: three servers sharing the login, each with at
+    most server.MAX_OPEN open). Run with the admin URL (docs/mcp.md, "The database roles")."""
     lines = [
         "-- Read-only access for the MCP server. Run with the admin URL.",
         "DO $$ BEGIN",
@@ -39,8 +36,7 @@ def role_sql(name=None, database="railway"):
         role, password = f"{GROUP}_{name}", secrets.token_urlsafe(24)
         lines += [
             "",
-            f"CREATE ROLE {role} LOGIN PASSWORD '{password}' CONNECTION LIMIT {10 if name == SERVICE else 3} "
-            f"IN ROLE {GROUP};",
+            f"CREATE ROLE {role} LOGIN PASSWORD '{password}' CONNECTION LIMIT 10 IN ROLE {GROUP};",
             f"ALTER ROLE {role} SET default_transaction_read_only = on;",
             f"ALTER ROLE {role} SET statement_timeout = '15s';",
             f"ALTER ROLE {role} SET idle_in_transaction_session_timeout = '60s';",
