@@ -24,6 +24,8 @@ DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_te
   right to create databases. `tests/conftest.py` refuses a host other than `localhost` / `127.0.0.1` / `::1` /
   `postgres` (a container reached by its service name; CI connects on `localhost:5432`), and a database name without
   `test`.
+- **In parallel:** add `-n 4` (pytest-xdist; about half the CPUs). Each worker is a process of its own, so it gets its
+  own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
   `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`: collection end to end, the LLM queue and its
   batches, every dashboard metric and search, the recorded costs and the Azure limit, source health per engine), plus
@@ -31,6 +33,33 @@ DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_te
   SQLite copies with every table and row).
 - To run another test module on both databases, give its database fixture `params=DATABASES` and open the
   connection with `conftest.database(request.param, path)`.
+
+## Before and after a release
+
+`scripts/release_check.py` runs every check a release needs, against the instances' folders given as arguments
+(clones or worktrees that each have `config/`, `instance_tests/` and a `Dockerfile`). When to use it:
+[deployment.md](deployment.md#releasing). It needs Docker, and it never merges, tags, pushes or deploys.
+
+```bash
+.venv/bin/python scripts/release_check.py <instance folder>...                  # before the tag
+.venv/bin/python scripts/release_check.py --image vX.Y.Z <instance folder>...   # once the image is published
+```
+
+- **Before the tag,** from a checkout of `develop`: the core's tests in parallel on SQLite and on a throwaway Postgres
+  it starts itself, then each instance's `instance_tests` against this code. It doesn't start unless the branch is
+  `develop`, equal to `origin/develop`. It ends with the commit it checked and a draft of the tag's message: the merges
+  since the highest version tag. For an instance that must adapt to the release, pass the worktree of the branch that
+  raises its pin.
+- **With `--image`,** each instance's image is built on that release and its tests run inside it. The instance's
+  `Dockerfile` must take the version from `ARG CORE_VERSION` in its `FROM`. It warns when the `Dockerfile` pins another
+  version, since that one is what gets deployed.
+- **In both,** it doesn't start if a checkout it tests has uncommitted changes, and the result is void if one changes
+  while it runs. A skipped or deselected test counts as a failure. The shell's `GEO_*`, `PYTEST_*` and database
+  variables don't reach the tests.
+- Every check runs even if one fails, with a line each and the output of those that failed; the exit code is 1 on any
+  failure. A command that hangs is stopped at its time limit. However the script ends, Ctrl-C and `kill -9` included,
+  the processes, containers, images and temporary files it made are removed.
+- A new check is a function that returns whether it passed, one line and its output, added to the list in `main()`.
 
 ## Test data
 
@@ -50,8 +79,9 @@ still queued, but no answers, pages or analysis results, with and without an ana
 state or a one-line reason, never an exception. A new page or tool belongs in its lists.
 
 **An instance's own configuration** is not tested here. An instance can keep checks of its own next to its
-configuration folder and run them against the core's code (a core checkout, or the image's `/app/src` on the path,
-with `GEO_CONFIG_DIR` set): for example that its brands compile, its seed files fill an empty database
+configuration folder, in `instance_tests/`, and run them against the core's code with `GEO_CONFIG_DIR` set: `src/` of
+the core checkout that `GEO_CORE_DIR` names (their `conftest.py` puts it on the path), or the image's `/app/src`. For
+example that its brands compile, its seed files fill an empty database
 (`storage.db.seed`), every analysis loads (`llm.definitions.load`), every eval case builds a request and its
 expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()`), and the core's files name none of
 its brands, sites or places.
@@ -75,8 +105,9 @@ the Docker image on a version tag (`v1.2.3`) and publishes it to GitHub Containe
 
 ## Dependencies
 
-- `requirements.txt` lists what the app needs, with minimum versions; `requirements-dev.txt` adds pytest and
-  `ipykernel`, to run the query layer from a local Jupyter notebook (no notebook is tracked).
+- `requirements.txt` lists what the app needs, with minimum versions; `requirements-dev.txt` adds pytest,
+  `pytest-xdist` (tests in parallel) and `ipykernel`, to run the query layer from a local Jupyter notebook (no notebook
+  is tracked).
 - `constraints.txt` pins the exact versions the tests passed on (a `pip freeze` of the dev venv, Python 3.12).
   Every install goes through it, so a deploy builds what was tested:
 
