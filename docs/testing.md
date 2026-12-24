@@ -119,15 +119,14 @@ without them it says `SKIPPED: no word list`. It needs only Python and git.
 ```bash
 python3 scripts/check_neutral.py --require                 # before a push
 python3 scripts/check_neutral.py --text message.txt        # one text, before it is published
-python3 scripts/check_neutral.py --print-words | gh secret set NEUTRAL_WORDS   # when the words change
+python3 scripts/check_neutral.py --print-words              # the whole list
 ```
 
 - **Where the words come from:** `neutral-words.txt` in the folder above the checkout, and the brand names in the
   `config/brands.json` of every instance next to the checkout (linked worktrees are skipped) or given as an argument.
   A brand's `patterns` are not read: add the spellings worth guarding to the file. If the environment has
-  `NEUTRAL_WORDS`, as in CI, only that: separated by commas, as `--print-words` prints it. `--require` fails when there
-  is no word, and locally when the file or the instances' brands are missing. If `--print-words` fails it prints no
-  words, so the secret ends up empty and CI fails.
+  `NEUTRAL_WORDS`, only that: separated by commas, as `--print-words` prints it. `--require` fails when there is no
+  word, or when the file or the instances' brands are missing.
 - **The list:** one entry per line; `#` starts a comment. An entry of 8 letters or more is found anywhere, a shorter
   one only as whole words: `name*` and `*name` lift that at that end (needed for a script written without spaces).
   `!name` drops a brand name that is an everyday word. An entry without letters is an error.
@@ -138,28 +137,24 @@ python3 scripts/check_neutral.py --print-words | gh secret set NEUTRAL_WORDS   #
   (message, paths and each version of each file, so also a name added and then removed); the messages of the tags since
   then. The last release is the highest version tag (`v1.2.3`) that doesn't contain the commit being checked, so a
   release's own tag is checked too. `--since REF` starts after another commit, `--since root` reads the whole history.
-- **What it says:** `path:line: word` for each place, and always the number of words with a short code of the list. A
-  place marked `(blob …)` is in an earlier version: `git log --find-object=<blob>` names its commits. With `CI` set it
-  says only how many places there are, since a place in a public file gives the word away: run it locally to see them.
-  The code tells whether CI's list is the local one. The exit code is 0 when clean, 1 when it found a name, 2 when it
-  couldn't check.
-- **Its limits:** CI finds a name once it is already public. A git `pre-push` hook can run it before: it should
+- **What it says:** `path:line: word` for each place, and always the number of words. A place marked `(blob …)`
+  is in an earlier version: `git log --find-object=<blob>` names its commits. The exit code is 0 when clean, 1 when it found a name, 2
+  when it couldn't check.
+- **It runs only on the maintainer's computer:** in [`release_check.py`](#before-and-after-a-release), and in a git
+  `pre-push` hook if the clone has one, so that a name is found before it is public. Such a hook should
   check the commits being pushed (each in a temporary worktree, with `NEUTRAL_WORDS` set from `--print-words`), since
-  the script reads the checkout it is in and its `HEAD`. A name in a pushed commit keeps the check failing until the
-  next release even once the file is fixed. It doesn't read binary files (images), branch names, commit authors or
-  pull request texts, and it can't know a name nobody listed.
+  the script reads the checkout it is in and its `HEAD`.
+- **Its limits:** a name in a commit keeps the check failing until the next release even once the file is fixed.
+  It doesn't read binary files (images), branch names, commit authors or pull request texts, and it can't know a name
+  nobody listed.
 
 ## CI
 
 `.github/workflows/tests.yml` runs the whole suite on every push to `main`, `develop` or `task/**` and on pull
 requests to `main` or `develop`: Python 3.12, the pinned versions, SQLite and a Postgres 16 service.
 
-`.github/workflows/neutral.yml` runs the [brand neutrality](#brand-neutrality) check on every pushed branch and on pull
-requests to `main` or `develop`, with the words from the repository secret `NEUTRAL_WORDS`. It fails if the secret is
-missing, except on a fork or a pull request from one, where GitHub gives no secret: it only warns.
-
-`.github/workflows/release.yml` runs that check on a version tag (`v1.2.3`), then builds the Docker image and publishes
-it to GitHub Container Registry ([deployment.md](deployment.md)). If the check fails, no image is built.
+`.github/workflows/release.yml` builds the Docker image on a version tag (`v1.2.3`) and publishes it to GitHub
+Container Registry ([deployment.md](deployment.md)).
 
 ## Dependencies
 
