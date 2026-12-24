@@ -59,8 +59,8 @@ def show_answer(d, title):
         with st.container(height=420):
             st.markdown(highlight(a["answer_md"], d["brands"], false), unsafe_allow_html=True)
     src, quotes = d["sources"], d["quotes"]
-    for role, label in qa.ROLES.items():
-        rows = src[src["role"] == role]
+    for role, label in [*qa.ROLES.items(), (None, qa.ROLE_UNKNOWN)]:
+        rows = src[src["role"].isna() if role is None else src["role"] == role]
         if len(rows):
             with st.expander(f"{label} ({len(rows)})"):
                 for _, x in rows.iterrows():

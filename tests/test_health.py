@@ -111,21 +111,54 @@ def test_too_little_to_judge(con):
     assert states(con)[-1] == "not enough history"   # only one unflagged run in the baseline
 
 
+def forget_roles(con, run, engine, n, skip=0):
+    """n of the run's answers no longer tell which pages they cite, after leaving `skip` alone."""
+    for (rid,) in con.execute("SELECT id FROM responses WHERE run_id = ? AND engine = ? ORDER BY id LIMIT ? OFFSET ?",
+                              (run, engine, n, skip)).fetchall():
+        con.execute("UPDATE sources SET role = NULL WHERE response_id = ?", (rid,))
+        con.execute("UPDATE responses SET not_told = ? WHERE id = ?", ('["cited", "listed"]', rid))
+    con.commit()
+
+
 def test_one_answer_with_unknown_roles_flags_the_run(con):
     """Even in a run too small to judge, and it stays out of the baseline of the next ones."""
     runs = [add_run(con, date, {"chatgpt": (20, 18, 3), "gemini": (3, 3, 2)}) for date in DATES[:4]]
     for engine in ("chatgpt", "gemini"):
-        rid = con.execute("SELECT MIN(id) FROM responses WHERE run_id = ? AND engine = ?", (runs[3], engine)).fetchone()[0]
-        con.execute("UPDATE sources SET role = NULL WHERE response_id = ?", (rid,))
-        con.execute("UPDATE responses SET not_told = ? WHERE id = ?", ('["cited", "listed"]', rid))
-    con.execute("UPDATE responses SET not_told = ? WHERE run_id = ?", ('["listed"]', runs[2]))   # not a loss of citations
+        forget_roles(con, runs[3], engine, 1)
+    con.execute("UPDATE responses SET not_told = ? WHERE run_id = ?", ('["listed"]', runs[2]))   # no citation lost
     con.commit()
-    assert states(con)[2:] == ["ok", "roles unknown"] and states(con, "gemini")[2:] == ["too few answers", "roles unknown"]
+    assert states(con)[2:] == ["ok", "roles unknown"]
+    assert states(con, "gemini")[2:] == ["too few answers", "roles unknown"]
     alert = next(a for a in health.alerts(con) if a["engine"] == "chatgpt")
-    assert health.describe(alert).startswith(f"chatgpt: roles unknown in run {runs[3]} ({DATES[3]}, oxylabs): 1 of 20 answers")
+    assert health.describe(alert).startswith(
+        f"chatgpt: roles unknown in run {runs[3]} ({DATES[3]}, oxylabs): 1 of 20 answers")
     add_run(con, DATES[4], {"chatgpt": (20, 18, 3)})
     last = [r for r in health.history(con) if r["engine"] == "chatgpt"][-1]
     assert last["state"] == "ok" and last["base_runs"] == 3
+
+
+def test_unknown_roles_hide_no_worse_state(con):
+    """The state is judged over the answers that tell their cited pages; the line says how many don't."""
+    # Of the 14 answers left: none cites, too few cite, nearly all do (18 of 20 cite, the unknown ones among them).
+    for engine, cited, state, share in (("chatgpt", 6, "no sources", "0 of 14"),
+                                        ("gemini", 11, "sources fell", "5 of 14"),
+                                        ("google_ai_mode", 19, "roles unknown", "6 of 20")):
+        for date in DATES[:3]:
+            add_run(con, date, {engine: (20, 18, 3)})
+        forget_roles(con, add_run(con, DATES[3], {engine: (20, cited, 3)}), engine, 6)
+        row = [r for r in health.history(con) if r["engine"] == engine][-1]
+        assert (row["state"], row["told"], row["roles_unknown"]) == (state, 14, 6)
+        line = health.describe(row)
+        assert f": {share} answers" in line and ("6 more don't tell which pages they cite" in line
+                                                 or state == "roles unknown")
+
+
+def test_a_run_whose_answers_all_hide_their_roles(con):
+    for date in DATES[:3]:
+        add_run(con, date, {"chatgpt": (20, 18, 3)})
+    forget_roles(con, add_run(con, DATES[3], {"chatgpt": (20, 18, 3)}), "chatgpt", 20)
+    (alert,) = health.alerts(con)
+    assert alert["state"] == "roles unknown" and "20 of 20 answers don't tell" in health.describe(alert)
 
 
 def test_an_engine_that_rarely_cites_never_alerts(con):

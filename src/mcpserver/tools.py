@@ -173,8 +173,8 @@ def _reads_redirects(con):
 
 def _source_health(con):
     """Source health (storage/health.py): `latest`, the state of each provider and engine's latest finished run, and
-    `flagged`, the runs that lost their sources or whose roles are unknown, with their figures: those since the start of their provider's default
-    window (it ends with that provider's latest run), and a latest one however old."""
+    `flagged`, the runs that lost their sources or whose roles are unknown, with their figures: those since the start of
+    their provider's default window (it ends with that provider's latest run), and a latest one however old."""
     if not _reads_redirects(con):
         return {"error": "not readable: the database role lacks SELECT on source_redirects (re-run --role-sql)"}
     history = health.history(con)
@@ -266,8 +266,8 @@ def get_metric(con, metric: Annotated[str, Field(description="Metric key (see th
 
 def get_sources(con, view: Literal["top_domains", "top_pages", "mix", "gap_matrix"] = "top_domains",
                 types: Annotated[list[Literal["cited", "listed"]] | None,
-                                 Field(description="Which pages count: cited (a source mark or a link in the answer) or "
-                                                   "listed (shown or found, not cited). Default: cited.")] = None,
+                                 Field(description="Which pages count: cited (a source mark or a link in the answer) "
+                                                   "or listed (shown or found, not cited). Default: cited.")] = None,
                 limit: Limit = LIMIT, provider: Provider = None, end: End = None, weeks: Weeks = 4,
                 engines: Engines = None, groups: Groups = None, perspective: Perspective = None):
     f = filters(con, provider, end, weeks, engines, groups, perspective)

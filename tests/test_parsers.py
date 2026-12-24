@@ -1,6 +1,7 @@
 """Reading replies (extraction/parsers/) and merging sources per page (extraction/store.py). What every parser
 guarantees: test_contract.py. Run with:
 DATABASE_URL= .venv/bin/pytest"""
+import json
 import re
 
 import pytest
@@ -43,11 +44,13 @@ def test_by_page_gives_a_page_one_role_and_one_rank():
 
 def test_chip_quotes_only_when_unambiguous():
     sources = [common.source(u, common.MARKED) for u in (
-        "https://spaguide.example/orchard-hall", "https://guidetovaldoria.example/a", "https://guidetovaldoria.example/b")]
+        "https://spaguide.example/orchard-hall", "https://guidetovaldoria.example/a",
+        "https://guidetovaldoria.example/b")]
     blocks = [("text", "Entry from 26 EUR."), ("chip", "spaguide.example"), ("text", "spaguide.example"), ("text", "+1"),
-              ("text", "Rosewood Gardens is 15 minutes away."), ("chip", "guidetovaldoria.example"), ("text", "Guide to Valdoria")]
+              ("text", "Rosewood Gardens is 15 minutes away."), ("chip", "guidetovaldoria.example"),
+              ("text", "Guide to Valdoria"), ("text", "Sources:"), ("chip", "spaguide.example")]
     chatgpt.chip_quotes(blocks, sources)
-    assert sources[0].answer_quotes == ["Entry from 26 EUR."]
+    assert sources[0].answer_quotes == ["Entry from 26 EUR."]          # "Sources:" is a label
     assert sources[1].answer_quotes == sources[2].answer_quotes == []   # two pages on that domain
 
 
@@ -143,13 +146,56 @@ def test_chatgpt_links_in_the_text():
     assert [p["rank"] for p in store.by_page(out.sources)] == [1, 2, 3]
 
 
+def mark_quotes(*texts, answer):
+    """The quotes a page gets from marks that follow these texts."""
+    used = [common.source(GUIDE, common.MARKED)]
+    chatgpt.mark_quotes([chatgpt.Mark([{"url": GUIDE}], t) for t in texts], used, answer)
+    return used[0].answer_quotes
+
+
 def test_chatgpt_marks_give_a_quote_only_where_it_is_certain():
-    """The text before a mark, when it is in the answer word for word; none for a mark under a whole list."""
-    marks = [chatgpt.Mark([{"url": GUIDE}], "Rosewood Gardens has a rose walk."),
-             chatgpt.Mark([{"url": GUIDE}], "Rosewood Gardens has a tulip walk."), chatgpt.Mark([{"url": POST}])]
-    used = [common.source(u, common.MARKED) for u in (GUIDE, POST)]
-    chatgpt.mark_quotes(marks, used, "**Rosewood Gardens** has a [rose walk](https://a.eu/).")
-    assert [x.answer_quotes for x in used] == [["Rosewood Gardens has a rose walk."], []]
+    """The text before a mark, when it is in the answer word for word and once."""
+    assert mark_quotes("Rosewood Gardens has a rose walk.", "Rosewood Gardens has a tulip walk.", "",
+                       answer="**Rosewood Gardens** has a [rose walk](https://a.eu/).") == [
+        "Rosewood Gardens has a rose walk."]
+    assert mark_quotes("Book ahead.", "Orchard Hall is quiet.",
+                       answer="Book ahead.\n\nOrchard Hall is quiet.\n\nBook ahead.") == ["Orchard Hall is quiet."]
+
+
+@pytest.mark.parametrize("text", ["Sources:", "Official website and reservations ·", "Orchard Hall |", "Tickets -",
+                                  "Tickets –", "Tickets — "])
+def test_a_label_is_no_quote(text):
+    assert mark_quotes(text, "Walk-in tickets: at the gate", answer=f"{text}\n\nWalk-in tickets: at the gate") == [
+        "Walk-in tickets: at the gate"]
+
+
+def test_chatgpt_mark_under_a_list_gives_no_quote():
+    """When the stream is read it alone decides: the paragraph above the chip, the list's last item, isn't taken."""
+    answer = [["The garden has a rose walk."], ["The garden has a pond."], [Cite(GUIDE)], ["Book ahead.", Cite(POST)]]
+    cited = [(GUIDE, "text"), (POST, "text")]
+    out = parsers.parse("oxylabs", "chatgpt", reply(answer, cited, found=[]))
+    assert quotes(out) == {GUIDE: [], POST: ["Book ahead."]}
+    out = parsers.parse("oxylabs", "chatgpt", reply(answer, cited, streamed=False))
+    assert quotes(out)[GUIDE] == ["The garden has a pond."]
+
+
+def _event(code, components):
+    """One stream event holding this answer program."""
+    return [json.dumps({"code": code, "constants": {}, "appData": {"componentResults": components}})]
+
+
+def test_chatgpt_marks_of_a_program_are_read_once_each():
+    """A component the code shows twice is one mark; one the code doesn't show is a mark without a text."""
+    def cite(url):
+        return {"state": {"items": [{"url": url, "title": "T"}]}}
+
+    def shown(key):
+        return f'x.jsx(Cite,{{"id":"{key}"}})'
+    code = (f'x.jsx("text",null,"The garden has a pond.",{shown("m1")}),'
+            f'x.jsx("text",null,"Book ahead.",{shown("m1")})')
+    marks = chatgpt.read_stream(_event(code, {"m1": cite(GUIDE), "m2": cite(POST)})).marks
+    assert [([p["url"] for p in m.pages], m.text) for m in marks] == [
+        ([GUIDE], "The garden has a pond."), ([POST], "")]
 
 
 def test_chatgpt_stream_in_an_unknown_shape_is_not_read():
@@ -252,6 +298,16 @@ def test_types_brightdata_answers(engine):
            "links_attached": [{"url": "https://www.orchardhall.com/", "text": "Site"}]}
     assert types(parsers.parse("brightdata", engine, rec)) == {
         "cited": ["https://a.eu/x"], "linked": ["https://www.orchardhall.com/"], "listed": []}
+
+
+def test_types_brightdata_chatgpt_search_and_ads():
+    """What the search found is listed, from both of its fields; ads and OpenAI's help are no source."""
+    rec = {"answer_text_markdown": "Orchard Hall is warm.", "citations": [{"url": GUIDE, "title": "A"}],
+           "search_sources": [{"url": FOUND, "title": "F"}], "search_sources_more": [{"url": POST, "title": "P"}],
+           "links_attached": [{"url": u, "text": "Site"} for u in (
+               SITE, "https://valdoriatours.example/t?utm_medium=cpc", "https://help.openai.com/ads")]}
+    assert types(parsers.parse("brightdata", "chatgpt", rec)) == {
+        "cited": [GUIDE], "linked": [SITE], "listed": [FOUND, POST]}
 
 
 def test_brightdata_gemini_cited_flag():

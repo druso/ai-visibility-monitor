@@ -97,7 +97,8 @@ def labels(con):
     """The domain labels: domain, type, brand, source, note, and the answers citing the domain (all time)."""
     return frame(con, "SELECT l.domain, l.type, l.brand, l.source, l.note, "
                       "(SELECT COUNT(DISTINCT s.response_id) FROM sources s JOIN pages p ON p.id = s.page_id "
-                      " WHERE p.domain = l.domain) AS answers FROM domain_labels l ORDER BY answers DESC, l.domain")
+                      " WHERE s.role = 'cited' AND p.domain = l.domain) AS answers "
+                      "FROM domain_labels l ORDER BY answers DESC, l.domain")
 
 
 def unlabelled(con, limit=50):

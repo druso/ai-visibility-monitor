@@ -68,12 +68,14 @@ def _gemini(rec):
 
 
 def _links(rec):
-    return [common.source(l["url"], common.LINKED, l.get("text")) for l in rec.get("links_attached") or [] if l.get("url")]
+    return [common.source(l["url"], common.LINKED, l.get("text"))
+            for l in rec.get("links_attached") or [] if l.get("url")]
 
 
 def _text_answer(rec, used, not_told=()):
-    return Answer(clean_md(rec.get("answer_text_markdown") or rec.get("answer_text") or ""), rec.get("answer_text") or "",
-                  rec.get("model"), common.usable(used), not_told=list(not_told))
+    text = rec.get("answer_text") or ""
+    return Answer(clean_md(rec.get("answer_text_markdown") or text), text, rec.get("model"), common.usable(used),
+                  not_told=list(not_told))
 
 
 def parse(engine, rec):

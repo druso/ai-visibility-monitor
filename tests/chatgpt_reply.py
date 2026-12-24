@@ -23,7 +23,8 @@ def stream(paragraphs, found=None):
     def component(tag, state):
         key = f"id-{len(components)}"
         components[key] = {"status": "resolved", "state": state}
-        return f'__dilSafe(()=>(__dil.jsx({tag},{{"refs":{constant(["turn0search1"])},"__resolutionId":{constant(key)}}})),null)'
+        refs = constant(["turn0search1"])
+        return f'__dilSafe(()=>(__dil.jsx({tag},{{"refs":{refs},"__resolutionId":{constant(key)}}})),null)'
 
     for parts in paragraphs:
         out = []
@@ -59,7 +60,8 @@ def markdown(paragraphs):
             text.append(words)
             paragraph([{"type": "text", "raw": words}])
         for c in (p for p in parts if isinstance(p, Cite)):
-            paragraph([{"type": "image", "attrs": {"url": f"https://www.google.com/s2/favicons?domain={c.urls[0]}&sz=32"}}])
+            icon = f"https://www.google.com/s2/favicons?domain={c.urls[0]}&sz=32"
+            paragraph([{"type": "image", "attrs": {"url": icon}}])
             paragraph([{"type": "text", "raw": "Site"}])
             if len(c.urls) > 1:
                 paragraph([{"type": "text", "raw": f"+{len(c.urls) - 1}"}])

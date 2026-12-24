@@ -348,9 +348,11 @@ Where the quotes come from:
   `citations[].text` when it is in the answer; ChatGPT's source marks. Bright Data's Gemini and AI Overview give none.
 
 A ChatGPT mark's quote is the text it follows in its paragraph, since the mark before it. ChatGPT's own stream gives the
-mark's exact place (`chatgpt.mark_quotes()`), and the text is kept only when it is in the answer word for word: about 5
-marks in 6. A mark under a whole list or table has no such text and gives no quote. A cited page left without one takes
-the paragraph above its source chip, when it is the only cited page of the chip's domain (`chip_quotes()`).
+mark's exact place (`chatgpt.mark_quotes()`), and the text is kept only when it is in the answer word for word and
+exactly once: about 5 marks in 6. A mark under a whole list or table has no such text and gives no quote. Only when the
+stream can't be read does a cited page take the paragraph above its source chip, if it is the only cited page of the
+chip's domain (`chip_quotes()`). Either way a label ("Sources:") is no quote: a text that ends in ":", "·", "|" or a
+dash.
 
 A `#:~:text=` fragment (`common.urls.text_fragment()`) is decoded from `[prefix-,]start[,end][,-suffix]` to
 "start … end": percent-decoded, prefix and suffix dropped; each `text=` directive of a URL is one quote.

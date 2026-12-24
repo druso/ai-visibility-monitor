@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS responses (
     answer_md     TEXT,
     answer_text   TEXT,
     raw_json      BLOB,                  -- gzip of the full Oxylabs response, or the Bright Data record minus its HTML
-    not_told      TEXT,                  -- JSON list: the objects this reply couldn't tell (extraction.model.OBJECTS); NULL = not extracted
+    not_told      TEXT,                  -- JSON list of what the reply doesn't tell (model.OBJECTS); NULL = not read
     extractor_version TEXT,              -- extraction.extractor_version() that wrote the extracted rows; NULL = never
     extracted_hash    TEXT,              -- hash of the extraction output: unchanged = nothing rewritten
     cost          REAL,                  -- of every attempt, at the price of the day (storage/spend.py); NULL = not finished yet
@@ -181,7 +181,8 @@ CREATE TABLE IF NOT EXISTS page_mentions (
 -- Extracted (extraction.store.extract()): written once per answer, rewritten in place only by a new extractor version, so
 -- ids are stable and analyses can point at them. --------------------------------
 
--- An answer's use of a page (a source): one row per answer x page. Never organic results (SEO). docs/database.md, "Source".
+-- An answer's use of a page (a source): one row per answer x page. Never organic results (SEO).
+-- docs/database.md, "Source".
 CREATE TABLE IF NOT EXISTS sources (
     id            INTEGER PRIMARY KEY,
     response_id   INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
@@ -483,7 +484,8 @@ CREATE TABLE IF NOT EXISTS schema_version (
 -- The owner rule is the one in analysis/domains.owner().
 DROP VIEW IF EXISTS source_details;
 CREATE VIEW source_details AS
-SELECT s.id AS source_id, s.response_id, r.engine, u.provider, u.run_date, s.role, s.marked, s.linked, s.rank, s.page_id,
+SELECT s.id AS source_id, s.response_id, r.engine, u.provider, u.run_date,
+       s.role, s.marked, s.linked, s.rank, s.page_id,
        p.url, p.domain, COALESCE(d.type, 'unclassified') AS domain_type, b.name AS domain_brand,
        -- config.DOMAIN_TYPE_GROUPS (a test checks they agree)
        CASE WHEN d.type IN ('editorial', 'local_guide', 'blog') THEN 'editorial' WHEN d.type IN ('review') THEN 'review' WHEN d.type IN ('forum') THEN 'forum' WHEN d.type IN ('social') THEN 'social' WHEN d.type IN ('institution') THEN 'reference' WHEN d.type IN ('booking', 'tour_operator', 'transport') THEN 'commerce' WHEN d.type IN ('official', 'reseller') THEN d.type ELSE 'other' END AS type_group,

@@ -153,7 +153,8 @@ def answer_facts(con, response_ids=None):
                 "cited_ours": owners.count("ours"), "cited_competitor": owners.count("competitor"),
                 "cited_third_party": owners.count("third_party"),
                 "cited_unclassified": sum(t == "unclassified" for _, t in sites.values()),
-                "cites_ours": int("ours" in owners), "links_ours": int(any(domains.owner(s["type"], s["kind"]) == "ours" for s in linked)),
+                "cites_ours": int("ours" in owners),
+                "links_ours": int(any(domains.owner(s["type"], s["kind"]) == "ours" for s in linked)),
             })
             out.append((a["id"], f))
         _upsert(con, "answer_facts", "response_id", ANSWER_COLS, out)

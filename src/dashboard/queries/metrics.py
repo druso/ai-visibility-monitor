@@ -432,8 +432,8 @@ def citation_share(con, f, by=()):
 
 @metric("brand_supporting_citation_rate")
 def brand_supporting_citation_rate(con, f, by=()):
-    """Answered non-branded answers citing a page whose current version names us (one of our brands; from a perspective, that
-    brand; confirmed false matches left out), of those citing any page."""
+    """Answered non-branded answers citing a page whose current version names us (one of our brands; from a perspective,
+    that brand; confirmed false matches left out), of those citing any page."""
     sql, params = base_sql(f, 0)
     ans = frame(con, sql, params)
     src = frame(con, "SELECT DISTINCT s.response_id, pf.version_id FROM sources s LEFT JOIN page_facts pf "

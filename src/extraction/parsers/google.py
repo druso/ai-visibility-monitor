@@ -1,6 +1,7 @@
 """What Google's two engines (AI Overview, AI Mode) put in a reply, whoever scrapes it: redirects instead of page URLs,
 highlight marks, the buttons and product cards inside the answer, and the answer itself in the page rendered as Markdown
-(docs/database.md, "Google answer text"). After a change here, bump both engines' numbers in every provider's VERSION."""
+(docs/database.md, "Google answer text"). After a change here, bump both engines' numbers in every provider's
+VERSION."""
 import re
 from dataclasses import replace
 from urllib.parse import urlsplit
@@ -69,7 +70,7 @@ MD_DROP = re.compile(
     r"^\s*(?:!\[[^\]]*\]\([^)]*\).*"            # images, and the source chips glued to them ("![](…)Site +1")
     r"|---+"                                     # separators between place cards
     r"|Call|\[(?:Directions|Website)\]\([^)]*\)"  # place-card buttons
-    r"|(?:Open|Closed)[A-ZÀ-Þ][^\n]*"            # place-card opening state glued to its town ("OpenSpringfield, Illinois")
+    r"|(?:Open|Closed)[A-ZÀ-Þ][^\n]*"            # place-card opening state glued to its town ("OpenEllerton")
     r"|\[Learn more\]\([^)]*\)"                 # AI Overview's footer link
     r"|\d(?:\.\d)?|\(\d[\d.,]*K?\))\s*$")         # place-card rating and review count
 
@@ -126,10 +127,10 @@ STILL_LOADING_WINDOW = 300   # characters after the answer's end marker; the sou
 
 
 def truncated(page):
-    """True when Google showed only part of its AI Overview: the answer stops on a title with nothing under it ("Top
-    Day Spas in Springfield", then "AI responses may include mistakes"; or a
-    one-sentence overview ending in ":"), or its first sentence loaded and the rest was still "Loading..." just after
-    the answer's end marker (one sentence, "# Shared", "0 files", "Loading...")."""
+    """True when Google showed only part of its AI Overview: the answer stops on a title with nothing under it ("Top Day
+    Spas in Springfield", then "AI responses may include mistakes"; or a one-sentence overview ending in ":"), or its
+    first sentence loaded and the rest was still "Loading..." just after the answer's end marker (one sentence, "#
+    Shared", "0 files", "Loading...")."""
     md = answer_md(page)
     last = md.splitlines()[-1].strip() if md else ""
     if bool(last) and (last.endswith(":") or (len(last) < 80 and not re.search(r"[.!?)*]$", last)
@@ -151,18 +152,18 @@ def _still_loading(md):
     return False
 
 
-# Google's inline links: redirects, relative in the markdown ("[Orchard Hall](/goto?url=<token>)"). Only their text stays:
-# the link leads nowhere outside Google's page, and the json lists the sources. Some are
-# written as images ("![Site · 1 year ago](/goto?…)", the credit of a quoted post).
+# Google's inline links: redirects, relative in the markdown ("[Orchard Hall](/goto?url=<token>)"). Only their text
+# stays: the link leads nowhere outside Google's page, and the json lists the sources. Some are written as images
+# ("![Site · 1 year ago](/goto?…)", the credit of a quoted post).
 INLINE_REDIRECT = re.compile(r"!?\[!?((?:[^\[\]]|\[[^\[\]]*\])*)\]\((?:https?://www\.google\.com)?/goto\?[^)\s]*\)")
 
 
 def answer_md(page):
     """Google's answer (AI Mode, or an expanded AI Overview) in the results page as Markdown: the first loaded section
-    after an "AI Mode reply…" heading, up to the copy button, follow-up quiz or sources panel, skipping the answers
-    to "People also ask" questions further down the page (the json reads the same section). Unlike the json
-    it keeps the place cards' names (Google's local cards: a title, then the description) and the lists and bold names. Images, chips, ratings, card buttons and product cards'
-    price and merchant are dropped.
+    after an "AI Mode reply…" heading, up to the copy button, follow-up quiz or sources panel, skipping the answers to
+    "People also ask" questions further down the page (the json reads the same section). Unlike the json it keeps the
+    place cards' names (Google's local cards: a title, then the description) and the lists and bold names. Images,
+    chips, ratings, card buttons and product cards' price and merchant are dropped.
     None when the reply has no markdown (answers stored without the markdown output) or no loaded section."""
     for section in filter(None, _sections(page)):
         lines = [l for l in clean(section).splitlines() if not MD_DROP.match(l)]

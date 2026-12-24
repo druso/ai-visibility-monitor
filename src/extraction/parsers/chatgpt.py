@@ -1,8 +1,8 @@
 """What ChatGPT puts in a reply, whoever scrapes it: its own answer stream, source chips and ad links. After a change
 here, bump ChatGPT's number in every provider's VERSION.
 
-The stream is the list of events ChatGPT sent the browser, each a JSON object. Two are read, by their shape: names and ids
-are ChatGPT's and can change.
+The stream is the list of events ChatGPT sent the browser, each a JSON object. Two are read, by their shape: names and
+ids are ChatGPT's and can change.
 - The answer as a program: `code`, calls like jsx("text", null, …) nested as the page is, its texts in `constants`, and
   `componentResults`, {id: {"state": …}}, what each special component shows. A source mark is a component whose state
   has `items` with a `url`: every page behind the mark ("Site +2"). Its place in the code is its place in the text.
@@ -45,7 +45,8 @@ def read_stream(events):
         try:
             event = json.loads(raw)
             for program in _programs(event):
-                out.marks = _marks(program["code"], program["constants"], program["components"])   # the last one is whole
+                # The last one is whole.
+                out.marks = _marks(program["code"], program["constants"], program["components"])
         except ValueError:   # not JSON, or a text in the code we can't read
             continue
         for found in _values(event, "searchSources"):
@@ -90,8 +91,8 @@ PARAGRAPHS = ("text", "title")   # the elements that hold one passage
 
 
 def _marks(code, constants, components):
-    """The source marks of a program. The text a mark follows is that of its paragraph since the mark before it (two marks
-    in a row share it)."""
+    """The source marks of a program. The text a mark follows is that of its paragraph since the mark before it (two
+    marks in a row share it)."""
     states = {k: v["state"] for k, v in components.items() if isinstance(v, dict) and isinstance(v.get("state"), dict)}
     pages = {k: p for k, s in states.items() if (p := _pages([s.get("items")]))}
     out, seen = [], set()
@@ -147,15 +148,24 @@ def _passage(texts):
     return next((t for t in reversed(parts) if re.search(r"\w", t)), "")
 
 
+LABEL = re.compile(r"[:·|–—-]$")
+
+
+def _is_passage(text):
+    """Whether the text before a mark can be a quote: a label ("Sources:", "Official website ·") says nothing."""
+    return bool(text) and not LABEL.search(text.rstrip())
+
+
 def mark_quotes(marks, sources, answer_md):
-    """Give each source the texts its marks follow, as answer quotes: only texts that are in the answer word for word."""
+    """Give each source the texts its marks follow, as answer quotes: only a text that is in the answer word for word
+    and once, so that its place is certain."""
     answer = common.plain(answer_md)
     by_page = {}
     for x in sources:
         if common.readable(x.url):
             by_page.setdefault(url_key(x.url), x)
     for mark in marks:
-        if not mark.text or mark.text not in answer:
+        if not _is_passage(mark.text) or answer.count(mark.text) != 1:
             continue
         for page in mark.pages:
             x = by_page.get(url_key(page["url"])) if common.readable(page["url"]) else None
@@ -164,23 +174,21 @@ def mark_quotes(marks, sources, answer_md):
 
 
 def chip_quotes(blocks, sources):
-    """Quotes for the sources that have none, from the answer's source chips. A chip sits after the paragraph it backs
-    and names one source's domain (plus "+N" others, unnamed). The paragraph becomes that source's answer quote, but only
-    when exactly one marked page in the answer has that domain, so no quote is given to the wrong page.
+    """Quotes from the answer's source chips, for a reply whose stream can't be read. A chip sits after the paragraph it
+    backs and names one source's domain (plus "+N" others, unnamed). The paragraph becomes that source's answer quote,
+    but only when exactly one marked page in the answer has that domain, so no quote is given to the wrong page.
     blocks: the answer in order, as ("text", paragraph) and ("chip", domain)."""
     sources = [x for x in sources if common.readable(x.url)]   # usable() drops the others later
-    pages, quoted = {}, set()
+    pages = {}
     for x in sources:
         pages.setdefault(domain(x.url), set()).add(url_key(x.url))
-        if x.answer_quotes:
-            quoted.add(url_key(x.url))
     last, skip = "", 0
     for kind, value in blocks:
         if kind == "chip":
-            if last and len(pages.get(value, ())) == 1:
+            if _is_passage(last) and len(pages.get(value, ())) == 1:
                 key = next(iter(pages[value]))
                 x = next(x for x in sources if url_key(x.url) == key)
-                if key not in quoted and last not in x.answer_quotes:
+                if last not in x.answer_quotes:
                     x.answer_quotes.append(last)
             skip = 2           # the chip's source name, then maybe "+N"
         elif skip and (skip == 2 or re.fullmatch(r"\+\d+", value.strip())):

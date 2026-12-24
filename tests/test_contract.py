@@ -14,7 +14,8 @@ from common.urls import url_key
 from extraction import model, parsers, store
 
 FIXTURES = Path(__file__).parent / "fixtures" / "answers"
-A, B, C = "https://guidetovaldoria.example/x", "https://ellertonpost.example/spring", "https://travelblog.example/gardens"
+A, B = "https://guidetovaldoria.example/x", "https://ellertonpost.example/spring"
+C = "https://travelblog.example/gardens"
 ORGANIC = "https://organic.example/gardens"
 TEXT = "Orchard Hall is warm. [Site](https://www.orchardhall.com/)"
 
@@ -87,7 +88,7 @@ def test_a_source_has_a_role_that_fits_its_use(provider, engine, raw):
         else:
             assert (x.role, x.marked, x.linked) == (None, None, None)
     assert (any(x.role is None for x in out.sources)) <= ("cited" in out.not_told)   # an unknown role is told as such
-    assert not {x.role for x in out.sources} & set(out.not_told)                      # nothing both returned and not told
+    assert not {x.role for x in out.sources} & set(out.not_told)   # nothing both returned and not told
     assert "https://ad.example/" not in {x.url for x in out.sources}
 
 

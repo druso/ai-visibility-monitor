@@ -211,7 +211,8 @@ def citation(f):
                      "backs"], "citation", "ex_cit_t",
                 {**ANSWER_CONFIG, "url": st.column_config.LinkColumn("page", width="medium"),
                  "type_group": st.column_config.TextColumn("site type", help=definitions.tooltip("type_group")),
-                 "rank": st.column_config.NumberColumn(help="Order of the page among the answer's sources in that role"),
+                 "rank": st.column_config.NumberColumn(
+                    help="Order of the page among the answer's sources in that role"),
                  "backs": st.column_config.TextColumn("answer text it backs", width="large")})
     if row is not None:
         open_item(row)

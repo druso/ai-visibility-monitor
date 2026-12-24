@@ -76,8 +76,9 @@ METRICS = {
         "Brand-supporting citation rate",
         "Share of answers that cite a page naming one of our brands.",
         "Whether the pages engines rely on talk about us, whoever owns them. A cited page counts when "
-        "its current fetched version names one of our brands (from a perspective: that brand), a match confirmed as false on Data quality left out. Pages not fetched yet "
-        "never count, so the figure reads low until the scraper has fetched the cited pages.",
+        "its current fetched version names one of our brands (from a perspective: that brand), a match confirmed as "
+        "false on Data quality left out. Pages not fetched yet never count, so the figure reads low until the scraper "
+        "has fetched the cited pages.",
         "answers citing a page that names one of our brands",
         "answers citing any page", NON_BRANDED),
 }

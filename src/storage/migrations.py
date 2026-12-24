@@ -63,7 +63,8 @@ DROP TABLE source_merge
 # moved ones, as a page can have three rows); what is left goes with the source it hangs off.
 _MOVE = """
 CREATE TEMP TABLE child_move AS
-    SELECT id, keep_id, top + ROW_NUMBER() OVER (PARTITION BY keep_id{kind} ORDER BY old_id, position) AS position FROM (
+    SELECT id, keep_id, top + ROW_NUMBER() OVER (PARTITION BY keep_id{kind} ORDER BY old_id, position) AS position
+    FROM (
         SELECT c.id, m.keep_id, m.old_id, c.position{ckind},
                COALESCE((SELECT MAX(position) FROM {table} k WHERE k.source_id = m.keep_id{same_kind}), 0) AS top,
                ROW_NUMBER() OVER (PARTITION BY m.keep_id, c.{text}{ckind} ORDER BY m.old_id) AS copy

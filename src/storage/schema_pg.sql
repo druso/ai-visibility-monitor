@@ -461,7 +461,8 @@ CREATE TABLE IF NOT EXISTS schema_version (
 -- The owner rule is the one in analysis/domains.owner().
 DROP VIEW IF EXISTS source_details;
 CREATE VIEW source_details AS
-SELECT s.id AS source_id, s.response_id, r.engine, u.provider, u.run_date, s.role, s.marked, s.linked, s.rank, s.page_id,
+SELECT s.id AS source_id, s.response_id, r.engine, u.provider, u.run_date,
+       s.role, s.marked, s.linked, s.rank, s.page_id,
        p.url, p.domain, COALESCE(d.type, 'unclassified') AS domain_type, b.name AS domain_brand,
        -- config.DOMAIN_TYPE_GROUPS (a test checks they agree)
        CASE WHEN d.type IN ('editorial', 'local_guide', 'blog') THEN 'editorial' WHEN d.type IN ('review') THEN 'review' WHEN d.type IN ('forum') THEN 'forum' WHEN d.type IN ('social') THEN 'social' WHEN d.type IN ('institution') THEN 'reference' WHEN d.type IN ('booking', 'tour_operator', 'transport') THEN 'commerce' WHEN d.type IN ('official', 'reseller') THEN d.type ELSE 'other' END AS type_group,

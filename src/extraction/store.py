@@ -1,8 +1,8 @@
 """Extraction: a raw reply -> the answer text, its sources (one per page), their URL variants and quotes, and Google
 organic results, stored: what extraction/model.py holds, whoever the provider. Runs once when an answer arrives, and
 again only when a parser changes (extractor versions, extraction/__init__.py): rows are then updated in place on their
-natural key, so their ids, which the analyses point at, survive. `pages` is only added to, except by remap_pages() after url_key()'s rules
-change. Writes only extracted tables and pages (source_redirects: only new rows).
+natural key, so their ids, which the analyses point at, survive. `pages` is only added to, except by remap_pages() after
+url_key()'s rules change. Writes only extracted tables and pages (source_redirects: only new rows).
 """
 import gzip
 import hashlib
@@ -37,7 +37,8 @@ def by_page(sources):
     out = []
     for key, uses in pages.items():
         role = next(r for r in STRONGEST if any(x.role == r for x in uses))
-        p = {"url_key": key, "role": role, "marked": _any(x.marked for x in uses), "linked": _any(x.linked for x in uses),
+        p = {"url_key": key, "role": role,
+             "marked": _any(x.marked for x in uses), "linked": _any(x.linked for x in uses),
              "urls": list(dict.fromkeys(x.url for x in uses))}
         for f in ("title", "source_name", "description"):
             p[f] = next((v for x in uses if (v := getattr(x, f))), "")

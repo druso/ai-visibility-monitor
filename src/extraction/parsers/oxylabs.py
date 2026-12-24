@@ -20,8 +20,8 @@ TRUNCATED = "AI Overview truncated"
 
 def incomplete(engine, resp):
     """Why a finished reply should be collected again instead of stored, or None (database.md, "Google answer text"): an
-    AI Overview Google had started but not loaded when Oxylabs captured the page (its json then shows no overview), or one
-    Google showed only part of (it stops on a title)."""
+    AI Overview Google had started but not loaded when Oxylabs captured the page (its json then shows no overview), or
+    one Google showed only part of (it stops on a title)."""
     if engine != "google_ai_overview":
         return None
     page = _markdown(resp)
@@ -156,9 +156,9 @@ DATA_IMAGE = re.compile(r"!\[[^\]]*\]\(data:[^)]*\)")
 
 def _chatgpt(j):
     """A ChatGPT answer. Its cited pages can be read twice: the source marks of ChatGPT's own stream (raw_response), and
-    citations[] with the origin "text". Used when they agree, or when only one can be read. When they disagree, or the text
-    shows source chips and neither names a page, the roles of the whole answer are unknown: better no figure than a list
-    of everything the search found counted as cited.
+    citations[] with the origin "text". Used when they agree, or when only one can be read. When they disagree, or the
+    text shows source chips and neither names a page, the roles of the whole answer are unknown: better no figure than a
+    list of everything the search found counted as cited.
     citations[].source is where Oxylabs found the page: text (a source mark), search (found, not cited), images,
     shopping, offers. The last three alone make no source. Replies without it list all of them alike."""
     md = DATA_IMAGE.sub("", j.get("markdown_text") or j.get("response_text") or "")
@@ -210,8 +210,10 @@ def _chatgpt(j):
         not_told = [CITED, LISTED]
     else:
         marked = sources(cited, common.MARKED)
-        chatgpt.mark_quotes(stream.marks or [], marked, md)
-        chatgpt.chip_quotes(blocks, marked)
+        if stream.marks is None:
+            chatgpt.chip_quotes(blocks, marked)
+        else:
+            chatgpt.mark_quotes(stream.marks, marked, md)
         used = marked + links + sources(found or [], common.IN_LIST)
         not_told = [LISTED] if found is None else []
     return Answer(md, j.get("response_text") or "", j.get("llm_model"), common.usable(used), not_told=not_told)
@@ -221,7 +223,8 @@ def _gemini(j):
     """A Gemini answer: citations[].text is the answer sentence the source backs; links are only in the Markdown;
     sources_results is the Sources panel."""
     raw = j.get("markdown_text") or j.get("response_text") or ""
-    used = common.cits(j.get("citations"), common.MARKED, quote_field="text") + _md_links(j.get("markdown_text") or "") \
+    used = common.cits(j.get("citations"), common.MARKED, quote_field="text") \
+        + _md_links(j.get("markdown_text") or "") \
         + common.cits((j.get("additional_results") or {}).get("sources_results"), common.IN_LIST)
     return Answer(gemini_md_clean(raw), j.get("response_text") or "", j.get("model"), common.usable(used))
 
