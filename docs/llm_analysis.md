@@ -155,6 +155,13 @@ content sent, the model, the checks) needs an eval run that holds the current pa
   (`metrics.analysis_applies()`: our brands as one, or one of its trigger brands): under another brand, the non-branded
   prompts include those naming the analysis's brand, where it is the main recommendation by construction. With a
   default perspective (configuration.md), an analysis must trigger on that brand (or `always`) to show by default.
+- **Branded prompts** (those naming your brand) are read apart, never pooled with the others: Perception has a block for
+  them, the Analysis explorer and Examples a "Prompts" choice, the MCP server's `get_analysis` and `get_examples` a
+  `prompts` parameter. The default is non-branded everywhere.
+- **Per prompt:** a pooled rate mostly reflects which prompts were asked, so Perception also shows the report's headline
+  field per prompt (an enum; answers with each value, of the prompt's analysed answers), and `get_analysis` gives any
+  enum field so (`by: "prompt_id"`). Counts, not percentages: a prompt has few answers.
+- **Perception's layout** follows `applies_to`: an analysis that reads only answers has no "Cited pages" column.
 
 ## Analyses side by side
 
@@ -192,7 +199,8 @@ A model change inside one folder is a new version that replaces its results; a s
 ## Evaluation
 
 Each analysis can have **eval cases** in `analyses/<name>/eval/` (not part of its version: a change there
-re-analyses nothing):
+re-analyses nothing). [`templates/analysis/eval/`](../templates/analysis/eval/README.md) is the starting point: an
+example case with its control, and the principles.
 
 - `cases.yaml`: one entry per case: `id`, `problem` (the class of error it tests, e.g. `P1`; the report groups by
   it), `why`, `source` (where its text comes from), `control: true` when the label it tests *should* fire, and
@@ -204,13 +212,32 @@ re-analyses nothing):
 - `variants/` (optional): prompt drafts, each a folder validated like an analysis (so its name is
   `[a-z][a-z0-9_]*`).
 
-**Expectation kinds** (`llm/evaluate.py`, its header): `prominence` / `sentiment` (a value or a list of accepted
-values); `risks` and `missed_brands` (`{present: [...], absent: [...]}`; missed brands folded, a listed name
-containing the name or contained in it counts); `values` (per key: `positive`, `negative`, `none`, `not_none`,
-`not_negative`, `not_positive`); `false_matches` (the names; `[]` = none); `quotes: first_attempt` (every quote
-passes the quote check on the first reply); `not_quoted` (no risk or value quote contains one of these phrases). An
-expectation a variant can't express (a risk or value its schema lacks) is `n/a`, not a failure: that is how an older
-prompt is scored on cases written for a newer one.
+**Expectations go by the kind of the field**, read from each variant's schema (`llm/flatten.py`, `fields()`: the rule the
+dashboard shows fields by), never by its name, so any analysis can be scored:
+
+| The field in `schema.json` | `expect` | Row in the report |
+|---|---|---|
+| an enum (inside an object: `<object>.<field>`) | `<field>: <value>`, or a list of accepted values | `<field>` |
+| a list of objects with an enum | `<field>: {present: [...], absent: [...]}`: the enum's values | `<field>.<value>` |
+| an object of objects with an enum | `<field>: {<key>: <value>}`, or `not_<value>` | `<field>.<key>` |
+| a list of strings | `<field>: [...]`: exactly these (`[]` = none) | `<field>` |
+| | `<field>: {present: [...], absent: [...]}`: case and apostrophes folded, a listed name containing the name or contained in it counts; exact when the schema fixes the list's values | `<field>.<name>` |
+
+Two more are about the quotes, whatever the fields: `quotes: first_attempt` (every quote passes the quote check on the
+first reply) and `not_quoted: [...]` (no quote contains one of these phrases; row `attribution`).
+
+- **n/a, not a failure:** a field, key or value a variant's schema lacks, or a field of another kind there. That is how
+  an older prompt is scored on cases written for a newer one.
+- **Refused before any request is sent**, naming the case and the field (`llm.evaluate.check()`): a field no scored
+  variant has, a form that doesn't fit the field's kind, an expectation on free text, a number or a boolean (make it an
+  enum to test it). A key or value no variant has is n/a in all of them: the run goes on and lists it, since it may be
+  a typo.
+- **Rates:** a list of objects, an object, or a list of strings with fixed values gets a rate for the whole field, the
+  one the dashboard's "not yet evaluated" label looks up, and one per value or key. An open list of names tested with
+  `present` / `absent` gets only a rate per name; tested as an exact list, the field's own.
+- **Consistency** (the share of fields decided the same way in every run of a case) counts enums, the set of values a list
+  of objects raises, each key of an object, and lists of strings with fixed values. Free text, open lists of names and
+  quotes are left out.
 
 **Building cases** is done by hand (the case's text written or pasted into `cases/<id>.md`) or with an instance's own
 script that reads the texts from production read-only. The dashboard's Examples page lists the items behind any

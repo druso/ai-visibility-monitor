@@ -159,6 +159,7 @@ def test_every_metric_has_a_definition():
 from dashboard.queries import analyses as qa   # noqa: E402
 from dashboard.queries import answers as qans  # noqa: E402
 from dashboard.queries import seo, sources as qs   # noqa: E402
+from llm import flatten   # noqa: E402
 
 
 def response(con, text_start):
@@ -167,10 +168,10 @@ def response(con, text_start):
 
 def test_fields_follow_the_schema_shape():
     schema = json.loads((definitions_root() / "orchard_hall" / "schema.json").read_text())
-    kinds = {f["name"]: f["kind"] for f in qa.fields(schema)}
+    kinds = {f["name"]: f["kind"] for f in flatten.fields(schema)}
     assert kinds == {"prominence": "enum", "sentiment": "enum", "risks": "occurrence", "values": "stances",
                      "false_matches": "strings", "missed_brands": "strings"}
-    risks = next(f for f in qa.fields(schema) if f["name"] == "risks")
+    risks = next(f for f in flatten.fields(schema) if f["name"] == "risks")
     assert (risks["enum"], risks["quote"]) == ("risk", "quote")
 
 

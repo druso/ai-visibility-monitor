@@ -90,8 +90,7 @@ def brand(f):
     b = cols[0].selectbox("Brand", names, key="ex_brand", help=definitions.tooltip("us"))
     cond = cols[1].selectbox("Answers that…", list(ev.BRAND_CONDITIONS), format_func=ev.BRAND_CONDITIONS.get,
                              key="ex_condition")
-    branded = cols[2].radio("Prompts", [0, 1], format_func={0: "non-branded", 1: "branded"}.get, horizontal=True,
-                            key="ex_branded", help=definitions.tooltip("non_branded"))
+    branded = c.prompts_radio(cols[2], "ex_branded")
     key = {"named": "visibility", "first": "first_mention", "not_named": "visibility"}[cond]
     label = {"named": f"Visibility of {b}", "first": f"First-mention rate of {b}",
              "not_named": f"Answers not naming {b}"}[cond]
@@ -116,7 +115,7 @@ def field(f):
     analysis = c.analysis_select(cols[0], names, "ex_analysis")
     if c.analysis_off(f, analysis):
         return
-    fields = qa.fields(c.q(qa.schema, analysis))
+    fields = c.q(qa.fields, analysis)
     by_name = {x["name"]: x for x in fields}
     name = cols[1].selectbox("Field", list(by_name), key="ex_field")
     fld = by_name[name]
@@ -126,12 +125,12 @@ def field(f):
     item_type = cols[3].radio("Items", list(ITEMS), format_func=ITEMS.get, horizontal=True, key="ex_item_type")
     branded = 0
     if item_type == "answer":
-        branded = cols[3].radio("Prompts", [0, 1], format_func={0: "non-branded", 1: "branded"}.get,
-                                horizontal=True, key="ex_branded", help=definitions.tooltip("non_branded"))
+        branded = c.prompts_radio(cols[3], "ex_branded")
     if fld["kind"] in ("enum", "occurrence", "stances"):
         values = fld["values"]
     else:
-        top = c.q(qa.top_values, f, analysis, fld["record"], fld.get("field", ""), item_type=item_type)
+        top = c.q(qa.top_values, f, analysis, fld["record"], fld.get("field", ""), item_type=item_type,
+                  branded=branded)
         values = top["value"].tolist()
         if not values:
             st.info("No values for this field in the window.")

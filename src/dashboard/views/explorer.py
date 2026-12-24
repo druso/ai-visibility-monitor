@@ -27,24 +27,27 @@ def render(f):
              "with care.")
     item_type = cols[2].radio("Items", mine["applies_to"].iloc[-1], horizontal=True, key="ex_items",
                               format_func={"answer": "AI answers", "page": "cited pages"}.get)
-    n = c.q(qa.analysed, f, name, item_type, versions=tuple(versions))
+    branded = c.prompts_radio(cols[2], "ex_prompts") if item_type == "answer" else 0
+    n = c.q(qa.analysed, f, name, item_type, versions=tuple(versions), branded=branded)
     if item_type == "answer":
-        st.caption(f"{f.window.label} · {c.coverage_caption(name, c.q(m.coverage, f, name))} · {n} in the selected "
-                   "versions", help=definitions.tooltip("coverage"))
+        cov = c.q(m.coverage, f, name, branded=branded)
+        st.caption(f"{f.window.label} · {c.coverage_caption(name, cov, branded)} · {n} in the selected versions",
+                   help=definitions.tooltip("coverage"))
     else:
         st.caption(f"{f.window.label} · {c.page_coverage_caption(name, c.q(qa.page_coverage, f, name))} · {n} in the "
                    "selected versions", help=definitions.tooltip("coverage"))
     if not n:
         st.info("No analysed items for these filters.")
         return
-    kw = {"item_type": item_type, "versions": tuple(versions)}
-    for fld in qa.fields(c.q(qa.schema, name, current[0] if current else None)):
+    kw = {"item_type": item_type, "versions": tuple(versions), "branded": branded}
+    for fld in c.q(qa.fields, name, current[0] if current else None):
         st.divider()
         st.subheader(fld["name"])
         c.not_evaluated(c.q(qa.evaluated, name, fld["name"]) is not None)
         c.explain_field(name, fld["name"])
         c.examples_button(f"Examples of {fld['name']}", {"kind": "field", "analysis": name, "field": fld["name"],
-                                                        "item_type": item_type}, key=f"ex_explorer_{fld['name']}")
+                                                        "item_type": item_type, "branded": branded},
+                          key=f"ex_explorer_{fld['name']}")
         if fld["kind"] == "enum":
             c.bar_ci(c.q(qa.distribution, f, name, fld["record"], fld["field"], values=fld["values"], **kw), "value")
         elif fld["kind"] == "occurrence":

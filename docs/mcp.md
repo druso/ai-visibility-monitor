@@ -28,6 +28,7 @@ to wake up: if the first call fails, ask again.
 - "Which competitors are named most, and where do they beat us?"
 - "Which sites do the engines cite most? Which of them don't mention us?"
 - "What do the LLM analyses say about how we are presented: prominence, sentiment, risks?"
+- "How do answers to the prompts that name us judge us, prompt by prompt?"
 - "Show me answers that don't name us" / "Show me answer 1234 in full."
 - "What actions does the dashboard recommend?"
 
@@ -36,7 +37,11 @@ the latest run) and come with `k` of `n` and a 95% interval (none on share of vo
 shown only when it is statistically significant; "us" is your brands as one, or the instance's default perspective
 when it sets one (`get_overview` and `list_brands` say `default_perspective`; every window tool's `filters.us` says
 whose figures they are; `perspective` picks another brand of yours, or `"Our brands"` for all of them as one);
-headline figures leave out the prompts that name us and the searches where Google showed no AI answer; an LLM field "not yet evaluated" has unknown accuracy; an LLM
+headline figures leave out the prompts that name us and the searches where Google showed no AI answer; `get_analysis`
+and `get_examples` read the prompts that name us with `prompts: "branded"` (default `"non-branded"`; the reply's
+`filters.prompts` says which; answers only, not cited pages or citations), and the two are never pooled or compared;
+`get_analysis` with an enum field and `by: "prompt_id"` gives, per prompt, how many of its `n` analysed answers have
+each value; an LLM field "not yet evaluated" has unknown accuracy; an LLM
 analysis's figures are refused under a perspective it isn't about (an analysis of your main brand, read from a
 second brand's perspective: ask with `perspective: "Our brands"` or that brand); the analysis tools read the main analysis unless asked for another by name
 (`get_overview` names it). Ask Claude for the window and the `n` of any figure you plan to repeat.
