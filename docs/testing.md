@@ -21,16 +21,60 @@ DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_te
 - Each test run creates its own database next to the one named in the URL (`geo_test_<pid>`), wipes it
   (`DROP SCHEMA public CASCADE`) before each test that uses it, and drops it at the end; a run that died leaves its
   database to the next run, which drops it. So several runs at once (worktrees) don't clash. The user needs the
-  right to create databases. `tests/conftest.py` refuses a host other than `localhost` / `127.0.0.1` / `::1` /
-  `postgres` (a container reached by its service name; CI connects on `localhost:5432`), and a database name without
+  right to create databases and roles (a role belongs to the whole server: a test that makes one gives it a name of its
+  own and drops it, even when it fails). `tests/conftest.py` refuses a host other than `localhost` / `127.0.0.1` /
+  `::1` / `postgres` (a container reached by its service name; CI connects on `localhost:5432`), and a database name without
   `test`.
+- **In parallel:** add `-n 4` (pytest-xdist; about half the CPUs). Each worker is a process of its own, so it gets its
+  own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
   `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`: collection end to end, the LLM queue and its
   batches, every dashboard metric and search, the recorded costs and the Azure limit, source health per engine), plus
-  `test_postgres.py` (schema applied twice, claims that skip locked rows, the advisory lock, SQLite → Postgres →
-  SQLite copies with every table and row).
+  `test_schema.py` (what a start does at each schema version), `test_transactions.py` (a whole tick, below) and
+  `test_postgres.py` (the schema applied twice, next to a held table and by four processes at once, claims that skip
+  locked rows, the advisory lock, SQLite → Postgres → SQLite copies with every table and row).
 - To run another test module on both databases, give its database fixture `params=DATABASES` and open the
   connection with `conftest.database(request.param, path)`.
+
+## No transaction while waiting
+
+The code never waits on a provider, a page, an LLM or a pause with a transaction open
+([development.md](development.md#database-code)). Two things check it, on Postgres above all, where a `SELECT` is enough
+to open one:
+
+- **Every test:** `conftest.no_transaction_while_waiting` fails a test in which `db.connect()` gave a connection that is
+  in a transaction when the code reaches a provider's `submit` or `fetch`, a redirect lookup or the wait for the LLM
+  pool. A fake of anything else calls `conftest.external("<what>")` where the real thing would wait, as `FakeAzure`
+  does: do the same in a new one.
+- **`tests/test_transactions.py`:** a whole tick, with batch and with sync analyses, faked only at the transport
+  (`requests`, the Azure client, `time.sleep`), so that a new call on the tick's path is checked without being listed.
+
+## Before and after a release
+
+`scripts/release_check.py` runs every check a release needs, against the instances' folders given as arguments
+(clones or worktrees that each have `config/`, `instance_tests/` and a `Dockerfile`). When to use it:
+[deployment.md](deployment.md#releasing). It needs Docker, and it never merges, tags, pushes or deploys.
+
+```bash
+.venv/bin/python scripts/release_check.py <instance folder>...                  # before the tag
+.venv/bin/python scripts/release_check.py --image vX.Y.Z <instance folder>...   # once the image is published
+```
+
+- **Before the tag,** from a checkout of `develop`: [brand neutrality](#brand-neutrality), which fails without a word
+  list, the core's tests in parallel on SQLite and on a throwaway Postgres it starts itself, then each instance's
+  `instance_tests` against this code. It doesn't start unless the branch is `develop`, equal to `origin/develop`. It
+  ends with the commit it checked and a draft of the tag's message: the merges since the highest version tag. For an
+  instance that must adapt to the release, pass the worktree of the branch that raises its pin.
+- **With `--image`,** each instance's image is built on that release and its tests run inside it. The instance's
+  `Dockerfile` must take the version from `ARG CORE_VERSION` in its `FROM`. It warns when the `Dockerfile` pins another
+  version, since that one is what gets deployed.
+- **In both,** it doesn't start if a checkout it tests has uncommitted changes, and the result is void if one changes
+  while it runs. A skipped or deselected test counts as a failure. The shell's `GEO_*`, `PYTEST_*`, database
+  and `NEUTRAL_WORDS` variables don't reach the checks.
+- Every check runs even if one fails, with a line each and the output of those that failed; the exit code is 1 on any
+  failure. A command that hangs is stopped at its time limit. However the script ends, Ctrl-C and `kill -9` included,
+  the processes, containers, images and temporary files it made are removed.
+- A new check is a function that returns whether it passed, one line and its output, added to the list in `main()`.
 
 ## Test data
 
@@ -50,33 +94,73 @@ still queued, but no answers, pages or analysis results, with and without an ana
 state or a one-line reason, never an exception. A new page or tool belongs in its lists.
 
 **An instance's own configuration** is not tested here. An instance can keep checks of its own next to its
-configuration folder and run them against the core's code (a core checkout, or the image's `/app/src` on the path,
-with `GEO_CONFIG_DIR` set): for example that its brands compile, its seed files fill an empty database
-(`storage.db.seed`), every analysis loads (`llm.definitions.load`), every eval case builds a request and its
-expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()`), and the core's files name none of
-its brands, sites or places.
+configuration folder, in `instance_tests/`, and run them against the core's code with `GEO_CONFIG_DIR` set: `src/` of
+the core checkout that `GEO_CORE_DIR` names (their `conftest.py` puts it on the path), or the image's `/app/src`. For
+example that its brands compile, its seed files fill an empty database
+(`storage.db.seed`), every analysis loads (`llm.definitions.load`), and every eval case builds a request and its
+expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()`).
 
 ## Checks on the code and the docs
 
 Some tests read files rather than run code:
 
 - `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns and
-  views.
+  views, and neither changed without a new `db.SCHEMA_VERSION`.
 - `tests/test_layout.py`: imports go one way between packages ([development.md](development.md#code-layout)).
 - `tests/test_docs.py`: every relative link and anchor in the tracked Markdown resolves, and no tracked file points
   at local, untracked notes (everything needed is in these docs and the README).
 
+## Brand neutrality
+
+`scripts/check_neutral.py` checks that this repository names nothing of the instances built on it: no brand,
+competitor, site or place. It is the maintainer's tool: the words are private, so they are never in the repository, and
+without them it says `SKIPPED: no word list`. It needs only Python and git.
+
+```bash
+python3 scripts/check_neutral.py --require                 # before a push
+python3 scripts/check_neutral.py --text message.txt        # one text, before it is published
+python3 scripts/check_neutral.py --print-words              # the whole list
+```
+
+- **Where the words come from:** `neutral-words.txt` in the folder above the checkout, and the brand names in the
+  `config/brands.json` of every instance next to the checkout (linked worktrees are skipped) or given as an argument.
+  A brand's `patterns` are not read: add the spellings worth guarding to the file. If the environment has
+  `NEUTRAL_WORDS`, only that: separated by commas, as `--print-words` prints it. `--require` fails when there is no
+  word, or when the file or the instances' brands are missing.
+- **The list:** one entry per line; `#` starts a comment. An entry of 8 letters or more is found anywhere, a shorter
+  one only as whole words: `name*` and `*name` lift that at that end (needed for a script written without spaces).
+  `!name` drops a brand name that is an everyday word. An entry without letters is an error.
+- **What counts as the same name:** any case, accents or none, joined or with up to 40 characters that aren't letters
+  between its words (`orchard-hall`, `OrchardHall`, a name over two lines of indented code), HTML tags or a string
+  prefix there (`f"`), and `\uXXXX`, `%XX` or HTML codes for its letters.
+- **What it reads:** the tracked files as they are on disk, and their paths; every commit since the last release
+  (message, paths and each version of each file, so also a name added and then removed); the messages of the tags since
+  then. The last release is the highest version tag (`v1.2.3`) that doesn't contain the commit being checked, so a
+  release's own tag is checked too. `--since REF` starts after another commit, `--since root` reads the whole history.
+- **What it says:** `path:line: word` for each place, and always the number of words. A place marked `(blob …)`
+  is in an earlier version: `git log --find-object=<blob>` names its commits. The exit code is 0 when clean, 1 when it found a name, 2
+  when it couldn't check.
+- **It runs only on the maintainer's computer:** in [`release_check.py`](#before-and-after-a-release), and in a git
+  `pre-push` hook if the clone has one, so that a name is found before it is public. Such a hook should
+  check the commits being pushed (each in a temporary worktree, with `NEUTRAL_WORDS` set from `--print-words`), since
+  the script reads the checkout it is in and its `HEAD`.
+- **Its limits:** a name in a commit keeps the check failing until the next release even once the file is fixed.
+  It doesn't read binary files (images), branch names, commit authors or pull request texts, and it can't know a name
+  nobody listed.
+
 ## CI
 
 `.github/workflows/tests.yml` runs the whole suite on every push to `main`, `develop` or `task/**` and on pull
-requests to `main` or `develop`: Python 3.12, the pinned versions, SQLite and a Postgres 16 service. `.github/workflows/release.yml` builds
-the Docker image on a version tag (`v1.2.3`) and publishes it to GitHub Container Registry
-([deployment.md](deployment.md)).
+requests to `main` or `develop`: Python 3.12, the pinned versions, SQLite and a Postgres 16 service.
+
+`.github/workflows/release.yml` builds the Docker image on a version tag (`v1.2.3`) and publishes it to GitHub
+Container Registry ([deployment.md](deployment.md)).
 
 ## Dependencies
 
-- `requirements.txt` lists what the app needs, with minimum versions; `requirements-dev.txt` adds pytest and
-  `ipykernel`, to run the query layer from a local Jupyter notebook (no notebook is tracked).
+- `requirements.txt` lists what the app needs, with minimum versions; `requirements-dev.txt` adds pytest,
+  `pytest-xdist` (tests in parallel) and `ipykernel`, to run the query layer from a local Jupyter notebook (no notebook
+  is tracked).
 - `constraints.txt` pins the exact versions the tests passed on (a `pip freeze` of the dev venv, Python 3.12).
   Every install goes through it, so a deploy builds what was tested:
 

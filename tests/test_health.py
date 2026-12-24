@@ -1,13 +1,20 @@
 """Source health per engine (storage/health.py): a run whose answers lose their sources against the engine's own
-earlier runs, on the Pipeline page, in the tick's summary and on the Overview and Sources pages."""
+earlier runs, on the Pipeline page, in the tick's summary, on the Overview and Sources pages and in the MCP
+server's get_overview."""
+import json
+import re
+import secrets
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
 import config
+import mcpserver
 import tick
-from conftest import DATABASES, database
+from conftest import DATABASES, database, needs_postgres, postgres
 from dashboard.queries import ops
+from mcpserver import tools
 from storage import db, health
 
 DATES = ["2026-10-05", "2026-10-12", "2026-10-19", "2026-10-26", "2026-11-02", "2026-11-09", "2026-11-16"]
@@ -238,3 +245,119 @@ def test_the_pages_show_a_flagged_engine(view, tmp_path, monkeypatch):
     assert not at.exception, [e.value for e in at.exception]
     shown = " ".join(x.value for x in [*at.error, *at.warning, *at.caption, *at.markdown])
     assert "google_ai_mode" in shown and "no sources" in shown and "chatgpt: no sources" not in shown
+
+
+# ---- The MCP server's get_overview ----------------------------------------------------------------------------------
+
+def overview(con):
+    return json.loads(json.dumps(tools.get_overview(con)))
+
+
+def brief(rows):
+    return [(r["provider"], r["engine"], r["run_date"], r["state"]) for r in rows]
+
+
+def test_the_overview_tool_gives_each_engines_state_and_the_flagged_runs_of_the_window(con):
+    lost_on = {"google_ai_mode": DATES[6], "chatgpt": DATES[3], "google_ai_overview": DATES[2]}
+    runs = {date: add_run(con, date, {e: (20, 0 if lost_on.get(e) == date else 18, 2) for e in config.ENGINES})
+            for date in DATES}
+    out = overview(con)
+    assert out["default_scope"]["window"]["start"] == DATES[3]
+    got = out["source_health"]
+    assert brief(got["latest"]) == [("oxylabs", e, DATES[6], "no sources" if e == "google_ai_mode" else "ok")
+                                    for e in sorted(config.ENGINES)]
+    # chatgpt's loss on the window's first day still lowers its figures; google_ai_overview's, a week before, doesn't.
+    assert brief(got["flagged"]) == [("oxylabs", "chatgpt", DATES[3], "no sources"),
+                                     ("oxylabs", "google_ai_mode", DATES[6], "no sources")]
+    assert got["flagged"][1] == {
+        "engine": "google_ai_mode", "provider": "oxylabs", "run_id": runs[DATES[6]], "run_date": DATES[6],
+        "state": "no sources", "detail": f"google_ai_mode: no sources in run {runs[DATES[6]]} ({DATES[6]}, oxylabs): "
+                                         "0 of 20 answers have a source (0%), 0.0 per answer; usually 90%, 1.8"}
+
+
+def test_the_overview_tool_flags_a_latest_run_older_than_the_window(con):
+    for date, cited in zip(DATES, [18, 18, 0]):
+        add_run(con, date, {"chatgpt": (20, cited, 2)}, provider="brightdata")
+    add_run(con, DATES[6], {"chatgpt": (20, 18, 2)})
+    got = overview(con)["source_health"]
+    assert brief(got["latest"]) == [("brightdata", "chatgpt", DATES[2], "no sources"),
+                                    ("oxylabs", "chatgpt", DATES[6], "not enough history")]
+    assert brief(got["flagged"]) == [("brightdata", "chatgpt", DATES[2], "no sources")]
+
+
+def test_the_overview_tool_counts_each_providers_own_default_window(con):
+    """A provider no longer collected: its default window ends with its own latest run, not the current provider's."""
+    for date, cited in zip(DATES, [18, 18, 0, 18]):
+        add_run(con, date, {"chatgpt": (20, cited, 2)}, provider="brightdata")
+    add_run(con, "2026-12-14", {"chatgpt": (20, 18, 2)})
+    out = overview(con)
+    assert out["default_scope"]["window"]["start"] > DATES[3]
+    assert brief(out["source_health"]["latest"])[0] == ("brightdata", "chatgpt", DATES[3], "ok")
+    assert brief(out["source_health"]["flagged"]) == [("brightdata", "chatgpt", DATES[2], "no sources")]
+
+
+def test_the_overview_tool_says_sources_pending(con):
+    for date in DATES[:3]:
+        add_run(con, date, {"google_ai_mode": (20, 18, 2)})
+    run = add_run(con, DATES[3], {"google_ai_mode": (20, 0, 0)})
+    redirect(con, run, "google_ai_mode", "pending")
+    con.execute("UPDATE runs SET finished_at = ? WHERE id = ?",
+                ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds"), run))
+    con.commit()
+    got = overview(con)["source_health"]
+    assert brief(got["latest"]) == [("oxylabs", "google_ai_mode", DATES[3], "sources pending")]
+    assert got["flagged"] == []
+
+
+NOT_READABLE = {"error": "not readable: the database role lacks SELECT on source_redirects (re-run --role-sql)"}
+
+
+def test_the_overview_tool_without_the_grant_gives_the_rest(con, monkeypatch):
+    add_run(con, DATES[0], {"chatgpt": (20, 18, 2)})
+    whole = overview(con)
+    monkeypatch.setattr(tools, "_reads_redirects", lambda c: False)
+    assert overview(con) == {**whole, "source_health": NOT_READABLE}
+
+
+@needs_postgres
+def test_the_mcp_role_reads_source_health_once_granted(monkeypatch):
+    """Through a login made by role_sql(), then with SELECT on source_redirects taken away. Roles belong to the whole
+    server: names of their own, so test processes sharing it don't meet, dropped whatever happens."""
+    monkeypatch.setattr(mcpserver, "GROUP", group := f"geo_mcp_test_{secrets.token_hex(6)}")
+    login = f"{group}_reader"
+    with postgres() as url:
+        admin = db.connect()
+        try:
+            db.seed(admin)
+            for date, cited in zip(DATES, [18, 18, 0]):
+                add_run(admin, date, {"chatgpt": (20, cited, 2)})
+            sql = mcpserver.role_sql("reader")
+            admin.raw.execute(sql)
+            admin.commit()
+            password = re.search(r"PASSWORD '([^']+)'", sql)[1]
+            u = urlsplit(url)
+            login_url = urlunsplit(u._replace(netloc=f"{login}:{password}@{u.hostname}:{u.port or 5432}"))
+
+            def as_login():
+                with pytest.MonkeyPatch.context() as mp:   # undone here, before postgres() restores its own value
+                    mp.setattr(config, "DATABASE_URL", login_url)
+                    con = db.connect_readonly()
+                try:
+                    assert con.execute("SELECT current_user").fetchone()[0] == login
+                    return overview(con)
+                finally:
+                    con.close()
+            granted = as_login()
+            assert brief(granted["source_health"]["flagged"]) == [("oxylabs", "chatgpt", DATES[2], "no sources")]
+            admin.execute(f"REVOKE SELECT ON source_redirects FROM {group}")
+            admin.commit()
+            assert as_login() == {**granted, "source_health": NOT_READABLE}
+        finally:
+            admin.rollback()
+            for role in (login, group):
+                if admin.execute("SELECT 1 FROM pg_roles WHERE rolname = ?", (role,)).fetchone():
+                    admin.execute(f"GRANT {role} TO CURRENT_USER")   # only a superuser may do the next without it
+                    admin.execute(f"DROP OWNED BY {role}")   # its grants, which would keep the role
+                    admin.execute(f"DROP ROLE {role}")
+            admin.commit()
+            admin.close()

@@ -25,6 +25,7 @@ works: [overview.md](docs/overview.md).
 ```
 src/               the code: entry scripts at the top, one package per layer (development.md, "Code layout")
 tests/             pytest, on SQLite and Postgres (testing.md)
+scripts/           the maintainer's checks: releases, brand neutrality (testing.md)
 templates/         the starting point of a new LLM analysis (templates/analysis/README.md)
 config/            not shipped: the default place of your configuration folder (GEO_CONFIG_DIR; configuration.md)
 data/              local only (git-ignored): the SQLite database, the tick lock, the local MCP call log, eval runs
@@ -111,7 +112,7 @@ tick, spending, deploy checks, logs and backups, with Railway as a worked exampl
 | [providers.md](docs/providers.md) | Oxylabs, Bright Data and Azure OpenAI: APIs, payloads, quirks |
 | [deployment.md](docs/deployment.md) | Services, variables, the tick, spending, logs, backups, known limits |
 | [development.md](docs/development.md) | Code layout, conventions and the rules each package relies on |
-| [testing.md](docs/testing.md) | Tests on SQLite and Postgres, CI, pinned dependencies |
+| [testing.md](docs/testing.md) | Tests on SQLite and Postgres, release checks, brand neutrality, CI, pinned dependencies |
 | [mcp.md](docs/mcp.md) | The read-only MCP server: using it, running it, its database roles |
 | [templates/analysis/README.md](templates/analysis/README.md) | How to write an LLM analysis |
 

@@ -46,6 +46,19 @@ analysis's figures are refused under a perspective it isn't about (an analysis o
 second brand's perspective: ask with `perspective: "Our brands"` or that brand); the analysis tools read the main analysis unless asked for another by name
 (`get_overview` names it). Ask Claude for the window and the `n` of any figure you plan to repeat.
 
+**Engines that lost their sources.** `get_overview` gives `source_health`
+([deployment.md](deployment.md#the-tick), "Source health"), so that Claude says it before giving that engine's
+citation figures:
+
+- `latest`: the state of the latest finished run of each provider and engine. Only `ok` means that run
+  (`run_date`) was checked and normal; `sources pending`, `not enough history` and `too few answers` mean not judged. A
+  later unfinished run isn't judged, though the figures already include its answers.
+- `flagged`: the runs with `no sources` or `sources fell` since the start of each provider's default window, which ends
+  with that provider's latest run (each lowers that window's citation figures), and a flagged latest run however old,
+  with its figures in `detail`.
+- `{"error": "not readable: …"}` instead: the database role lacks a grant
+  ([The database roles](#the-database-roles)); the rest of the reply is normal.
+
 **Sizes.** Results are compact JSON. A tool's `limit` defaults to 50 rows, at most 500; a capped result says
 `truncated: true` and gives the total. Long texts come only from `get_answer` (cut at 6,000 characters by default) and
 `get_page` (4,000), with their full length; `max_chars` moves the cut, up to 50,000. Rates are rounded to 4 decimals.
@@ -70,15 +83,18 @@ with empty results in its usual shape. Anything else returns "internal error (<t
   `python src/mcp_server.py --http` (without it the image starts the dashboard); health check path `/health`. It
   opens a fresh connection per call and keeps no pool, so a platform can put it to sleep when idle (Railway:
   Serverless).
+- At most 3 calls run at once per server process (`server.MAX_OPEN`, local servers too); the others wait their turn,
+  and the duration in the log includes the wait.
 - **Tokens:** names lowercase (`[a-z][a-z0-9_]*`, up to 32 characters), tokens at least 32 characters, no name or
   token twice. Every request but `/health` needs `Authorization: Bearer <token>`; each token is compared in constant
   time and the name it matches is the caller. Otherwise 401, with no detail. `/health` answers `ok` without a token
   and touches no database (for the platform's health check).
 - **Why `mcp_public_host`:** the MCP SDK's DNS-rebinding guard answers 421 to any `Host` it doesn't know, so the
   server must be told its public name.
-- **Logs:** one JSON line per call on stderr (the service's log stream): time, `who` (the token's name), tool,
-  parameters, duration, size, outcome. Never a token or a database URL. `Terminating session: None` after each
-  request is the SDK's stateless mode, not an error (some platforms show every stderr line as an error).
+- **Logs:** one JSON line per call on stdout (the service's log stream): time, `who` (the token's name), tool,
+  parameters, duration, size, outcome. Never a token or a database URL. The start-up lines and the SDK's own go to
+  stderr, which some platforms show as errors: `Terminating session: None` after each request is the SDK's stateless
+  mode, not an error.
 - **Add a person:** a token (`python -c "import secrets; print(secrets.token_urlsafe(32))"`), add `name:token` to
   `mcp_tokens`, redeploy, send them the address and the token (the part after `name:`) privately.
   **Remove or rotate:** edit their entry, redeploy; after a rotation the person adds the server again with the new
@@ -110,21 +126,26 @@ another name (`claude mcp add --transport http --scope user geo-hosted https://<
 ## The database roles
 
 Group `geo_mcp` (no login) has `SELECT` on the tables in `mcpserver.GRANTED` only (not `logs`, `llm_batches`, `jobs`,
-`ticks`, `analysis_backfills`). Logins in it: `geo_mcp_service` (the hosted service, 10 connections) and one
-`geo_mcp_<name>` per developer for local use (3 connections). Each login is read-only by default, with a 15 s
-statement timeout and a 60 s idle-in-transaction timeout. The SQL revokes `CREATE` on the schema from `PUBLIC` and
+`ticks`, `analysis_backfills`). Logins in it: `geo_mcp_service` (the hosted service) and one `geo_mcp_<name>`
+per developer for local use. Each login is read-only by default, with a 15 s statement timeout, a 60 s
+idle-in-transaction timeout and at most 10 connections: enough for three servers sharing it (e.g. three Claude Code
+sessions), each with at most 3 open. A login created with a lower limit is raised with the admin URL:
+`ALTER ROLE geo_mcp_<name> CONNECTION LIMIT 10;`. The SQL revokes `CREATE` on the schema from `PUBLIC` and
 sets no default privileges, so a new table stays closed until it is granted. On top of the role, every tool call opens
-`db.connect_readonly()`: a read-only transaction with a 15 s statement timeout on Postgres, `mode=ro` on SQLite. The
-server refuses to start on a role that can write (an admin URL put in `mcp_database_url` by mistake).
+`db.connect_readonly()`: a read-only transaction with a 15 s statement timeout on Postgres, `mode=ro` on SQLite. A
+Postgres connection the network lost without closing it (a laptop's sleep, a NAT drop) fails its call within about 30 s
+instead of holding one of the 3 places. The server refuses to start on a role that can write (an admin URL put in
+`mcp_database_url` by mistake).
 
 `python src/mcp_server.py --role-sql [NAME] > role.sql` writes the SQL: without a name the group and its grants
-(re-run it with the admin URL after a tool starts reading a new table: `tests/test_mcp.py` fails until the table is in
-`GRANTED`), with a name also the login `geo_mcp_<NAME>` with a generated password (its URL in a comment at the end).
+(re-run it with the admin URL when a tool starts reading a new table, before deploying the core that needs it: the
+running one isn't affected; `tests/test_mcp.py` fails until the table is in `GRANTED`), with a name also the login
+`geo_mcp_<NAME>` with a generated password (its URL in a comment at the end, `<database>` to fill in).
 The hosted service's login is `--role-sql service` (`geo_mcp_service`); a developer's is `--role-sql <name>`. The SQL
-grants `CONNECT` on the database named `railway` (Railway's default): on a database with another name, edit that line
-(and the URL in the comment). Run it with the admin URL, loaded from the instance's `.env` first
+grants `CONNECT` on the database it is run on, whatever its name. Run it with the admin URL, loaded from the
+instance's `.env` first
 ([deployment.md](deployment.md#services), "Database URLs"): `psql "${RAILWAY_DB:?}" -f role.sql`, or without `psql`:
 `.venv/bin/python -c "import psycopg,sys; psycopg.connect(sys.argv[1], autocommit=True).execute(open('role.sql').read())" "${RAILWAY_DB:?}"`.
 The file holds a password: delete it once run. Remove a login with `DROP ROLE geo_mcp_<name>;`. The view
-`source_details` is dropped and recreated by the schema on every process start; `schema_pg.sql` grants it to
-`geo_mcp` again each time.
+`source_details` is dropped and recreated whenever the schema is applied, which a new schema version does
+([development.md](development.md#database-code)); `schema_pg.sql` grants it to `geo_mcp` again each time.

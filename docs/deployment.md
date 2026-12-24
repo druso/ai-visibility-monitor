@@ -2,8 +2,8 @@
 
 A deployment is three services built from one image plus a Postgres database. Nothing has to stay on: the dashboard
 and the MCP server can sleep when idle, and the work is done by a cron service that starts, works and exits (the
-**tick**). This doc covers the image and how an instance builds on it, the services and their variables, the tick,
-spending, what to check after a deploy, logs and backups, and the known limits, with Railway as the worked example
+**tick**). This doc covers the image and how an instance builds on it, releasing, the services and their variables, the
+tick, spending, what to check after a deploy, logs and backups, and the known limits, with Railway as the worked example
 (any platform that runs a container, a cron container and Postgres will do). How the code is organised:
 [development.md](development.md); the providers' APIs: [providers.md](providers.md).
 
@@ -14,10 +14,10 @@ The repository's `Dockerfile` builds the code and its pinned dependencies, with 
 dashboard's Configuration page. The image runs as uid 1000; its default command is the dashboard (`src/start.sh`:
 Streamlit on :8501).
 
-**Releases.** Pushing a version tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds the image and
-publishes it to GitHub Container Registry as `ghcr.io/<owner>/<repo>:vX.Y.Z` and `:latest`.
+**Releases.** Pushing a version tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds the
+image and publishes it to GitHub Container Registry as `ghcr.io/<owner>/<repo>:vX.Y.Z` and `:latest`.
 Work is merged into `develop`; `main` holds only released code: a release merges `develop` into `main`, then
-tags it. Instances pin a released tag, never a branch.
+tags it. Instances pin a released tag, never a branch. When to release and what to check: [Releasing](#releasing).
 
 **Version numbers** say what raising the pin asks of an instance: a **patch** (`v0.5.1`) has only fixes, nothing new to
 use and nothing to change; a **minor** (`v0.6.0`) has new features, or, below 1.0, something an instance must adapt to,
@@ -32,12 +32,59 @@ FROM ghcr.io/<owner>/ai-visibility-monitor:${CORE_VERSION}
 COPY --chown=app:app config/ /app/config/
 ```
 
-Upgrading the code is raising `CORE_VERSION` (read the release's changes first); the instance's own checks can run
+Upgrading the code is raising `CORE_VERSION` (read the release's changes first; when it changes the database's schema:
+[Upgrading the schema](#upgrading-the-schema)); the instance's own checks can run
 inside that image in its CI. Pin a version rather than `:latest`, so a deploy never changes the code by surprise.
 Instead of an image of its own, an instance can also mount its folder at `/app/config` or point `GEO_CONFIG_DIR` at
 it. An image that points `GEO_CONFIG_DIR` outside `/app` and runs on SQLite also sets `GEO_DATA_DIR` to a writable
 folder: the data folder otherwise follows the configuration folder
 ([configuration.md](configuration.md#several-instances-on-one-checkout)).
+
+## Releasing
+
+**When.** A release is cut for a production deploy, not for each finished change: work waits on `develop`, where an
+instance's branch can already be tested against it (`GEO_CORE_DIR`, [testing.md](testing.md#test-data)). One release
+takes everything that is ready. The exception is a fix for something broken in production, released alone as a patch;
+when `develop` holds unreleased work, that fix starts from `main` and is merged back into `develop`.
+
+**In this order** (the script: [testing.md](testing.md#before-and-after-a-release)):
+
+1. `scripts/release_check.py <instance folder>...` on `develop`, with every instance that will take the release.
+2. Merge `develop` into `main` and tag it. The tag's message says what is new and what an instance must change, starting
+   from the draft the script prints.
+3. Once the image is published, raise `CORE_VERSION` in each instance and run
+   `scripts/release_check.py --image vX.Y.Z <instance folder>...`.
+4. Deploy one instance, the one where a problem matters least, and check its next tick
+   ([Deploy checks](#deploy-checks)); then deploy the others.
+
+### Upgrading the schema
+
+The first process of a new release to connect applies its schema, if it is newer than the database's
+([development.md](development.md#database-code)); that includes a script run from a checkout. It needs each table to
+itself for a moment, so on Postgres:
+
+1. Pause the pipeline on the Pipeline page and let the running tick end.
+2. Deploy every service, the ticker included, so none keeps running the older code.
+3. Check that no process of a release up to `v0.6.0` started after the first one of the new release: a ticker still on
+   the old image connects, and applies its own schema, even while the pipeline is paused. If one did, run
+   `DELETE FROM schema_version;` and start a process of the new release (last point below).
+4. Start the pipeline again.
+
+- **`SchemaBusy`:** a process that finds a table held by another session waits up to 3 s for that lock, then lets go of
+  all it has, pauses and tries again, 10 times in all (about a minute, or more), then stops with this error and nothing
+  changed. The 3 s are for each lock, and it keeps the ones it has while it waits for the next: a query on one of those
+  tables can wait several times 3 s in one try (about 12 s at worst). Usually a tick is still running, or another
+  process is applying the schema: when it has ended, start the process again (reload the dashboard; the cron tries
+  again by itself). To see who holds a table:
+  `SELECT pid, state, xact_start, left(query, 80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
+- **Going back to an earlier release:** its code leaves a database with a newer schema as it is and says so in its output.
+  Whether it can work with that schema depends on the change: the release's notes say. A release from before schema
+  versions (up to `v0.6.0`) applies its own schema at every start instead, with its older views, and leaves the version
+  as it is, so the newer code would take the schema for current. Before starting the newer release again, stop the older
+  one's processes and run `DELETE FROM schema_version;` (next point).
+- **Applying it again:** a database with the current version isn't checked, so a view or an index dropped by hand, or
+  replaced by an older release, stays so. `DELETE FROM schema_version;` makes the next process that starts apply the
+  whole schema.
 
 ## Services
 
@@ -216,9 +263,9 @@ resolves stay pending for good (`obey_robots`, Google refusing, no Oxylabs); fai
 at once. The thresholds are `config.SOURCE_HEALTH`. Nothing is stored: a run repaired by re-extraction stops being
 flagged by itself. Where it shows: a banner per flagged engine on the Pipeline page (naming its Google redirects never
 looked up or failed, a usual cause: [configuration.md](configuration.md#proxy-and-robotstxt)), a warning check, the **Source health** table of the last 8 runs per engine (with redirects pending and failed), the
-tick's summary, and a note on the Overview and Sources pages when a flagged run falls in the window. Not in the MCP
-server: its role doesn't read `source_redirects`. When it fires: open a few of the run's answers for that engine
-(Explorer), compare with the provider's raw reply, and check the redirects and the parser
+tick's summary, a note on the Overview and Sources pages when a flagged run falls in the window, and the MCP server's
+`get_overview` ([mcp.md](mcp.md#using-it-each-person-once)). When it fires: open a few of the
+run's answers for that engine (Explorer), compare with the provider's raw reply, and check the redirects and the parser
 ([development.md](development.md#extraction)).
 
 ## Spending

@@ -234,6 +234,7 @@ def drain_llm(con, until, sleep=time.sleep):
         else:   # only batches out, or sync jobs none of which could run last round: wait for the next check
             if time.time() + poll_s >= until:
                 break
+            con.commit()   # no transaction during the wait
             sleep(poll_s)
         next_poll = min(time.time() + poll_s, until) if queued else time.time()
         rounds += 1

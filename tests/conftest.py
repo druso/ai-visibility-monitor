@@ -1,9 +1,10 @@
 import atexit
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -112,3 +113,54 @@ def database(kind, sqlite_path):
             yield con
         finally:
             con.close()
+
+
+# ---- No transaction while waiting (docs/development.md, "Database code") -------------------------------------------
+
+_connections = []   # every connection db.connect() gave in this test
+_waits = []         # the waits that found one of them in a transaction
+
+
+def external(what):
+    """A fake calls this where the real thing would wait on something outside the database."""
+    for con in list(_connections):
+        try:
+            waiting = con.in_transaction
+        except sqlite3.ProgrammingError:   # closed
+            continue
+        if waiting:
+            _waits.append(what)
+
+
+def _guarded(fn, what):
+    def run(*args, **kwargs):
+        external(what)
+        return fn(*args, **kwargs)
+    return run
+
+
+@pytest.fixture(autouse=True)
+def no_transaction_while_waiting(monkeypatch):
+    """Fails a test whose code waits on a provider, a page, an LLM or a pool of calls with a transaction open: on
+    Postgres it would keep its locks meanwhile. The calls on the way to most tests' fakes are wrapped here; a fake of
+    anything else calls external() itself."""
+    import jobqueue
+    from collection import brightdata, oxylabs, redirects
+    _connections.clear()
+    _waits.clear()
+    connect = db.connect
+
+    def tracked(path=None):
+        con = connect(path)
+        _connections.append(con)
+        return con
+    monkeypatch.setattr(db, "connect", tracked)
+    for owner, name in ((oxylabs, "submit"), (oxylabs, "fetch"), (brightdata, "submit"), (brightdata, "fetch"),
+                        (redirects.Resolver, "lookup"), (jobqueue, "wait_futures")):
+        what = f"{getattr(owner, '__name__', owner)}.{name}"
+        monkeypatch.setattr(owner, name, _guarded(getattr(owner, name), what))
+    yield
+    for con in _connections:   # one a failed test left open would block the next wipe of the Postgres database
+        with suppress(sqlite3.ProgrammingError):   # opened by another thread
+            con.close()
+    assert not _waits, f"waited with a transaction open: {', '.join(sorted(set(_waits)))}"

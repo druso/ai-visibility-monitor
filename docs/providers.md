@@ -22,6 +22,8 @@ in `src/config.py`; costs and the Azure limit: [deployment.md](deployment.md#spe
 `connectors/retry.py`, shared by Oxylabs and Bright Data:
 
 - HTTP 429, 500, 502, 503, 504 and network errors are retried up to 4 times, after 5, 10, 20, 40 s.
+- 10 s to connect (`CONNECT_TIMEOUT_S`), then up to 120 s for the reply (page scrapes: their own limit). The second stays
+  long because a POST cut off while it waits may have started a paid job.
 - A GET (a poll) is retried on any network error. A POST only when the connection was never made: a POST that
   failed after sending may have started a job, so it is left for the next tick, which can buy one extra answer (the
   providers have no idempotency key).
@@ -34,7 +36,8 @@ in `src/config.py`; costs and the Azure limit: [deployment.md](deployment.md#spe
   Bright Data answers HTTP 402 ("Your current balance is insufficient…", in its Datasets API troubleshooting
   page). A 429 without that body is a rate limit, retried as above.
 - `transient()` tells a failing provider (network, 429, 5xx) from a refused request; a transient error leaves rows
-  waiting without using an attempt.
+  waiting without using an attempt. After 8 in a row Oxylabs gets no more submits in that tick
+  ([development.md](development.md#collection)).
 
 ## Oxylabs
 

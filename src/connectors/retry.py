@@ -5,6 +5,7 @@ import time
 import requests
 
 RETRY_STATUS = (429, 500, 502, 503, 504)
+CONNECT_TIMEOUT_S = 10   # to reach the provider; request()'s `timeout` is for its reply
 TRANSPORT = (requests.ConnectionError, requests.Timeout)
 
 
@@ -35,6 +36,7 @@ def quota_used_up(r):
 
 def request(session, method, url, retries=4, timeout=120, **kw):
     """session.request with up to `retries` retries on RETRY_STATUS and network errors (waits 5, 10, 20, 40 s).
+    `timeout`: the seconds to wait for the reply, once connected (CONNECT_TIMEOUT_S at most).
     Returns the last response; raises KeyRejected on 401/403, QuotaExceeded on a used-up quota (at once, without the
     retries), and the network error after the last attempt.
 
@@ -44,7 +46,7 @@ def request(session, method, url, retries=4, timeout=120, **kw):
     retry_on = TRANSPORT if method.upper() == "GET" else (requests.ConnectTimeout,)
     for attempt in range(retries + 1):
         try:
-            r = session.request(method, url, timeout=timeout, **kw)
+            r = session.request(method, url, timeout=(min(CONNECT_TIMEOUT_S, timeout), timeout), **kw)
         except retry_on:
             if attempt == retries:
                 raise

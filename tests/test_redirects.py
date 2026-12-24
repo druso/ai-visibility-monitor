@@ -9,7 +9,7 @@ import requests
 import config
 from collection import redirects
 from connectors import oxylabs, retry, web
-from conftest import DATABASES, database
+from conftest import DATABASES, database, external
 from extraction import parsers, store
 from extraction.parsers import common
 from storage import db
@@ -37,6 +37,7 @@ class Direct:
 
     def get(self, url, max_bytes=None):
         assert url == "https://www.google.com/robots.txt"
+        external("robots.txt")
         return web.result("direct", status=200, final_url=url, body=self.robots)
 
     def hop(self, url):

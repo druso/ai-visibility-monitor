@@ -65,6 +65,7 @@ def submit_queued(con, run_id, provider):
     later tick sends it. Returns True if the key was rejected or the quota is used up."""
     rows = con.execute("SELECT r.id, r.engine, r.location, p.text FROM responses r JOIN prompts p ON p.id = r.prompt_id "
                        "WHERE r.run_id = ? AND r.status = 'queued'", (run_id,)).fetchall()
+    con.commit()   # no transaction while the provider is called (docs/development.md, "Database code")
     results = PROVIDERS[provider].submit(rows)
     engines = {r["id"]: r["engine"] for r in rows}
     n = {"sent": 0, "left": 0, "failed": 0}
@@ -108,6 +109,7 @@ def poll_pending(con, run_ids, timeout_s=POLL_TIMEOUT_S):
             f"SELECT r.id, r.engine, r.location, r.request_id, r.run_id, r.attempts, r.submitted_at, p.text "
             f"FROM responses r JOIN prompts p ON p.id = r.prompt_id WHERE r.run_id IN ({marks}) "
             f"AND r.status = 'pending'", list(run_ids)).fetchall()
+        con.commit()   # no transaction during the polls
         active = [r for r in pending if run_ids[r["run_id"]] not in rejected]
         if not active:
             return total, len(pending)
@@ -171,6 +173,7 @@ def poll_pending(con, run_ids, timeout_s=POLL_TIMEOUT_S):
         print(f"  {finished} finished this round, {left} pending"
               + (f" ({unreachable} polls failed: provider unreachable, tried again)" if unreachable else ""))
         if left:
+            con.commit()   # nor during the wait: alerts.key_ok() has read
             time.sleep(POLL_EVERY_S)
 
 

@@ -9,7 +9,7 @@ Thanks for your interest in AI Visibility Monitor. Issues and pull requests are 
 - Keep the code brand-neutral: no company, brand, prompt or analysis of a particular instance in `src/`, `tests/` or
   the docs. An instance's own settings belong in its configuration folder
   ([docs/configuration.md](docs/configuration.md)). Test fixtures are written by hand, never copied from collected
-  data.
+  data. The maintainer runs a check with a private word list, so you may be asked to change a name it finds.
 - Update the docs in `docs/` in the same pull request as the behaviour they describe.
 
 ## Pull requests
