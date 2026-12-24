@@ -18,8 +18,8 @@ is under `min_share` cites too rarely to judge, and is ok. States:
   `min_answers`), "sources pending".
 
 Computed on read from runs, responses, sources and source_redirects, nothing stored: a run repaired by re-extraction
-stops being flagged by itself. Shown on the Pipeline page, in the tick's summary and on the Overview and Sources pages
-(docs/deployment.md, "Source health"); not by the MCP server, whose role doesn't read source_redirects."""
+stops being flagged by itself. Shown on the Pipeline page, in the tick's summary, on the Overview and Sources pages
+and in the MCP server's get_overview (docs/deployment.md, "Source health")."""
 import statistics
 from datetime import datetime, timedelta, timezone
 
