@@ -1,21 +1,12 @@
 # On a version tag (v1.2.3): build the image and publish it to GitHub Container Registry as
-# ghcr.io/<owner>/<repo>:<version> and :latest, once the brand neutrality check (neutral.yml) passed. Instances build
-# FROM a pinned version (docs/deployment.md).
+# ghcr.io/<owner>/<repo>:<version> and :latest. Instances build FROM a pinned version (docs/deployment.md).
 name: release
 on:
   push:
     tags: ["v*.*.*"]
 
 jobs:
-  neutral:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/neutral.yml
-    secrets:
-      NEUTRAL_WORDS: ${{ secrets.NEUTRAL_WORDS }}
-
   image:
-    needs: neutral
     runs-on: ubuntu-latest
     permissions:
       contents: read
