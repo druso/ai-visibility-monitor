@@ -233,9 +233,9 @@ resolves stay pending for good (`obey_robots`, Google refusing, no Oxylabs); fai
 at once. The thresholds are `config.SOURCE_HEALTH`. Nothing is stored: a run repaired by re-extraction stops being
 flagged by itself. Where it shows: a banner per flagged engine on the Pipeline page (naming its Google redirects never
 looked up or failed, a usual cause: [configuration.md](configuration.md#proxy-and-robotstxt)), a warning check, the **Source health** table of the last 8 runs per engine (with redirects pending and failed), the
-tick's summary, and a note on the Overview and Sources pages when a flagged run falls in the window. Not in the MCP
-server: its role doesn't read `source_redirects`. When it fires: open a few of the run's answers for that engine
-(Explorer), compare with the provider's raw reply, and check the redirects and the parser
+tick's summary, a note on the Overview and Sources pages when a flagged run falls in the window, and the MCP server's
+`get_overview` ([mcp.md](mcp.md#using-it-each-person-once)). When it fires: open a few of the
+run's answers for that engine (Explorer), compare with the provider's raw reply, and check the redirects and the parser
 ([development.md](development.md#extraction)).
 
 ## Spending

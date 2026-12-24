@@ -313,6 +313,7 @@ def test_role_sql_grants_select_only():
     assert "CREATE ROLE geo_mcp_colleague LOGIN" in sql and "IN ROLE geo_mcp" in sql
     assert "default_transaction_read_only = on" in sql
     assert not any(w in sql for w in ("INSERT", "UPDATE", "DELETE", "ALL PRIVILEGES"))
+    assert "current_database()" in sql and "railway" not in sql   # the database it is run on, whatever its name
     with pytest.raises(ValueError):
         role_sql("x; DROP TABLE runs")
 
@@ -335,6 +336,7 @@ class _Writable:
 
 
 def test_a_writable_production_role_is_refused(monkeypatch):
+    monkeypatch.delenv("mcp_database_url", raising=False)   # set in the shell, even empty, it wins over the secret
     monkeypatch.setattr(mcp_server.config, "secret", lambda name: "postgresql://admin@x/railway"
                         if name == "mcp_database_url" else None)
     monkeypatch.setattr(mcp_server.config, "DATABASE_URL", None)

@@ -19,7 +19,7 @@ from dashboard.queries import ops
 from dashboard.queries import sources as qs
 from mcpserver import jsonify
 from mcpserver.jsonify import table
-from storage import config_tables
+from storage import config_tables, db, health
 
 LIMIT, MAX_LIMIT = 50, 500
 MAX_CHARS = 50_000
@@ -164,6 +164,31 @@ def _cut(text, max_chars):
 
 # ---- Tools ---------------------------------------------------------------------------------------------------------
 
+def _reads_redirects(con):
+    """Whether the connection's role may read source_redirects. Asked before reading it: on Postgres a refused query
+    aborts the transaction, and the rest of the reply with it."""
+    return not db.is_postgres() or con.execute(
+        "SELECT has_table_privilege(current_user, 'source_redirects', 'SELECT')").fetchone()[0]
+
+
+def _source_health(con):
+    """Source health (storage/health.py): `latest`, the state of each provider and engine's latest finished run, and
+    `flagged`, the runs that lost their sources, with their figures: those since the start of their provider's default
+    window (it ends with that provider's latest run), and a latest one however old."""
+    if not _reads_redirects(con):
+        return {"error": "not readable: the database role lacks SELECT on source_redirects (re-run --role-sql)"}
+    history = health.history(con)
+    latest = {(row["provider"], row["engine"]): row for row in history}   # oldest first: the last one stays
+    since = {p: filters(con, provider=p).window.start for p in {row["provider"] for row in history}}
+    flagged = [row for row in history if row["state"] in health.FLAGGED
+               and (row["run_date"] >= since[row["provider"]] or row is latest[(row["provider"], row["engine"])])]
+
+    def brief(row):
+        return {k: row[k] for k in ("engine", "provider", "run_id", "run_date", "state")}
+    return {"latest": [brief(row) for row in latest.values()],
+            "flagged": [{**brief(row), "detail": health.describe(row)} for row in flagged]}
+
+
 def get_overview(con):
     project = ops.project(con)
     runs = [dict(zip(("provider", "first_run", "last_run", "runs"), r)) for r in con.execute(
@@ -175,6 +200,7 @@ def get_overview(con):
            "default_perspective": _default_perspective(con)}
     if runs:
         out["default_scope"] = scope(filters(con))
+        out["source_health"] = _source_health(con)
     return jsonify.value(out)
 
 

@@ -21,8 +21,9 @@ DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_te
 - Each test run creates its own database next to the one named in the URL (`geo_test_<pid>`), wipes it
   (`DROP SCHEMA public CASCADE`) before each test that uses it, and drops it at the end; a run that died leaves its
   database to the next run, which drops it. So several runs at once (worktrees) don't clash. The user needs the
-  right to create databases. `tests/conftest.py` refuses a host other than `localhost` / `127.0.0.1` / `::1` /
-  `postgres` (a container reached by its service name; CI connects on `localhost:5432`), and a database name without
+  right to create databases and roles (a role belongs to the whole server: a test that makes one gives it a name of its
+  own and drops it, even when it fails). `tests/conftest.py` refuses a host other than `localhost` / `127.0.0.1` /
+  `::1` / `postgres` (a container reached by its service name; CI connects on `localhost:5432`), and a database name without
   `test`.
 - **In parallel:** add `-n 4` (pytest-xdist; about half the CPUs). Each worker is a process of its own, so it gets its
   own database and data folder.

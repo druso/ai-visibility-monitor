@@ -368,7 +368,8 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 
 `src/mcp_server.py`, `mcpserver/`; usage and roles in [mcp.md](mcp.md).
 
-- Tools call `dashboard/queries` only, never their own SQL; results are compact JSON.
+- Tools take their figures from `dashboard/queries` (source health: `storage/health.py`), never their own SQL;
+  results are compact JSON.
 - Tool descriptions are generated from `dashboard/definitions.py` (`mcpserver/descriptions.py`), so a new metric is
   described automatically (a test checks).
 - **A tool reading a new table** fails `tests/test_mcp.py` (an SQLite authorizer records the tables read) until the
