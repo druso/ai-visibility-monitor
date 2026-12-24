@@ -51,7 +51,7 @@ def add_run(con, date, engines, provider="oxylabs", status="done"):
                             (run, prompts[i % len(prompts)], engine, i // len(prompts) + 1, st)).fetchone()[0]
             if st == "done" and i < cited:
                 for k in range(each):
-                    con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) "
+                    con.execute("INSERT INTO sources (response_id, role, page_id, rank) "
                                 "VALUES (?, 'cited', ?, ?)", (r, page(con, k), k + 1))
     con.commit()
     return run
@@ -95,7 +95,7 @@ def test_a_loss_that_lasts_stays_flagged_until_repaired(con):
     for (rid,) in con.execute("SELECT r.id FROM responses r JOIN runs u ON u.id = r.run_id WHERE u.run_date >= ?",
                               (DATES[3],)).fetchall():
         for k in range(2):
-            con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?, 'cited', ?, ?)",
+            con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
                         (rid, page(con, k), k + 1))
     con.commit()
     assert health.alerts(con) == []
@@ -109,6 +109,23 @@ def test_too_little_to_judge(con):
     assert states(con, "gemini") == ["too few answers", "too few answers"]
     add_run(con, DATES[2], {"chatgpt": (20, 9, 2)})
     assert states(con)[-1] == "not enough history"   # only one unflagged run in the baseline
+
+
+def test_one_answer_with_unknown_roles_flags_the_run(con):
+    """Even in a run too small to judge, and it stays out of the baseline of the next ones."""
+    runs = [add_run(con, date, {"chatgpt": (20, 18, 3), "gemini": (3, 3, 2)}) for date in DATES[:4]]
+    for engine in ("chatgpt", "gemini"):
+        rid = con.execute("SELECT MIN(id) FROM responses WHERE run_id = ? AND engine = ?", (runs[3], engine)).fetchone()[0]
+        con.execute("UPDATE sources SET role = NULL WHERE response_id = ?", (rid,))
+        con.execute("UPDATE responses SET not_told = ? WHERE id = ?", ('["cited", "listed"]', rid))
+    con.execute("UPDATE responses SET not_told = ? WHERE run_id = ?", ('["listed"]', runs[2]))   # not a loss of citations
+    con.commit()
+    assert states(con)[2:] == ["ok", "roles unknown"] and states(con, "gemini")[2:] == ["too few answers", "roles unknown"]
+    alert = next(a for a in health.alerts(con) if a["engine"] == "chatgpt")
+    assert health.describe(alert).startswith(f"chatgpt: roles unknown in run {runs[3]} ({DATES[3]}, oxylabs): 1 of 20 answers")
+    add_run(con, DATES[4], {"chatgpt": (20, 18, 3)})
+    last = [r for r in health.history(con) if r["engine"] == "chatgpt"][-1]
+    assert last["state"] == "ok" and last["base_runs"] == 3
 
 
 def test_an_engine_that_rarely_cites_never_alerts(con):
@@ -272,7 +289,7 @@ def test_the_overview_tool_gives_each_engines_state_and_the_flagged_runs_of_the_
     assert got["flagged"][1] == {
         "engine": "google_ai_mode", "provider": "oxylabs", "run_id": runs[DATES[6]], "run_date": DATES[6],
         "state": "no sources", "detail": f"google_ai_mode: no sources in run {runs[DATES[6]]} ({DATES[6]}, oxylabs): "
-                                         "0 of 20 answers have a source (0%), 0.0 per answer; usually 90%, 1.8"}
+                                         "0 of 20 answers cite a source (0%), 0.0 per answer; usually 90%, 1.8"}
 
 
 def test_the_overview_tool_flags_a_latest_run_older_than_the_window(con):

@@ -101,11 +101,11 @@ def labels(con):
 
 
 def unlabelled(con, limit=50):
-    """The most used domains without a label (answers citing or linking them, all time), with a page of each."""
+    """The most used domains without a label (answers citing them, all time), with a page of each."""
     return frame(con, "SELECT p.domain, COUNT(DISTINCT s.response_id) AS answers, MIN(p.url) AS example "
                       "FROM sources s JOIN pages p ON p.id = s.page_id LEFT JOIN domain_labels l ON l.domain = p.domain "
                       "LEFT JOIN domains d ON d.domain = p.domain WHERE l.domain IS NULL "
-                      "AND COALESCE(d.type, 'unclassified') = 'unclassified' AND s.source_type IN ('cited', 'inline') "
+                      "AND COALESCE(d.type, 'unclassified') = 'unclassified' AND s.role = 'cited' "
                       "GROUP BY p.domain ORDER BY answers DESC, p.domain LIMIT ?", (limit,))
 
 

@@ -64,7 +64,7 @@ METRICS = {
         "Domain citation rate",
         "Share of AI answers citing sources that cite at least one of our sites.",
         "Whether the engines use our own sites as sources (from a perspective: that brand's official sites). Only "
-        "`cited` sources count (the engine's source list), not inline links or Gemini's listed-only panel.",
+        "cited pages count: those a source mark or a link in the answer points to, not those the engine only lists.",
         "answers citing one of our sites", "answers citing any site", NON_BRANDED),
     "citation_share": Definition(
         "Citation share",
@@ -74,13 +74,12 @@ METRICS = {
         "Σ our cited sites", "Σ cited sites", NON_BRANDED),
     "brand_supporting_citation_rate": Definition(
         "Brand-supporting citation rate",
-        "Share of answers whose sources include a page that names one of our brands.",
-        "Whether the pages engines rely on talk about us, whoever owns them. A source counts when it is cited or "
-        "linked inline and its page's current fetched version names one of our brands (from a perspective: that "
-        "brand), a match confirmed as false on Data quality left out. Pages not fetched yet "
+        "Share of answers that cite a page naming one of our brands.",
+        "Whether the pages engines rely on talk about us, whoever owns them. A cited page counts when "
+        "its current fetched version names one of our brands (from a perspective: that brand), a match confirmed as false on Data quality left out. Pages not fetched yet "
         "never count, so the figure reads low until the scraper has fetched the cited pages.",
-        "answers with a cited/inline source whose page names one of our brands",
-        "answers with any cited or inline source", NON_BRANDED),
+        "answers citing a page that names one of our brands",
+        "answers citing any page", NON_BRANDED),
 }
 
 TERMS = {
@@ -200,7 +199,7 @@ RULES = {
         "Get onto a page",
         "A third-party page the answers use that doesn't name us: get us onto it (PR, partnership, an update request).",
         "Fires for a third-party page (not a reseller of ours, not an institution such as the weather office) cited "
-        "or linked inline by at least `min_answers` of the window's non-branded answers, fetched, whose current "
+        "by at least `min_answers` of the window's non-branded answers, fetched, whose current "
         "version names none of our brands (from the perspective: that brand). Brand gap: 1 + 0.1 per competitor the "
         "page names (max 1.5); 0.7 when it names no tracked brand (it may be off-topic). Type: earned. Verify with "
         "the brand-supporting citation rate on the target prompts."),
@@ -218,27 +217,27 @@ RULES = {
     "displace_competitor": Definition(
         "Displace a competitor page",
         "A competitor's own page cited in answers that name that competitor first and don't name us.",
-        "Fires for a page on a competitor's official site, cited or linked in at least `min_answers` non-branded "
+        "Fires for a page on a competitor's official site, cited in at least `min_answers` non-branded "
         "answers whose first tracked brand is that competitor and which don't name us. Brand gap 1. Type: "
         "competitor_copy (answer the same question on our site). Verify with visibility on the target prompts."),
     "own_the_source": Definition(
         "Make our site the source",
         "A prompt × engine where answers name us but never cite our sites: make our page the one they cite.",
         "Fires for a non-branded prompt on one engine when at least `min_answers` of its window answers, and at least "
-        "half of them, name us, and none cites or links one of our sites. Type: refresh when a page of ours is cited "
+        "half of them, name us, and none cites one of our sites. Type: refresh when a page of ours is cited "
         "for the same prompt on another engine (improve that page), else publish. Brand gap 1. Verify with the "
         "domain citation rate on the prompt."),
     "strengthen_page": Definition(
         "Strengthen our page",
         "A page of ours the answers use that is weak: brand values missing, old, or no question headings.",
-        "Fires for a page on one of our sites, cited or linked by the window's answers and fetched, when its LLM "
+        "Fires for a page on one of our sites, cited by the window's answers and fetched, when its LLM "
         "analysis rates any brand value `none` or `negative`, or its latest date (modified, else published) is over "
         "`stale_months` old, or it has no question headings (answer engines favour Q&A structure). Brand gap 0.5 + "
         "0.1 per value missing (max 1). Type: refresh. Verify with the headline rate and the value stances."),
     "fix_broken_page": Definition(
         "Fix a broken page",
         "A page of ours the answers cite that our fetch found gone, failing or blocked.",
-        "Fires for a page on one of our sites, cited or linked by the window's answers, whose fetch status is "
+        "Fires for a page on one of our sites, cited by the window's answers, whose fetch status is "
         "`gone`, `failed` or `blocked`. Brand gap 1. Type: refresh. Verify: the page fetched `ok` and still cited."),
     "seo_gap": Definition(
         "Close an SEO gap",
@@ -249,7 +248,7 @@ RULES = {
     "reseller_cited": Definition(
         "Reseller cited",
         "A site reselling our tickets is cited in answers: push for our own site to be cited instead.",
-        "Fires for a domain labelled as a reseller of one of our brands, cited or linked by at least one non-branded "
+        "Fires for a domain labelled as a reseller of one of our brands, cited by at least one non-branded "
         "answer. Brand gap 1. Type: earned. Verify with its citations."),
 }
 

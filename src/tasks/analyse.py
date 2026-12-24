@@ -115,7 +115,7 @@ def _page_sql(d, answer_scope, scope_params, extra=""):
     sql = (f"SELECT v.id, {key} AS k FROM pages p JOIN page_versions v ON v.id = p.current_version_id "
            "WHERE p.alias_of IS NULL AND v.word_count >= ? "
            "AND EXISTS (SELECT 1 FROM sources s JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
-           f"WHERE s.page_id = p.id AND s.source_type IN ('cited', 'inline') AND {answer_scope}) "
+           f"WHERE s.page_id = p.id AND s.role = 'cited' AND {answer_scope}) "
            f"AND ({where}) {extra} AND {jobqueue.not_queued(key)} ORDER BY v.id")
     return sql, [config.SCRAPER["min_words"], *scope_params, *params]
 

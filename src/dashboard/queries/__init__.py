@@ -19,7 +19,7 @@ def frame(con, sql, params=()):
 def page_context(con, version_id):
     """A page version with everything that explains why it was scraped: the page, its versions, brands found,
     links to our sites (config_tables.our_domains), and every source row of it or of its aliases (answer, prompt,
-    engine, date, source type, first URL as given, quotes). For each, `version_id` is the version that applies (the
+    engine, date, role, first URL as given, quotes). For each, `version_id` is the version that applies (the
     last fetched on or before the run's date, else the first after, flagged `fetched_after_answer`). Each page quote
     has `found` (on this version) and `found_at_answer` (on the version that applied), from quote_checks; None = not
     checked yet."""
@@ -29,7 +29,7 @@ def page_context(con, version_id):
                            "ORDER BY fetched_at", (page["id"],)).fetchall()
     ids = [page["id"]] + [r["id"] for r in con.execute("SELECT id FROM pages WHERE alias_of = ?", (page["id"],))]
     rows = con.execute(
-        "SELECT s.id, s.response_id, s.source_type, s.rank, su.url, r.engine, u.run_date, u.provider, "
+        "SELECT s.id, s.response_id, s.role, s.linked, s.rank, su.url, r.engine, u.run_date, u.provider, "
         "p.number AS prompt_number, p.text AS prompt, p.branded "
         "FROM sources s JOIN source_urls su ON su.source_id = s.id AND su.position = 1 "
         "JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
@@ -49,7 +49,7 @@ def page_context(con, version_id):
         before = [x for x in versions if x["fetched_at"][:10] <= c["run_date"]]
         applies = before[-1] if before else versions[0]
         sources.append({
-            **{k: c[k] for k in ("id", "response_id", "source_type", "rank", "engine", "run_date", "provider",
+            **{k: c[k] for k in ("id", "response_id", "role", "linked", "rank", "engine", "run_date", "provider",
                                  "prompt_number", "prompt", "branded", "url")},
             "version_id": applies["id"], "fetched_after_answer": not before,
             "page_quotes": [{"id": q["id"], "quote": q["text"], "found": checks.get((q["id"], version_id)),

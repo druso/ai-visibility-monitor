@@ -10,7 +10,7 @@ from common.brands import brand_mentions, load_brands
 from common.urls import domain as url_domain
 from storage import config_tables
 
-VERSION = 1   # bump when a rule changes (here, in pages.py, text.py or domains.py): version() then changes
+VERSION = 2   # bump when a rule changes (here, in pages.py, text.py or domains.py): version() then changes
 
 PAGE_COLS = ("version_id", "page_type", "type_rule", "is_home", "path_depth", *text.FIELDS, "n_brands",
              "first_brand_id", "names_ours", "ours_first", "links_to_ours")
@@ -107,7 +107,7 @@ def page_facts(con, page_ids=None, owners=None):
 
 # ---- Answers -------------------------------------------------------------------------------------------------------
 
-ANSWER_COLS = (*text.FIELDS, "n_brands", "first_brand_id", "names_ours", "ours_first", "n_cited", "n_inline",
+ANSWER_COLS = (*text.FIELDS, "n_brands", "first_brand_id", "names_ours", "ours_first", "n_cited", "n_linked",
                "n_listed", "n_cited_domains", "cited_ours", "cited_competitor", "cited_third_party",
                "cited_unclassified", "cites_ours", "links_ours")
 
@@ -132,7 +132,7 @@ def answer_facts(con, response_ids=None):
                              f"WHERE response_id IN ({_in(chunk)})", chunk):
             hits.setdefault(m["response_id"], []).append((m["brand_id"], m["first_pos"]))
         for s in con.execute(
-                "SELECT s.response_id, s.source_type, p.domain, COALESCE(d.type, 'unclassified') AS type, b.kind "
+                "SELECT s.response_id, s.role, s.linked, p.domain, COALESCE(d.type, 'unclassified') AS type, b.kind "
                 "FROM sources s JOIN pages p ON p.id = s.page_id LEFT JOIN domains d ON d.domain = p.domain "
                 f"LEFT JOIN brands b ON b.id = d.brand_id WHERE s.response_id IN ({_in(chunk)})", chunk):
             srcs.setdefault(s["response_id"], []).append(s)
@@ -141,20 +141,19 @@ def answer_facts(con, response_ids=None):
             f = text.text_facts(a["answer_md"])
             f.update(_brand_order(hits.get(a["id"], []), kinds))
             rows = srcs.get(a["id"], [])
-            cited = [s for s in rows if s["source_type"] == "cited"]
+            cited = [s for s in rows if s["role"] == "cited"]
             # Sites (domains) count once per answer, however many of their pages it cites.
             sites = {s["domain"]: (domains.owner(s["type"], s["kind"]), s["type"]) for s in cited}
             owners = [o for o, _ in sites.values()]
-            inline_ours = [s for s in rows if s["source_type"] == "inline"
-                           and domains.owner(s["type"], s["kind"]) == "ours"]
+            linked = [s for s in cited if s["linked"]]
             f.update({
-                "n_cited": len(cited), "n_inline": sum(s["source_type"] == "inline" for s in rows),
-                "n_listed": sum(s["source_type"] == "listed" for s in rows),
+                "n_cited": len(cited), "n_linked": len(linked),
+                "n_listed": sum(s["role"] == "listed" for s in rows),
                 "n_cited_domains": len(sites),
                 "cited_ours": owners.count("ours"), "cited_competitor": owners.count("competitor"),
                 "cited_third_party": owners.count("third_party"),
                 "cited_unclassified": sum(t == "unclassified" for _, t in sites.values()),
-                "cites_ours": int("ours" in owners), "links_ours": int(bool(inline_ours)),
+                "cites_ours": int("ours" in owners), "links_ours": int(any(domains.owner(s["type"], s["kind"]) == "ours" for s in linked)),
             })
             out.append((a["id"], f))
         _upsert(con, "answer_facts", "response_id", ANSWER_COLS, out)

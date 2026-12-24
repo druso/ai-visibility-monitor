@@ -53,9 +53,9 @@ citation figures:
 - `latest`: the state of the latest finished run of each provider and engine. Only `ok` means that run
   (`run_date`) was checked and normal; `sources pending`, `not enough history` and `too few answers` mean not judged. A
   later unfinished run isn't judged, though the figures already include its answers.
-- `flagged`: the runs with `no sources` or `sources fell` since the start of each provider's default window, which ends
-  with that provider's latest run (each lowers that window's citation figures), and a flagged latest run however old,
-  with its figures in `detail`.
+- `flagged`: the runs with `no sources`, `sources fell` or `roles unknown` since the start of each provider's default
+  window, which ends with that provider's latest run (each lowers that window's citation figures), and a flagged
+  latest run however old, with its figures in `detail`.
 - `{"error": "not readable: …"}` instead: the database role lacks a grant
   ([The database roles](#the-database-roles)); the rest of the reply is normal.
 

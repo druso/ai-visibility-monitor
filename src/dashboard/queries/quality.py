@@ -121,16 +121,19 @@ def candidates_by_week(con, f, top=10):
 
 
 def answers_by_engine(con, f):
-    """Per engine, the window's answers (all prompts) by status, and of the answered: without any cited source,
-    without any tracked brand, and short (under 40 words: e.g. an AI Overview cut to its first sentence)."""
+    """Per engine, the window's answers (all prompts) by status, and of the answered: without any cited source
+    (those whose reply doesn't tell left out), without any tracked brand, and short (under 40 words:
+    e.g. an AI Overview cut to its first sentence)."""
     sql, params = m.base_sql(f, None, None)
-    df = frame(con, "SELECT b.engine, b.status, a.n_cited, a.n_brands, a.words FROM (" + sql + ") b "
+    df = frame(con, "SELECT b.engine, b.status, a.n_cited, a.n_brands, a.words, r.not_told FROM (" + sql + ") b "
+                    "JOIN responses r ON r.id = b.response_id "
                     "LEFT JOIN answer_facts a ON a.response_id = b.response_id", params)
     if df.empty:
         return pd.DataFrame(columns=["engine"])
     out = df.pivot_table(index="engine", columns="status", values="n_brands", aggfunc="size", fill_value=0)
     done = df[df["status"] == "done"]
-    out["no source"] = done[done["n_cited"].fillna(0) == 0].groupby("engine").size()
+    told = ~done["not_told"].fillna("").str.contains('"cited"')
+    out["no source"] = done[told & (done["n_cited"].fillna(0) == 0)].groupby("engine").size()
     out["no tracked brand"] = done[done["n_brands"].fillna(0) == 0].groupby("engine").size()
     out["under 40 words"] = done[done["words"].fillna(0) < 40].groupby("engine").size()
     return out.fillna(0).astype(int).reset_index()

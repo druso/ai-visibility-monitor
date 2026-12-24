@@ -43,8 +43,8 @@ def render(f=None):
                      icon=":material/key_off:")
     for a in _fresh(ops.source_health_alerts):
         (st.error if a["state"] == "no sources" else st.warning)(
-            f"**Source health: {a['line']}.** Its answers arrive but lost their sources, so its citation figures "
-            "fall. See Source health below.", icon=":material/link_off:")
+            f"**Source health: {a['line']}.** Its citation figures lack those sources. See Source health "
+            "below.", icon=":material/link_off:")
     cols = st.columns(3)
     cols[0].metric("Collection slot", (state["last_collection"] or "none yet")[:16],
                    help="The time of the last scheduled collection's slot: the first one's start, moved forward by "
@@ -113,10 +113,11 @@ def render(f=None):
             "per_answer": st.column_config.NumberColumn("sources per answer", format="%.1f"),
             "base_per_answer": st.column_config.NumberColumn(format="%.1f")})
         rule = config.SOURCE_HEALTH
-        st.caption(f"Per finished run and engine, over its answered prompts: the share of answers with a source and "
-                   f"sources per answer, against the median of the engine's previous {rule['baseline_runs']} "
+        st.caption(f"Per finished run and engine, over its answered prompts: the share of answers citing a source and "
+                   f"cited sources per answer, against the median of the engine's previous {rule['baseline_runs']} "
                    f"unflagged runs. Flagged under {rule['fall']:.0%} of it (from {rule['min_runs']} earlier runs), "
-                   f"or with no source at all; runs with fewer than {rule['min_answers']} answers aren't judged, nor, "
+                   f"or with no source at all, or when a reply doesn't tell which pages it cites (roles "
+                   f"unknown); runs with fewer than {rule['min_answers']} answers aren't judged, nor, "
                    f"for {rule['pending_grace_h']} hours after the run, those with Google redirects still to look "
                    "up (sources pending).")
 

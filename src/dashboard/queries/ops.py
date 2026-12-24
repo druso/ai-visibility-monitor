@@ -124,15 +124,15 @@ def runs(con, limit=10):
 
 
 def source_health_alerts(con):
-    """The engines whose latest finished run lost its sources: [{"line", "state"}], the line naming the Google
+    """The engines whose latest finished run is flagged: [{"line", "state"}], the line naming the Google
     redirects of those answers never looked up or failed (the likely cause)."""
     return [{"line": health.describe(row), "state": row["state"]} for row in health.alerts(con)]
 
 
 def source_health(con, last=8):
     """Source health of the last `last` finished runs of each provider and engine, newest first: run, date, provider,
-    engine, answers, no_answer, failed, share with sources, sources per answer, their baselines, state, and the Google
-    redirects still pending or failed."""
+    engine, answers, no_answer, failed, share citing a source, cited sources per answer, their baselines, state, the
+    answers whose roles are unknown, and the Google redirects still pending or failed."""
     rows = health.history(con)
     if not rows:
         return pd.DataFrame()
@@ -140,7 +140,7 @@ def source_health(con, last=8):
     df = df.groupby(["provider", "engine"]).tail(last).sort_values(["run_date", "run_id", "engine"],
                                                                     ascending=[False, False, True])
     return df[["run_id", "run_date", "provider", "engine", "state", "answers", "no_answer", "failed", "share",
-               "per_answer", "base_share", "base_per_answer", "redirects_pending", "redirects_failed"]
+               "per_answer", "base_share", "base_per_answer", "roles_unknown", "redirects_pending", "redirects_failed"]
               ].reset_index(drop=True)
 
 

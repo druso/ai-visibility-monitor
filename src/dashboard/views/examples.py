@@ -15,7 +15,7 @@ from dashboard.queries import metrics as m
 from dashboard.queries import sources as qs
 from dashboard.views import common as c
 from dashboard.views.prompts import show_answer
-from dashboard.views.sources import TYPES, page_detail
+from dashboard.views.sources import ROLES_HELP, page_detail
 from storage import config_tables
 
 KINDS = {"brand": "A brand in AI answers", "field": "An LLM analysis value", "citation": "Citations"}
@@ -24,7 +24,7 @@ ITEMS = {"answer": "AI answers", "page": "Cited pages"}
 PRESET = {"kind": "ex_kind", "brand": "ex_brand", "condition": "ex_condition", "branded": "ex_branded",
           "analysis": "ex_analysis", "field": "ex_field", "key": "ex_key", "value": "ex_value",
           "item_type": "ex_item_type", "scope": "ex_scope", "domain": "ex_domain", "page_id": "ex_page",
-          "types": "ex_types"}
+          "role": "ex_role"}
 
 
 def apply_preset(f):
@@ -180,18 +180,15 @@ def citation(f):
     cols = st.columns(3)
     scope = cols[0].selectbox("Answers citing…", list(ev.CITATION_SCOPES), format_func=ev.CITATION_SCOPES.get,
                               key="ex_scope")
-    types_label = cols[2].selectbox("Source types", list(TYPES), key="ex_types",
-                                    help="Cited: the engine's source list. Inline: links in the answer text. "
-                                         "Listed: Gemini's Sources panel, not cited in the answer.")
-    types = TYPES[types_label]
+    role = cols[2].selectbox("Sources", list(qans.ROLES), key="ex_role", help=ROLES_HELP)
     value = None
     if scope == "domain":
-        doms = c.q(qs.top_domains, f, 200, types)["domain"].tolist()
+        doms = c.q(qs.top_domains, f, 200, (role,))["domain"].tolist()
         if st.session_state.get("ex_domain") not in doms and st.session_state.get("ex_domain"):
             doms = [st.session_state["ex_domain"], *doms]
         value = cols[1].selectbox("Domain", doms, key="ex_domain") if doms else None
     elif scope == "page":
-        pages = c.q(qs.top_pages, f, 200, types)
+        pages = c.q(qs.top_pages, f, 200, (role,))
         ids = pages["page_id"].astype(int).tolist()
         if st.session_state.get("ex_page") not in ids and st.session_state.get("ex_page"):
             ids = [st.session_state["ex_page"], *ids]
@@ -204,17 +201,17 @@ def citation(f):
     label = f"Answers citing {ev.CITATION_SCOPES[scope] if value is None else value if scope == 'domain' else 'this page'}"
     st.caption({"ours": definitions.METRICS["domain_citation_rate"].short,
                 "supporting": definitions.METRICS["brand_supporting_citation_rate"].short}.get(
-        scope, "Share of answers with a source of these types that cite it.") +
-        " One row per answer × page; 'backs' is the answer text the engine attributes to the page (Gemini).")
-    figure(label, c.q(ev.citation_weekly, f, scope, value, types, by=()),
-           "Answered non-branded answers with a source of these types; k = those citing it.")
-    over_time(ev.citation_weekly, f, label, scope=scope, value=value, types=types)
-    df = c.q(ev.citations, f, scope, value, types)
-    row = table(df, ["run_date", "engine", "number", "prompt", "url", "owner", "type_group", "source_type", "rank",
+        scope, "Share of answers with such a source that cite it.") +
+        " One row per answer × page; 'backs' is the answer text the engine attributes to the page.")
+    figure(label, c.q(ev.citation_weekly, f, scope, value, role, by=()),
+           "Answered non-branded answers with such a source; k = those citing it.")
+    over_time(ev.citation_weekly, f, label, scope=scope, value=value, role=role)
+    df = c.q(ev.citations, f, scope, value, role)
+    row = table(df, ["run_date", "engine", "number", "prompt", "url", "owner", "type_group", "role", "linked", "rank",
                      "backs"], "citation", "ex_cit_t",
                 {**ANSWER_CONFIG, "url": st.column_config.LinkColumn("page", width="medium"),
                  "type_group": st.column_config.TextColumn("site type", help=definitions.tooltip("type_group")),
-                 "rank": st.column_config.NumberColumn(help="Position of the page in that source list"),
+                 "rank": st.column_config.NumberColumn(help="Order of the page among the answer's sources in that role"),
                  "backs": st.column_config.TextColumn("answer text it backs", width="large")})
     if row is not None:
         open_item(row)

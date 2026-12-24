@@ -59,19 +59,20 @@ def show_answer(d, title):
         with st.container(height=420):
             st.markdown(highlight(a["answer_md"], d["brands"], false), unsafe_allow_html=True)
     src, quotes = d["sources"], d["quotes"]
-    for stype, label in qa.SOURCE_TYPES.items():
-        rows = src[src["source_type"] == stype]
+    for role, label in qa.ROLES.items():
+        rows = src[src["role"] == role]
         if len(rows):
             with st.expander(f"{label} ({len(rows)})"):
                 for _, x in rows.iterrows():
                     st.markdown(f"{x['rank']}. [{x['domain']}]({x['url']}) {x['title'] or x['source_name'] or ''}"
-                                f" · _{x['owner']}, {x['type_group']}, {x['page_type'] or '?'}_")
+                                f" · _{x['owner']}, {x['type_group']}, {x['page_type'] or '?'}_"
+                                + (" · linked in the text" if x["linked"] == 1 else ""))
                     for _, qrow in quotes[quotes["source_id"] == x["source_id"]].iterrows():
                         st.caption(("↳ backs: “" if qrow["kind"] == "answer" else "↳ from the page: “")
                                    + qrow["text"] + "”")
     if len(d["organic"]):
         with st.expander(f"Google organic results ({len(d['organic'])})"):
-            cited = set(src.loc[src["source_type"] == "cited", "url"])
+            cited = set(src.loc[src["role"] == "cited", "url"])
             for _, x in d["organic"].iterrows():
                 st.markdown(f"{x['rank']}. [{x['domain']}]({x['url']}) {x['title'] or ''}"
                             + (" ★" if x["url"] in cited else ""))

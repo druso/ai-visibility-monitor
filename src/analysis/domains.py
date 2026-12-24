@@ -85,9 +85,9 @@ def sync(con, domains=None):
 
 
 def unclassified(con, limit=50):
-    """The unclassified domains most cited (answers with a cited or inline source on them): the labelling worklist."""
+    """The unclassified domains most cited (answers citing them): the labelling worklist."""
     return con.execute(
         "SELECT p.domain, COUNT(DISTINCT s.response_id) AS answers, COUNT(DISTINCT p.id) AS pages "
         "FROM sources s JOIN pages p ON p.id = s.page_id JOIN domains d ON d.domain = p.domain "
-        "WHERE d.type = 'unclassified' AND s.source_type IN ('cited', 'inline') "
+        "WHERE d.type = 'unclassified' AND s.role = 'cited' "
         "GROUP BY p.domain ORDER BY answers DESC, p.domain LIMIT ?", (limit,)).fetchall()

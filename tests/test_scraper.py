@@ -314,7 +314,7 @@ def cited_page(con, url):
     rid = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status) "
                       "VALUES (?, ?, 'chatgpt', 'US', 'done') RETURNING id", (run, pid)).fetchone()[0]
     page = fetch_page.page_for(con, url)
-    con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?, 'cited', ?, 1)",
+    con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, 1)",
                 (rid, page["id"]))
     con.commit()
     return page

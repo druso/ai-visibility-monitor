@@ -240,7 +240,7 @@ def test_the_view_groups_types_as_config_does(con):
         d = f"d{i}.eu"
         page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?,?,?, '2026-11-02') "
                            "RETURNING id", (d, f"https://{d}/", d)).fetchone()[0]
-        con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?, 'cited', ?, ?)",
+        con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
                     (rid, page, i))
         if t != "unclassified":
             con.execute("INSERT INTO domains (domain, type) VALUES (?,?)", (d, t))

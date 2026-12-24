@@ -8,7 +8,7 @@ from dashboard.queries import frame
 from dashboard.queries import metrics as m
 from storage import config_tables, db
 
-SOURCE_TYPES = {"cited": "Cited", "inline": "Linked inline", "listed": "Listed only (Gemini's Sources panel)"}
+ROLES = {"cited": "Cited", "listed": "Listed, not cited"}
 
 
 def prompt_grid(con, f):
@@ -76,9 +76,9 @@ def answer(con, response_id):
     brands = [dict(zip(r.keys(), r), false_match=r["name"] in false) for r in con.execute(
         "SELECT b.name, b.kind, m.first_pos, m.mention_count, m.snippet FROM mentions m "
         "JOIN brands b ON b.id = m.brand_id WHERE m.response_id = ? ORDER BY m.first_pos", (response_id,))]
-    sources = frame(con, "SELECT d.source_id, d.source_type, d.rank, d.url, d.domain, d.owner, d.type_group, "
+    sources = frame(con, "SELECT d.source_id, d.role, d.marked, d.linked, d.rank, d.url, d.domain, d.owner, d.type_group, "
                          "d.page_type, d.page_id, s.title, s.source_name FROM source_details d "
-                         "JOIN sources s ON s.id = d.source_id WHERE d.response_id = ? ORDER BY d.source_type, d.rank",
+                         "JOIN sources s ON s.id = d.source_id WHERE d.response_id = ? ORDER BY d.role, d.rank",
                     (response_id,))
     quotes = frame(con, "SELECT q.source_id, q.kind, q.text FROM quotes q JOIN sources s ON s.id = q.source_id "
                         "WHERE s.response_id = ? ORDER BY q.source_id, q.kind, q.position", (response_id,))

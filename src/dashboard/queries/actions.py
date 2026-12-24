@@ -4,7 +4,7 @@ dashboard/definitions.py (RULES, same keys; a test checks); thresholds and lever
 (config_tables.actions_settings()). No Streamlit.
 
 Every rule reads the window's answered non-branded answers (metrics.answers(); the perspective's "us") and their cited
-and inline sources. An action is a dict:
+sources. An action is a dict:
 - id: a hash of rule + subject, stable across windows; rule, type (earned / refresh / publish / competitor_copy);
 - subject: 'page' (page_id, url, domain), 'domain' (domain) or 'prompt' (prompt_id, number, engine);
 - title, detail (what fired it), facts (a few page facts, text);
@@ -24,7 +24,6 @@ from dashboard.queries import metrics as m
 from dashboard.queries import seo
 from storage import config_tables
 
-USED = ("cited", "inline")
 BROKEN = ("gone", "failed", "blocked")
 TYPES = ("earned", "refresh", "publish", "competitor_copy")
 INSTITUTIONS = ("institution",)   # weather office, road safety, government: not a page a brand gets onto
@@ -93,7 +92,7 @@ class Context:
             columns=["version_id", "record", "position", "field", "value"])
 
     def _uses(self):
-        """Cited and inline sources of the window's answers, on the page they resolve to (an alias's target): response_id,
+        """Cited sources of the window's answers, on the page they resolve to (an alias's target): response_id,
         engine, page_id, url, domain, domain_type, domain_brand, owner, status, last_error, version_id, prompt_id,
         number."""
         sql, params = m.base_sql(self.f, 0)
@@ -101,8 +100,7 @@ class Context:
                   "SELECT d.response_id, d.engine, t.id AS page_id, t.url, d.domain, d.domain_type, d.domain_brand, "
                   "d.owner, t.status, t.last_error, t.current_version_id AS version_id FROM source_details d "
                   "JOIN pages p ON p.id = d.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
-                  f"WHERE d.source_type IN ({_in(USED)}) AND d.response_id IN (SELECT response_id FROM ({sql}) b)",
-                  [*USED, *params])
+                  f"WHERE d.role = 'cited' AND d.response_id IN (SELECT response_id FROM ({sql}) b)", params)
         return u.merge(self.answers[["response_id", "prompt_id", "number"]], on="response_id")
 
     def _analysis(self):
@@ -393,7 +391,7 @@ def actions(con, f):
 
 def evidence(con, response_ids, page_id=None, domain=None):
     """The answers behind an action: response_id, run_date, engine, number, prompt, brands (in order), and for a page
-    or domain subject the answer text the engine attributes to it (`backs`, Gemini) and the URL cited."""
+    or domain subject the answer text the engine attributes to it (`backs`) and the URL cited."""
     ids = [int(r) for r in response_ids]
     page_id = None if page_id is None or pd.isna(page_id) else int(page_id)
     domain = None if domain is None or pd.isna(domain) else domain
@@ -411,8 +409,8 @@ def evidence(con, response_ids, page_id=None, domain=None):
                      "JOIN pages pg ON pg.id = s.page_id "
                      "LEFT JOIN source_urls su ON su.source_id = s.id AND su.position = 1 "
                      "LEFT JOIN quotes q ON q.source_id = s.id AND q.kind = 'answer' "
-                     f"WHERE {where[0]} AND s.source_type IN ({_in(USED)}) AND s.response_id IN ({_in(ids)})",
-                [where[1], *USED, *ids])
+                     f"WHERE {where[0]} AND s.role = 'cited' AND s.response_id IN ({_in(ids)})",
+                [where[1], *ids])
     g = src.groupby("response_id").agg(url=("url", "first"),
                                        backs=("text", lambda t: " … ".join(x for x in t if isinstance(x, str) and x)))
     return df.merge(g, left_on="response_id", right_index=True, how="left")

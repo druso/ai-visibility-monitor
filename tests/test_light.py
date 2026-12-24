@@ -43,9 +43,10 @@ def page(con, url, published=None):
     return pid
 
 
-def source(con, rid, type_, url, rank=1, published=None):
-    return con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?,?,?,?) RETURNING id",
-                       (rid, type_, page(con, url, published), rank)).fetchone()[0]
+def source(con, rid, role, url, rank=1, published=None, linked=0):
+    return con.execute("INSERT INTO sources (response_id, role, marked, linked, page_id, rank) VALUES (?,?,?,?,?,?) "
+                       "RETURNING id", (rid, role, int(role == "cited"), linked, page(con, url, published), rank)
+                       ).fetchone()[0]
 
 
 @pytest.fixture
@@ -54,9 +55,9 @@ def data(con):
     for i, u in enumerate(["https://www.orchardhall.com/day-visit", "https://support.orchardhall.com/faq",
                            "https://rosewoodgardens.com/", "https://travelblog.example/gardens", "https://tripadvisor.com/x",
                            "https://orchardhallvaldoriatours.com/"], 1):
-        source(con, 1, "cited", u, i)
-    source(con, 1, "inline", "https://www.orchardhall.com/day-visit")
+        source(con, 1, "cited", u, i, linked=int(i == 1))   # the first one's page is also linked in the text
     source(con, 1, "listed", "https://visitvaldoria.com/gardens")
+    source(con, 1, None, "https://ellertonguide.example/")   # a role the reply doesn't tell counts nowhere
     response(con, 2, status="no_answer", md=None)
     response(con, 3, engine="google_ai_overview", md="Orchard Hall and Rosewood Gardens.")
     ids = {"old": source(con, 3, "cited", "https://a.eu/guide?utm_source=x", 1, published="2026-10-01"),
@@ -82,7 +83,7 @@ def test_answer_facts(con, data):
     assert (f["words"], f["headings"], f["list_items"], f["md_links"], f["prices"]) == (23, 1, 2, 1, 1)
     rose = con.execute("SELECT id FROM brands WHERE name = 'Rosewood Gardens'").fetchone()[0]
     assert (f["n_brands"], f["first_brand_id"], f["names_ours"], f["ours_first"]) == (2, rose, 1, 0)
-    assert (f["n_cited"], f["n_inline"], f["n_listed"], f["n_cited_domains"]) == (6, 1, 1, 6)
+    assert (f["n_cited"], f["n_linked"], f["n_listed"], f["n_cited_domains"]) == (6, 1, 1, 6)
     # Sites, once per answer: orchardhall.com and its subdomain are ours; rosewoodgardens.com a competitor; tripadvisor,
     # the lookalike reseller and the unclassified blog third party, of which one unclassified.
     assert (f["cited_ours"], f["cited_competitor"], f["cited_third_party"], f["cited_unclassified"]) == (2, 1, 3, 1)
@@ -114,7 +115,7 @@ def test_sites_count_once_per_answer(con, data):
 def test_the_view_agrees_with_answer_facts(con, data):
     light.rebuild(con)
     by_owner = dict(con.execute("SELECT owner, COUNT(DISTINCT domain) FROM source_details WHERE response_id = 1 "
-                                "AND source_type = 'cited' GROUP BY owner").fetchall())
+                                "AND role = 'cited' GROUP BY owner").fetchall())
     f = facts(con, "answer_facts", "response_id", 1)
     assert by_owner == {"ours": f["cited_ours"], "competitor": f["cited_competitor"],
                         "third_party": f["cited_third_party"]}
