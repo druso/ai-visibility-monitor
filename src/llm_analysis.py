@@ -114,6 +114,7 @@ def one_item(con, d, item):
     model = req["models"]["sync"][0]
     print(f"{d['name']} {d['version']} on {item_type} {item_id} ({model}); brands found: "
           f"{req['context']['brands_found']}\n--- message ---\n{req['user'][:1500]}\n---")
+    con.commit()   # no transaction during the call
     completion = llm.call(cl, req, model)
     usage = completion.get("usage") or {}
     try:

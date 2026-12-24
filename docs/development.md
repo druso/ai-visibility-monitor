@@ -104,12 +104,29 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   `ON CONFLICT … DO UPDATE … RETURNING id`, then delete the rows whose id wasn't returned.
 - `db.savepoint(con)` runs a block whose writes are rolled back alone if it raises (used for per-item guards).
   `db.pipeline(con)` batches many writes into few round trips on Postgres.
-- **The schema** is applied idempotently on the first connect of each process. `schema.sql`, `schema_pg.sql` and
-  [database.md](database.md) change together; `tests/test_schema.py` checks the two schemas have the same tables,
-  columns and views.
+- **No transaction is open while the code waits** on anything outside the database: a provider, a page, an LLM, a pool
+  of calls, a pause. On Postgres any `SELECT` opens one, and it keeps its locks until the next commit: a slow provider
+  would then hold up every process that needs one of those tables, the dashboard included. So a function commits what it
+  has read or written just before it waits. Not autocommit: the rollbacks that undo a failed item or a dry run need the
+  transaction. The tests enforce it ([testing.md](testing.md#no-transaction-while-waiting)); no
+  `idle_in_transaction_session_timeout` does in production, since it could cut a tick between a submit and storing the
+  paid job's id.
+- **The schema has a version,** `db.SCHEMA_VERSION`, which the database keeps in `schema_version`. On its first connect
+  a process compares the two (`db.ensure_schema()`):
+  - the same: it only reads, and takes no lock on another table;
+  - lower or none: it applies the whole file, then writes the version. On Postgres in one transaction, one process at a
+    time (an advisory lock), waiting at most `LOCK_TIMEOUT_S` for each table, since every other query on a table queues
+    behind it meanwhile; after `LOCK_TRIES` it raises `SchemaBusy` with nothing changed
+    ([deployment.md](deployment.md#upgrading-the-schema)). On SQLite in steps, each safe to run again;
+  - higher (an older version of the code, after a newer one): it leaves the database alone and prints a line.
+- **After any change to `schema.sql` or `schema_pg.sql`,** raise `SCHEMA_VERSION`, or a database that has the current one
+  never gets it. `tests/test_schema.py` pins the version next to a hash of both files, and checks that the two have the
+  same tables, columns and views. Both files and [database.md](database.md) change together, and applying a file again
+  must be harmless.
 - **A new column on an existing table:** add it to the `CREATE TABLE` in both schemas, to `db.ADDED_COLUMNS` (SQLite
   has no `ADD COLUMN IF NOT EXISTS`, so `db.py` adds missing ones) and as `ALTER TABLE … ADD COLUMN IF NOT EXISTS` in
   `schema_pg.sql`. `CREATE TABLE IF NOT EXISTS` alone adds new tables, never columns.
+- **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version`: a copy gets its own).
 - A view the Postgres schema recreates loses its grants: re-grant it in `schema_pg.sql`
   ([mcp.md](mcp.md#the-database-roles)).
 - A database with a `citations` table has an older schema and is refused: [replay its export](#replaying-old-data).
@@ -137,6 +154,9 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   attempt. A rejected key or a used-up quota: the first submit goes alone, so the others aren't sent; the provider is
   skipped for the rest of the tick, its rows untouched, and `storage/alerts.py` records it (with its reason, "key
   rejected" or "quota used up") for the Pipeline page until a call works. Each tick then sends one request.
+- **Giving up on Oxylabs for this tick:** after `GIVE_UP_AFTER` (8) submits in a row refused as unreachable or failing,
+  each after its own retries, the rest aren't sent: they stay `queued` without using an attempt, and the next tick sends
+  them. An accepted submit starts the count again. So an outage costs a tick a few minutes, whatever the number of rows.
 - `store_result()` is the one place collection calls extraction and analysis: `extract()`, then mentions and light
   analyses for that answer.
 - **Costs:** `storage.spend.charge()` adds each finished attempt's price to `responses.cost`. An adapter's `fetch()`
@@ -177,9 +197,9 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   by the tick (up to `TICK["redirects_s"]`) and by `collect.py`, looks them up, newest answers first: a direct GET that
   reads only `Location`, and Oxylabs' page endpoint, in the order `REDIRECTS["proxy"]`
   gives; nothing while `REDIRECTS["obey_robots"]` is on, since Google's robots.txt disallows them
-  ([configuration.md](configuration.md#proxy-and-robotstxt)). Each answer is then extracted
-  again, with its mentions and light analyses. One attempt per call, `MAX_ATTEMPTS` in all, then `failed`. When no
-  route can be used, it stops without using an attempt.
+  ([configuration.md](configuration.md#proxy-and-robotstxt)). An answer's redirects are all looked up first, then stored
+  in one transaction with the answer extracted again, its mentions and light analyses. One attempt per call,
+  `MAX_ATTEMPTS` in all, then `failed`. When no route can be used, it stops without using an attempt.
 - **After changing a parser,** bump its engine's number in that parser module's `VERSION` (or `parsers/common.py`'s
   `VERSION` for shared code). `extractor_version` is `c<common>.e<engine>`. Then:
   1. `python src/rebuild.py extract --dry-run`: re-extracts the stale answers and rolls back, printing how many are
@@ -242,7 +262,8 @@ there). The module docstring describes the cycle; the rules a task must respect:
   models); `work()` works the batch versions, then the sync ones through `work_pool()`.
 - **The sync pool** (`work_pool()`): the task registers `prepare` (main thread), `call` (a worker thread: never the
   database; it gets the deadline and a thread-safe `note()` to count events) and `finish` (main thread). Only the
-  main thread touches the connection (tested with a connection that asserts its thread).
+  main thread touches the connection (tested with a connection that asserts its thread). It commits before it waits for
+  a call, and rolls back before an error makes it wait for the ones in flight.
 - **Batch tasks guard each item:** `jobqueue.item_failed(con, job, stage, e)` inside a `db.savepoint()` fails only
   that job (`<stage>: …`). A declared error in a poll leaves that batch waiting. LLM batches also commit
   request-build failures at once, and a reply that fails to store keeps its token usage on the job.

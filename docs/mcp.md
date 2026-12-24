@@ -147,5 +147,5 @@ instance's `.env` first
 ([deployment.md](deployment.md#services), "Database URLs"): `psql "${RAILWAY_DB:?}" -f role.sql`, or without `psql`:
 `.venv/bin/python -c "import psycopg,sys; psycopg.connect(sys.argv[1], autocommit=True).execute(open('role.sql').read())" "${RAILWAY_DB:?}"`.
 The file holds a password: delete it once run. Remove a login with `DROP ROLE geo_mcp_<name>;`. The view
-`source_details` is dropped and recreated by the schema on every process start; `schema_pg.sql` grants it to
-`geo_mcp` again each time.
+`source_details` is dropped and recreated whenever the schema is applied, which a new schema version does
+([development.md](development.md#database-code)); `schema_pg.sql` grants it to `geo_mcp` again each time.

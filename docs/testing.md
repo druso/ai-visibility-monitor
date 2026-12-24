@@ -30,10 +30,24 @@ DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_te
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
   `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`: collection end to end, the LLM queue and its
   batches, every dashboard metric and search, the recorded costs and the Azure limit, source health per engine), plus
-  `test_postgres.py` (schema applied twice, claims that skip locked rows, the advisory lock, SQLite → Postgres →
-  SQLite copies with every table and row).
+  `test_schema.py` (what a start does at each schema version), `test_transactions.py` (a whole tick, below) and
+  `test_postgres.py` (the schema applied twice, next to a held table and by four processes at once, claims that skip
+  locked rows, the advisory lock, SQLite → Postgres → SQLite copies with every table and row).
 - To run another test module on both databases, give its database fixture `params=DATABASES` and open the
   connection with `conftest.database(request.param, path)`.
+
+## No transaction while waiting
+
+The code never waits on a provider, a page, an LLM or a pause with a transaction open
+([development.md](development.md#database-code)). Two things check it, on Postgres above all, where a `SELECT` is enough
+to open one:
+
+- **Every test:** `conftest.no_transaction_while_waiting` fails a test in which `db.connect()` gave a connection that is
+  in a transaction when the code reaches a provider's `submit` or `fetch`, a redirect lookup or the wait for the LLM
+  pool. A fake of anything else calls `conftest.external("<what>")` where the real thing would wait, as `FakeAzure`
+  does: do the same in a new one.
+- **`tests/test_transactions.py`:** a whole tick, with batch and with sync analyses, faked only at the transport
+  (`requests`, the Azure client, `time.sleep`), so that a new call on the tick's path is checked without being listed.
 
 ## Before and after a release
 
@@ -91,7 +105,7 @@ expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()
 Some tests read files rather than run code:
 
 - `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns and
-  views.
+  views, and neither changed without a new `db.SCHEMA_VERSION`.
 - `tests/test_layout.py`: imports go one way between packages ([development.md](development.md#code-layout)).
 - `tests/test_docs.py`: every relative link and anchor in the tracked Markdown resolves, and no tracked file points
   at local, untracked notes (everything needed is in these docs and the README).

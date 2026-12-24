@@ -33,6 +33,7 @@ import time
 import traceback
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import config
@@ -234,6 +235,7 @@ def work(con, name, deadline=None, mode=None, limit=None, workers=None, sync_s=N
                                               "status = 'waiting' ORDER BY 1", (name,)).fetchall():
                 jobs = con.execute("SELECT * FROM jobs WHERE task = ? AND status = 'waiting' AND external_id = ?",
                                    (name, external_id)).fetchall()
+                con.commit()   # no transaction while the service is asked
                 try:
                     counts.update(t["poll"](con, ctx, external_id, jobs))
                     con.commit()
@@ -303,6 +305,16 @@ def submit_batches(con, name, ctx, vs, deadline, limit, counts, claimed):
         con.commit()
 
 
+@contextmanager
+def _rollback_on_error(con):
+    """Inside the pool's `with`: leaving a pool waits for its calls, so an error rolls back first."""
+    try:
+        yield
+    except BaseException:
+        con.rollback()
+        raise
+
+
 def work_pool(con, name, ctx, vs, deadline, limit, size, counts, claimed):
     """Run the queued jobs of the versions `vs` through `size` parallel calls. The worker threads only run the
     task's call(); this thread claims, prepares, finishes and fails jobs, on its one connection. It claims one job per
@@ -333,7 +345,7 @@ def work_pool(con, name, ctx, vs, deadline, limit, size, counts, claimed):
         fail_job(job, f"{type(e).__name__}: {e}", permanent=True)
         return Stop(f"unexpected {type(e).__name__}; the job is failed, see the traceback above")
 
-    with ThreadPoolExecutor(size) as pool:
+    with ThreadPoolExecutor(size) as pool, _rollback_on_error(con):
         while True:
             while stop is None and not empty and not halted and len(inflight) < current:
                 room = _room(con, name, deadline, limit, claimed)
@@ -365,6 +377,7 @@ def work_pool(con, name, ctx, vs, deadline, limit, size, counts, claimed):
                     inflight[pool.submit(t["call"], ctx, prepared, deadline, note)] = (job, prepared)
             if not inflight:
                 break
+            con.commit()   # no transaction while the calls run (the hold reads what was spent)
             finished, _ = wait_futures(inflight, return_when=FIRST_COMPLETED)
             for future in finished:
                 job, prepared = inflight.pop(future)

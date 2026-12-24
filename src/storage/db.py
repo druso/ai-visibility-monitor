@@ -7,6 +7,7 @@ translates it, so every module runs unchanged on both. Rows support both row["na
 import hashlib
 import itertools
 import sqlite3
+import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,7 +21,19 @@ TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "anal
           "sources", "source_urls", "quotes", "quote_checks", "organic_results", "source_redirects", "mentions", "domains", "page_facts", "answer_facts", "source_facts", "jobs",
           "ticks", "logs", "llm_batches", "analysis_results", "analysis_fields", "confirmed_false_matches"]
 
-_schema_done = set()   # databases whose schema this process has already applied
+# The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
+# that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
+SCHEMA_VERSION = 1
+SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
+# Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
+# lets go, pauses as long, and tries again.
+LOCK_TIMEOUT_S, LOCK_TRIES = 3, 10
+
+_schema_done = set()   # databases whose schema this process has already checked
+
+
+class SchemaBusy(RuntimeError):
+    """The schema needs applying, but other sessions kept its tables locked."""
 
 
 def is_postgres():
@@ -102,10 +115,7 @@ def connect_sqlite(db_path):
     con.execute("PRAGMA foreign_keys = ON")
     con.execute("PRAGMA journal_mode = WAL")
     if str(db_path.resolve()) not in _schema_done:
-        if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'citations'").fetchone():
-            raise SystemExit(OLD_SCHEMA.format(where=db_path))
-        _add_columns(con)
-        con.executescript((SRC / "schema.sql").read_text())
+        ensure_schema(con, db_path)
         _schema_done.add(str(db_path.resolve()))
     return con
 
@@ -128,6 +138,68 @@ def _add_columns(con):
 OLD_SCHEMA = ("{where} has an old schema (a `citations` table, renamed `sources` since). This code starts from an "
               "empty database: move the old one aside. To use its answers with this code, load its export into an "
               "empty database with `python src/export.py replay <zip>`.")
+
+
+def _has_table(con, name):
+    if isinstance(con, PgConnection):   # not to_regclass(): it can miss a table made while this transaction waited
+        return con.execute("SELECT 1 FROM pg_class WHERE relname = ? AND relnamespace = current_schema()::regnamespace",
+                           (name,)).fetchone() is not None
+    return con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (name,)).fetchone() is not None
+
+
+def schema_version(con):
+    """The schema version the database has; 0 for an empty database or one from before versions were kept."""
+    row = con.execute("SELECT version FROM schema_version").fetchone() if _has_table(con, "schema_version") else None
+    return row[0] if row else 0
+
+
+def ensure_schema(con, where):
+    """Apply the schema if the database's version is lower than the code's. A current database is only read, so a
+    start takes no lock on a table. A database with a higher version (an older image started after a newer one) is left
+    as it is."""
+    found = schema_version(con)
+    con.commit()
+    if found == SCHEMA_VERSION:
+        return
+    if found > SCHEMA_VERSION:
+        print(f"{where} has schema version {found}, newer than this code's {SCHEMA_VERSION}: left as it is.")
+        return
+    if _has_table(con, "citations"):
+        raise SystemExit(OLD_SCHEMA.format(where=where))
+    (_apply_postgres if isinstance(con, PgConnection) else _apply_sqlite)(con)
+
+
+def _apply_sqlite(con):
+    """Not one transaction (executescript commits as it goes): every step can run again, the version comes last."""
+    _add_columns(con)
+    con.executescript((SRC / "schema.sql").read_text())
+    _record_version(con)
+    con.commit()
+
+
+def _apply_postgres(con):
+    """The whole schema and its version in one transaction, never waiting long for a lock. Raises SchemaBusy."""
+    from psycopg import errors
+    for attempt in range(LOCK_TRIES):
+        if attempt:
+            time.sleep(LOCK_TIMEOUT_S)
+        try:
+            con.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_S}s'")
+            con.execute("SELECT pg_advisory_xact_lock(?)", (SCHEMA_LOCK_ID,))
+            if schema_version(con) < SCHEMA_VERSION:   # another process may just have applied it
+                con.raw.execute((SRC / "schema_pg.sql").read_text())
+                _record_version(con)
+            con.commit()
+            return
+        except (errors.LockNotAvailable, errors.DeadlockDetected):
+            con.rollback()
+    raise SchemaBusy(f"The schema of {location()} needs an update to version {SCHEMA_VERSION}, but another session "
+                     f"(a running tick?) kept a table locked. Nothing was changed: start again once it has finished.")
+
+
+def _record_version(con):
+    con.execute("DELETE FROM schema_version")
+    con.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
 
 
 # ---- Postgres ----------------------------------------------------------------------------------------------------
@@ -170,6 +242,12 @@ class PgConnection:
         cur.executemany(_pg_sql(sql), list(seq))
         return cur
 
+    @property
+    def in_transaction(self):
+        """Whether a transaction is open, as sqlite3.Connection says it. On Postgres a SELECT opens one too."""
+        from psycopg.pq import TransactionStatus as T
+        return self.raw.info.transaction_status in (T.ACTIVE, T.INTRANS, T.INERROR)
+
     def commit(self):
         self.raw.commit()
 
@@ -185,10 +263,11 @@ def connect_postgres(url):
     # Keepalives so a connection held through a long poll isn't dropped silently by the network.
     con = PgConnection(psycopg.connect(url, connect_timeout=30, keepalives=1, keepalives_idle=60))
     if url not in _schema_done:
-        if con.execute("SELECT to_regclass('citations')").fetchone()[0]:
-            raise SystemExit(OLD_SCHEMA.format(where=location()))
-        con.raw.execute((SRC / "schema_pg.sql").read_text())
-        con.commit()
+        try:
+            ensure_schema(con, location())
+        except BaseException:
+            con.close()
+            raise
         _schema_done.add(url)
     return con
 

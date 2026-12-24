@@ -1,20 +1,37 @@
 """Collection through Oxylabs: one async job per answer (connectors/oxylabs.py)."""
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import config
 import extraction
 from connectors import oxylabs, retry
 
+GIVE_UP_AFTER = 8   # submits refused in a row, each after its own retries: the rest wait for the next tick
+
 
 def submit(rows):
     """Start one job per row ({id, engine, text, location}). Returns [(response id, request id, error)], the error
     being the exception. The first row goes alone: if the key is rejected or the quota used up, the others aren't sent
-    (they get the same KeyRejected or QuotaExceeded)."""
+    (they get the same KeyRejected or QuotaExceeded). Nor are the rest once GIVE_UP_AFTER in a row found the provider
+    unreachable or failing (retry.transient()): they get the last one's error."""
+    lock = threading.Lock()     # the two below are shared by the pool's threads
+    refused, last = 0, None     # transient errors since the last accepted submit, and the latest of them
+
     def one(row):
+        nonlocal refused, last
+        with lock:
+            if refused >= GIVE_UP_AFTER:
+                return row["id"], None, last
         try:
-            return row["id"], oxylabs.submit(row["engine"], row["text"], row["location"]), None
+            request_id = oxylabs.submit(row["engine"], row["text"], row["location"])
         except Exception as e:
+            if retry.transient(e):
+                with lock:
+                    refused, last = refused + 1, e
             return row["id"], None, e
+        with lock:
+            refused = 0
+        return row["id"], request_id, None
     if not rows:
         return []
     first = one(rows[0])

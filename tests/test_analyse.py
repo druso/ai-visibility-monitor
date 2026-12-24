@@ -3,7 +3,7 @@ On a temporary SQLite database. Run with:  DATABASE_URL= .venv/bin/pytest"""
 import pytest
 
 import config
-from conftest import DATABASES, database
+from conftest import DATABASES, database, external
 from storage import config_tables, db
 
 HEADER = "number,group_code,group_name,text,external_id,analyses\n"
@@ -126,7 +126,7 @@ class FakeAzure:
     def __init__(self, reply):
         self.reply, self.bodies, self.files_store, self.deleted = reply, [], {}, []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
-        self.files = SimpleNamespace(create=self._file_create, content=self._file_content, delete=self.deleted.append)
+        self.files = SimpleNamespace(create=self._file_create, content=self._file_content, delete=self._file_delete)
         self.batches = SimpleNamespace(create=self._batch_create, retrieve=self._batch_retrieve)
         self.status = "completed"
         self.create_error = None   # an exception batches.create raises
@@ -138,14 +138,21 @@ class FakeAzure:
         return SimpleNamespace(model_dump=lambda: completion(self.reply(body)))
 
     def _file_create(self, file, purpose):
+        external("azure upload")
         fid = f"file-{len(self.files_store) + 1}"
         self.files_store[fid] = file[1].decode()
         return SimpleNamespace(id=fid)
 
     def _file_content(self, fid):
+        external("azure download")
         return SimpleNamespace(text=self.files_store[fid])
 
+    def _file_delete(self, fid):
+        external("azure delete")
+        self.deleted.append(fid)
+
     def _batch_create(self, input_file_id, endpoint, completion_window):
+        external("azure batch create")
         if self.create_error:
             raise self.create_error
         self.batch_input = input_file_id
@@ -153,6 +160,7 @@ class FakeAzure:
         return SimpleNamespace(id=f"batch-{self.n_batches}", status="validating")
 
     def _batch_retrieve(self, batch_id):
+        external("azure batch poll")
         out = []
         for line in self.files_store[self.batch_input].splitlines():
             req = json.loads(line)
@@ -677,7 +685,11 @@ def test_one_item_prints_the_reply_and_its_status(con, monkeypatch, capsys):
     """llm_analysis.py --item: one sync request, the reply and the status it would be stored with, nothing stored."""
     import llm_analysis
     from connectors import azure_openai
-    monkeypatch.setattr(azure_openai, "client", lambda: FakeAzure(lambda body: REPLY))
+
+    def reply(body):
+        external("azure call")
+        return REPLY
+    monkeypatch.setattr(azure_openai, "client", lambda: FakeAzure(reply))
     rid = add_answer(con, add_run(con, "2026-11-10"), 1, TEXT)
     llm_analysis.one_item(con, analyse.definition(con, "orchard_hall"), f"a{rid}")
     out = capsys.readouterr().out
@@ -927,6 +939,53 @@ def test_nothing_is_claimed_after_the_deadline_and_the_calls_in_flight_are_store
     assert counts["done"] == 2
     assert statuses(con) == [("done", 1)] * 2 + [("queued", 0)] * 4
     assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 2
+
+
+def test_the_monthly_limit_reached_while_a_call_runs_leaves_no_transaction_open(con, sync_fake, luna, monkeypatch):
+    """The first reply reaches the limit, so the pool claims no more and waits for the other call: it has just read
+    what was spent, and conftest's no_transaction_while_waiting checks that it waits with no transaction open."""
+    waits, again, wait = [], threading.Event(), jobqueue.wait_futures
+
+    def wait_and_tell(*args, **kwargs):
+        waits.append(1)
+        if len(waits) == 2:
+            again.set()
+        return wait(*args, **kwargs)
+    monkeypatch.setattr(jobqueue, "wait_futures", wait_and_tell)
+
+    def script(body, n):
+        if "Item 1." in body["messages"][1]["content"]:
+            assert again.wait(5), "the pool never waited for the second call alone"
+    sync_fake.script = script
+    monkeypatch.setattr(config, "LLM_MONTHLY_LIMIT_USD", 1e-9)
+    item_answers(con, 4)
+    counts = jobqueue.work(con, "analyse_answer", workers=2)
+    assert counts["done"] == 2 and statuses(con) == [("done", 1)] * 2 + [("queued", 0)] * 2
+
+
+def test_an_error_while_a_call_runs_rolls_back_before_waiting_for_it(con, sync_fake, luna, monkeypatch):
+    claim, claims, failed, open_after = jobqueue.claim, [], threading.Event(), []
+
+    def claim_then_fail(con, name, vs, n):
+        claims.append(1)
+        if len(claims) == 1:
+            return claim(con, name, vs, 1)
+        con.execute("UPDATE jobs SET priority = priority")
+        failed.set()
+        raise RuntimeError("the database refused")
+    monkeypatch.setattr(jobqueue, "claim", claim_then_fail)
+
+    def script(body, n):
+        assert failed.wait(5)
+        until = time.time() + 5
+        while con.in_transaction and time.time() < until:   # the main thread is on its way to the pool's exit
+            time.sleep(0.01)
+        open_after.append(con.in_transaction)
+    sync_fake.script = script
+    item_answers(con, 2)
+    with pytest.raises(RuntimeError, match="the database refused"):
+        jobqueue.work(con, "analyse_answer", workers=2)
+    assert open_after == [False]
 
 
 def test_a_batch_analysis_and_a_sync_analysis_in_one_task(con, sync_fake, tmp_path):

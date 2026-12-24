@@ -33,7 +33,8 @@ FROM ghcr.io/<owner>/ai-visibility-monitor:${CORE_VERSION}
 COPY --chown=app:app config/ /app/config/
 ```
 
-Upgrading the code is raising `CORE_VERSION` (read the release's changes first); the instance's own checks can run
+Upgrading the code is raising `CORE_VERSION` (read the release's changes first; when it changes the database's schema:
+[Upgrading the schema](#upgrading-the-schema)); the instance's own checks can run
 inside that image in its CI. Pin a version rather than `:latest`, so a deploy never changes the code by surprise.
 Instead of an image of its own, an instance can also mount its folder at `/app/config` or point `GEO_CONFIG_DIR` at
 it. An image that points `GEO_CONFIG_DIR` outside `/app` and runs on SQLite also sets `GEO_DATA_DIR` to a writable
@@ -56,6 +57,27 @@ when `develop` holds unreleased work, that fix starts from `main` and is merged 
    `scripts/release_check.py --image vX.Y.Z <instance folder>...`.
 4. Deploy one instance, the one where a problem matters least, and check its next tick
    ([Deploy checks](#deploy-checks)); then deploy the others.
+
+### Upgrading the schema
+
+The first process of a new release to connect applies its schema, if it is newer than the database's
+([development.md](development.md#database-code)); that includes a script run from a checkout. It needs each table to
+itself for a moment, so on Postgres:
+
+1. Pause the pipeline on the Pipeline page and let the running tick end.
+2. Deploy every service, the ticker included, so none keeps running the older code.
+3. Start the pipeline again.
+
+- **`SchemaBusy`:** a process that finds a table held by another session waits up to 3 s for it, 10 times with pauses
+  (about a minute; queries on that table wait behind it for those 3 s), then stops with this error and nothing changed.
+  Usually a tick is still running: when it has ended, start the process again (reload the dashboard; the cron tries again
+  by itself). To see who holds a table:
+  `SELECT pid, state, xact_start, left(query, 80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
+- **Going back to an earlier release:** its code leaves a database with a newer schema as it is and says so in its output.
+  Whether it can work with that schema depends on the change: the release's notes say. A release from before schema
+  versions (up to `v0.6.0`) applies its own schema at every start instead.
+- **Applying it again:** a database with the current version isn't checked, so a view or an index dropped by hand stays
+  missing. `DELETE FROM schema_version;` makes the next process that starts apply the whole schema.
 
 ## Services
 
