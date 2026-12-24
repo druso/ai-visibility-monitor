@@ -19,6 +19,10 @@ publishes it to GitHub Container Registry as `ghcr.io/<owner>/<repo>:vX.Y.Z` and
 Work is merged into `develop`; `main` holds only released code: a release merges `develop` into `main`, then
 tags it. Instances pin a released tag, never a branch.
 
+**Version numbers** say what raising the pin asks of an instance: a **patch** (`v0.5.1`) has only fixes, nothing new to
+use and nothing to change; a **minor** (`v0.6.0`) has new features, or, below 1.0, something an instance must adapt to,
+which the tag's message then names; `v1.0.0` promises stability, and after it only a breaking change raises the major.
+
 **An instance** keeps its configuration folder in its own repository, with a `Dockerfile` that builds on a pinned
 release and copies the folder in:
 
