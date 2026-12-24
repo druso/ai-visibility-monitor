@@ -45,6 +45,9 @@ Perspective = Annotated[str | None, Field(description="One of our brands (list_b
                                                       "and its branded prompts are the ones naming it. Default: the "
                                                       "instance's default perspective (get_overview "
                                                       "`default_perspective`), our brands as one when it has none.")]
+Prompts = Annotated[Literal["non-branded", "branded"], Field(description="Answers to the prompts that don't name us, or "
+                                                                     "to those that do. Not comparable, never "
+                                                                     "pooled.")]
 Limit = Annotated[int, Field(ge=1, le=MAX_LIMIT, description=f"Rows to return (at most {MAX_LIMIT}).")]
 
 
@@ -103,6 +106,15 @@ def scope(f):
                        "previous_end": prev.end},
             "filters": {"provider": f.provider, "weeks": f.weeks, "engines": list(f.engines or config.ENGINES),
                         "groups": list(f.groups) if f.groups else "all", "us": m.us(f)}}
+
+
+def _prompts_scope(f, prompts, item_type="answer"):
+    """(branded, the reply's scope naming the prompts read). Pages have no branded reading, as on the dashboard."""
+    if prompts == "branded" and item_type == "page":
+        raise Invalid("prompts 'branded' reads answers only: cited pages are read over the non-branded prompts")
+    out = scope(f)
+    out["filters"]["prompts"] = prompts
+    return int(prompts == "branded"), out
 
 
 def _current_analyses(con):
@@ -263,17 +275,24 @@ def get_page(con, page_id: int, max_chars: Annotated[int, Field(description="Cut
 
 def get_analysis(con, analysis: Annotated[str | None, Field(description="Default: the main analysis.")] = None,
                  field: Annotated[str | None, Field(description="A field name from the call without it.")] = None,
-                 item_type: Literal["answer", "page"] = "answer", limit: Limit = LIMIT, provider: Provider = None,
-                 end: End = None, weeks: Weeks = 4, engines: Engines = None, groups: Groups = None,
-                 perspective: Perspective = None):
+                 item_type: Literal["answer", "page"] = "answer", prompts: Prompts = "non-branded",
+                 by: Annotated[Literal["prompt_id"] | None,
+                               Field(description="With an enum `field`, on answers: one row per prompt, its n "
+                                                 "analysed answers and the count of each value.")] = None,
+                 limit: Limit = LIMIT, provider: Provider = None, end: End = None, weeks: Weeks = 4,
+                 engines: Engines = None, groups: Groups = None, perspective: Perspective = None):
     analysis = _analysis(con, analysis)
     f = filters(con, provider, end, weeks, engines, groups, perspective)
     _applies(con, f, analysis)
     version = con.execute("SELECT version FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()[0]
-    out = {**scope(f), "analysis": analysis, "version": version, "item_type": item_type}
+    branded, out = _prompts_scope(f, prompts, item_type)
+    out.update(analysis=analysis, version=version, item_type=item_type)
+    if by and (field is None or item_type == "page"):
+        raise Invalid("by 'prompt_id' needs an enum `field`, on answers")
     if field is None:
         fields = qa.fields(con, analysis)
-        out["coverage"] = (m.coverage(con, f, analysis) if item_type == "answer" else qa.page_coverage(con, f, analysis))
+        out["coverage"] = (m.coverage(con, f, analysis, branded) if item_type == "answer"
+                           else qa.page_coverage(con, f, analysis))
         out["report"] = m.report(con, analysis)
         out["fields"] = [{**{k: x.get(k) for k in ("name", "kind", "values", "keys")},
                           "explanation": _explain(con, analysis, x["name"]),
@@ -283,20 +302,27 @@ def get_analysis(con, analysis: Annotated[str | None, Field(description="Default
     out.update(field=field, kind=x["kind"], explanation=_explain(con, analysis, field),
                evaluated=qa.evaluated(con, analysis, field) or "not yet evaluated")
     limit = _limit(limit)
+    if by:
+        if x["kind"] != "enum":
+            enums = [e["name"] for e in qa.fields(con, analysis) if e["kind"] == "enum"]
+            raise Invalid(f"by 'prompt_id' reads enum fields, and {field} is not one; enum fields: {enums}")
+        out["by_prompt"] = table(qa.by_prompt(con, f, analysis, x["record"], x["field"], branded=branded,
+                                              values=x["values"]), limit)
+        return out
+    kw = {"item_type": item_type, "branded": branded}
     if x["kind"] == "enum":
-        out["rates"] = table(qa.distribution(con, f, analysis, x["record"], x["field"], item_type=item_type,
-                                             values=x["values"]), limit)
+        out["rates"] = table(qa.distribution(con, f, analysis, x["record"], x["field"], values=x["values"], **kw),
+                             limit)
     elif x["kind"] == "occurrence":
-        rates, quotes = qa.occurrence(con, f, analysis, x["record"], x["enum"], x.get("quote"), item_type=item_type,
-                                      values=x["values"])
+        rates, quotes = qa.occurrence(con, f, analysis, x["record"], x["enum"], x.get("quote"), values=x["values"],
+                                      **kw)
         out["rates"], out["quotes"] = table(rates, limit), table(quotes, limit)
     elif x["kind"] == "stances":
         rates, quotes = qa.stances(con, f, analysis, x["record"], x["enum"], x.get("quote") or "quote",
-                                   keys=x.get("keys"), item_type=item_type, values=x["values"])
+                                   keys=x.get("keys"), values=x["values"], **kw)
         out["rates"], out["quotes"] = table(rates, limit), table(quotes, limit)
     else:
-        out["rates"] = table(qa.top_values(con, f, analysis, x["record"], x["field"], item_type=item_type,
-                                           limit=limit), limit)
+        out["rates"] = table(qa.top_values(con, f, analysis, x["record"], x["field"], limit=limit, **kw), limit)
     return out
 
 
@@ -316,15 +342,18 @@ def get_examples(con, kind: Literal["brand", "field", "citation"],
                                                      )] = None,
                  citation_scope: Annotated[Literal["ours", "competitor", "domain", "page", "supporting"],
                                            Field(description="kind citation: whose pages.")] = "ours",
-                 item_type: Literal["answer", "page"] = "answer", limit: Limit = LIMIT, provider: Provider = None,
-                 end: End = None, weeks: Weeks = 4, engines: Engines = None, groups: Groups = None,
-                 perspective: Perspective = None):
+                 item_type: Literal["answer", "page"] = "answer", prompts: Prompts = "non-branded",
+                 limit: Limit = LIMIT, provider: Provider = None, end: End = None, weeks: Weeks = 4,
+                 engines: Engines = None, groups: Groups = None, perspective: Perspective = None):
+    if kind == "citation" and prompts == "branded":
+        raise Invalid("kind citation reads the non-branded prompts only")
     f = filters(con, provider, end, weeks, engines, groups, perspective)
+    branded, out = _prompts_scope(f, prompts, item_type if kind == "field" else "answer")
     if kind == "brand":
         brand = brand or m.us(f)
         if brand not in set(config_tables.brand_names(con)) | {m.US}:
             raise Invalid(f"unknown brand {brand!r}; see list_brands (and '{m.US}')")
-        df = qev.brand_answers(con, f, brand, condition)
+        df = qev.brand_answers(con, f, brand, condition, branded)
     elif kind == "field":
         analysis = _analysis(con, analysis)
         _applies(con, f, analysis)
@@ -334,12 +363,13 @@ def get_examples(con, kind: Literal["brand", "field", "citation"],
         if x["kind"] == "stances":
             raise Invalid("stances: get_analysis with this field returns the quotes and their item ids")
         target = x["enum"] if x["kind"] == "occurrence" else x["field"]
-        df = qev.field_items(con, f, analysis, x["record"], target, value, quote=x.get("quote"), item_type=item_type)
+        df = qev.field_items(con, f, analysis, x["record"], target, value, quote=x.get("quote"), item_type=item_type,
+                             branded=branded)
     else:
         if citation_scope in ("domain", "page") and not value:
             raise Invalid(f"scope {citation_scope} needs `value` (the domain or page id)")
         df = qev.citations(con, f, citation_scope, value)
-    return {**scope(f), "kind": kind, **table(df, _limit(limit))}
+    return {**out, "kind": kind, **table(df, _limit(limit))}
 
 
 def search_answers(con, query: Annotated[str, Field(description="Words or a phrase to find in the answers.")],

@@ -155,6 +155,13 @@ content sent, the model, the checks) needs an eval run that holds the current pa
   (`metrics.analysis_applies()`: our brands as one, or one of its trigger brands): under another brand, the non-branded
   prompts include those naming the analysis's brand, where it is the main recommendation by construction. With a
   default perspective (configuration.md), an analysis must trigger on that brand (or `always`) to show by default.
+- **Branded prompts** (those naming your brand) are read apart, never pooled with the others: Perception has a block for
+  them, the Analysis explorer and Examples a "Prompts" choice, the MCP server's `get_analysis` and `get_examples` a
+  `prompts` parameter. The default is non-branded everywhere.
+- **Per prompt:** a pooled rate mostly reflects which prompts were asked, so Perception also shows the report's headline
+  field per prompt (an enum; answers with each value, of the prompt's analysed answers), and `get_analysis` gives any
+  enum field so (`by: "prompt_id"`). Counts, not percentages: a prompt has few answers.
+- **Perception's layout** follows `applies_to`: an analysis that reads only answers has no "Cited pages" column.
 
 ## Analyses side by side
 

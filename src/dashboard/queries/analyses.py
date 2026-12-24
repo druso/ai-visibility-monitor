@@ -1,6 +1,6 @@
 """LLM analysis results, read field by field from the analysis's schema (Analysis explorer) or through its report
 settings (Perception). Only results with status `ok` count; items are restricted to the window:
-- answers: the base set's answered answers (non-branded by default; branded=1 for the brand description block);
+- answers: the base set's answered answers (non-branded by default, branded=1 for the branded ones; never pooled);
 - pages: the current version of the pages cited or linked inline by those answers.
 Every rate is k items of n analysed items, with its Wilson interval. No Streamlit.
 
@@ -77,6 +77,23 @@ def distribution(con, f, analysis, record, field, item_type="answer", versions=N
     vals = list(values) if values else sorted(counts.index)
     return stats.add_wilson(pd.DataFrame({"value": vals, "k": [int(counts.get(v, 0)) for v in vals],
                                           "n": len(items)}))
+
+
+def by_prompt(con, f, analysis, record, field, versions=None, branded=0, values=None):
+    """An enum's values per prompt, over answers: prompt_id, number, prompt, n (its analysed answers), counts ({value:
+    answers with it}; every value of `values`), in prompt order. A prompt with no analysed answer has no row. Counts,
+    not rates: a prompt has few answers in a window."""
+    items, rows = _rows(con, f, analysis, "answer", record, versions, branded)
+    answers = m.answers(con, f, branded=branded)[["response_id", "prompt_id"]]
+    items = items.merge(answers, left_on="item_id", right_on="response_id")
+    hits = rows[rows["field"] == field].merge(answers, left_on="item_id", right_on="response_id")
+    counts = hits.groupby(["prompt_id", "value"])["item_id"].nunique()
+    vals = list(values) if values else sorted(hits["value"].dropna().unique())
+    df = items.groupby("prompt_id").size().rename("n").reset_index()
+    df["counts"] = [{v: int(counts.get((p, v), 0)) for v in vals} for p in df["prompt_id"]]
+    prompts = frame(con, "SELECT id AS prompt_id, number, text AS prompt FROM prompts")
+    return df.merge(prompts, on="prompt_id")[["prompt_id", "number", "prompt", "n", "counts"]] \
+        .sort_values("number", ignore_index=True)
 
 
 def occurrence(con, f, analysis, record, enum, quote=None, item_type="answer", versions=None, branded=0,

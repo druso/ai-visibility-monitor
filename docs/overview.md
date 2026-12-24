@@ -116,9 +116,10 @@ all your brands. An LLM analysis's figures show only under a perspective the ana
 
 - **Start here:** a landing page ("About this project": the aim, how it works, live counts, a map of the pages).
 - **Analysis:** **Overview** (KPI strip, visibility trend with bands, engine × prompt group), **Prompts** (prompt ×
-  engine grid and the answer inspector), **Perception** (an LLM analysis's report settings: headline, tone, risks,
-  stances; answers and cited pages; the brand description on branded prompts), **Analysis explorer** (any analysis
-  field by field, from its schema), **Sources** (owner and site-type mix, top domains and pages, gap matrix, page
+  engine grid and the answer inspector), **Perception** (an LLM analysis's report settings: headline, also
+  per prompt, tone, risks, strengths, stances; answers and, when the analysis reads them, cited pages; the brand
+  description on branded prompts), **Analysis explorer** (any analysis field by field, from its schema, on non-branded
+  or branded prompts), **Sources** (owner and site-type mix, top domains and pages, gap matrix, page
   detail), **SEO vs AI**, **Examples** (the raw answers, pages and quotes behind a figure, the figure week by week,
   CSV; the other pages link to it preset) and **Search**. Each LLM field is explained from its analysis's
   `explain.yaml`.
