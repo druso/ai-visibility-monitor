@@ -794,10 +794,18 @@ def luna(con, tmp_path):
 
 
 def test_the_pool_runs_n_requests_at_once_and_stores_every_result_from_the_main_thread(con, sync_fake, luna):
+    full = threading.Event()   # 4 calls in flight at once: until then no call ends, however slowly they are submitted
+
+    def script(body, n):
+        if sync_fake.active == 4:
+            full.set()
+        assert full.wait(5), "the pool never had 4 calls in flight"
+
+    sync_fake.script = script
     item_answers(con, 10)
     counts = jobqueue.work(MainThreadOnly(con), "analyse_answer", workers=4)   # the mode comes from the analysis
-    assert counts["done"] == 10 and not getattr(sync_fake, "n_batches", 0)
     assert max(sync_fake.started) == 4
+    assert counts["done"] == 10 and not getattr(sync_fake, "n_batches", 0)
     assert statuses(con) == [("done", 1)] * 10
     assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 10
     assert {r[0] for r in con.execute("SELECT model FROM jobs")} == {LUNA}
@@ -909,10 +917,13 @@ def test_an_unexpected_error_in_finish_fails_that_job_and_stops_the_task(con, sy
     assert sorted(s for s, _ in statuses(con)) == ["done", "failed"] + ["queued"] * 4
 
 
-def test_nothing_is_claimed_after_the_deadline_and_the_calls_in_flight_are_stored(con, sync_fake, luna):
-    sync_fake.delay = 0.3
+def test_nothing_is_claimed_after_the_deadline_and_the_calls_in_flight_are_stored(con, sync_fake, luna,
+                                                                                  monkeypatch):
+    clock = [0]   # the queue's clock: the calls themselves move it past the deadline, however long the claim took
+    monkeypatch.setattr(jobqueue, "time", SimpleNamespace(time=lambda: clock[0]))
+    sync_fake.script = lambda body, n: clock.__setitem__(0, 2)
     item_answers(con, 6)
-    counts = jobqueue.work(con, "analyse_answer", workers=2, deadline=time.time() + 0.1)
+    counts = jobqueue.work(con, "analyse_answer", workers=2, deadline=1)
     assert counts["done"] == 2
     assert statuses(con) == [("done", 1)] * 2 + [("queued", 0)] * 4
     assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 2
