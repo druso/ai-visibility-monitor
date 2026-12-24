@@ -49,11 +49,16 @@ def connect_readonly(path=None):
     """A read-only connection that never touches the schema (the MCP server): to the app's database
     (DATABASE_URL), or with `path` to that SQLite file. Postgres: every transaction
     read-only and statements cut at READONLY_TIMEOUT_S (the read-only role is the real guard); SQLite: opened in
-    mode=ro, so a write raises and a missing file is an error instead of a new empty database."""
+    mode=ro, so a write raises and a missing file is an error instead of a new empty database.
+    A Postgres connection that the network lost without closing it (a laptop's sleep, a NAT drop) fails within about
+    half a minute, waiting for a reply (keepalives) or sending a query (tcp_user_timeout), instead of holding its
+    call, and the MCP server's slot, for hours."""
     if path is None and is_postgres():
         import psycopg
         opts = f"-c default_transaction_read_only=on -c statement_timeout={READONLY_TIMEOUT_S * 1000}"
-        return PgConnection(psycopg.connect(config.DATABASE_URL, connect_timeout=30, options=opts))
+        return PgConnection(psycopg.connect(
+            config.DATABASE_URL, connect_timeout=30, options=opts, keepalives=1, keepalives_idle=10,
+            keepalives_interval=5, keepalives_count=3, tcp_user_timeout=30_000))   # tcp_user_timeout in ms
     db_path = Path(path or config.DB_PATH)
     if not db_path.exists():
         raise FileNotFoundError(f"no database at {db_path}")

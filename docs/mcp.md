@@ -70,6 +70,8 @@ with empty results in its usual shape. Anything else returns "internal error (<t
   `python src/mcp_server.py --http` (without it the image starts the dashboard); health check path `/health`. It
   opens a fresh connection per call and keeps no pool, so a platform can put it to sleep when idle (Railway:
   Serverless).
+- At most 3 calls run at once per server process (`server.MAX_OPEN`, local servers too); the others wait their turn,
+  and the duration in the log includes the wait.
 - **Tokens:** names lowercase (`[a-z][a-z0-9_]*`, up to 32 characters), tokens at least 32 characters, no name or
   token twice. Every request but `/health` needs `Authorization: Bearer <token>`; each token is compared in constant
   time and the name it matches is the caller. Otherwise 401, with no detail. `/health` answers `ok` without a token
@@ -110,12 +112,16 @@ another name (`claude mcp add --transport http --scope user geo-hosted https://<
 ## The database roles
 
 Group `geo_mcp` (no login) has `SELECT` on the tables in `mcpserver.GRANTED` only (not `logs`, `llm_batches`, `jobs`,
-`ticks`, `analysis_backfills`). Logins in it: `geo_mcp_service` (the hosted service, 10 connections) and one
-`geo_mcp_<name>` per developer for local use (3 connections). Each login is read-only by default, with a 15 s
-statement timeout and a 60 s idle-in-transaction timeout. The SQL revokes `CREATE` on the schema from `PUBLIC` and
+`ticks`, `analysis_backfills`). Logins in it: `geo_mcp_service` (the hosted service) and one `geo_mcp_<name>`
+per developer for local use. Each login is read-only by default, with a 15 s statement timeout, a 60 s
+idle-in-transaction timeout and at most 10 connections: enough for three servers sharing it (e.g. three Claude Code
+sessions), each with at most 3 open. A login created with a lower limit is raised with the admin URL:
+`ALTER ROLE geo_mcp_<name> CONNECTION LIMIT 10;`. The SQL revokes `CREATE` on the schema from `PUBLIC` and
 sets no default privileges, so a new table stays closed until it is granted. On top of the role, every tool call opens
-`db.connect_readonly()`: a read-only transaction with a 15 s statement timeout on Postgres, `mode=ro` on SQLite. The
-server refuses to start on a role that can write (an admin URL put in `mcp_database_url` by mistake).
+`db.connect_readonly()`: a read-only transaction with a 15 s statement timeout on Postgres, `mode=ro` on SQLite. A
+Postgres connection the network lost without closing it (a laptop's sleep, a NAT drop) fails its call within about 30 s
+instead of holding one of the 3 places. The server refuses to start on a role that can write (an admin URL put in
+`mcp_database_url` by mistake).
 
 `python src/mcp_server.py --role-sql [NAME] > role.sql` writes the SQL: without a name the group and its grants
 (re-run it with the admin URL after a tool starts reading a new table: `tests/test_mcp.py` fails until the table is in

@@ -7,7 +7,9 @@ import json
 import re
 import sqlite3
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import metrics_db
@@ -85,6 +87,18 @@ def test_readonly_sqlite_refuses_writes_and_missing_files(path, tmp_path):
     with pytest.raises(FileNotFoundError):
         db.connect_readonly(tmp_path / "none.db")
     assert not (tmp_path / "none.db").exists()
+
+
+def test_a_lost_postgres_connection_is_given_up(monkeypatch):
+    import psycopg
+    seen = {}
+    monkeypatch.setattr(psycopg, "connect", lambda url, **options: seen.update(options))
+    monkeypatch.setattr(db.config, "DATABASE_URL", "postgresql://reader@localhost/test")
+    db.connect_readonly()
+    assert {k: v for k, v in seen.items() if k.startswith(("keepalives", "tcp_"))} == {
+        "keepalives": 1, "keepalives_idle": 10, "keepalives_interval": 5, "keepalives_count": 3,
+        "tcp_user_timeout": 30_000}   # milliseconds
+    assert "statement_timeout=15000" in seen["options"]
 
 
 def test_jsonify_plain_values():
@@ -216,6 +230,76 @@ def test_calls_are_logged(path, call_log):
     assert event["tool"] == "list_brands" and event["outcome"] == "ok" and event["chars"] > 0
 
 
+# ---- Parallel calls ------------------------------------------------------------------------------------------------
+
+class _Limited:
+    """A fake `connect` to a database that refuses a connection above MAX_OPEN. No call ends before MAX_OPEN are open
+    at once, nor before a further one has had time to try."""
+
+    def __init__(self):
+        self.lock, self.open, self.peak = threading.Lock(), 0, 0
+        self.full, self.refused = threading.Event(), threading.Event()
+
+    def __call__(self):
+        with self.lock:
+            if self.open == server.MAX_OPEN:
+                self.refused.set()
+                raise ConnectionError("too many connections")
+            self.open += 1
+            self.peak = max(self.peak, self.open)
+            if self.open == server.MAX_OPEN:
+                self.full.set()
+        return self
+
+    def hold(self):
+        assert self.full.wait(10), f"only {self.peak} calls ran at once"
+        self.refused.wait(0.2)
+
+    def close(self):
+        with self.lock:
+            self.open -= 1
+
+
+def test_parallel_calls_wait_for_a_free_connection(call_log):
+    def tool(con):
+        con.hold()
+        return {}
+    connect, calls = _Limited(), 4 * server.MAX_OPEN
+    run_tool = server.wrap(tool, connect)
+    with ThreadPoolExecutor(calls) as pool:
+        futures = [pool.submit(run_tool) for _ in range(calls)]
+    assert [f.exception() for f in futures] == [None] * calls
+    assert (connect.peak, connect.open) == (server.MAX_OPEN, 0)
+    assert [json.loads(line)["outcome"] for line in call_log.read_text().splitlines()] == ["ok"] * calls
+
+
+@pytest.mark.parametrize("fails", ["connect", "tool"])
+def test_a_call_that_raises_frees_its_slot(path, fails):
+    def refuse():
+        raise ConnectionError("refused")
+
+    def broken(con):
+        raise RuntimeError("broken")
+
+    def works(con):
+        return {}
+
+    def connect():
+        return db.connect_readonly(path)
+    failing = server.wrap(works, refuse) if fails == "connect" else server.wrap(broken, connect)
+    results = []
+
+    def calls():
+        for _ in range(server.MAX_OPEN + 1):
+            with pytest.raises(server.ToolError):
+                failing()
+        results.append(server.wrap(works, connect)())
+    thread = threading.Thread(target=calls, daemon=True)   # a slot never freed would block it for good
+    thread.start()
+    thread.join(10)
+    assert results == ["{}"]
+
+
 # ---- Descriptions, role, layout ------------------------------------------------------------------------------------
 
 def test_every_tool_and_metric_is_described():
@@ -231,6 +315,12 @@ def test_role_sql_grants_select_only():
     assert not any(w in sql for w in ("INSERT", "UPDATE", "DELETE", "ALL PRIVILEGES"))
     with pytest.raises(ValueError):
         role_sql("x; DROP TABLE runs")
+
+
+@pytest.mark.parametrize("name", ["x", "service"])
+def test_every_login_has_room_for_three_servers(name):
+    assert "CONNECTION LIMIT 10 " in role_sql(name)
+    assert 3 * server.MAX_OPEN <= 10
 
 
 class _Writable:
@@ -308,7 +398,6 @@ def test_who_matches_a_bearer_token():
 def http_url(path):
     """The hosted app on a free local port, reading the fixture database."""
     import socket
-    import threading
     import uvicorn
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
