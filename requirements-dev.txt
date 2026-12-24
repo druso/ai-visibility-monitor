@@ -1,3 +1,4 @@
 -r requirements.txt
 ipykernel>=6.29
 pytest>=8
+pytest-xdist>=3

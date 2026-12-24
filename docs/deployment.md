@@ -2,8 +2,8 @@
 
 A deployment is three services built from one image plus a Postgres database. Nothing has to stay on: the dashboard
 and the MCP server can sleep when idle, and the work is done by a cron service that starts, works and exits (the
-**tick**). This doc covers the image and how an instance builds on it, the services and their variables, the tick,
-spending, what to check after a deploy, logs and backups, and the known limits, with Railway as the worked example
+**tick**). This doc covers the image and how an instance builds on it, releasing, the services and their variables, the
+tick, spending, what to check after a deploy, logs and backups, and the known limits, with Railway as the worked example
 (any platform that runs a container, a cron container and Postgres will do). How the code is organised:
 [development.md](development.md); the providers' APIs: [providers.md](providers.md).
 
@@ -17,7 +17,7 @@ Streamlit on :8501).
 **Releases.** Pushing a version tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds the image and
 publishes it to GitHub Container Registry as `ghcr.io/<owner>/<repo>:vX.Y.Z` and `:latest`.
 Work is merged into `develop`; `main` holds only released code: a release merges `develop` into `main`, then
-tags it. Instances pin a released tag, never a branch.
+tags it. Instances pin a released tag, never a branch. When to release and what to check: [Releasing](#releasing).
 
 **Version numbers** say what raising the pin asks of an instance: a **patch** (`v0.5.1`) has only fixes, nothing new to
 use and nothing to change; a **minor** (`v0.6.0`) has new features, or, below 1.0, something an instance must adapt to,
@@ -38,6 +38,23 @@ Instead of an image of its own, an instance can also mount its folder at `/app/c
 it. An image that points `GEO_CONFIG_DIR` outside `/app` and runs on SQLite also sets `GEO_DATA_DIR` to a writable
 folder: the data folder otherwise follows the configuration folder
 ([configuration.md](configuration.md#several-instances-on-one-checkout)).
+
+## Releasing
+
+**When.** A release is cut for a production deploy, not for each finished change: work waits on `develop`, where an
+instance's branch can already be tested against it (`GEO_CORE_DIR`, [testing.md](testing.md#test-data)). One release
+takes everything that is ready. The exception is a fix for something broken in production, released alone as a patch;
+when `develop` holds unreleased work, that fix starts from `main` and is merged back into `develop`.
+
+**In this order** (the script: [testing.md](testing.md#before-and-after-a-release)):
+
+1. `scripts/release_check.py <instance folder>...` on `develop`, with every instance that will take the release.
+2. Merge `develop` into `main` and tag it. The tag's message says what is new and what an instance must change, starting
+   from the draft the script prints.
+3. Once the image is published, raise `CORE_VERSION` in each instance and run
+   `scripts/release_check.py --image vX.Y.Z <instance folder>...`.
+4. Deploy one instance, the one where a problem matters least, and check its next tick
+   ([Deploy checks](#deploy-checks)); then deploy the others.
 
 ## Services
 
