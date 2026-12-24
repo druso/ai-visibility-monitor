@@ -329,6 +329,8 @@ def submit(con, ctx_args, jobs):
     ids = [int(j["item_key"].split(":")[0]) for j in jobs]
     pages = {r["id"]: r for r in con.execute(
         f"SELECT * FROM pages WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()}
+    con.commit()   # no transaction during the fetches
+
     def fetch_one(i):   # one page that raises (a bug, odd headers) must not take its claim down
         try:
             return fetch_page(pages[i], ctx)

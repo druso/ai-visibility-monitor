@@ -3,8 +3,9 @@
 Everything the tool collects and derives is in one database: **Postgres** when `DATABASE_URL` is set (a deployed
 instance), otherwise **SQLite** in `data/geo.db`, which the app creates on first use (local
 development). Both have the same tables and column types. The schema is in `src/storage/schema.sql` (SQLite) and
-`src/storage/schema_pg.sql` (Postgres), and the app creates it on first connect. How to write SQL both accept and how
-to add a column: [development.md](development.md#database-code).
+`src/storage/schema_pg.sql` (Postgres); the app creates it on first connect, and applies it again when the code has a
+newer version of it than the database (`schema_version`). How to write SQL both accept and how to change the schema:
+[development.md](development.md#database-code).
 
 Read-only access (the MCP server's roles, which tables they can read): [mcp.md](mcp.md#the-database-roles).
 
@@ -410,6 +411,10 @@ reply that couldn't be stored), `request: …` (an LLM request that couldn't be 
 that failed a check; this reason is fed back to the model on the retry), `batch <status>: …` (an Azure batch that
 ended without a reply for the job), "the run working on this job stopped before it finished" (its lock expired:
 the tick died); otherwise the exception, or Azure's status, body and request id.
+
+**The schema's version.** `schema_version`: one row, `version`, the `db.SCHEMA_VERSION` whose schema the database has.
+Written by the process that applied it. `db.copy()` leaves it out, since the target has its own, and the MCP server's
+role can't read it ([development.md](development.md#database-code)).
 
 **LLM analysis.** Definitions loaded from `analyses/<name>/` (`rebuild.py analyses`), results written by the queue
 tasks `analyse_answer` and `analyse_page` (`tasks/analyse.py`); [llm_analysis.md](llm_analysis.md).

@@ -104,24 +104,27 @@ def resolve(con, seconds=None, direct=None):
     counts = Counter()
     if not rows:
         return counts
+    con.commit()   # no transaction while robots.txt is read
     direct = direct or web.Direct()
     if config.REDIRECTS["obey_robots"] and not web.Robots(direct).allowed(rows[0]["url"]):
         print(f"[redirects] {len(rows)} not looked up: Google's robots.txt disallows them (redirects.obey_robots).")
         return Counter({"not looked up (robots.txt)": len(rows)})
     resolver, brands = Resolver(con, direct), load_brands(con)
+    con.commit()   # nor while a redirect is looked up
     until = time.monotonic() + seconds if seconds is not None else None
     refused = False
     for response_id, group in groupby(rows, key=lambda r: r["response_id"]):
         if refused or (until and time.monotonic() > until):
             break
-        found = False
+        looked_up, found = [], False   # all of the answer's lookups first, then its writes in one transaction
         for row in group:
             try:
-                target, error, cost = resolver.lookup(row["url"])
+                looked_up.append((row, *resolver.lookup(row["url"])))
             except Resolver.Refused as e:
                 print(f"[redirects] Stopped: {e}. The next tick tries again.")
                 refused = True
                 break
+        for row, target, error, cost in looked_up:
             attempts = row["attempts"] + 1
             status = "resolved" if target else "failed" if attempts >= MAX_ATTEMPTS else "pending"
             con.execute("UPDATE source_redirects SET target = ?, status = ?, attempts = ?, error = ?, cost = cost + ?, "

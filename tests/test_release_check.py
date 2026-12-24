@@ -304,8 +304,8 @@ with release_check.Steps(["geo-release-test-0"]) as steps:
     script.send_signal(signal.SIGKILL)
     script.communicate()
     assert gone(pid_file.read_text().strip())
-    for _ in range(100):
-        if not scratch.exists():
+    for _ in range(100):   # the cleaner removes the folder first, then the container
+        if not scratch.exists() and "rm -f geo-release-test-0" in docker_log.read_text():
             break
         time.sleep(0.05)
     assert not scratch.exists()

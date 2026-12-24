@@ -115,6 +115,7 @@ def print_versions(con, ref):
 def fetch_one_url(con, url, direct_only):
     key, allowance = (None, 0) if direct_only else oxylabs_allowance()
     ctx = Context(con, key, min(allowance, 2))
+    con.commit()   # no transaction during the fetch
     out = fetch_page({"id": None, "url": url}, ctx)
     print(f"status={out['status']} route={out['route']} tried={out['tried']} http={out['http_status']} "
           f"cost=${out['cost']:.4f} final_url={out['final_url']}")

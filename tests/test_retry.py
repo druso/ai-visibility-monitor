@@ -42,6 +42,18 @@ def test_get_raises_the_last_network_error():
         retry.request(s, "GET", "u", retries=1)
 
 
+def test_connecting_has_its_own_short_timeout():
+    seen = []
+
+    class Slow(Session):
+        def request(self, method, url, timeout, **kw):
+            seen.append(timeout)
+            return super().request(method, url, timeout, **kw)
+    retry.request(Slow(response(200)), "POST", "u")
+    retry.request(Slow(response(200)), "POST", "u", timeout=5)
+    assert seen == [(10, 120), (5, 5)]
+
+
 def test_post_is_not_resent_after_it_may_have_arrived():
     with pytest.raises(requests.ReadTimeout):
         retry.request(Session(requests.ReadTimeout("slow"), response(200)), "POST", "u")

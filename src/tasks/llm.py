@@ -243,6 +243,7 @@ def submit_batches(con, cl, task, jobs):
                             ensure_ascii=False) for j, req in group]
         limit = azure_openai.enqueued_limit(model)
         n = pack(lines, limit - enqueued(con, model), limit)
+        con.commit()   # no transaction during the upload
         b = None
         while n:
             try:
@@ -352,6 +353,7 @@ def poll_batch(con, cl, task, batch_id, jobs):
         print(f"[{task['name']}] Batch {batch_id} collected: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     elif azure_openai.quota_full(b):
         counts["deferred"] += jobqueue.release(con, [j["id"] for j in jobs])
+        con.commit()   # no transaction while the files are deleted
         azure_openai.delete_files(cl, b)
         print(f"[{task['name']}] Batch {batch_id} refused by the enqueued-token limit; its {len(jobs)} jobs wait "
               f"for room (no attempt used).")

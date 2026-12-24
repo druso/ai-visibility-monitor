@@ -1,5 +1,6 @@
--- AI Visibility Monitor schema, Postgres version of schema.sql (used when DATABASE_URL is set). Applied idempotently
--- by db.connect(); keep the two files in step. Column types match SQLite's so the same code runs on both:
+-- AI Visibility Monitor schema, Postgres version of schema.sql (used when DATABASE_URL is set). Applied by
+-- db.ensure_schema() to a database with a lower schema version, so it must be safe to apply again. Every change raises
+-- db.SCHEMA_VERSION; keep the two files in step. Column types match SQLite's so the same code runs on both:
 -- timestamps and dates stay ISO 8601 text, flags stay 0/1 integers. A later column change goes here as
 -- ALTER TABLE ... ADD COLUMN IF NOT EXISTS once production has data; a renamed column, a guarded RENAME COLUMN in a DO block.
 
@@ -446,6 +447,11 @@ CREATE TABLE IF NOT EXISTS confirmed_false_matches (
 -- Indexes for the dashboard's queries (dashboard/queries/)
 CREATE INDEX IF NOT EXISTS ix_analysis_results_lookup ON analysis_results(analysis, item_type, status);
 CREATE INDEX IF NOT EXISTS ix_mentions_brand ON mentions(brand_id);
+
+-- The version of this schema the database has (storage/db.py, SCHEMA_VERSION): one row, written after the rest.
+CREATE TABLE IF NOT EXISTS schema_version (
+    version     integer NOT NULL
+);
 
 -- Every source with its answer, page, domain type, owner, page type and source facts: the light analyses joined.
 -- The owner rule is the one in analysis/domains.owner().
