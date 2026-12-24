@@ -247,13 +247,12 @@ def not_evaluated(field_ok):
 
 def source_health_note(f):
     """A small note where an engine's figures are shown, for its runs in the window that lost their sources
-    (storage/health.py): its citation figures read low there."""
+    or whose roles are unknown (storage/health.py): its citation figures read low there."""
     rows = q(health.flagged, f.provider, f.window.start, f.window.end, f.engines)
     if rows:
         st.caption(":material/link_off: **Source health:** " + "; ".join(
-            f"{r['engine']}, run of {r['run_date']}: {r['state']} ({r['with_sources']} of {r['answers']} answers with "
-            f"a source, usually {r['base_share']:.0%})" for r in rows)
-            + ". That engine's citation figures in this window read low (Pipeline › Source health).")
+            f"{r['engine']}, run of {r['run_date']}: {r['state']}, {health.figures(r)}" for r in rows)
+            + ". That engine's citation figures in this window rest on fewer citations (Pipeline › Source health).")
 
 
 # ---- Editing -------------------------------------------------------------------------------------------------------

@@ -9,18 +9,19 @@ SRC = Path(__file__).parent.parent / "src"
 ENTRY = {"tick", "app", "collect", "rebuild", "scraper", "llm_analysis", "export", "mcp_server"}
 
 # Layer -> the first-party modules it may import (besides itself). Keys are packages or top-level modules;
-# "extraction.parsers" is stricter than the rest of extraction: parsers are pure.
+# "extraction.parsers" is stricter than the rest of extraction: parsers are pure, and return extraction.model's objects.
 ALLOWED = {
     "config": set(),
     "common": {"config"},
     "connectors": {"common", "config"},
     "storage": {"connectors", "config"},          # spend.py reads the connectors' prices
     "jobqueue": {"storage", "config"},
-    "extraction.parsers": {"common"},
-    "extraction": {"extraction.parsers", "storage", "common", "config"},
+    "extraction.model": set(),
+    "extraction.parsers": {"extraction.model", "common"},
+    "extraction": {"extraction.parsers", "extraction.model", "storage", "common", "config"},
     "analysis": {"storage", "common", "config"},
     "scraping": {"connectors", "common", "config"},
-    "collection": {"extraction", "analysis", "connectors", "storage", "common", "config"},
+    "collection": {"extraction", "extraction.parsers", "analysis", "connectors", "storage", "common", "config"},
     "llm": {"common", "config"},                   # pure: no connection
     "tasks": {"jobqueue", "llm", "scraping", "analysis", "connectors", "storage", "common", "config"},
     "dashboard": {"llm", "storage", "common", "config"},   # llm: validate an edited analysis; field kinds
@@ -31,7 +32,7 @@ FIRST_PARTY = {p.stem for p in SRC.glob("*.py")} | {p.name for p in SRC.iterdir(
 
 def layer(module):
     """The ALLOWED key a dotted module name belongs to."""
-    return "extraction.parsers" if module.startswith("extraction.parsers") else module.split(".")[0]
+    return next((k for k in ("extraction.parsers", "extraction.model") if module.startswith(k)), module.split(".")[0])
 
 
 def imports(path):

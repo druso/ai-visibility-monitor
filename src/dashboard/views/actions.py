@@ -34,12 +34,12 @@ def evidence(a):
     if a["subject"] == "page":
         c.examples_button("All answers citing this page, and their share over time",
                           {"kind": "citation", "scope": "page", "page_id": int(a["page_id"]),
-                           "types": "cited and inline"}, key=f"exp_{a['id']}")
+                           "role": "cited"}, key=f"exp_{a['id']}")
         with st.expander("The page: text, brands, analysis"):
             page_detail(int(a["page_id"]))
     elif a["subject"] == "domain":
         c.examples_button("All answers citing this site, and their share over time",
-                          {"kind": "citation", "scope": "domain", "domain": a["domain"], "types": "cited and inline"},
+                          {"kind": "citation", "scope": "domain", "domain": a["domain"], "role": "cited"},
                           key=f"exd_{a['id']}")
 
 

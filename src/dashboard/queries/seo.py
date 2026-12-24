@@ -58,7 +58,7 @@ def naming_us(con, f, top=None):
                      f"WHERE o.rank <= ? AND o.response_id IN ({q})", [top, *ids])
     aio = frame(con, "SELECT s.response_id, pf.version_id, pf.names_ours FROM sources s "
                      "LEFT JOIN page_facts pf ON pf.page_id = s.page_id "
-                     f"WHERE s.source_type = 'cited' AND s.response_id IN ({q})", ids)
+                     f"WHERE s.role = 'cited' AND s.response_id IN ({q})", ids)
     rows = []
     for side, d in ((f"organic top {top}", org), ("AI Overview cited", aio)):
         fetched = d[d["version_id"].notna()]

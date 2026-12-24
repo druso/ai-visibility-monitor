@@ -402,7 +402,7 @@ def _facts(con, f):
     sql, params = base_sql(f, 0)
     ans = frame(con, sql, params)
     src = frame(con, "SELECT DISTINCT d.response_id, d.domain, d.owner, d.domain_brand FROM source_details d "
-                     f"WHERE d.source_type = 'cited' AND d.response_id IN (SELECT response_id FROM ({sql}) b)", params)
+                     f"WHERE d.role = 'cited' AND d.response_id IN (SELECT response_id FROM ({sql}) b)", params)
     src = src.drop_duplicates(["response_id", "domain"])
     ours = (src["owner"] == "ours") & (src["domain_brand"] == f.perspective if f.perspective else True)
     per = src.assign(ours=ours).groupby("response_id").agg(n_cited_domains=("domain", "size"),
@@ -432,13 +432,12 @@ def citation_share(con, f, by=()):
 
 @metric("brand_supporting_citation_rate")
 def brand_supporting_citation_rate(con, f, by=()):
-    """Answered non-branded answers with a cited or inline source whose page's current version names us (one of our
-    brands; from a perspective, that brand; confirmed false matches left out), of those with any cited or inline
-    source."""
+    """Answered non-branded answers citing a page whose current version names us (one of our brands; from a perspective,
+    that brand; confirmed false matches left out), of those citing any page."""
     sql, params = base_sql(f, 0)
     ans = frame(con, sql, params)
     src = frame(con, "SELECT DISTINCT s.response_id, pf.version_id FROM sources s LEFT JOIN page_facts pf "
-                     "ON pf.page_id = s.page_id WHERE s.source_type IN ('cited', 'inline') "
+                     "ON pf.page_id = s.page_id WHERE s.role = 'cited' "
                      f"AND s.response_id IN (SELECT response_id FROM ({sql}) b)", params)
     naming = versions_naming_us(con, f, src["version_id"].dropna())
     df = ans[ans["response_id"].isin(src["response_id"])]

@@ -172,7 +172,7 @@ def test_unclassified_worklist_ranks_by_answers(con):
     for i in (1, 2):
         con.execute("INSERT INTO responses (id, run_id, prompt_id, engine, location, sample_no, status) "
                     "VALUES (?, ?, ?, 'chatgpt', 'US', ?, 'done')", (i, run, prompt, i))
-        con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?, 'cited', ?, 1)",
+        con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, 1)",
                     (i, page))
     domains.sync(con)
     assert [tuple(r) for r in domains.unclassified(con)] == [("travelblog.example", 2, 1)]

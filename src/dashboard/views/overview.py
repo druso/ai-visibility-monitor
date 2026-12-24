@@ -27,7 +27,7 @@ KPI_EXAMPLES = {   # metric -> the Examples page preset showing its numerator (m
     "first_mention": {"kind": "brand", "brand": m.US, "condition": "first"},
     "share_of_voice": {"kind": "brand", "brand": m.US, "condition": "named"},
     "brand_supporting_citation_rate": {"kind": "citation", "scope": "supporting"},
-    "domain_citation_rate": {"kind": "citation", "scope": "ours", "types": "cited"},
+    "domain_citation_rate": {"kind": "citation", "scope": "ours", "role": "cited"},
 }
 
 

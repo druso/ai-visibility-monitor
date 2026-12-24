@@ -1,42 +1,60 @@
-"""Extraction: a raw reply -> the answer text, its sources (one per page and source type), their URL variants and
-quotes, and Google organic results, stored. Runs once when an answer arrives, and again only when a parser changes
-(extractor versions, extraction/__init__.py): rows are then updated in place on their natural key, so their ids,
-which the analyses point at, survive. `pages` is only added to, except by remap_pages() after url_key()'s rules
-change. Writes only extracted tables and pages (source_redirects: only new rows).
+"""Extraction: a raw reply -> the answer text, its sources (one per page), their URL variants and quotes, and Google
+organic results, stored: what extraction/model.py holds, whoever the provider. Runs once when an answer arrives, and
+again only when a parser changes (extractor versions, extraction/__init__.py): rows are then updated in place on their
+natural key, so their ids, which the analyses point at, survive. `pages` is only added to, except by remap_pages() after
+url_key()'s rules change. Writes only extracted tables and pages (source_redirects: only new rows).
 """
 import gzip
 import hashlib
 import json
 import traceback
 from collections import Counter
+from dataclasses import asdict, replace
 
 from common.urls import clean_url, domain, url_key
 from extraction import extractor_version, parsers
-from extraction.parsers import common
+from extraction.model import CITED, LISTED
+from extraction.parsers import common, google
 from storage import db
 
 
+STRONGEST = (CITED, LISTED, None)   # the role of a page the reply uses in several ways
+
+
+def _any(values):
+    """1 or 0 as any of them says; None when none does."""
+    told = [v for v in values if v is not None]
+    return int(any(told)) if told else None
+
+
 def by_page(sources):
-    """Merge one list's sources per page (url_key), in order of first appearance: every distinct URL as cited, the
-    first non-empty title, name and description; every distinct page and answer quote."""
+    """The sources merged per page (url_key): its strongest role, marked and linked if any of them is, every distinct
+    URL as given, the first non-empty title, name and description; every distinct page and answer quote. Ranked within
+    each role in order of first appearance, pages that are only linked after the others."""
     pages = {}
     for x in sources:
-        p = pages.setdefault(url_key(x["url"]), {"url_key": url_key(x["url"]), "urls": [], "title": "",
-                                                 "source_name": "", "description": "", "page_quotes": [],
-                                                 "answer_quotes": []})
-        if x["url"] not in p["urls"]:
-            p["urls"].append(x["url"])
+        pages.setdefault(url_key(x.url), []).append(x)
+    out = []
+    for key, uses in pages.items():
+        role = next(r for r in STRONGEST if any(x.role == r for x in uses))
+        p = {"url_key": key, "role": role,
+             "marked": _any(x.marked for x in uses), "linked": _any(x.linked for x in uses),
+             "urls": list(dict.fromkeys(x.url for x in uses))}
         for f in ("title", "source_name", "description"):
-            p[f] = p[f] or x[f]
+            p[f] = next((v for x in uses if (v := getattr(x, f))), "")
         for f in ("page_quotes", "answer_quotes"):
-            p[f] += [q for q in x[f] if q not in p[f]]
-    return list(pages.values())
+            p[f] = list(dict.fromkeys(q for x in uses for q in getattr(x, f)))
+        out.append(p)
+    ranked = []
+    for role in STRONGEST:
+        ps = sorted((p for p in out if p["role"] == role), key=lambda p: p["marked"] == 0 and p["linked"] == 1)
+        ranked += [{**p, "rank": i} for i, p in enumerate(ps, 1)]
+    return ranked
 
 
-def extraction(norm):
+def extraction(answer):
     """What extract() stores for one answer, and a hash of it: the same hash means nothing to rewrite."""
-    out = {k: norm[k] for k in ("answer_md", "answer_text", "model", "has_answer", "organic")}
-    out["sources"] = {t: by_page(norm[t]) for t in common.SOURCE_TYPES}
+    out = {**asdict(answer), "has_answer": answer.has_answer, "sources": by_page(answer.sources)}
     blob = json.dumps(out, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return out, hashlib.sha1(blob.encode()).hexdigest()[:16]
 
@@ -65,47 +83,48 @@ def _sync(con, table, parent_col, parent_id, key_cols, rows, update_cols):
 
 def is_page(url):
     """The URL can be a source's page: readable, http(s), not Google's own."""
-    return bool(url) and not common.is_redirect(url) and bool(common.usable([common.source(url)]))
+    return bool(url) and not google.is_redirect(url) and bool(common.usable([common.source(url, common.UNKNOWN)]))
 
 
-def _follow_redirects(con, response_id, norm):
-    """The parser's output with Google's redirects swapped for the pages they lead to, as far as they are resolved.
+def _follow_redirects(con, response_id, answer):
+    """The answer with Google's redirects swapped for the pages they lead to, as far as they are resolved.
     New ones are recorded as pending: collection/redirects.py looks them up, then the answer is extracted again."""
-    redirects = dict.fromkeys(x["url"] for t in common.SOURCE_TYPES for x in norm[t] if common.is_redirect(x["url"]))
+    redirects = dict.fromkeys(x.url for x in answer.sources if google.is_redirect(x.url))
     if not redirects:
-        return norm
+        return answer
     con.executemany("INSERT INTO source_redirects (response_id, url) VALUES (?,?) ON CONFLICT (response_id, url) "
                     "DO NOTHING", [(response_id, u) for u in redirects])
     targets = dict(con.execute("SELECT url, target FROM source_redirects WHERE response_id = ? "
                                "AND status = 'resolved'", (response_id,)).fetchall())
-    return {**norm, **{t: common.follow(norm[t], targets) for t in common.SOURCE_TYPES}}
+    return replace(answer, sources=google.follow(answer.sources, targets))
 
 
 def extract(con, response_id, engine, provider, raw):
-    """Extract one answer from its raw reply and store it: answer text, sources (one per page and source type),
-    their URLs and quotes, organic results, and any new page. Rows are updated in place on their natural key, so
-    their ids survive a re-extraction; only rows the parser no longer produces are deleted (with what hangs off
-    them). If the output's hash is unchanged nothing is rewritten. The caller commits.
-    Returns {"result": "unchanged" | "changed", "added", "removed"} (sources)."""
-    norm = _follow_redirects(con, response_id, parsers.parse(provider, engine, raw))
-    ext, h = extraction(norm)
+    """Extract one answer from its raw reply and store it: answer text, sources (one per page), their URLs and
+    quotes, organic results, what the reply couldn't tell, and any new page. Rows are updated in place on their
+    natural key, so their ids survive a re-extraction; only rows the parser no longer produces are deleted (with what
+    hangs off them). If the output's hash is unchanged nothing is rewritten. The caller commits.
+    Returns {"result": "unchanged" | "changed", "new_text": whether answer_md changed, "added", "removed"} (sources)."""
+    ext, h = extraction(_follow_redirects(con, response_id, parsers.parse(provider, engine, raw)))
     version = extractor_version(provider, engine)
     status = "done" if ext["has_answer"] else "no_answer"
     # status: only between done and no_answer (collection sets the others).
     set_status = "status = CASE WHEN status IN ('done', 'no_answer') THEN ? ELSE status END"
-    if con.execute("SELECT extracted_hash FROM responses WHERE id = ?", (response_id,)).fetchone()[0] == h:
+    before = con.execute("SELECT extracted_hash, answer_md FROM responses WHERE id = ?", (response_id,)).fetchone()
+    if before["extracted_hash"] == h:
         con.execute(f"UPDATE responses SET extractor_version = ?, {set_status} WHERE id = ?",
                     (version, status, response_id))
-        return {"result": "unchanged", "added": 0, "removed": 0}
-    con.execute(f"UPDATE responses SET answer_md = ?, answer_text = ?, model = ?, extracted_hash = ?, "
-                f"extractor_version = ?, {set_status} WHERE id = ?",
-                (ext["answer_md"], ext["answer_text"], ext["model"], h, version, status, response_id))
+        return {"result": "unchanged", "new_text": False, "added": 0, "removed": 0}
+    con.execute(f"UPDATE responses SET answer_md = ?, answer_text = ?, model = ?, not_told = ?, "
+                f"extracted_hash = ?, extractor_version = ?, {set_status} WHERE id = ?",
+                (ext["answer_md"], ext["answer_text"], ext["model"], json.dumps(ext["not_told"]), h, version, status,
+                 response_id))
     if not isinstance(con, db.PgConnection):   # On Postgres the search index follows responses.answer_md.
         con.execute("DELETE FROM answers_fts WHERE response_id = ?", (response_id,))
         if ext["answer_md"]:
             con.execute("INSERT INTO answers_fts (answer_md, response_id) VALUES (?,?)", (ext["answer_md"], response_id))
 
-    used = [(t, rank, p) for t, ps in ext["sources"].items() for rank, p in enumerate(ps, 1)]
+    used = ext["sources"]
     page_ids = {}
     if used:
         # pages are durable (the scraper's state hangs off them): only new ones are added, and first_seen can only
@@ -115,15 +134,16 @@ def extract(con, response_id, engine, provider, raw):
         con.executemany(
             "INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?,?,?,?) ON CONFLICT (url_key) DO UPDATE "
             "SET first_seen = excluded.first_seen WHERE excluded.first_seen < pages.first_seen",
-            [(p["url_key"], clean_url(p["urls"][0]), domain(p["urls"][0]), run_date) for _, _, p in used])
-        keys = list({p["url_key"] for _, _, p in used})
+            [(p["url_key"], clean_url(p["urls"][0]), domain(p["urls"][0]), run_date) for p in used])
+        keys = list({p["url_key"] for p in used})
         page_ids = dict(con.execute(f"SELECT url_key, id FROM pages WHERE url_key IN ({_in(keys)})", keys).fetchall())
     source_ids, added, removed = _sync(
-        con, "sources", "response_id", response_id, ["source_type", "page_id"],
-        [{"source_type": t, "page_id": page_ids[p["url_key"]], "rank": rank, "title": p["title"],
-          "source_name": p["source_name"] or None, "description": p["description"] or None} for t, rank, p in used],
-        ["rank", "title", "source_name", "description"])
-    for sid, (_, _, p) in zip(source_ids, used):
+        con, "sources", "response_id", response_id, ["page_id"],
+        [{"page_id": page_ids[p["url_key"]], "role": p["role"], "marked": p["marked"], "linked": p["linked"],
+          "rank": p["rank"], "title": p["title"], "source_name": p["source_name"] or None,
+          "description": p["description"] or None} for p in used],
+        ["role", "marked", "linked", "rank", "title", "source_name", "description"])
+    for sid, p in zip(source_ids, used):
         _sync(con, "source_urls", "source_id", sid, ["url"],
               [{"url": u, "position": i} for i, u in enumerate(p["urls"], 1)], ["position"])
         _sync(con, "quotes", "source_id", sid, ["kind", "text"],
@@ -133,7 +153,8 @@ def extract(con, response_id, engine, provider, raw):
     _sync(con, "organic_results", "response_id", response_id, ["rank"],
           [{"rank": i, "url": o["url"], "url_key": url_key(o["url"]), "domain": o["domain"], "title": o["title"]}
            for i, o in enumerate(ext["organic"], 1)], ["url", "url_key", "domain", "title"])
-    return {"result": "changed", "added": added, "removed": removed}
+    return {"result": "changed", "new_text": (before["answer_md"] or "") != ext["answer_md"], "added": added,
+            "removed": removed}
 
 
 def raw_reply(con, response_id):
@@ -168,7 +189,7 @@ def extract_all(con, force=False, dry_run=False):
         counts[res["result"]] += 1
         counts["sources added"] += res["added"]
         counts["sources removed"] += res["removed"]
-        if res["result"] == "changed" and r["id"] in analysed:
+        if res["new_text"] and r["id"] in analysed:
             counts["analysed answers to analyse again"] += 1
         if not dry_run and i % 200 == 0:
             con.commit()

@@ -33,9 +33,9 @@ the answers behind a figure. Don't present a figure with a small n or a wide int
 TOOLS = {
     "get_overview": "What is tracked and collected: prompts, our brands and competitors, engines, providers with "
                     "their first and last run, the default window and perspective, the last and next collection, "
-                    "source health (engines whose answers lost their sources: say so before giving citation figures "
-                    "for a `flagged` engine; `ok`, and only it, means that run (`run_date`) was checked and normal; a "
-                    "later unfinished run isn't judged). Call first.",
+                    "source health (engines whose answers lost their sources or don't tell which they cite: say so "
+                    "before giving citation figures for a `flagged` engine; `ok`, and only it, means that run "
+                    "(`run_date`) was checked and normal; a later unfinished run isn't judged). Call first.",
     "list_prompts": "The tracked prompts: id, number, text, group, branded (names one of our brands), active, intent.",
     "list_brands": "The tracked brands: name, kind (own, own_property = ours; competitor; other) and the text "
                    "patterns that match them in answers; the default perspective.",

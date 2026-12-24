@@ -67,7 +67,7 @@ def test_replay_extracts_old_export(old_export, target):
     assert r[11]["run_id"] == 3 and r[11]["prompt_id"] == 7      # ids kept
     assert r[11]["status"] == "done" and r[11]["extractor_version"]
     assert r[12]["status"] == "failed"
-    n = con.execute("SELECT source_type, COUNT(*) FROM sources WHERE response_id = 11 GROUP BY 1").fetchall()
+    n = con.execute("SELECT role, COUNT(*) FROM sources WHERE response_id = 11 GROUP BY 1").fetchall()
     assert dict(map(tuple, n)) == {"cited": 2, "listed": 1}       # A (2 URL variants) and B; the panel page
     assert con.execute("SELECT COUNT(*) FROM mentions WHERE response_id = 11").fetchone()[0] >= 1
 

@@ -61,12 +61,13 @@ plus rules), each page's type (home, product, listing, article, …), and text a
 fetch. All of it can be rebuilt at any time, e.g. after adding a brand or labelling domains
 ([database.md](database.md#light-analyses)).
 
-Sources are kept per page, not per URL: the variants of one URL share a `url_key` and are one page (`pages`, only
-ever added to; [database.md](database.md#tables)). Each answer × page row (`sources`) says how the answer used the
-page, its source type: `cited`, `inline` (linked in the answer text) or `listed` (only in Gemini's Sources panel),
-defined per engine in [database.md](database.md#source-types). It keeps what the engine said it used: the passages
-quoted from the page (Gemini) and the answer text the page backs (Gemini, AI Overviews, ChatGPT where a source chip
-names a single page). Google organic results are SEO, so they are stored apart, in `organic_results`.
+Sources are kept per page, not per URL: the variants of one URL share a `url_key` and are one page (`pages`, only ever
+added to; [database.md](database.md#tables)). Each answer × page row (`sources`) says how the answer used the page,
+its role: `cited` (a source mark or a link in the text points at it) or `listed` (the engine only showed or found it),
+or unknown when the reply doesn't tell ([database.md](database.md#concepts)). It keeps what the engine said it used:
+the passages quoted from the page (Gemini) and the answer text the page backs (Gemini, AI Overviews, AI Mode, and
+ChatGPT where a source mark's place in the text is certain). Google organic results are SEO, so they are stored apart,
+in `organic_results`.
 
 ### 3. LLM analysis of answers
 
@@ -81,8 +82,8 @@ analyses can run side by side on the same prompts (e.g. a new model next to the 
 
 ### 4. Cited pages
 
-The queue task `fetch_page` (`tasks/fetch_page.py`, fetching in `scraping/`) fetches every page that answers cite or
-link (one `pages` row each), once: a fetched page is done (refetch by hand with `scraper.py --refetch-page` and compare
+The queue task `fetch_page` (`tasks/fetch_page.py`, fetching in `scraping/`) fetches every page that answers cite
+(one `pages` row each), once: a fetched page is done (refetch by hand with `scraper.py --refetch-page` and compare
 with `--versions`). It tries a plain request first and the Oxylabs Web Scraper API only when a site blocks it or needs
 JavaScript; it obeys robots.txt (so Reddit is skipped; both are settings, [configuration.md](configuration.md#proxy-and-robotstxt)), skips social networks and files, and refuses any URL that
 points at a private or internal address. From each page it keeps the main text as Markdown (trafilatura), its title,
@@ -93,7 +94,7 @@ Details: [development.md](development.md#page-scraper).
 ### 5. LLM analysis of pages
 
 The queue task `analyse_page` runs the same analyses on the current version of each page that a switched-on prompt's
-answers cite or link inline (analysed again when its text changes). [llm_analysis.md](llm_analysis.md).
+answers cite (analysed again when its text changes). [llm_analysis.md](llm_analysis.md).
 
 ### 6. Database and dashboard
 

@@ -102,10 +102,12 @@ expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()
 
 ## Checks on the code and the docs
 
-Some tests read files rather than run code:
+Some tests read files rather than run code, or hold every module of a kind to one rule:
 
 - `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns and
   views, and neither changed without a new `db.SCHEMA_VERSION`.
+- `tests/test_contract.py`: what every parser guarantees, over a reply per provider and engine; a new one adds its reply.
+- `tests/test_migrations.py`: a database of an earlier release, with or without a schema version, brought to this one.
 - `tests/test_layout.py`: imports go one way between packages ([development.md](development.md#code-layout)).
 - `tests/test_docs.py`: every relative link and anchor in the tracked Markdown resolves, and no tracked file points
   at local, untracked notes (everything needed is in these docs and the README).

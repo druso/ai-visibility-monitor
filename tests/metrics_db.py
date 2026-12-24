@@ -63,7 +63,7 @@ def build(path):
     ours, rose = page("orchardhall.com/", "orchardhall.com"), page("rosewoodgardens.com/", "rosewoodgardens.com")
     guide = page("guide.example/x", "guide.example", "The best gardens: the Orchard Hall and others.")
     for resp, pg, rank in ((ids["A1"], ours, 1), (ids["A1"], rose, 2), (ids["A2"], guide, 1)):
-        c.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?, 'cited', ?, ?)",
+        c.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
                   (resp, pg, rank))
     job = c.execute("INSERT INTO jobs (task, item_key, version) VALUES ('analyse_answer', 'k', 'v') "
                     "RETURNING id").fetchone()[0]

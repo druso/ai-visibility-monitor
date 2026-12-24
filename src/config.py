@@ -216,8 +216,8 @@ SOURCE_HEALTH = {
     "pending_grace_h": 48,  # a run with Google redirects still pending waits this long after it finished to be judged
 }
 
-# The page scraper (src/tasks/fetch_page.py, src/scraping/). The scrape list is pages cited or inline (not only
-# listed) in answers from runs on or after `since`, minus aliases and skipped hosts.
+# The page scraper (src/tasks/fetch_page.py, src/scraping/). The scrape list is pages cited (not only listed)
+# in answers from runs on or after `since`, minus aliases and skipped hosts.
 SCRAPER = {
     "since": "1970-01-01",                # ISO date: only answers from runs on or after it (default: all)
     # No scheduled refetch: a fetched page is done; refetch by hand (scraper.py --refetch-page,

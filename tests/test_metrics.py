@@ -158,7 +158,7 @@ def test_every_metric_has_a_definition():
 
 from dashboard.queries import analyses as qa   # noqa: E402
 from dashboard.queries import answers as qans  # noqa: E402
-from dashboard.queries import seo, sources as qs   # noqa: E402
+from dashboard.queries import quality, seo, sources as qs   # noqa: E402
 from llm import flatten   # noqa: E402
 
 
@@ -249,10 +249,29 @@ def test_field_examples_with_their_quotes(con):
     assert ev.field_items(con, F, "orchard_hall", "risks", "risk", "crowds", "quote", item_type="page").empty
 
 
+def test_an_answer_whose_roles_are_unknown_is_in_no_citation_figure(con):
+    """Its pages count neither as cited nor as not cited: it leaves the numerator and the denominator."""
+    from analysis import light
+    rid = response(con, "Rosewood Gardens is calmer")   # A2: cites the guide that names us
+    assert kn(m.domain_citation_rate(con, F).iloc[0]) == (1, 2)
+    try:
+        con.execute("UPDATE sources SET role = NULL WHERE response_id = ?", (rid,))
+        con.execute("UPDATE responses SET not_told = ? WHERE id = ?", ('["cited", "listed"]', rid))
+        light.answer(con, rid)
+        assert kn(m.domain_citation_rate(con, F).iloc[0]) == (1, 1) and kn(m.citation_share(con, F).iloc[0]) == (1, 2)
+        assert kn(m.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 1)
+        assert "guide.example" not in set(qs.top_domains(con, F)["domain"]) and ev.citations(con, F, "supporting").empty
+        q = quality.answers_by_engine(con, F).set_index("engine")["no source"]
+        assert (q["gemini"], q["chatgpt"]) == (1, 2)   # A6 and A3, B1 really have none; A2 isn't counted
+    finally:   # the fixture is shared
+        con.rollback()
+    assert kn(m.domain_citation_rate(con, F).iloc[0]) == (1, 2)
+
+
 def test_citation_examples(con):
     ours = ev.citations(con, F, "ours")
     assert list(ours["domain"]) == ["orchardhall.com"] and list(ours["number"]) == [1]
-    assert kn(ev.citation_weekly(con, F, "ours", types=("cited",), by=()).iloc[0]) == \
+    assert kn(ev.citation_weekly(con, F, "ours", role="cited", by=()).iloc[0]) == \
            kn(m.domain_citation_rate(con, F).iloc[0])
     assert set(ev.citations(con, F, "supporting")["domain"]) == {"guide.example"}
     assert len(ev.citations(con, F, "domain", "example")) == 1                # subdomains of the domain count

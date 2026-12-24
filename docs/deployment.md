@@ -65,10 +65,8 @@ itself for a moment, so on Postgres:
 
 1. Pause the pipeline on the Pipeline page and let the running tick end.
 2. Deploy every service, the ticker included, so none keeps running the older code.
-3. Check that no process of a release up to `v0.6.0` started after the first one of the new release: a ticker still on
-   the old image connects, and applies its own schema, even while the pipeline is paused. If one did, run
-   `DELETE FROM schema_version;` and start a process of the new release (last point below).
-4. Start the pipeline again.
+3. Start the pipeline again. After a parser change its first tick reads every stored answer again, which can take several
+   minutes; until then the dashboard shows the figures as they were extracted before.
 
 - **`SchemaBusy`:** a process that finds a table held by another session waits up to 3 s for that lock, then lets go of
   all it has, pauses and tries again, 10 times in all (about a minute, or more), then stops with this error and nothing
@@ -77,14 +75,19 @@ itself for a moment, so on Postgres:
   process is applying the schema: when it has ended, start the process again (reload the dashboard; the cron tries
   again by itself). To see who holds a table:
   `SELECT pid, state, xact_start, left(query, 80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
-- **Going back to an earlier release:** its code leaves a database with a newer schema as it is and says so in its output.
-  Whether it can work with that schema depends on the change: the release's notes say. A release from before schema
-  versions (up to `v0.6.0`) applies its own schema at every start instead, with its older views, and leaves the version
-  as it is, so the newer code would take the schema for current. Before starting the newer release again, stop the older
-  one's processes and run `DELETE FROM schema_version;` (next point).
-- **Applying it again:** a database with the current version isn't checked, so a view or an index dropped by hand, or
-  replaced by an older release, stays so. `DELETE FROM schema_version;` makes the next process that starts apply the
-  whole schema.
+- **Going back to an earlier release:** its code leaves a database with a newer schema as it is and says so in its
+  output. Whether it can work with that schema depends on the change: the release's notes say. **No release up to
+  `v0.7.0` can read schema version 2** (`sources.role`). So take a backup before raising the pin over it ([Logs and
+  backups](#logs-and-backups)): going back is restoring that backup with the old release. What an old release does when
+  it is started on version 2 without that:
+  - `v0.7.0` starts and its queries fail; the database isn't changed.
+  - An earlier one, on Postgres, stops at start; the database isn't changed.
+  - An earlier one, on SQLite, starts, puts its own `source_details` view back and leaves the version at 2; its queries
+    fail, and so do the new release's afterwards (`no such column: s.source_type`). No data is lost: apply the schema
+    again (next point) with the new release.
+- **Applying it again:** a database with the current version isn't checked, so a view or an index dropped or replaced
+  by other code stays so. `DELETE FROM schema_version;` makes the next process that starts apply the whole schema, on
+  SQLite and on Postgres; tables that are already in the current shape keep their rows.
 
 ## Services
 
@@ -251,22 +254,26 @@ again, and the first call that works clears the alert. The tick's summary line n
 
 **Source health.** An engine can keep answering while its answers stop carrying their sources (a provider changes the
 shape of its reply, a parser no longer finds them): every run looks healthy, and only that engine's citation figures
-fall. `storage/health.py` judges each finished run (no job pending or queued) per engine, over its answered prompts:
-the share of answers with a source and sources per answer, against the median of the same provider and engine's
+fall. `storage/health.py` judges each finished run (no job pending or queued) per engine, over its answered prompts: the
+share of answers citing a source and cited sources per answer, against the median of the same provider and engine's
 previous runs (up to 4, each with at least 10 answers, leaving out runs flagged themselves, so a loss that lasts stays
-flagged). It flags **no sources** (none at all, red) or **sources fell** (either figure under 0.65 × its median, once 2
-earlier runs exist; amber). A run with fewer than 10 answers isn't judged, and an engine that cites in under 20% of its
-answers isn't either. A run whose engine still has Google redirects `pending` waits 48 hours from its finish
-(`runs.finished_at`, else its run date) as **sources pending**: its sources arrive as the tick looks them up, after
-the answers, and it stays out of the baselines. After that it is judged with them missing, since redirects no route
-resolves stay pending for good (`obey_robots`, Google refusing, no Oxylabs); failed redirects count as lost sources
-at once. The thresholds are `config.SOURCE_HEALTH`. Nothing is stored: a run repaired by re-extraction stops being
-flagged by itself. Where it shows: a banner per flagged engine on the Pipeline page (naming its Google redirects never
-looked up or failed, a usual cause: [configuration.md](configuration.md#proxy-and-robotstxt)), a warning check, the **Source health** table of the last 8 runs per engine (with redirects pending and failed), the
-tick's summary, a note on the Overview and Sources pages when a flagged run falls in the window, and the MCP server's
-`get_overview` ([mcp.md](mcp.md#using-it-each-person-once)). When it fires: open a few of the
-run's answers for that engine (Explorer), compare with the provider's raw reply, and check the redirects and the parser
-([development.md](development.md#extraction)).
+flagged). An answer whose reply doesn't tell which pages it cites is in no citation figure and isn't counted here
+either. It flags **no sources** (none at all, red), **sources fell** (either figure under 0.65 × its median, once 2
+earlier runs exist; amber) or, when neither applies, **roles unknown** (at least one such answer: it never happens while
+the provider keeps the shape of its reply; amber). Every flagged line says how many of those answers there are; the
+answer itself, on the Prompts page, shows its sources under a label of their own. A run with fewer than 10 answers isn't
+judged, and an engine that cites in under 20% of its answers isn't either. A run whose engine still has Google redirects
+`pending` waits 48 hours from its finish (`runs.finished_at`, else its run date) as **sources pending**: its sources
+arrive as the tick looks them up, after the answers, and it stays out of the baselines. After that it is judged with
+them missing, since redirects no route resolves stay pending for good (`obey_robots`, Google refusing, no Oxylabs);
+failed redirects count as lost sources at once. The thresholds are `config.SOURCE_HEALTH`. Nothing is stored: a run
+repaired by re-extraction stops being flagged by itself. Where it shows: a banner per flagged engine on the Pipeline
+page (naming its Google redirects never looked up or failed, a usual cause:
+[configuration.md](configuration.md#proxy-and-robotstxt)), a warning check, the **Source health** table of the last 8
+runs per engine (with redirects pending and failed), the tick's summary, a note on the Overview and Sources pages when a
+flagged run falls in the window, and the MCP server's `get_overview` ([mcp.md](mcp.md#using-it-each-person-once)). When
+it fires: open a few of the run's answers for that engine (Explorer), compare with the provider's raw reply, and check
+the redirects and the parser ([development.md](development.md#extraction)).
 
 ## Spending
 
