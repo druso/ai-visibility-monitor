@@ -115,8 +115,9 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   a process compares the two (`db.ensure_schema()`):
   - the same: it only reads, and takes no lock on another table;
   - lower or none: it applies the whole file, then writes the version. On Postgres in one transaction, one process at a
-    time (an advisory lock), waiting at most `LOCK_TIMEOUT_S` for each table, since every other query on a table queues
-    behind it meanwhile; after `LOCK_TRIES` it raises `SchemaBusy` with nothing changed
+    time (an advisory lock), waiting at most `LOCK_TIMEOUT_S` for each lock, since every other query on a table queues
+    behind it meanwhile (it keeps the locks it has while it waits for the next, so a query can wait several times that);
+    after `LOCK_TRIES` tries it raises `SchemaBusy` with nothing changed
     ([deployment.md](deployment.md#upgrading-the-schema)). On SQLite in steps, each safe to run again;
   - higher (an older version of the code, after a newer one): it leaves the database alone and prints a line.
 - **After any change to `schema.sql` or `schema_pg.sql`,** raise `SCHEMA_VERSION`, or a database that has the current one

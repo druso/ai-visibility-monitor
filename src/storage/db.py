@@ -26,7 +26,7 @@ TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "anal
 SCHEMA_VERSION = 1
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
-# lets go, pauses as long, and tries again.
+# lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.
 LOCK_TIMEOUT_S, LOCK_TRIES = 3, 10
 
 _schema_done = set()   # databases whose schema this process has already checked
@@ -178,8 +178,10 @@ def _apply_sqlite(con):
 
 
 def _apply_postgres(con):
-    """The whole schema and its version in one transaction, never waiting long for a lock. Raises SchemaBusy."""
+    """The whole schema and its version in one transaction, waiting LOCK_TIMEOUT_S at most for each lock.
+    Raises SchemaBusy."""
     from psycopg import errors
+    refused = None
     for attempt in range(LOCK_TRIES):
         if attempt:
             time.sleep(LOCK_TIMEOUT_S)
@@ -191,10 +193,12 @@ def _apply_postgres(con):
                 _record_version(con)
             con.commit()
             return
-        except (errors.LockNotAvailable, errors.DeadlockDetected):
+        except (errors.LockNotAvailable, errors.DeadlockDetected) as e:
             con.rollback()
+            refused = e
     raise SchemaBusy(f"The schema of {location()} needs an update to version {SCHEMA_VERSION}, but another session "
-                     f"(a running tick?) kept a table locked. Nothing was changed: start again once it has finished.")
+                     f"kept it locked (a running tick, or a process applying the schema). Nothing was changed: start "
+                     f"again once it has finished.") from refused
 
 
 def _record_version(con):

@@ -120,15 +120,31 @@ def test_a_start_needing_the_schema_gives_up_on_a_held_table(pg_url, monkeypatch
     db._schema_done.discard(pg_url)
     opened, connect = [], psycopg.connect
     monkeypatch.setattr(psycopg, "connect", lambda *args, **kw: opened.append(connect(*args, **kw)) or opened[-1])
-    with pytest.raises(db.SchemaBusy, match="Nothing was changed"):
+    with pytest.raises(db.SchemaBusy, match="Nothing was changed") as busy:
         db.connect()
     end.cancel()
+    assert isinstance(busy.value.__cause__, psycopg.errors.LockNotAvailable)
     assert db.schema_version(a) == 0 and not db._has_table(a, "confirmed_false_matches")
     assert len(opened) == 1 and opened[0].closed
     a.commit()
     db.connect().close()
     assert db.schema_version(a) == db.SCHEMA_VERSION and db._has_table(a, "confirmed_false_matches")
     a.close()
+
+
+@needs_postgres
+def test_the_lock_limit_ends_with_the_schema(pg_url):
+    """The connection that applied the schema goes on to work, waiting for locks as any other does."""
+    con = db.connect()
+    con.execute("DELETE FROM schema_version")
+    con.commit()
+    con.close()
+    db._schema_done.discard(pg_url)
+    con = db.connect()
+    assert db.schema_version(con) == db.SCHEMA_VERSION
+    limit, default = con.execute("SELECT setting, reset_val FROM pg_settings WHERE name = 'lock_timeout'").fetchone()
+    con.close()
+    assert limit == default
 
 
 @needs_postgres
