@@ -186,7 +186,7 @@ The `settings` keys:
 | `schedule` | `{"collect_every_days": n}`: days between scheduled collections (Configuration › Schedule; default `config.SCHEDULE`, weekly) |
 | `actions` | the action rules' thresholds, lever weights and the `lift_value`, over the defaults in `config_tables.ACTION_DEFAULTS` |
 | `main_analysis` | the name of the main LLM analysis: what Overview, Sources, Actions and the MCP server report, and whose missed brands and false-match flags are read ([llm_analysis.md](llm_analysis.md#analyses-side-by-side)) |
-| `report.<analysis>` | what the Perception page shows: `headline` (`field`, `value`, `label`, e.g. `prominence`, `key`, "Key rate"), `tone` (`field`), `risks` (`field`, `enum`, `quote`), `stances` (`field`); `label` and `quote` optional. Seeded from `analyses/<name>/report.yaml`; a change is not a new analysis version |
+| `report.<analysis>` | what the Perception page shows: `headline` (`field`, `value`, `label`, e.g. `prominence`, `key`, "Key rate"), `tone` (`field`), `risks` and `strengths` (each a list of objects: `field`, `enum`, `quote`), `stances` (`field`); every section, `label` and `quote` optional. Seeded from `analyses/<name>/report.yaml`; a change is not a new analysis version |
 | `explain.<analysis>` | what each field and value of the analysis means, for the dashboard's explanations; seeded from `analyses/<name>/explain.yaml` |
 | `eval.<analysis>` | the published eval run ([llm_analysis.md](llm_analysis.md#evaluation)): `version` (the analysis version it measured), `date` (the run's folder name), `model`, `cases`, `runs`, `case_pass` (share of case × runs passed), `fields` (pass rate per field, e.g. `risks`, `risks.booking`). A field counts as evaluated only while `version` is the current one |
 

@@ -132,9 +132,13 @@ TERMS = {
         "Brands."),
     "non_branded": Definition(
         "Non-branded prompts",
-        "Prompts that don't name one of our brands; brand metrics use only these.",
+        "Prompts that don't name one of our brands; brand metrics use only these. Branded prompts are read apart, never "
+        "pooled with them.",
         "A prompt is branded when our brands' patterns match its text (recomputed when they change). Branded prompts "
-        "feed only the brand description block of the Perception page."),
+        "are read only where they are asked for: the brand description block of the Perception page, the 'Prompts' "
+        "choice of the Analysis explorer, Examples and Prompts, and `prompts: branded` in the MCP server's "
+        "get_analysis and get_examples. The two are never pooled: an answer to a prompt naming us names us by "
+        "construction."),
     "answered": Definition(
         "Answered",
         "An answer collected with status done (an AI answer came back).",

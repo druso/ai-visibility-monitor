@@ -20,6 +20,11 @@ Only `analysis.yaml`, `prompt.md`, `schema.json` and `views.sql` are loaded as t
 `report.yaml` seed their settings only in a database that lacks them (then they are edited in the app and downloaded
 back), and `eval/` is never loaded.
 
+`report.yaml` has up to five sections, all optional: `headline` (`field`, `value`, `label`: an enum field and the value
+whose rate leads; also shown per prompt), `tone` (`field`: another enum), `risks` and `strengths` (`field`, `enum`,
+`quote`: two lists of objects, each drawn as the share of items with every value, with its quotes) and `stances`
+(`field`: an object of stances). `label` and `quote` are optional.
+
 **One subject per analysis.** Ask about one brand (or one question) per request: asking about every tracked brand in
 one request made the model drop brands from its reply. Another brand is another analysis.
 

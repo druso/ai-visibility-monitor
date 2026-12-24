@@ -334,6 +334,12 @@ def explain_field(analysis, field, values=True):
                 st.markdown(f"- `{k}`: {t}")
 
 
+def prompts_radio(container, key):
+    """Non-branded prompts (0, the default) or branded ones (1): never both, their figures are not comparable."""
+    return container.radio("Prompts", [0, 1], format_func={0: "non-branded", 1: "branded"}.get, horizontal=True,
+                           key=key, help=definitions.tooltip("non_branded"))
+
+
 # ---- LLM analyses: perspective and coverage ---------------------------------------------------------------------------
 
 def analysis_select(container, names, key):

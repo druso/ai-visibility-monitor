@@ -20,7 +20,8 @@ How to read the figures:
   no `change`: they count several units per answer.
 - {definitions.TERMS['change'].short} `change` is 'up'/'down' only then; `small` = {definitions.TERMS['small_n'].short}
 - Headline figures leave out branded prompts (those naming us) and answers without an AI answer
-  (status `no_answer`, Google showed no AI Overview).
+  (status `no_answer`, Google showed no AI Overview). get_analysis and get_examples read the branded ones instead with
+  `prompts: "branded"` (`filters.prompts` says which): never compare or pool the two.
 - LLM analysis fields say whether they were evaluated; 'not yet evaluated' means their accuracy is unknown.
 - "Our brands" (us) = any of our brands, counted once per answer, unless the instance sets a default perspective
   (get_overview `default_perspective`): then "us" is that brand unless you pass `perspective`. Every window tool's
@@ -47,11 +48,15 @@ TOOLS = {
     "get_page": "One cited page: its URL, fetched text (cut at max_chars), brands it names, links to us, the answers "
                 "citing it with quotes, and its LLM results.",
     "get_analysis": "An LLM analysis of the answers (default: the main analysis, named by get_overview). Without "
-                    "`field`: its fields with kinds, values, explanation, evaluation and coverage. With `field`: the share of analysed answers per value (k of n, interval) and, for "
-                    "lists, the quotes.",
+                    "`field`: its fields with kinds, values, explanation, evaluation and coverage. "
+                    "With `field`: the share of analysed answers per value (k of n, interval) and, for lists, the "
+                    "quotes; an enum field also per prompt (`by: \"prompt_id\"`: counts of its n answers). A pooled "
+                    "rate reflects which prompts were asked: check it per prompt. `prompts: \"branded\"` reads the "
+                    "answers to the prompts naming us.",
     "get_examples": "The answers (or pages) behind a figure: kind brand (answers naming a brand, naming it first, or "
                     "not naming it), field (items where an LLM field has a value, with quotes), citation (answers "
-                    "citing our sites, competitors', a domain or a page). Follow with get_answer.",
+                    "citing our sites, competitors', a domain or a page). `prompts: \"branded\"` (brand and "
+                    "field) reads the answers to the prompts naming us. Follow with get_answer.",
     "search_answers": "Full-text search of the answers in the window: response id, date, engine, prompt, snippet.",
     "get_answer": "One answer in full: text (cut at max_chars), prompt, brands named in order (false matches "
                   "flagged), sources by type with owner and quotes, Google organic results, LLM results, and the "

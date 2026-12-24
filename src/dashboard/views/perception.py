@@ -1,5 +1,5 @@
 """Perception: how answers and cited pages present us, from an analysis's report settings (headline, tone, risks,
-stances). Only analyses sharing a schema can be compared (e.g. a later competitor analysis)."""
+strengths, stances). Only analyses sharing a schema can be compared (e.g. a later competitor analysis)."""
 import altair as alt
 import streamlit as st
 
@@ -26,9 +26,36 @@ def _quotes(q, by, title, preset, item_type, uid, limit=6):
                               key=f"ex_{uid}_{'_'.join(map(str, v))}")
 
 
+def _per_prompt(f, analysis, fld, branded):
+    """The headline field per prompt: a pooled rate mostly reflects which prompts were asked."""
+    df = c.q(qa.by_prompt, f, analysis, fld["record"], fld["field"], branded=branded, values=fld["values"])
+    st.markdown(f"**{fld['name']} per prompt**: answers with each value")
+    # Columns are keyed by position, so a value named like another column can't clash with it.
+    table = df[["number", "prompt"]].assign(
+        **{f"v{i}": [n[v] for n in df["counts"]] for i, v in enumerate(fld["values"])}, n=df["n"])
+    st.dataframe(table, hide_index=True, width="stretch", column_config={
+        "number": st.column_config.NumberColumn("#", width="small"),
+        "prompt": st.column_config.TextColumn("prompt", width="large"),
+        **{f"v{i}": st.column_config.NumberColumn(str(v), width="small") for i, v in enumerate(fld["values"])},
+        "n": st.column_config.NumberColumn("of answers", width="small", help="The prompt's analysed answers")})
+
+
+def _list(f, analysis, spec, verb, item_type, branded, base, uid):
+    """A list of objects (report sections risks and strengths): the share of items with each value, its quotes."""
+    rates, q = c.q(qa.occurrence, f, analysis, spec["field"], spec["enum"], spec.get("quote"),
+                   item_type=item_type, branded=branded)
+    if rates.empty:
+        st.caption(f"No {spec['field']} found.")
+        return
+    st.markdown(f"**{spec['field']}**: share of items {verb} each")
+    c.explain_field(analysis, spec["field"])
+    c.bar_ci(rates, "value")
+    _quotes(q, "value", f"Quotes ({len(q)}) and examples", {**base, "field": spec["field"]}, item_type, uid)
+
+
 def block(f, analysis, rep, item_type, branded=0):
-    """The report for one item type: coverage, headline and tone, risks, stances; each section explained (setting
-    explain.<analysis>) and linked to its examples."""
+    """The report for one item type: coverage, headline (for answers also per prompt) and tone, risks, strengths,
+    stances; each section explained (setting explain.<analysis>) and linked to its examples."""
     uid = f"{item_type}{branded}"
     base = {"kind": "field", "analysis": analysis, "branded": branded}
     n = c.q(qa.analysed, f, analysis, item_type, branded=branded)
@@ -58,6 +85,9 @@ def block(f, analysis, rep, item_type, branded=0):
         c.examples_button(f"Examples: {head['field']} = {head['value']}",
                           {**base, "field": head["field"], "value": head["value"], "item_type": item_type},
                           key=f"ex_{uid}_head")
+        fld = fields.get(head["field"], {})
+        if item_type == "answer" and fld.get("kind") == "enum":
+            _per_prompt(f, analysis, fld, branded)
     if tone := rep.get("tone"):
         d = c.q(qa.distribution, f, analysis, "", tone["field"], item_type=item_type, branded=branded,
                 values=fields.get(tone["field"], {}).get("values"))
@@ -66,17 +96,9 @@ def block(f, analysis, rep, item_type, branded=0):
         c.bar_ci(d, "value")
         c.examples_button(f"Examples by {tone['field']}", {**base, "field": tone["field"], "item_type": item_type},
                           key=f"ex_{uid}_tone")
-    if risks := rep.get("risks"):
-        rates, q = c.q(qa.occurrence, f, analysis, risks["field"], risks["enum"], risks.get("quote"),
-                       item_type=item_type, branded=branded)
-        if rates.empty:
-            st.caption(f"No {risks['field']} found.")
-        else:
-            st.markdown(f"**{risks['field']}**: share of items raising each")
-            c.explain_field(analysis, risks["field"])
-            c.bar_ci(rates, "value")
-            _quotes(q, "value", f"Quotes ({len(q)}) and examples", {**base, "field": risks["field"]}, item_type,
-                    f"{uid}_risk")
+    for section, verb in (("risks", "raising"), ("strengths", "giving")):
+        if spec := rep.get(section):
+            _list(f, analysis, spec, verb, item_type, branded, base, f"{uid}_{section}")
     if stances := rep.get("stances"):
         spec = fields.get(stances["field"], {})
         rates, q = c.q(qa.stances, f, analysis, stances["field"], spec.get("enum", "stance"),
@@ -106,7 +128,8 @@ def block(f, analysis, rep, item_type, branded=0):
 
 def render(f):
     st.title("Perception")
-    names = [n for n in c.q(qa.analyses)["name"].unique() if c.q(m.report, n)]
+    all_ = c.q(qa.analyses)
+    names = [n for n in all_["name"].unique() if c.q(m.report, n)]
     if not names:
         st.info("No analysis has report settings (Configuration › Analyses).")
         return
@@ -117,8 +140,10 @@ def render(f):
     head = rep.get("headline", {})
     c.not_evaluated(c.q(qa.evaluated, analysis, head.get("field")) is not None)
     st.caption(f"{f.window.label} · {f.provider} · non-branded prompts · results with status ok only")
-    cols = st.columns(2)
-    for col, item_type in zip(cols, ITEMS):
+    mine = all_[all_["name"] == analysis].sort_values("is_current", kind="stable")   # the current version last
+    applies = mine["applies_to"].iloc[-1]
+    items = [i for i in ITEMS if i in applies]
+    for col, item_type in zip(st.columns(len(items)), items):
         with col:
             st.subheader(ITEMS[item_type])
             block(f, analysis, rep, item_type)

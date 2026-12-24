@@ -131,8 +131,9 @@ def _read_label_rows(path=None):
 FOLDER_SETTINGS = {"report": "report.yaml", "explain": "explain.yaml"}
 
 
+# section -> required keys (the Perception page reads them)
 REPORT_SECTIONS = {"headline": ("field", "value"), "tone": ("field",), "risks": ("field", "enum"),
-                   "stances": ("field",)}   # section -> required keys (the Perception page reads them)
+                   "strengths": ("field", "enum"), "stances": ("field",)}
 
 
 def _scalar(v):
