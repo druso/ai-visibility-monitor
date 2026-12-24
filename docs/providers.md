@@ -129,17 +129,20 @@ not shown.
 | | AI Overview, `results_page` | `popular_products[].items[]`: `title`, `description`, `rating`, `rating_count`, `currency`; `sellers[]`: `seller_name`, `price_str`, `price_old_str` | 2026-12-22 |
 | Ad | ChatGPT, `answer` | `ads[]`: `ad_type` (not in the first replies), `advertiser_info.name`, `title`, `description`, `price`, `price_strikethrough`, `currency`, `url` | 2026-11-11 |
 | | AI Overview, `results_page` | `paid[]`: `title`, `desc`, `url`, `url_shown`; always of kind `text`, and names no advertiser | 2026-11-11 |
+| | AI Mode, `answer` | `sponsored_results[]`: `source.title` (the advertiser), `title`, `description`, `source.url`; always of kind `text` | 2026-11-18 |
 | Place | ChatGPT, `answer` | `places.items[]`: `title`, `category`, `rating`, `rating_count`, `price`, `address`, `website`, `url` | 2026-12-09 |
+| | AI Mode, `answer` | `places.items[]`: the same, without a listing `url` | 2026-12-02 |
 | Search query | ChatGPT | `search_queries[]` | 2026-12-22 |
 
 - A ChatGPT product card repeats its first offer (sometimes with the shop's name where the offer has the seller's), so
   the card's own merchant and price are read only when it has no `offers[]`.
-- An ad keeps the link the reply gives, a Google redirect for some `paid[]` (`/goto`). Its `domain` is the site the ad
-  shows (`url_shown`), else its link's, and NULL for Google's.
+- An ad keeps the link the reply gives, a Google redirect for every `sponsored_results[]` (`google.com/aclk`) and some
+  `paid[]` (`/goto`). Its `domain` is the site the ad shows (`url_shown`), else its link's, and NULL for Google's: a
+  sponsored result has none. An advertiser's name is never read as a site, even when it looks like one.
 - A card without a name is dropped, as is an ad with neither title nor advertiser. A field that is missing or of another
   type than expected is NULL: a half-empty card never fails an answer.
-- Not read: images, product ids, delivery notes, a place's description, phone and coordinates; AI Mode's `places` and
-  `sponsored_results[]`; the results page's `pla` (shopping ads), `hotels`, `local_pack` and `paid[].sitelinks`.
+- Not read: images, product ids, delivery notes, a place's description, phone and coordinates; the results page's
+  `pla` (shopping ads), `hotels`, `local_pack`; the `sitelinks` of `paid[]` and `sponsored_results[]`.
 
 ### Pages
 

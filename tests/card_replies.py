@@ -46,7 +46,17 @@ AI_MODE = {"results": [{"json": {
         {"pos": 1, "title": "Orchard Hall Seed Box",
          "description": {"text": "Twelve  [Highlight start] herbs [Highlight end] ."},
          "rating": 3, "reviews_count": 1427, "price_old": 31.8, "price_old_str": "€31.80", "product_id": "1",
-         **merchant("Potting Shed", 27.3, VIEWER)}]}}}]}
+         **merchant("Potting Shed", 27.3, VIEWER)}]},
+    "sponsored_results": [
+        {"title": "Orchard Hall Tickets", "description": "Book today.",
+         "source": {"title": "Valdoria Tours", "url": ACLK}, "sitelinks": [{"title": "By the mill road", "url": ACLK}]},
+        {"title": "Garden seeds", "description": "Sown by hand.",
+         "source": {"title": "Shed.example", "url": ACLK[len("https://www.google.com"):]}}],
+    "places": {"items": [
+        {"pos": 1, "title": "Hidden Garden", "category": "Garden", "rating": 3.3, "rating_count": 859,
+         "price": "€310–640", "address": "2 Mill Lane, Ellerton", "cid": "1", "latitude": 1.5, "phone": "+000",
+         "website": "https://hiddengarden.com/visit?utm_source=gmb", "description": {"text": "Quiet.", "urls": [ACLK]}},
+        {"pos": 2, "title": "Mill Pond", "address": "Ellerton"}]}}}]}
 
 
 def viewed(title, price, seller, old=None, **fields):

@@ -8,7 +8,7 @@ from extraction.model import ANSWER, CITED, LISTED, RESULTS_PAGE, Ad, Answer, Pl
 from extraction.parsers import chatgpt, common, google
 
 # Bump an engine's number after changing its parser: its answers are then re-extracted (extraction/__init__.py).
-VERSION = {"chatgpt": 4, "gemini": 4, "google_ai_overview": 5, "google_ai_mode": 6}
+VERSION = {"chatgpt": 4, "gemini": 4, "google_ai_overview": 5, "google_ai_mode": 7}
 
 FIRST = "2026-11-11"   # the first reply read
 # Oxylabs leaves an empty field out, so a reply without one doesn't tell "none" from "not provided": these dates do.
@@ -16,7 +16,7 @@ COVERS = {"chatgpt": {"cited": FIRST, "listed": FIRST, "ads": FIRST, "places": "
                       "search_queries": "2026-12-22"},
           "gemini": {"cited": FIRST, "listed": FIRST},
           "google_ai_overview": {"cited": FIRST, "organic": FIRST, "ads": FIRST, "products": "2026-12-22"},
-          "google_ai_mode": {"cited": FIRST, "products": "2026-12-22"}}
+          "google_ai_mode": {"cited": FIRST, "ads": "2026-11-18", "places": "2026-12-02", "products": "2026-12-22"}}
 
 UNLOADED = "AI Overview not loaded"
 TRUNCATED = "AI Overview truncated"
@@ -250,6 +250,7 @@ def _chatgpt_ads(j):
 
 
 def _places(j):
+    """The places of a ChatGPT or an AI Mode answer; AI Mode gives no listing URL."""
     return [Place(name, ANSWER, common.text(p.get("category")), common.amount(p.get("rating")),
                   common.count(p.get("rating_count")), common.text(p.get("price")), common.text(p.get("address")),
                   common.text(p.get("website")), common.text(p.get("url")))
@@ -282,7 +283,20 @@ def _ai_mode(j, page):
                         offers=common.offer(p.get("merchant"), p.get("url"), (p.get("price"), p.get("price_str")),
                                             (p.get("price_old"), p.get("price_old_str")), p.get("currency")))
                 for p in common.cards(j.get("products")) if (name := common.text(p.get("title")))]
-    return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used), products=products)
+    return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used), products=products,
+                  ads=_sponsored(j), places=_places(j))
+
+
+def _sponsored(j):
+    """The text ads under "Sponsored" in an AI Mode answer. Their links are Google's ad redirects, and they show no
+    site."""
+    out = []
+    for a in common.cards(j.get("sponsored_results")):
+        source = a.get("source") if isinstance(a.get("source"), dict) else {}
+        url, site = common.ad_link(source.get("url"))
+        out.append(Ad(ANSWER, "text", common.text(source.get("title")), common.text(a.get("title")),
+                      common.text(a.get("description")), url=url, site=site))
+    return [a for a in out if a.advertiser or a.title]
 
 
 def _ai_overview(j, page):

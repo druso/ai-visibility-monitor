@@ -18,7 +18,7 @@ from collection import derived, runs
 from common.brands import load_brands
 from conftest import DATABASES, database, needs_postgres, postgres
 from extraction import declared, parsers, store
-from extraction.model import Offer, Product
+from extraction.model import Ad, Offer, Place, Product
 from extraction.parsers import common, oxylabs
 from storage import config_tables, db
 from storage import export as export_files
@@ -108,6 +108,13 @@ def test_ai_mode_products():
                               offers=[Offer("Potting Shed", 27.3, 31.8, "EUR", VIEWER)])
 
 
+def test_ai_mode_ads_have_no_site():
+    """Their links are Google's, and an advertiser's name is a name: "Shed.example" could as well be "Node.js"."""
+    assert read("google_ai_mode").ads == [
+        Ad("answer", "text", "Valdoria Tours", "Orchard Hall Tickets", "Book today.", url=ACLK),
+        Ad("answer", "text", "Shed.example", "Garden seeds", "Sown by hand.", url=ACLK)]
+
+
 def test_an_old_price_can_be_there_in_one_form_only():
     for field, value in (("price_old", 31.8), ("price_old_str", "€31.80")):
         raw = copy.deepcopy(AI_MODE)
@@ -121,6 +128,13 @@ def test_an_old_price_can_be_there_in_one_form_only():
         del card["price_strikethrough"], card["price_strikethrough_str"]
         card[field] = value
         assert parsers.parse("oxylabs", "chatgpt", raw).ads[0].price_before == 57.6
+
+
+def test_ai_mode_places():
+    garden, pond = read("google_ai_mode").places
+    assert garden == Place("Hidden Garden", "answer", "Garden", 3.3, 859, "€310–640", "2 Mill Lane, Ellerton",
+                           "https://hiddengarden.com/visit?utm_source=gmb", None)
+    assert pond == Place("Mill Pond", "answer", address="Ellerton")
 
 
 def test_what_google_shows_around_an_ai_overview():
@@ -152,6 +166,7 @@ def test_an_odd_field_never_fails_an_answer(odd):
     """Each field of each card, then each list of cards, in another shape: the rest of the answer is still read."""
     lists = [("chatgpt", ("shopping_products",)), ("chatgpt", ("ads",)), ("chatgpt", ("places", "items")),
              ("chatgpt", ("search_queries",)), ("google_ai_mode", ("products", "items")),
+             ("google_ai_mode", ("sponsored_results",)), ("google_ai_mode", ("places", "items")),
              ("google_ai_overview", ("results", "popular_products", 0, "items")),
              ("google_ai_overview", ("results", "paid"))]
 
@@ -235,7 +250,8 @@ def test_everything_is_stored_once_with_its_place(con):
     assert rows(con, "SELECT COUNT(*) FROM offers WHERE domain IS NULL AND url_key IS NOT NULL") == [(0,)]
     assert rows(con, "SELECT response_id, placement, position, kind, domain FROM ads ORDER BY 1, 3") == [
         (1, "answer", 1, "product", "potting-shed.example"), (1, "answer", 2, "text", "orchardhall.com"),
-        (1, "answer", 3, None, "tours.example"), (3, "results_page", 1, "text", "orchardhall.com"),
+        (1, "answer", 3, None, "tours.example"), (2, "answer", 1, "text", None),   # Google's redirect is no site
+        (2, "answer", 2, "text", None), (3, "results_page", 1, "text", "orchardhall.com"),
         (3, "results_page", 2, "text", "potting-shed.example")]
     # The site an ad shows is its domain; the redirect it links to is no page's key.
     assert rows(con, "SELECT url, url_key FROM ads WHERE response_id = 3 AND position = 2") == [
@@ -244,7 +260,9 @@ def test_everything_is_stored_once_with_its_place(con):
     assert rows(con, "SELECT response_id, position, name, url_key, domain, url FROM places ORDER BY 1, 2") == [
         (1, 1, "Rosewood Gardens", "https://rosewoodgardens.com/visit", "rosewoodgardens.com",
          "https://listings.example/rosewood"),
-        (1, 2, "Old Mill Viewpoint", None, None, "https://listings.example/mill")]
+        (1, 2, "Old Mill Viewpoint", None, None, "https://listings.example/mill"),
+        (2, 1, "Hidden Garden", "https://hiddengarden.com/visit", "hiddengarden.com", None),
+        (2, 2, "Mill Pond", None, None, None)]
     assert rows(con, "SELECT response_id, position, text FROM search_queries ORDER BY 2") == [
         (1, 1, "best seed boxes Orchard Hall"), (1, 2, "gardens near Ellerton")]
 
@@ -324,8 +342,9 @@ def test_brands_are_matched_as_in_an_answer(con):
     assert named(con, "product") == {("Orchard Hall", "Orchard Hall Seed Box"),
                                      ("Rosewood Gardens", "Rosewood Gardens Bulbs")}
     assert named(con, "ad") == {("Cliffside", "The Cliffside Trowel"), ("Orchard Hall", "Walk the orchard at dusk"),
-                                ("Orchard Hall", "Orchard Hall | Official site")}
-    assert named(con, "place") == {("Rosewood Gardens", "Rosewood Gardens")}
+                                ("Orchard Hall", "Orchard Hall | Official site"),
+                                ("Orchard Hall", "Orchard Hall Tickets")}
+    assert named(con, "place") == {("Rosewood Gardens", "Rosewood Gardens"), ("Hidden Garden", "Hidden Garden")}
     con.execute("UPDATE products SET name = 'Orchard Hall Cider'")            # excluded by the brand's pattern
     con.execute("UPDATE ads SET advertiser = 'Orchard', title = 'Hall seeds'")   # a name across two fields is none
     mentions.object_brands(con)
@@ -367,7 +386,7 @@ def test_new_url_rules_reach_their_keys(con):
     for table in ("offers", "ads", "places"):
         con.execute(f"UPDATE {table} SET url_key = 'old' WHERE url_key IS NOT NULL")
     before = rows(con, "SELECT COUNT(*) FROM offers WHERE url_key IS NULL")
-    assert dict(store.remap_pages(con)) == {"offers re-keyed": 3, "ads re-keyed": 4, "places re-keyed": 1}
+    assert dict(store.remap_pages(con)) == {"offers re-keyed": 3, "ads re-keyed": 4, "places re-keyed": 2}
     assert rows(con, "SELECT url_key FROM places WHERE response_id = 1 AND position = 1") == [
         ("https://rosewoodgardens.com/visit",)]
     assert rows(con, "SELECT COUNT(*) FROM offers WHERE url_key IS NULL") == before

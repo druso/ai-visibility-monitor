@@ -672,10 +672,10 @@ brands included.
   ChatGPT's answer text). The ads ChatGPT gives apart (`ads`) never do.
 - **Products, offers, ads and places are stored and in no figure yet:** no dashboard page or MCP tool reads them.
 - **An offer's or ad's `domain` can be a tracker's:** some links go through an ad network, and the shop behind isn't
-  known.
+  known. AI Mode's ads have none: they link to Google's redirect and show no site.
 - **The offers under one ChatGPT product card** can be for other products than the card's.
-- **AI Mode's places and sponsored results, and a results page's shopping ads, hotels and local pack** are in the replies
-  and not read ([providers.md](providers.md#products-ads-and-places)); `coverage` doesn't claim them.
+- **A results page's shopping ads, hotels and local pack** are in the replies and not read
+  ([providers.md](providers.md#products-ads-and-places)); `coverage` doesn't claim them.
 - **Bright Data's sources** are mapped from its documentation; its AI Overview sources are often empty
   ([Where each reply gives its sources](#where-each-reply-gives-its-sources)).
 
