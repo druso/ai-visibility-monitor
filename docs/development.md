@@ -10,7 +10,8 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 `src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `rebuild`, `scraper`, `llm_analysis`,
 `export`, `mcp_server`; `streamlit run src/app.py`), `config.py` (the settings we choose), `jobqueue.py` (the queue)
 and one package per layer. `scripts/` holds the maintainer's tools, which are not in the image: `release_check.py`
-([testing.md](testing.md#before-and-after-a-release)).
+([testing.md](testing.md#before-and-after-a-release)) and `check_neutral.py`
+([testing.md](testing.md#brand-neutrality)).
 
 | Package | What it holds |
 |---|---|

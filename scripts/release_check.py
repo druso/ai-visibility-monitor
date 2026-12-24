@@ -2,8 +2,8 @@
 and deploying stay with whoever releases.
 
     .venv/bin/python scripts/release_check.py <instance folder>...
-        before the tag, from the develop checkout: the core's tests on SQLite and Postgres, each instance's
-        instance_tests against this code, then a draft of the tag's message
+        before the tag, from the develop checkout: brand neutrality (check_neutral.py), the core's tests on SQLite and
+        Postgres, each instance's instance_tests against this code, then a draft of the tag's message
     .venv/bin/python scripts/release_check.py --image vX.Y.Z <instance folder>...
         once the release's image is published: each instance's image built on it, its tests run inside
 
@@ -49,7 +49,7 @@ class Steps:
     def __init__(self, names):
         self.scratch = tempfile.mkdtemp(prefix="geo-release-")
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("GEO_", "PYTEST_")) and k != "TEST_DATABASE_URL"}
+                    if not k.startswith(("GEO_", "PYTEST_")) and k not in ("TEST_DATABASE_URL", "NEUTRAL_WORDS")}
         self.env |= {"DATABASE_URL": "", "TMPDIR": self.scratch}
         self.cleaner = subprocess.Popen(["sh", "-c", CLEANER, self.scratch, *names], stdin=subprocess.PIPE, text=True,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -107,6 +107,12 @@ def pytest_result(code, output):
 
 
 # The checks: each returns (passed, one line, output to show if it failed).
+
+def neutrality(steps, folders):
+    """The core names nothing on the private word list, read fresh from the maintainer's file and the instances."""
+    code, output = steps.run(sys.executable, "scripts/check_neutral.py", "--require", *map(str, folders))
+    return code == 0, output.strip().rpartition("\n")[2], output
+
 
 def core_tests(steps, container):
     """The core's tests in parallel, on SQLite and on a throwaway Postgres."""
@@ -170,7 +176,7 @@ def check_start(steps, states, released):
 
 def tag_message(steps):
     """A draft: the merges into develop since the highest version tag."""
-    tag = steps.git(ROOT, "tag", "--list", "v*", "--sort=-version:refname").partition("\n")[0]
+    tag = steps.git(ROOT, "tag", "--list", "v[0-9]*", "--sort=-version:refname").partition("\n")[0]
     merges = steps.git(ROOT, "log", "--first-parent", "--merges", "--format=- %s", f"{tag}..HEAD" if tag else "HEAD")
     return (f"Release vX.Y.Z: <what is new, in one line>\n\nMerged since {tag or 'the start'}:\n{merges}\n\n"
             "To change in an instance: <what raising the pin asks, or nothing>")
@@ -216,7 +222,8 @@ def main(argv=None):
             checks = [(f"{folder.name} in {args.image}", partial(image_tests, steps, folder, args.image, name))
                       for folder, name in zip(args.instances, names)]
         else:
-            checks = [("core tests", partial(core_tests, steps, names[0])),
+            checks = [("brand neutrality", partial(neutrality, steps, args.instances)),
+                      ("core tests", partial(core_tests, steps, names[0])),
                       *[(f"{folder.name} tests", partial(instance_tests, steps, folder)) for folder in args.instances]]
         passed = run_checks(checks)
         changed = [folder.name for folder, state in states.items() if steps.state(folder) != state]

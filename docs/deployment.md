@@ -14,8 +14,9 @@ The repository's `Dockerfile` builds the code and its pinned dependencies, with 
 dashboard's Configuration page. The image runs as uid 1000; its default command is the dashboard (`src/start.sh`:
 Streamlit on :8501).
 
-**Releases.** Pushing a version tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds the image and
-publishes it to GitHub Container Registry as `ghcr.io/<owner>/<repo>:vX.Y.Z` and `:latest`.
+**Releases.** Pushing a version tag `vX.Y.Z` runs `.github/workflows/release.yml`, which checks
+[brand neutrality](testing.md#brand-neutrality), builds the image and publishes it to GitHub Container Registry as
+`ghcr.io/<owner>/<repo>:vX.Y.Z` and `:latest`.
 Work is merged into `develop`; `main` holds only released code: a release merges `develop` into `main`, then
 tags it. Instances pin a released tag, never a branch. When to release and what to check: [Releasing](#releasing).
 
