@@ -4,15 +4,13 @@ instances built on it. The words are never in the repository (docs/testing.md, "
     python3 scripts/check_neutral.py [--require] [<instance folder>...]
         the tracked files, and every commit and tag message since the last release
     python3 scripts/check_neutral.py --text FILE        one text, before it is published
-    python3 scripts/check_neutral.py --print-words      the whole list, to fill CI's secret
+    python3 scripts/check_neutral.py --print-words      the whole list, as NEUTRAL_WORDS takes it (a git hook)
 
 Exit code: 0 clean (or no word list), 1 names found, 2 not checked, with the reason on stderr (with --require, also when
-there is no word list). With CI set it prints neither the words nor where they are: a place in a public file gives the
-word away.
+there is no word list).
 """
 import argparse
 import codecs
-import hashlib
 import html
 import json
 import os
@@ -194,10 +192,7 @@ def find(places, words):
         yield from (f"{place}:{line}: {word}" for line, word in sorted(lines))
 
 
-def check(args, in_ci):
-    if args.print_words and in_ci:
-        print("--print-words refuses to run in CI: its log is public", file=sys.stderr)
-        return 2
+def check(args):
     words = word_list(args.instances, args.require or args.print_words)
     if not words:
         if not (args.require or args.print_words):
@@ -207,11 +202,8 @@ def check(args, in_ci):
               f"FAILED: no word list: it needs {WORDS_FILE} above the checkout and an instance's config/brands.json",
               file=sys.stderr)
         return 2
-    listed = f"{len(words)} words (list {hashlib.sha256(chr(10).join(words).encode()).hexdigest()[:8]})"
     if args.print_words:
-        # One line: GitHub masks each line of a secret by itself, and *** inside a public name gives the word away
         print(*words, sep=", ")
-        print(listed, file=sys.stderr)
         return 0
     if args.text:
         places = [(args.text, read(args.text.read_bytes()))]
@@ -219,12 +211,11 @@ def check(args, in_ci):
         since = None if args.since == "root" else args.since or last_release()
         places = [*tracked_files(), *history(since)]
     found = list(find(places, words))
-    if found and not in_ci:
-        print(*found, sep="\n")
     if found:
-        print(f"{len(found)} places name a private word{': run it locally' if in_ci else ''}; {listed}")
+        print(*found, sep="\n")
+        print(f"{len(found)} places name a private word; {len(words)} words")
         return 1
-    print(f"clean: {listed}")
+    print(f"clean: {len(words)} words")
     return 0
 
 
@@ -237,13 +228,11 @@ def main(argv=None):
     ap.add_argument("--text", type=Path, metavar="FILE", help="check only this text")
     ap.add_argument("--print-words", action="store_true", help="print the word list")
     args = ap.parse_args(argv)
-    in_ci = bool(os.environ.get("CI"))
     sys.stdout.reconfigure(errors="backslashreplace")   # a file's name can be any bytes
     try:
-        return check(args, in_ci)
-    except Exception as error:   # its message or traceback could hold a word or a place
-        print("FAILED: the check did not run" + (": run it locally" if in_ci else f": {type(error).__name__}: {error}"),
-              file=sys.stderr)
+        return check(args)
+    except Exception as error:   # a code of its own: 1 means names found
+        print(f"FAILED: the check did not run: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
 
 

@@ -1,5 +1,5 @@
 """scripts/check_neutral.py: which spellings are the same name, what it reads of a repository, where the words come
-from, and that in CI it never says a word or a place. Git is real, on repositories made here; every name is invented."""
+from. Git is real, on repositories made here; every name is invented."""
 import json
 import os
 import subprocess
@@ -17,7 +17,6 @@ import check_neutral  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def no_settings(monkeypatch):
-    monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("NEUTRAL_WORDS", raising=False)
 
 
@@ -127,7 +126,7 @@ def run(capsys, *args):
 def test_clean(core, capsys):
     commit(core, "A fern", readme="A fern in a hall")
     code, lines = run(capsys, "--require")
-    assert code == 0 and len(lines) == 1 and lines[0].startswith("clean: 2 words (list ")
+    assert (code, lines) == (0, ["clean: 2 words"])
 
 
 def in_a_file(core):
@@ -201,18 +200,7 @@ def test_finds_a_name(core, capsys, change, place):
     change(core)
     code, lines = run(capsys)
     assert code == 1 and lines[0].startswith(place) and lines[0].endswith(": orchard hall")
-    assert len(lines) == 2 and lines[1].startswith("1 places name a private word; 2 words (list ")
-
-
-@pytest.mark.parametrize("change", [change for change, _ in PLACES])
-def test_in_ci_no_word_line_or_place(core, capsys, monkeypatch, change):
-    change(core)
-    monkeypatch.setenv("CI", "true")
-    monkeypatch.setenv("NEUTRAL_WORDS", "orchard hall\nvaldoria\n")
-    code, lines = run(capsys, "--require")
-    code_of_list = check_neutral.hashlib.sha256(b"orchard hall\nvaldoria").hexdigest()[:8]
-    assert (code, lines) == (1, [
-        f"1 places name a private word: run it locally; 2 words (list {code_of_list})"])
+    assert len(lines) == 2 and lines[1] == "1 places name a private word; 2 words"
 
 
 def test_an_untracked_or_binary_file_is_ignored(core, capsys):
@@ -292,23 +280,18 @@ def test_print_words_gives_the_same_list_back(core, capsys, monkeypatch, tmp_pat
     linked = brands(tmp_path / "linked", "Granary")
     (linked / ".git").write_text("gitdir: elsewhere")
     assert check_neutral.main(["--print-words", str(given)]) == 0
-    printed = capsys.readouterr()
-    assert printed.out == "orchard hall, plum cafe, valdoria\n"
-    monkeypatch.setenv("NEUTRAL_WORDS", printed.out)
-    assert run(capsys, "--require") == (0, [f"clean: {printed.err.strip()}"])
+    printed = capsys.readouterr().out
+    assert printed == "orchard hall, plum cafe, valdoria\n"
+    monkeypatch.setenv("NEUTRAL_WORDS", printed)
+    assert run(capsys, "--require") == (0, ["clean: 3 words"])
 
 
-def test_a_failed_print_words_leaves_the_secret_empty(core, capsys, monkeypatch):
-    """`--print-words | gh secret set` sets whatever is printed, whether it failed or not."""
-    for fail in without_a_file, with_a_bad_entry, in_ci:
+def test_a_failed_print_words_prints_no_words(core, capsys, monkeypatch):
+    """What reads its output never takes part of a list for the whole."""
+    for fail in without_a_file, with_a_bad_entry:
         fail(core, monkeypatch)
         assert check_neutral.main(["--print-words"]) == 2
         assert capsys.readouterr().out == ""
-
-
-def test_print_words_refuses_in_ci(core, capsys, monkeypatch):
-    monkeypatch.setenv("CI", "true")
-    assert run(capsys, "--print-words") == (2, ["--print-words refuses to run in CI: its log is public"])
 
 
 def without_a_file(core, monkeypatch):
@@ -323,15 +306,11 @@ def with_a_bad_entry(core, monkeypatch):
     (core.parent / "neutral-words.txt").write_text("2024")
 
 
-def in_ci(core, monkeypatch):
-    monkeypatch.setenv("CI", "true")
-
-
-def with_an_empty_secret(core, monkeypatch):
+def with_an_empty_variable(core, monkeypatch):
     monkeypatch.setenv("NEUTRAL_WORDS", "")
 
 
-@pytest.mark.parametrize("change", [without_a_file, without_instances, with_an_empty_secret])
+@pytest.mark.parametrize("change", [without_a_file, without_instances, with_an_empty_variable])
 @pytest.mark.parametrize("option", ["--require", "--print-words"])
 def test_a_missing_list_fails_when_required(core, capsys, monkeypatch, change, option):
     change(core, monkeypatch)
@@ -343,18 +322,3 @@ def test_no_word_list_is_skipped_unless_required(core, capsys, monkeypatch):
     without_a_file(core, monkeypatch)
     without_instances(core, monkeypatch)
     assert run(capsys) == (0, ["SKIPPED: no word list"])
-
-
-@pytest.mark.parametrize("args,words", [
-    (["--require"], "orchard hall\n*2024*"), (["--since", "orchard-hall"], "ivy"), (["--text", "orchard-hall"], "ivy")])
-def test_an_error_in_ci_says_nothing_of_what_it_holds(core, monkeypatch, args, words):
-    """The script as CI runs it, both outputs read: a bad entry, git's own error, a missing file."""
-    in_a_file(core)
-    (core / "scripts").mkdir()
-    (core / "scripts" / SCRIPT.name).write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
-    monkeypatch.setenv("CI", "true")
-    monkeypatch.setenv("NEUTRAL_WORDS", words)
-    result = subprocess.run([sys.executable, f"scripts/{SCRIPT.name}", *args], cwd=core, capture_output=True,
-                            text=True)
-    assert result.returncode == 2
-    assert result.stdout + result.stderr == "FAILED: the check did not run: run it locally\n"
