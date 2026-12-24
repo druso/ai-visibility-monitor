@@ -380,7 +380,7 @@ The role belongs to the engine, whichever provider scrapes it; where to read it 
 **ChatGPT on Oxylabs is read twice.** The stream's marks and the `text` origin must name the same pages. The roles of the
 whole answer are unknown when they don't, or when the answer shows source chips and neither names a page: an answer
 missing from a figure is better than one that counts everything the search found as cited. Source health then flags the
-run ([deployment.md](deployment.md#source-health)). When only one of the two can be read, it is used. Pages whose only
+run ([deployment.md](deployment.md#the-tick), "Source health"). When only one of the two can be read, it is used. Pages whose only
 origin is `images`, `shopping` or `offers` are no sources. Replies from before 18 November 2026 have no origins: the
 stream alone gives their cited and listed pages, and `listed` is not told where it holds no search.
 

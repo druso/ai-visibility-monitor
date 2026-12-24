@@ -4,7 +4,7 @@ The paid services the pipeline calls: **Oxylabs** (answers and pages), **Bright 
 **Azure OpenAI** (LLM analyses). Each has one module in `src/connectors/` holding its auth, endpoints, payloads
 and retries; no connector touches the database ([development.md](development.md#connectors)). Prices are
 in `src/config.py`; costs and the Azure limit: [deployment.md](deployment.md#spending). Where each engine's sources are read in the replies:
-[database.md](database.md#source-types).
+[database.md](database.md#where-each-reply-gives-its-sources).
 
 ## Which provider
 
