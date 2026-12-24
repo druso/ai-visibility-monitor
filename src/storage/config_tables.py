@@ -27,7 +27,7 @@ BRAND_TYPES = ("official", "reseller")      # the label types whose brand may be
 
 # The action rules' thresholds and lever weights; the `actions` setting overrides any of them.
 ACTION_DEFAULTS = {
-    "min_answers": 2,         # a page must be cited/inline in at least this many non-branded window answers
+    "min_answers": 2,         # a page must be cited in at least this many non-branded window answers
     "stale_months": 12,       # an own page older than this (published / modified) is stale
     "organic_top": 10,        # "ranks" = in Google's organic top N
     "lift_value": "passing",  # the headline field's value that makes "Lift us on a page" fire

@@ -53,7 +53,7 @@ def con(tmp_path_factory):
         return pid
 
     def cite(resp, pid, rank=1):
-        c.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?, 'cited', ?, ?)",
+        c.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
                   (resp, pid, rank))
 
     pages = {u: page(u, t, s) for u, t, s in (

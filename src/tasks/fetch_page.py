@@ -1,7 +1,7 @@
-"""Fetch the pages AI answers cite or link inline, extract their main text, and keep each distinct version.
+"""Fetch the pages AI answers cite, extract their main text, and keep each distinct version.
 
 Queue task `fetch_page` (jobqueue.py, worked by tick.py): one job per page and due date. The scrape list is the
-`pages` cited or linked inline (not only listed in Gemini's panel) by answers from runs on or after SCRAPER["since"],
+`pages` cited (not only listed) by answers from runs on or after SCRAPER["since"],
 minus aliases; a page is due when new, when a failed or blocked fetch's retry is due, or when refetched by hand
 (refetch(): scraper.py --refetch / --refetch-page). A fetched page is done: nothing refetches it on a schedule (each
 refetch of a dynamic page would make a new version and a new LLM analysis of near-identical text). Each claimed group is fetched in parallel (SCRAPER["workers"]), then stored.
@@ -260,7 +260,7 @@ def learn_route(con, domain, route):
 
 
 def scrape_list(con, due_only=True):
-    """Pages on the scrape list: cited or inline (not listed only) in answers from runs since SCRAPER["since"], not
+    """Pages on the scrape list: cited (not only listed) in answers from runs since SCRAPER["since"], not
     aliases. With due_only, only those to fetch now. Each row has its skip reason (or None), the answers and engines
     using it, and its job key (page id and due date)."""
     rows = con.execute(
@@ -268,12 +268,12 @@ def scrape_list(con, due_only=True):
         "COUNT(DISTINCT s.response_id) AS answers, MAX(u.run_date) AS last_used "
         "FROM pages p JOIN sources s ON s.page_id = p.id JOIN responses r ON r.id = s.response_id "
         "JOIN runs u ON u.id = r.run_id "
-        "WHERE s.source_type IN ('cited', 'inline') AND u.run_date >= ? AND p.alias_of IS NULL "
+        "WHERE s.role = 'cited' AND u.run_date >= ? AND p.alias_of IS NULL "
         "GROUP BY p.id, p.url, p.url_key, p.domain, p.status, p.next_fetch, p.last_fetched ORDER BY p.id",
         (cfg()["since"],)).fetchall()
     engines = defaultdict(set)
     for r in con.execute("SELECT DISTINCT s.page_id, r.engine FROM sources s JOIN responses r ON r.id = s.response_id "
-                         "WHERE s.source_type IN ('cited', 'inline')"):
+                         "WHERE s.role = 'cited'"):
         engines[r["page_id"]].add(r["engine"])
     t = now()
     out = []

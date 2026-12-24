@@ -28,8 +28,8 @@ DATABASE_URL= TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_te
 - **In parallel:** add `-n 4` (pytest-xdist; about half the CPUs). Each worker is a process of its own, so it gets its
   own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
-  `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`: collection end to end, the LLM queue and its
-  batches, every dashboard metric and search, the recorded costs and the Azure limit, source health per engine), plus
+  `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`, `test_objects.py`: collection end to end, the LLM queue and its
+  batches, every dashboard metric and search, the recorded costs and the Azure limit, source health per engine, products, ads and places), plus
   `test_schema.py` (what a start does at each schema version), `test_transactions.py` (a whole tick, below) and
   `test_postgres.py` (the schema applied twice, next to a held table and by four processes at once, claims that skip
   locked rows, the advisory lock, SQLite → Postgres → SQLite copies with every table and row).
@@ -102,10 +102,12 @@ expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()
 
 ## Checks on the code and the docs
 
-Some tests read files rather than run code:
+Some tests read files rather than run code, or hold every module of a kind to one rule:
 
 - `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns and
   views, and neither changed without a new `db.SCHEMA_VERSION`.
+- `tests/test_contract.py`: what every parser guarantees, over a reply per provider and engine; a new one adds its reply.
+- `tests/test_migrations.py`: a database of an earlier release, with or without a schema version, brought to this one.
 - `tests/test_layout.py`: imports go one way between packages ([development.md](development.md#code-layout)).
 - `tests/test_docs.py`: every relative link and anchor in the tracked Markdown resolves, and no tracked file points
   at local, untracked notes (everything needed is in these docs and the README).

@@ -11,8 +11,8 @@ AI Visibility Monitor sends a fixed set of prompts to the main AI engines, store
   the configuration folder's `analyses/`; the page scraper fetches the pages).
 
 Who "your brand" is, which prompts are asked and which analyses run all come from the instance's configuration
-([configuration.md](configuration.md)): the code names no brand. Out of scope: AI prompt volumes, shopping reports,
-AI crawler and referral data, and engines no scraping service offers ([providers.md](providers.md#which-provider)).
+([configuration.md](configuration.md)): the code names no brand. Out of scope: AI prompt volumes, AI crawler and
+referral data, and engines no scraping service offers ([providers.md](providers.md#which-provider)).
 
 ## Pipeline
 
@@ -30,7 +30,7 @@ AI crawler and referral data, and engines no scraping service offers ([providers
 | Step | Code |
 |---|---|
 | 1. Collect | `collection/` through `connectors/`, started by `src/tick.py` (by hand: `src/collect.py`) |
-| 2. Parse | `extraction/` (raw reply -> answer, sources, organic), `analysis/` (brand mentions, light analyses) |
+| 2. Parse | `extraction/` (raw reply -> answer, sources, organic, products, ads, places), `analysis/` (brand matches, light analyses) |
 | 3. LLM analysis of answers | `tasks/analyse.py` (`analyse_answer`) on the job queue (`src/jobqueue.py`, `tasks/llm.py`, `llm/`), definitions in the configuration folder's `analyses/` |
 | 4. Scrape cited pages | `tasks/fetch_page.py` on the job queue, `scraping/` |
 | 5. LLM analysis of pages | `tasks/analyse.py` (`analyse_page`), the same analyses |
@@ -49,24 +49,26 @@ skipped.
 
 ### 2. Parse
 
-`extraction/` **extracts** each provider's raw reply once, when it arrives: the answer text (with full-text
-search), the **sources** of each answer, and for Google searches the **organic results**. Every source, URL variant
-and quote is a row with its own id, so analyses can point at them. A parser fix is a new extractor version: only the
-answers it parsed are re-read, rows are updated in place and their ids kept. Then `analysis/` matches the **brand
-mentions** in order of appearance (your own brands and your competitors, as name patterns in the `brands` table, which
-`brands.json` only seeds), and runs the **light analyses** (`analysis/light.py`, no LLM): each source's domain type
-and owner (yours, a competitor's, a third party's; from the `domain_labels` table, seeded from `domain_types.csv`,
-plus rules), each page's type (home, product, listing, article, …), and text and source facts per answer and page
-(length, lists, prices, brand order, sources by owner, page age, organic rank). Fetched pages get theirs after each
-fetch. All of it can be rebuilt at any time, e.g. after adding a brand or labelling domains
-([database.md](database.md#light-analyses)).
+`extraction/` **extracts** each provider's raw reply once, when it arrives: the answer text (with full-text search), the
+**sources** of each answer, for Google searches the **organic results**, and the **products** with their offers,
+**ads**, **places** and search queries the reply gives. Every source, URL variant and quote is a row with its own id, so
+analyses can point at them. A parser fix is a new extractor version: only the answers it parsed are re-read, rows are
+updated in place and their ids kept. Then `analysis/` matches the **brand mentions** in order of appearance (your own
+brands and your competitors, as name patterns in the `brands` table, which `brands.json` only seeds), and runs the
+**light analyses** (`analysis/light.py`, no LLM): each source's domain type and owner (yours, a competitor's, a third
+party's; from the `domain_labels` table, seeded from `domain_types.csv`, plus rules), each page's type (home, product,
+listing, article, …), and text and source facts per answer and page (length, lists, prices, brand order, sources by
+owner, page age, organic rank). Fetched pages get theirs after each fetch. All of it can be rebuilt at any time, e.g.
+after adding a brand or labelling domains ([database.md](database.md#light-analyses)).
 
-Sources are kept per page, not per URL: the variants of one URL share a `url_key` and are one page (`pages`, only
-ever added to; [database.md](database.md#tables)). Each answer × page row (`sources`) says how the answer used the
-page, its source type: `cited`, `inline` (linked in the answer text) or `listed` (only in Gemini's Sources panel),
-defined per engine in [database.md](database.md#source-types). It keeps what the engine said it used: the passages
-quoted from the page (Gemini) and the answer text the page backs (Gemini, AI Overviews, ChatGPT where a source chip
-names a single page). Google organic results are SEO, so they are stored apart, in `organic_results`.
+Sources are kept per page, not per URL: the variants of one URL share a `url_key` and are one page (`pages`, only ever
+added to; [database.md](database.md#tables)). Each answer × page row (`sources`) says how the answer used the page,
+its role: `cited` (a source mark or a link in the text points at it) or `listed` (the engine only showed or found it),
+or unknown when the reply doesn't tell ([database.md](database.md#concepts)). It keeps what the engine said it used:
+the passages quoted from the page (Gemini) and the answer text the page backs (Gemini, AI Overviews, AI Mode, and
+ChatGPT where a source mark's place in the text is certain). Google organic results are SEO, so they are stored apart,
+in `organic_results`. Products, ads and places are stored apart too, with the tracked brands they name: they are never a
+source or a mention.
 
 ### 3. LLM analysis of answers
 
@@ -81,8 +83,8 @@ analyses can run side by side on the same prompts (e.g. a new model next to the 
 
 ### 4. Cited pages
 
-The queue task `fetch_page` (`tasks/fetch_page.py`, fetching in `scraping/`) fetches every page that answers cite or
-link (one `pages` row each), once: a fetched page is done (refetch by hand with `scraper.py --refetch-page` and compare
+The queue task `fetch_page` (`tasks/fetch_page.py`, fetching in `scraping/`) fetches every page that answers cite
+(one `pages` row each), once: a fetched page is done (refetch by hand with `scraper.py --refetch-page` and compare
 with `--versions`). It tries a plain request first and the Oxylabs Web Scraper API only when a site blocks it or needs
 JavaScript; it obeys robots.txt (so Reddit is skipped; both are settings, [configuration.md](configuration.md#proxy-and-robotstxt)), skips social networks and files, and refuses any URL that
 points at a private or internal address. From each page it keeps the main text as Markdown (trafilatura), its title,
@@ -93,7 +95,7 @@ Details: [development.md](development.md#page-scraper).
 ### 5. LLM analysis of pages
 
 The queue task `analyse_page` runs the same analyses on the current version of each page that a switched-on prompt's
-answers cite or link inline (analysed again when its text changes). [llm_analysis.md](llm_analysis.md).
+answers cite (analysed again when its text changes). [llm_analysis.md](llm_analysis.md).
 
 ### 6. Database and dashboard
 

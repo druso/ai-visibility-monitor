@@ -17,12 +17,12 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 |---|---|
 | `connectors/` | One module per external service: `oxylabs` (AI-engine jobs and page scrapes), `brightdata`, `azure_openai`, `web` (the direct route: SSRF guard, robots.txt, throttle), `retry`. Auth, endpoints, retries, prices; no database. |
 | `collection/` | Collection runs (`runs.py`: plan, submit, poll, store), one adapter per provider, `derived.py` (re-derivation after a version change), `redirects.py` (Google's source redirects). |
-| `extraction/` | Raw reply → answer, sources, URL variants, quotes, organic results (`store.py`), through one parser per provider (`parsers/`, each with its extractor versions). |
-| `analysis/` | Rebuildable analyses of extracted data: brand mentions, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
+| `extraction/` | Raw reply → answer, sources, URL variants, quotes, organic results, products, ads, places, search queries (`store.py`), through one parser per provider (`parsers/`, each with its extractor versions); what a parser returns is `model.py`. |
+| `analysis/` | Rebuildable analyses of extracted data: brand mentions, the brands of products, ads and places, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`), configuration tables, recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
+| `storage/` | Connection and schemas (`db.py`; `migrations.py`: changes to existing tables), configuration tables, recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -41,10 +41,11 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   | `connectors` | `common`, `config` |
   | `storage` | `connectors` (each provider's unit, for costs), `config` |
   | `jobqueue` | `storage`, `config` |
-  | `extraction.parsers` | `common` (pure) |
-  | `extraction`, `analysis` | `storage`, `common`, `config` (`extraction` also its parsers) |
+  | `extraction.model` | nothing |
+  | `extraction.parsers` | `extraction.model`, `common` (pure) |
+  | `extraction`, `analysis` | `storage`, `common`, `config` (`extraction` also its parsers and model) |
   | `scraping` | `connectors`, `common`, `config` |
-  | `collection` | `extraction`, `analysis`, `connectors`, `storage`, `common`, `config` |
+  | `collection` | `extraction` (an adapter also its provider's parser: `incomplete()`), `analysis`, `connectors`, `storage`, `common`, `config` |
   | `llm` | `common`, `config` (pure: no connection) |
   | `tasks` | `jobqueue`, `llm`, `scraping`, `analysis`, `connectors`, `storage`, `common`, `config` |
   | `dashboard` | `llm` (to validate an analysis edited in the app; the kinds of its schema's fields), `storage`, `common`, `config` |
@@ -57,7 +58,8 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   `config.PROVIDERS` and its prices in `config.PROVIDER_PRICES`. **Adding an engine** = its name in `config.ENGINES` (a provider collects only the engines in
   both that list and its connector's `ENGINES`); per provider, its endpoint or dataset and payload in the connector's
   `ENGINES` and its price in `config.PROVIDER_PRICES`, its branch in the provider's parser (`parse()`) with an entry in that module's
-  `VERSION` dict, and fixtures in `tests/fixtures/`; its source types in [database.md](database.md#source-types);
+  `VERSION` and `COVERS`, a reply in `tests/test_contract.py`, which every parser must pass, and fixtures in
+  `tests/fixtures/`; its row in [database.md](database.md#where-each-reply-gives-its-sources);
   its name and colour in the dashboard (`ENGINE_NAMES` in `views/home.py` and `views/actions.py`, `ENGINE_COLORS` in
   `views/common.py`). **Adding a queue task** = a module in `tasks/`, its import line in `tasks/__init__.py`, its
   rules in `config.TASKS`.
@@ -72,8 +74,8 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
     code.
   - Constants of one stage: that module (`POLL_EVERY_S`, `POLL_TIMEOUT_S` in `collection/runs.py`, `BATCH` in
     `collection/brightdata.py`, each task's `TASK` and `VERSION`, the parsers' `VERSION`s).
-- **Terms.** A *source* is a row of `sources`, of any type; *cited* means only the `cited` type
-  ([database.md](database.md#source-types)). A *mention* is a tracked brand named in a text, never a link.
+- **Terms** are defined in [database.md](database.md#concepts) and used in that sense everywhere: a *source* is any
+  use of a page, *cited* only the role `cited`; a *mention* is a tracked brand named in a text, never a link.
   `page_versions.links` are a page's outbound links, not sources.
 - **Nothing brand- or industry-specific in code or views.** The brands, prompts and labels are configuration; one
   deployment tracks one brand set.
@@ -128,6 +130,11 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   has no `ADD COLUMN IF NOT EXISTS`, so `db.py` adds missing ones) and as `ALTER TABLE … ADD COLUMN IF NOT EXISTS` in
   `schema_pg.sql`. `CREATE TABLE IF NOT EXISTS` alone adds new tables, never columns.
 - **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version`: a copy gets its own).
+- **Any other change to an existing table** (a renamed column, a new unique key, rows to merge) is a function in
+  `storage/migrations.py`, run before the schema file is applied. It looks at what the database has and does nothing
+  where it doesn't apply. The figures read from the migrated rows must hold until the next tick extracts the answers
+  again, since the dashboard may open first. `tests/test_migrations.py` runs them from the previous schema, kept in
+  `tests/fixtures/`.
 - A view the Postgres schema recreates loses its grants: re-grant it in `schema_pg.sql`
   ([mcp.md](mcp.md#the-database-roles)).
 - A database with a `citations` table has an older schema and is refused: [replay its export](#replaying-old-data).
@@ -158,7 +165,7 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 - **Giving up on Oxylabs for this tick:** after `GIVE_UP_AFTER` (8) submits in a row refused as unreachable or failing,
   each after its own retries, the rest aren't sent: they stay `queued` without using an attempt, and the next tick sends
   them. An accepted submit starts the count again. So an outage costs a tick a few minutes, whatever the number of rows.
-- `store_result()` is the one place collection calls extraction and analysis: `extract()`, then mentions and light
+- `store_result()` is the one place collection calls extraction and analysis: `extract()`, then brand matches and light
   analyses for that answer.
 - **Costs:** `storage.spend.charge()` adds each finished attempt's price to `responses.cost`. An adapter's `fetch()`
   returns the raw reply together with an error when the reply was delivered, so paid, but must be collected again; no
@@ -181,13 +188,22 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 
 ## Extraction
 
-`extraction/`: `parsers.parse(provider, engine, raw)`, one module per provider (`parsers/oxylabs.py`,
-`parsers/brightdata.py`), shared helpers in `parsers/common.py`. Parsers are pure and return the sources by type
-(`cited`, `inline`, `listed`; [database.md](database.md#source-types)) plus `organic`.
+`extraction/`: `parsers.parse(provider, engine, raw)` returns an `Answer` (`model.py`): the text, the model, and typed
+lists of what the reply holds. One module per provider (`parsers/oxylabs.py`, `parsers/brightdata.py`), pure, the only
+place that knows the shape of its replies; what belongs to an engine whoever scrapes it is in `parsers/google.py` and
+`parsers/chatgpt.py`, helpers in `parsers/common.py`. `store.py` stores an `Answer` and knows no provider.
 
-- **Extraction is not analysis.** `store.extract()` runs once per answer: it merges each list per page (`url_key`)
-  into `sources`, with `source_urls` and `quotes`, adds new pages to `pages` (never deleted or rewritten: the
+- **A parser says what it can't tell.** `COVERS` declares, per engine, the objects its replies hold and the date of
+  the first reply known to hold them (none: only documented); `Answer.not_told` lists those one reply couldn't tell. A
+  role is never guessed: when a reply doesn't settle it, the sources have role NULL and `cited` is in `not_told`.
+- **`COVERS` is the truth, the `coverage` table its copy,** for SQL. `store.write_coverage()` rewrites it at the start of
+  `extract_all()`, which every rebuild, restore and replay goes through; the declarations are part of
+  `collection.derived.code_version()`, so a change to one alone makes the next tick rebuild.
+- **Extraction is not analysis.** `store.extract()` runs once per answer: it merges the uses of a page (`url_key`)
+  into one row of `sources`, with `source_urls` and `quotes`, adds new pages to `pages` (never deleted or rewritten: the
   scraper's state hangs off it), and writes Google organic results to `organic_results` (SEO, never in `sources`).
+  Products, offers, ads, places and search queries go to their own tables, numbered in the reply's order; their URLs
+  add no page.
   `analysis/` never writes extracted rows.
 - **Rows keep their ids:** every row is upserted on its natural key. `extracted_hash` is the first 16 hex characters
   of the sha1 of the canonical JSON of the whole extraction; an unchanged re-extraction only updates
@@ -199,10 +215,11 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   reads only `Location`, and Oxylabs' page endpoint, in the order `REDIRECTS["proxy"]`
   gives; nothing while `REDIRECTS["obey_robots"]` is on, since Google's robots.txt disallows them
   ([configuration.md](configuration.md#proxy-and-robotstxt)). An answer's redirects are all looked up first, then stored
-  in one transaction with the answer extracted again, its mentions and light analyses. One attempt per call,
+  in one transaction with the answer extracted again, its brand matches and light analyses. One attempt per call,
   `MAX_ATTEMPTS` in all, then `failed`. When no route can be used, it stops without using an attempt.
-- **After changing a parser,** bump its engine's number in that parser module's `VERSION` (or `parsers/common.py`'s
-  `VERSION` for shared code). `extractor_version` is `c<common>.e<engine>`. Then:
+- **After changing a parser,** bump its engine's number in that parser module's `VERSION` (for `google.py` and
+  `chatgpt.py`: their engines' numbers in every provider's module; for `common.py`, `model.py` and `store.by_page()`:
+  `parsers/common.py`'s `VERSION`). `extractor_version` is `c<common>.e<engine>`. Then:
   1. `python src/rebuild.py extract --dry-run`: re-extracts the stale answers and rolls back, printing how many are
      unchanged, changed and failed, sources added and removed, and analysed answers that would be analysed again;
   2. `python src/rebuild.py extract` (or let the tick do it: `collection/derived.py`). Only that version's answers
@@ -223,8 +240,8 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 - **Where they run:** `light.answer()` from `collection.runs.store_result()`, `light.page()` after each page fetch,
   `light.rebuild()` in full (`rebuild.py light`, the tick after a version change, `apply_config()`).
 - **Version** = `light.VERSION` + a hash of the `brands` and `domain_labels` tables. Bump `VERSION` after changing a
-  rule (in any of the four modules); the tick then rebuilds. Mentions have their own `analysis/mentions.VERSION`
-  (bump after changing a matching rule, there or in `common/brands.py`).
+  rule (in any of the four modules); the tick then rebuilds. Mentions, and the brands of products, ads and places, have
+  `analysis/mentions.VERSION` (bump after changing a matching rule, there or in `common/brands.py`).
 - Pure functions take plain values; only `light.py` and `domains.sync()` touch the database.
 - `analysis` may not import `scraping`: helpers both need (`in_domains()`) live in `common/`.
 - **The owner rule exists twice:** in `domains.owner()` and in SQL in the `source_details` view. A test checks they
@@ -274,7 +291,7 @@ there). The module docstring describes the cycle; the rules a task must respect:
 Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/`, the direct route in
 `connectors/web.py`, settings in `config.SCRAPER`, CLI `scraper.py`.
 
-- **The scrape list:** pages `cited` or `inline` (not only `listed`) in answers from runs on or after
+- **The scrape list:** pages with role `cited` (not only `listed`) in answers from runs on or after
   `SCRAPER["since"]`, not aliases. A new kind of page to fetch is its own explicit rule there. One job per page and
   due date (`<page id>:new` / `<page id>:<next_fetch>`), ordered round-robin by domain (`scatter()`).
 - **A fetched page is done:** nothing refetches on a schedule. `refetch()` (`scraper.py --refetch-page <id or url>`,

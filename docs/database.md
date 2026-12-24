@@ -15,6 +15,57 @@ Conventions:
 - Flags are integers 0/1. Lists inside a column are JSON text.
 - `responses.raw_json` is the provider's full reply, gzip-compressed JSON (`bytea` / BLOB).
 
+## Concepts
+
+What the database holds, each thing defined here once; [Tables](#tables) says where it is stored.
+
+- **Run**: one collection, by one provider on one day. It asks every active **prompt** of every engine.
+- **Answer** (`responses`): one engine's reply to one prompt in a run. The provider's reply is kept whole (`raw_json`);
+  everything below down to *search query* is read from it by a parser, and read again when the parser changes.
+- **Page** (`pages`): a web page, whoever uses it and however its URL was written (`url_key`). Its text is fetched
+  separately: each distinct text is a **page version**.
+- **Source** (`sources`): an answer's use of a page. One row per page and answer, however often and in whatever ways the
+  answer uses it. An image's page is not a source, nor is the page of an ad, an offer or a place,
+  unless the answer cites it too.
+- **Role** (`sources.role`): how the answer uses the page.
+  - `cited`: the answer points at it, as the basis of something it says or as a link to follow. Every citation figure
+    counts these, and only these are fetched and analysed.
+  - `listed`: the engine shows or found it for this answer, and the answer points at it nowhere (Gemini's Sources panel,
+    the pages ChatGPT's search found).
+  - NULL, unknown: the reply names the page and doesn't tell which of the two it is. An answer with unknown roles is
+    in no citation figure: neither in the count nor in the total it is a share of.
+- **Marked, linked** (`sources.marked`, `sources.linked`): how a `cited` page is pointed at. *Marked*: by a source mark
+  or the engine's list of citations; *linked*: by a link in the answer's text. A page can be both; a `listed` one is
+  neither; both are NULL when the role is unknown.
+- **Rank** (`sources.rank`): the page's place among the answer's pages of the same role, 1 first, by first appearance;
+  cited pages that are only linked come after the marked ones.
+- **Quote** (`quotes`): a passage tied to a source: `page`, one of the page the engine pointed at; `answer`, the part of
+  the answer the page backs.
+- **Not told** (`responses.not_told`): the things this one reply couldn't tell, by their names in `coverage`,
+  so that "it has none" and "it doesn't say" stay apart.
+- **Coverage** (`coverage`): what a provider's replies for an engine can hold (`cited`, `listed`, `organic`, `products`,
+  `ads`, `places`, `search_queries`), and since when; without a date, it is only documented. An answer without products
+  shows none only if its provider and engine cover products and its run is not older: a count of any of these is over
+  the answers it covers.
+- **Organic result** (`organic_results`): one of Google's search results shown under an AI Overview. SEO: never a source.
+- **Placement** (`placement` of products, ads and places): `answer`, in the AI's answer; `results_page`, on Google's page
+  around it, whether or not that shows an AI Overview.
+- **Product** (`products`): one product card the engine shows, not the product itself: the same one in two answers is
+  two rows.
+- **Offer** (`offers`): one merchant's price for a product, and the only place a product's price is. A card with a price
+  that doesn't say whose has one offer without a merchant; a card with neither has none.
+- **Ad** (`ads`): an advertisement that was shown. Its `kind` is the engine's: `product` or `text`, NULL when it doesn't
+  say.
+- **Place** (`places`): one place on the answer's map.
+- **Search query** (`search_queries`): a search the assistant ran to write the answer.
+- **Brands of products, ads and places** (`product_brands`, `ad_brands`, `place_brands`): the tracked brands in a
+  product's name, an ad's advertiser or title, a place's name. Never mentions: those are the answer's text alone.
+- **Mention** (`mentions`, `page_mentions`): a tracked **brand** named in an answer's text or a page's.
+- **Site, domain type, owner**: a page's domain, what kind of site it is, and whose it is, ours, a competitor's or a
+  third party's ([Domain types](#domain-types)).
+- **Analysis**: an LLM reading of an answer or a page version, defined by the instance
+  ([llm_analysis.md](llm_analysis.md)).
+
 ## Tables
 
 ```mermaid
@@ -28,6 +79,17 @@ erDiagram
     quotes ||--o{ quote_checks : "checked in"
     page_versions ||--o{ quote_checks : "checks"
     responses ||--o{ organic_results : "SEO results"
+    responses ||--o{ products : "shows"
+    products ||--o{ offers : "sold as"
+    responses ||--o{ ads : "shows"
+    responses ||--o{ places : "shows"
+    responses ||--o{ search_queries : "searched"
+    products ||--o{ product_brands : "names"
+    ads ||--o{ ad_brands : "names"
+    places ||--o{ place_brands : "names"
+    brands ||--o{ product_brands : "named in"
+    brands ||--o{ ad_brands : "named in"
+    brands ||--o{ place_brands : "named in"
     responses ||--o{ source_redirects : "cites through"
     responses ||--o{ mentions : "names"
     brands ||--o{ mentions : "named in"
@@ -64,8 +126,8 @@ erDiagram
     sources {
         int id PK
         int response_id FK
-        text source_type
         int page_id FK
+        text role
     }
     source_urls {
         int id PK
@@ -84,6 +146,46 @@ erDiagram
         int id PK
         int response_id FK
         text url_key "matches pages.url_key, no FK"
+    }
+    products {
+        int id PK
+        int response_id FK
+    }
+    offers {
+        int id PK
+        int product_id FK
+        text url_key "matches pages.url_key, no FK"
+    }
+    ads {
+        int id PK
+        int response_id FK
+        text url_key "matches pages.url_key, no FK"
+    }
+    places {
+        int id PK
+        int response_id FK
+        text url_key "matches pages.url_key, no FK"
+    }
+    search_queries {
+        int id PK
+        int response_id FK
+    }
+    product_brands {
+        int product_id PK,FK
+        int brand_id PK,FK
+    }
+    ad_brands {
+        int ad_id PK,FK
+        int brand_id PK,FK
+    }
+    place_brands {
+        int place_id PK,FK
+        int brand_id PK,FK
+    }
+    coverage {
+        text provider PK
+        text engine PK
+        text object PK
     }
     source_redirects {
         int id PK
@@ -150,21 +252,21 @@ erDiagram
     }
 ```
 
-Soft links (not enforced): `pages.current_version_id`, `pages.alias_of`, `organic_results.url_key` ↔
-`pages.url_key`, `domains.domain` ↔ `pages.domain`, `jobs.item_key` ↔ its item, `prompt_analyses.analysis` and
-`analysis_results.analysis` / `version` ↔ `analyses`. SQLite also has `answers_fts`
-(search index, keyed by `response_id`). One view, `source_details` (see [Light analyses](#light-analyses)). Foreign
-keys to `runs`, `pages` and `jobs`, and `responses.prompt_id`, don't cascade; the brand columns of `domains` and the
-facts tables, and `page_facts.version_id`, are set NULL; every other foreign key (`prompt_analyses.prompt_id`
-included) cascades on delete.
+Soft links (not enforced): `pages.current_version_id`, `pages.alias_of`, the `url_key` of `organic_results`, `offers`,
+`ads` and `places` ↔ `pages.url_key`, `domains.domain` ↔ the `domain` of `pages` and of those four, `jobs.item_key` ↔
+its item, `prompt_analyses.analysis` and `analysis_results.analysis` / `version` ↔ `analyses`. SQLite also has
+`answers_fts` (search index, keyed by `response_id`). One view, `source_details` (see [Light
+analyses](#light-analyses)). Foreign keys to `runs`, `pages` and `jobs`, and `responses.prompt_id`, don't cascade; the
+brand columns of `domains` and the facts tables, and `page_facts.version_id`, are set NULL; every other foreign key
+(`prompt_analyses.prompt_id` included) cascades on delete.
 
 Two kinds of derived data:
 - **Extracted** (`extraction.store.extract()`): what a raw reply contains: answer text, sources, URL variants, quotes,
-  organic results. Written once when the answer arrives; rewritten only by a new extractor version, **in place on
-  each row's natural key**, so ids survive and analyses can point at them. A row the fixed parser no longer
-  produces is deleted, with what hangs off it.
-- **Analysis**: brand mentions, quote checks, light analyses, LLM analyses. Reads extracted data, writes only its
-  own tables; can be rebuilt at any time.
+  organic results, products, offers, ads, places, search queries. Written once when the answer arrives; rewritten only
+  by a new extractor version, **in place on each row's natural key**, so ids survive and analyses can point at them. A
+  row the fixed parser no longer produces is deleted, with what hangs off it.
+- **Analysis**: brand mentions, the brands of products, ads and places, quote checks, light analyses, LLM analyses.
+  Reads extracted data, writes only its own tables; can be rebuilt at any time.
 
 **What we track (configuration).** Edited in the app, logged in `config_changes`; the seed files fill only empty
 tables ([development.md](development.md#conventions)).
@@ -202,7 +304,7 @@ A brand rename updates `domain_labels.brand`. Past LLM results keep the old name
 | Table | One row per | Main columns |
 |---|---|---|
 | `runs` | provider per collection day | `run_date`, `provider` (`oxylabs`, `brightdata`), `started_at`, `finished_at`, `status` (`running`, `done`, `partial`), `n_jobs`, `n_failed` |
-| `responses` | prompt × engine × location × sample in a run | `run_id`, `prompt_id`, `engine` (`chatgpt`, `gemini`, `google_ai_overview`, `google_ai_mode`), `location` (country code), `sample_no`, `status`, `attempts`, `request_id` (provider job id), `submitted_at`, `completed_at`, `error`, `model`, `answer_md`, `answer_text`, `raw_json`, `extractor_version` (parser version that extracted it, `extraction.extractor_version()`), `extracted_hash` (hash of the extraction output: unchanged = nothing rewritten), `cost` and `cost_unit` (`USD`, `credits`: every finished attempt, at the price of its day; empty until one finishes; [deployment.md](deployment.md#spending)) |
+| `responses` | prompt × engine × location × sample in a run | `run_id`, `prompt_id`, `engine` (`chatgpt`, `gemini`, `google_ai_overview`, `google_ai_mode`), `location` (country code), `sample_no`, `status`, `attempts`, `request_id` (provider job id), `submitted_at`, `completed_at`, `error`, `model`, `answer_md`, `answer_text`, `raw_json`, `extractor_version` (parser version that extracted it, `extraction.extractor_version()`), `extracted_hash` (hash of the extraction output: unchanged = nothing rewritten), `not_told` (JSON list, see [Concepts](#concepts); NULL = not extracted since the column exists), `cost` and `cost_unit` (`USD`, `credits`: every finished attempt, at the price of its day; empty until one finishes; [deployment.md](deployment.md#spending)) |
 | `scheduler_state` | recurring task or one-off step | `task`, `last_started` (when it last ran), `version` (text or JSON); the rows are below |
 
 The `scheduler_state` rows:
@@ -212,7 +314,7 @@ The `scheduler_state` rows:
 | `collect` | `last_started`: the current collection slot, the first scheduled collection's time moved forward by whole intervals, so late ticks and manual runs don't shift the schedule |
 | `tick_heartbeat` | the last tick's time, commit, database and the keys it sees (never their values), as JSON in `version` |
 | `key_rejected` | the providers whose key was rejected or whose quota is used up, and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected` or `quota used up` (`storage/alerts.py`) |
-| `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of every parser's extractor version, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick re-extracts and rebuilds mentions, light analyses and quote checks |
+| `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of every parser's extractor version and `COVERS`, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick re-extracts, writes `coverage` and rebuilds brand matches, light analyses and quote checks |
 | `config` | `version`: `config_tables.config_version()` the last `analysis.apply_config()` applied |
 | `light` | when the light analyses were last rebuilt in full, and `analysis.light.version()` of that rebuild |
 | `answer_job_keys` | one-time migration: present = the answer jobs' keys are on the hash of `answer_md` (`tasks/analyse.py`) |
@@ -233,12 +335,22 @@ The `responses.status` values (collection sets them; extraction only switches an
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `sources` | page an AI answer uses, per source type | `id`, `response_id`, `source_type` (`cited`, `inline`, `listed`: see [Source types](#source-types)), `page_id` (→ `pages`), `rank` (the page's first position within its type), `title` (inline: the anchor text), `source_name` (the engine's label for the site), `description` (the summary the engine showed). Unique: `response_id`, `source_type`, `page_id` |
+| `sources` | page an AI answer uses | `id`, `response_id`, `page_id` (→ `pages`), `role`, `marked`, `linked`, `rank` ([Concepts](#concepts)), `title` (of a page only linked: the link's text), `source_name` (the engine's label for the site), `description` (the summary the engine showed). Unique: `response_id`, `page_id` |
 | `source_urls` | distinct URL the engine gave for a source's page | `id`, `source_id`, `url` (raw: tracking tags and `#:~:text=` fragments kept), `position` (1 = first seen) |
-| `quotes` | quote attached to a source | `id`, `source_id`, `kind` (`page` = a passage of the page the engine pointed at, from `#:~:text=`; `answer` = answer text this page backs), `text`, `position` |
-| `organic_results` | Google organic result of an AI Overview search | `id`, `response_id`, `rank` (Google's position, unique per answer), `url`, `url_key` (to compare with `pages.url_key`; no `pages` row), `domain`, `title`. SEO, kept apart from AI sources |
+| `quotes` | quote attached to a source | `id`, `source_id`, `kind` (`page`, `answer`), `text`, `position` |
+| `organic_results` | Google organic result of an AI Overview search | `id`, `response_id`, `rank` (Google's position, unique per answer), `url`, `url_key` (to compare with `pages.url_key`; no `pages` row), `domain`, `title` |
+| `products` | product card of an answer or results page | `id`, `response_id`, `placement`, `position` (the reply's order within the placement; carousels follow one another), `name`, `description`, `rating`, `reviews` (how many), `badge` (the engine's label, "Gardener's choice"). Unique: `response_id`, `placement`, `position` |
+| `offers` | merchant's price for a product | `id`, `product_id`, `position`, `merchant`, `price`, `price_before` (the price struck through), `currency` (see [Prices](#prices)), `url`, `url_key`, `domain`. Unique: `product_id`, `position` |
+| `ads` | ad of an answer or results page | `id`, `response_id`, `placement`, `position`, `kind`, `advertiser`, `title`, `description`, `price`, `price_before`, `currency`, `url`, `url_key`, `domain`. Unique: `response_id`, `placement`, `position` |
+| `places` | place on an answer's map | `id`, `response_id`, `placement`, `position`, `name`, `category`, `rating`, `reviews`, `price` (a level, "$$", or a range, as shown), `address`, `website` (the place's own; `url_key` and `domain` are its), `url_key`, `domain`, `url` (the listing the engine took it from). Unique: `response_id`, `placement`, `position` |
+| `search_queries` | search run for an answer | `id`, `response_id`, `position`, `text`. Unique: `response_id`, `position` |
+| `coverage` | provider × engine × object its replies can hold | `provider`, `engine`, `object`, `since` (NULL = only documented). A copy of the parsers' `COVERS`, written by `extraction.store.write_coverage()` in every rebuild |
 | `source_redirects` | Google redirect (`google.com/goto`) among an answer's sources | `id`, `response_id`, `url` (the redirect), `target` (the page it leads to), `status` (`pending`, `resolved`, `failed` = no attempt left: the answer lacks that source), `attempts`, `error`, `cost` (USD, lookups through Oxylabs), `checked_at`. Unique: `response_id`, `url`. Added by `extract()`, resolved by `collection/redirects.py`, never deleted: the raw reply has only the redirect ([development.md](development.md#extraction)) |
 | search index | answer | SQLite: the FTS5 table `answers_fts`. Postgres: the generated column `responses.answer_tsv` (English stemming, GIN index). |
+
+The `url_key` and `domain` of an offer, an ad or a place are there to compare with `pages` and `domains`: they create no
+`pages` row, so nothing fetches them. Both are NULL without a URL and for Google's own links (its product viewer,
+its ad redirects). An ad that shows its site has that as `domain`, whatever it links to.
 
 The dashboard's search reads the text as a phrase (`phraseto_tsquery` on Postgres, a quoted FTS5 phrase on SQLite).
 With "web search syntax" ticked, Postgres takes `websearch_to_tsquery` syntax (quotes, `OR`, `-word`; no `NEAR`) and
@@ -249,8 +361,9 @@ SQLite the FTS5 query syntax as typed, so the same query can behave differently 
 | Table | One row per | Main columns |
 |---|---|---|
 | `mentions` | tracked brand named in an answer | `response_id`, `brand_id`, `first_pos` (1 = first tracked brand named), `first_char`, `mention_count`, `snippet` (text around the first match) |
+| `product_brands`, `ad_brands`, `place_brands` | tracked brand in a product, an ad or a place | `product_id` / `ad_id` / `place_id`, `brand_id`. Same patterns as `mentions` (`analysis.mentions.object_brands()`); an ad's advertiser and title are matched each on its own |
 | `quote_checks` | page quote × version of its page | `quote_id`, `version_id`, `found` (0/1): whether the passage is on that version (`analysis.quotes.check_quotes()`, against the source's page or the page it is an alias of) |
-| `domains` | domain of a page, organic result or fetch | `type` (see [Domain types](#domain-types)), `brand_id` (`official`: its owner; `reseller`: the brand it resells), `type_source` (`csv`, `rule:institution`, `rule:lookalike`, NULL = unclassified). Also the scraper's `route` (learned start route: Oxylabs after direct was blocked twice), `blocked_count`, `last_ok` |
+| `domains` | domain of a page, organic result, offer, ad, place or fetch | `type` (see [Domain types](#domain-types)), `brand_id` (`official`: its owner; `reseller`: the brand it resells), `type_source` (`csv`, `rule:institution`, `rule:lookalike`, NULL = unclassified). Also the scraper's `route` (learned start route: Oxylabs after direct was blocked twice), `blocked_count`, `last_ok` |
 | `page_facts` | page | see [Light analyses](#light-analyses) |
 | `answer_facts` | answer with status `done` | see [Light analyses](#light-analyses) |
 | `source_facts` | source | `age_days`, `organic_rank`: see [Light analyses](#light-analyses) |
@@ -260,7 +373,7 @@ the scraper's content) survives.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `pages` | page an AI answer cites, links inline or lists (organic results don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`, `first_seen` (run date of the first answer using it). The scraper's state: `status` (NULL = not fetched, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`), `http_status`, `last_fetched`, `next_fetch` (due again: a failed fetch's retry, or a refetch by hand; no scheduled refetch), `attempts` (failed fetches in a row), `last_error`, `current_version_id`, `alias_of` (the page a redirect or canonical link points to) |
+| `pages` | page that is a source of an answer (organic results, offers, ads and places don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`, `first_seen` (run date of the first answer using it). The scraper's state: `status` (NULL = not fetched, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`), `http_status`, `last_fetched`, `next_fetch` (due again: a failed fetch's retry, or a refetch by hand; no scheduled refetch), `attempts` (failed fetches in a row), `last_error`, `current_version_id`, `alias_of` (the page a redirect or canonical link points to) |
 
 `url_key` (`common.urls.url_key()`) is the URL with `https`, a lower-case host without `www.` or a default port, no
 fragment, tracking tags or shop state (`common.urls.TRACKING`: `utm_*`, `gclid`, `fbclid`, `srsltid`, `mc_*`, `ref`,
@@ -274,11 +387,12 @@ pinned by `tests/test_urls.py`, and re-extraction finds a source's page by it.
 
 **When the rules change**, `common.urls.VERSION` is bumped. The rebuild (the tick's, after a deploy, or
 `python src/rebuild.py`) then runs `extraction.store.remap_pages()` before re-extracting: each page's key is
-recomputed from its old key. A page whose new key is free takes it in place. If another page already has it, the two
-are one page: the one with a fetched version, or the one the other already redirects to, keeps (or takes, by
-swapping keys) the new key, the other becomes its alias (`status` `alias`, `alias_of`), as a redirect would; its
-aliases follow, and the earlier `first_seen` is kept. Ids never change, so versions, analyses and sources stay attached; nothing is fetched again. `pages.url` and
-`organic_results.url_key` follow the new rules too. A second run changes nothing.
+recomputed from its old key. A page whose new key is free takes it in place. If another page already has it, the two are
+one page: the one with a fetched version, or the one the other already redirects to, keeps (or takes, by swapping keys)
+the new key, the other becomes its alias (`status` `alias`, `alias_of`), as a redirect would; its aliases follow, and
+the earlier `first_seen` is kept. Ids never change, so versions, analyses and sources stay attached; nothing is fetched
+again. `pages.url` and the `url_key` of `organic_results`, `offers`, `ads` and `places` follow the new rules too. A
+second run changes nothing.
 
 ### Tracing a page back to its answers
 
@@ -288,7 +402,7 @@ trace is kept by keys, never by copies:
 ```
 page_versions ─► pages (and the pages that are its aliases) ─► sources ─► responses ─► prompts, runs
    text_md                                                      quotes      answer_md     (date, provider, engine)
-   fetched_at                                                   source_type, rank
+   fetched_at                                                   role, rank
 ```
 
 - **Nothing from the sources is copied into the scraper's tables.** Quotes and counts are read from `sources` and
@@ -306,10 +420,18 @@ that applied).
 
 ### Quotes
 
-Where the quotes come from: `page` quotes from Gemini's `#:~:text=` fragments (≈89% of its cited sources);
-`answer` quotes from Gemini's `citations[].text` (Oxylabs), AI Overview fragment and bullet `references`, AI Mode's
-`citations[].text` when it is in the answer, and ChatGPT's source chips when the chip's domain matches exactly one
-cited page in the answer (≈11% of ChatGPT's cited sources). Bright Data's Gemini and AI Overview give none.
+Where the quotes come from:
+
+- **`page`**: Gemini's `#:~:text=` fragments (≈89% of its cited sources).
+- **`answer`**: Gemini's `citations[].text` (Oxylabs); AI Overview fragment and bullet `references`; AI Mode's
+  `citations[].text` when it is in the answer; ChatGPT's source marks. Bright Data's Gemini and AI Overview give none.
+
+A ChatGPT mark's quote is the text it follows in its paragraph, since the mark before it. ChatGPT's own stream gives the
+mark's exact place (`chatgpt.mark_quotes()`), and the text is kept only when it is in the answer word for word and
+exactly once: about 5 marks in 6. A mark under a whole list or table has no such text and gives no quote. Only when the
+stream can't be read does a cited page take the paragraph above its source chip, if it is the only cited page of the
+chip's domain (`chip_quotes()`). Either way a label ("Sources:") is no quote: a text that ends in ":", "·", "|" or a
+dash.
 
 A `#:~:text=` fragment (`common.urls.text_fragment()`) is decoded from `[prefix-,]start[,end][,-suffix]` to
 "start … end": percent-decoded, prefix and suffix dropped; each `text=` directive of a URL is one quote.
@@ -319,30 +441,45 @@ version's `text_md`, both read as plain text: Markdown markup (`*`, `_`, backtic
 straightened, whitespace squeezed, lower case. Each quote is checked once per version of its source's page (or of
 the page it is an alias of).
 
-### Source types
+### Where each reply gives its sources
 
-A **source** is an answer's use of a page. `sources.source_type` says how the answer uses it. The types belong to the
-engine, whichever provider scrapes it; this is the one place that defines them.
+The role belongs to the engine, whichever provider scrapes it; where to read it differs. The parsers are
+`extraction/parsers/oxylabs.py` and `brightdata.py`; the fields are described in [providers.md](providers.md).
 
-| Engine | `cited`: in the engine's own list of sources | `inline`: linked in the answer text | `listed`: listed, not cited |
+| Engine | Role | Oxylabs | Bright Data (from its documentation) |
 |---|---|---|---|
-| ChatGPT | the source list under the answer | links in the text (e.g. "Official website") | none |
-| Gemini | the source list | links in the text | the Sources panel |
-| AI Overview | the sources beside the overview and each paragraph's or bullet's references | none | none |
-| AI Mode | the sources of each passage | none (its links repeat the source list) | none |
+| ChatGPT | cited, marked | the source marks of `raw_response`, and `citations[]` of `source` `text` | `citations[]` |
+| | cited, linked | links in `markdown_json`, minus ads and `help.openai.com` | `links_attached[]`, minus the same |
+| | listed | `citations[]` of `source` `search`, and the search's pages in `raw_response` | `search_sources[]`, `search_sources_more[]` |
+| Gemini | cited, marked | `citations[]` | `citations[]` with `cited` true |
+| | cited, linked | links in `markdown_text`, minus images and Google hosts (`gstatic.com`, Maps, search) | `links_attached[]` |
+| | listed | `additional_results.sources_results[]` | `citations[]` with `cited` false |
+| AI Overview | cited, marked | `source_panel.items[]`, then every fragment's and bullet point's `references`; in an unknown shape, every link | `aio_citations` |
+| AI Mode | cited, marked | `citations[].urls[]`, redirects swapped for their page; title and site name from `links[]` | `citations[]` (home pages only) |
+| | cited, linked | none | `links_attached[]` |
 
-A page has at most one row per type in an answer; `rank` is its first position within that type. Google organic
-results are not sources: they are SEO, in `organic_results`. The scraper fetches pages that are `cited` or `inline`;
-the LLM analysis lists the same two to the model ("cited", "linked inline").
+**ChatGPT on Oxylabs is read twice.** The stream's marks and the `text` origin must name the same pages. The roles of the
+whole answer are unknown when they don't, or when the answer shows source chips and neither names a page: an answer
+missing from a figure is better than one that counts everything the search found as cited. Source health then flags the
+run ([deployment.md](deployment.md#the-tick), "Source health"). When only one of the two can be read, it is used. Pages whose only
+origin is `images`, `shopping` or `offers` are no sources. Replies from before 18 November 2026 have no origins: the
+stream alone gives their cited and listed pages, and `listed` is not told where it holds no search.
 
-Where the parsers read them (`extraction/parsers/oxylabs.py` / `brightdata.py`, `parse()`):
+**Gemini on Bright Data**: when a citation lacks the `cited` flag, the answer's roles are unknown.
 
-| Engine | Oxylabs | Bright Data |
-|---|---|---|
-| ChatGPT | `cited`: `citations[]` (`text` = the site's name), plus `links[]` entries neither inline nor cited (`links[]` repeats the source list). `inline`: `markdown_json` link nodes minus `ads[]`, ad URLs (`oppref`, `olref`, `utm_medium=cpc/paid`) and `help.openai.com` | `cited`: `citations[]`. `inline`: `links_attached[]` |
-| Gemini | `cited`: `citations[]` (`text` = the answer sentence it backs). `inline`: Markdown links in `markdown_text`, minus images and Google hosts (`gstatic.com`, Maps, search). `listed`: `additional_results.sources_results[]` | `cited`: `citations[]`. `inline`: `links_attached[]` |
-| AI Overview | `cited`: `source_panel.items[]`, then every fragment's and bullet point's `references` (that text as the answer quote). An AI Overview in an unknown shape: every link in it. (The answer text comes from the `markdown` output when the reply has one: see [Google answer text](#google-answer-text-oxylabs)) | `cited`: `aio_citations` |
-| AI Mode | `cited`: `citations[].urls[]` (`text` as the answer quote when it is in the answer), redirects swapped for their page; title and site name from `links[]` | `cited`: `citations[]` (home pages only) |
+Bright Data's AI Overview sources are often empty (about 4 answers in 10, against 3% on Oxylabs).
+
+### Prices
+
+`price` and `price_before` are numbers, never negative; `currency` says of what (`extraction/parsers/common.py`,
+`price()`):
+
+- **The amount** is the number the reply gives, else the one read from the text it shows ("€1,187.30", "1.187,30 €",
+  "Was €57"). A text that isn't one plain amount gives NULL, never a guess: a range, "From €417", "Usually €71" (a usual
+  price is no earlier one), "€34/mo", "5 off", or "1.187", which can be either of two numbers.
+- **The currency** is the code the reply gives. Without one it is the currency symbol or three-letter code shown (`$`,
+  `CHF`); a symbol is never turned into a code, since several currencies share one. So sum or compare prices only within
+  one value of `currency`.
 
 ### Google answer text (Oxylabs)
 
@@ -351,26 +488,26 @@ description), so an AI Overview or AI Mode answer read from it loses the brands 
 therefore read from Oxylabs' `markdown` output (`output: ["json", "markdown"]`). The json still gives the sources
 and the organic results.
 
-- **The reader** (`_google_md()` in `extraction/parsers/oxylabs.py`): the first loaded section under an "AI Mode
+- **The reader** (`answer_md()` in `extraction/parsers/google.py`): the first loaded section under an "AI Mode
   reply for …" / "AI Mode replied:" heading, skipping the identical-looking answers to "People also ask" questions,
   cut at the first of: the copy button, an h1 (`# Shared`), the follow-up quiz, the sources panel (a list item
   starting with an image, a lone gstatic favicon or thumbnail, a "Site·Author" line), "Show all", "AI responses may
   include mistakes". Images, chips, card buttons, ratings and review counts are dropped.
-- **Source chips and product cards** (`google_answer_clean()`): a source chip in the answer is a word joiner (U+2060),
-  the source's name and maybe "+N", at the end of a line; it is dropped, so a source whose name is a brand's isn't a
-  mention of it (the source itself comes from the json). A product card is a link to Google's product viewer whose
-  text ends "Go to product viewer dialog for this item.": inline in an AI Overview, the product name glued to that
-  phrase; in AI Mode a block (image, name, price, merchant). Only the product name stays: it is the answer naming the
-  product, while price and merchant are shopping data.
+- **Source chips and product cards** (`clean()`): a source chip in the answer is a word joiner (U+2060), the source's
+  name and maybe "+N", at the end of a line; it is dropped, so a source whose name is a brand's isn't a mention of it
+  (the source itself comes from the json). A product card is a link to Google's product viewer whose text ends "Go to
+  product viewer dialog for this item.": within the text in an AI Overview, the product name glued to that phrase; in
+  AI Mode a block (image, name, price, merchant). Only the product name stays: it is the answer naming the product,
+  while price and merchant are shopping data.
 - **Highlight marks** (`[Highlight start]`, `[Highlight end]`) are dropped with the spaces Google puts around them.
-- **Inline links** to Google's redirects (`[text](/goto?url=…)`) keep only their text.
+- **Links in the text** to Google's redirects (`[text](/goto?url=…)`) keep only their text.
 - **Read from the json** (answers without markdown, and the AI Overview quotes of its sources): the local-pack
   button labels glued before a text ("Call Directions Website Best for…") are stripped only before a capitalised
-  word, so "Call ahead to book" keeps its first word (`strip_buttons()` in `extraction/parsers/common.py`).
-- **Incomplete AI Overviews are collected again** (`extraction.incomplete()`, checked when a job is fetched): the
-  job fails, so the tick's `--retry-failed` resends it. *Not loaded* (~15% of pages: "Loading..." / "Show more"
-  where the overview should be, sometimes after "Can't generate an AI overview right now. Try again later."; the
-  json then shows none, which would otherwise read as `no_answer`) stays `failed` after the last attempt.
+  word, so "Call ahead to book" keeps its first word (`strip_buttons()`).
+- **Incomplete AI Overviews are collected again** (`incomplete()` in `extraction/parsers/oxylabs.py`, checked when a
+  job is fetched): the job fails, so the tick's `--retry-failed` resends it. *Not loaded* (~15% of pages: "Loading..."
+  / "Show more" where the overview should be, sometimes after "Can't generate an AI overview right now. Try again
+  later."; the json then shows none, which would otherwise read as `no_answer`) stays `failed` after the last attempt.
   *Truncated* (Google itself showed only part): the answer's last line ends with ":", or is a short line (under 80
   characters, not a list item or table row) without closing punctuation, i.e. a title with nothing under it; or
   "Loading..." follows within 300 characters after the answer's end marker (only the first sentence loaded). A
@@ -378,16 +515,13 @@ and the organic results.
 - **No markdown, no place names.** An answer stored without the `markdown` output has unnamed place cards. The json can't recover them: the cards' references point to "Google" or to the
   article backing them, never to the place, and sometimes to another brand, which would make a false mention.
 
-Provider gaps (answers with at least one source of the type): Bright Data has no Gemini Sources panel (no `listed`),
-and its AI Overview sources are often empty (about 4 answers in 10, against 3% on Oxylabs).
-
 ### Gemini answer text (Oxylabs)
 
 Gemini's `markdown_text` shows pictures and videos between the paragraphs: an image whose alt text is the page's
 title, then a caption line ("<caption>. Source: <site> / <page title>"), and video cards (the platform's logo, the
 duration, the video's title, "YouTube · <channel>"). `gemini_md_clean()` in `extraction/parsers/oxylabs.py` drops
 them and every other image from `answer_md`, as the Google engines' source chips are dropped: a site or creator
-naming a brand isn't the answer naming it. A "Source:" line not under an image stays; inline links are still read
+naming a brand isn't the answer naming it. A "Source:" line not under an image stays; links are still read
 from the full markdown. An answer without images is stored as it is.
 
 **Page content.** Written by the `fetch_page` task (`tasks/fetch_page.py`).
@@ -427,8 +561,9 @@ tasks `analyse_answer` and `analyse_page` (`tasks/analyse.py`); [llm_analysis.md
 | `confirmed_false_matches` | brand × item confirmed by hand as a false match on Data quality (what a confirmation does: [llm_analysis.md](llm_analysis.md#results)) | `item_type` (`answer`, `page`), `item_id` (response id or page version id), `brand`, `editor`, `at` |
 | `analysis_fields` | value in a result | `result_id`, `record` (top-level list or object; `''` for a top-level scalar), `position` (1… in a list of objects, else 0), `field` (path inside, dots between levels), `n` (1… in a list of scalars, else 0), `value` (text), `number` (numbers and booleans) |
 
-Deleting a `responses` row deletes its sources (with their URLs, quotes and checks), organic results, mentions and
-analysis results (not its pages). Deleting a brand (in the app) deletes its mentions; its domain labels lose it. A
+Deleting a `responses` row deletes its sources (with their URLs, quotes and checks), organic results, products (with
+their offers), ads, places, search queries, mentions and analysis results (not its pages). Deleting a brand (in the app)
+deletes its mentions and its rows in `product_brands`, `ad_brands` and `place_brands`; its domain labels lose it. A
 brand named by a current analysis can be neither renamed nor deleted.
 
 ### Light analyses
@@ -465,12 +600,13 @@ sites).
 7. `article`: types Article, NewsArticle, BlogPosting or `og:type` article; or dated (`published`) with 300+ words.
 8. Otherwise `other`.
 
-`answer_facts`, one row per `done` answer: text facts, brand order, `n_cited` / `n_inline` / `n_listed` (sources of
-each type), `n_cited_domains` (cited sites), `cited_ours` / `cited_competitor` / `cited_third_party` (cited sites by
-owner: **a site counts once per answer**, however many of its pages the answer cites; they add up to
-`n_cited_domains`), `cited_unclassified` (of the third-party ones, not classified yet), `cites_ours`, `links_ours`
-(0/1). Site shares are measured this way: e.g. our share = `SUM(cited_ours) / SUM(n_cited_domains)`. The dashboard's
-citation metrics count the same way from `source_details`, so that a perspective narrows "ours" to one brand's sites.
+`answer_facts`, one row per `done` answer: text facts, brand order, `n_cited`, `n_listed` (sources by role),
+`n_linked` (cited sources linked in the text, counted in `n_cited` too), `n_cited_domains` (cited sites), `cited_ours`
+/ `cited_competitor` / `cited_third_party` (cited sites by owner: **a site counts once per answer**, however many of
+its pages the answer cites; they add up to `n_cited_domains`), `cited_unclassified` (of the third-party ones, not
+classified yet), `cites_ours`, `links_ours` (one of our sites is cited; is linked in the text: 0/1). Site shares are
+measured this way: e.g. our share = `SUM(cited_ours) / SUM(n_cited_domains)`. The dashboard's citation metrics count
+the same way from `source_details`, so that a perspective narrows "ours" to one brand's sites.
 
 `source_facts`, one row per source: `age_days` (the answer's run date minus the page's `published` date, from its
 current version; NULL if unknown or later than the answer; approximate, as the current version may be later than
@@ -533,11 +669,15 @@ brands included.
 - **An engine's error message can be stored as an answer** (a Gemini "Sorry, something went wrong" as `done`): it
   counts as an answer naming no brand.
 - **An ad card inside an answer can count as a mention** (a Tripadvisor "<Brand> Tours & Tickets" card in
-  ChatGPT's answer text). ChatGPT's separate ads (`ads[]`) are neither stored nor measured.
-- **Citing our sites counts `cited` sources only.** ChatGPT often links a brand's own site in the answer text
-  without citing it (the `inline` type): such an answer counts in `answer_facts.links_ours`, not in `cites_ours` or the
-  dashboard's citation figures.
-- **Bright Data** lacks Gemini's Sources panel and often AI Overview sources ([Google answer text](#google-answer-text-oxylabs)).
+  ChatGPT's answer text). The ads ChatGPT gives apart (`ads`) never do.
+- **Products, offers, ads and places are stored and in no figure yet:** no dashboard page or MCP tool reads them.
+- **An offer's or ad's `domain` can be a tracker's:** some links go through an ad network, and the shop behind isn't
+  known. AI Mode's ads have none: they link to Google's redirect and show no site.
+- **The offers under one ChatGPT product card** can be for other products than the card's.
+- **A results page's shopping ads, hotels and local pack** are in the replies and not read
+  ([providers.md](providers.md#products-ads-and-places)); `coverage` doesn't claim them.
+- **Bright Data's sources** are mapped from its documentation; its AI Overview sources are often empty
+  ([Where each reply gives its sources](#where-each-reply-gives-its-sources)).
 
 ## Example: visibility
 
@@ -570,7 +710,7 @@ FROM sources s
 JOIN pages p ON p.id = s.page_id
 JOIN responses r ON r.id = s.response_id
 LEFT JOIN quotes q ON q.source_id = s.id AND q.kind = 'page'
-WHERE s.source_type = 'cited'
+WHERE s.role = 'cited'
 GROUP BY p.id, p.url, p.domain
 ORDER BY answers DESC
 LIMIT 20;
@@ -610,7 +750,7 @@ A site counts once per answer (as in `answer_facts`).
 ```sql
 WITH sites AS (
     SELECT DISTINCT response_id, engine, domain, domain_type, owner
-    FROM source_details WHERE source_type = 'cited'
+    FROM source_details WHERE role = 'cited'
 )
 SELECT engine, owner, domain_type, COUNT(*) AS answer_sites,
        ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM sites s2 WHERE s2.engine = sites.engine), 1) AS share
@@ -626,6 +766,6 @@ SELECT o.response_id, o.rank AS organic_rank, o.url, s.rank AS aio_source_rank
 FROM organic_results o
 JOIN responses r ON r.id = o.response_id AND r.status = 'done'
 LEFT JOIN pages p ON p.url_key = o.url_key
-LEFT JOIN sources s ON s.page_id = p.id AND s.response_id = o.response_id AND s.source_type = 'cited'
+LEFT JOIN sources s ON s.page_id = p.id AND s.response_id = o.response_id AND s.role = 'cited'
 ORDER BY o.response_id, o.rank;
 ```

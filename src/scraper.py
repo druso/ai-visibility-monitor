@@ -1,7 +1,7 @@
-"""Fetch the pages AI answers cite or link inline, extract their main text, and keep each distinct version.
+"""Fetch the pages AI answers cite, extract their main text, and keep each distinct version.
 
 Queue task `fetch_page` (jobqueue.py, worked by tick.py): one job per page and due date. The scrape list is the
-`pages` cited or linked inline (not only listed in Gemini's panel) by answers from runs on or after SCRAPER["since"],
+`pages` cited (not only listed) by answers from runs on or after SCRAPER["since"],
 minus aliases; a page is due when new, when made due by hand (--refetch, --refetch-page), or when a failed or blocked
 fetch's retry is due (there is no scheduled refetch). Each claimed group is fetched in parallel (SCRAPER["workers"]),
 then stored.
@@ -56,7 +56,7 @@ def print_list(con, csv_path=None):
     skips = Counter(r["skip"] for r in rows if r["skip"])
     domains = Counter(r["domain"] for r in rows if not r["skip"])
     print(f"Scrape list: {len(rows)} pages on {len({r['domain'] for r in rows})} domains "
-          f"(cited or inline since {cfg()['since']}); {sum(r['due'] for r in rows)} due now.")
+          f"(cited since {cfg()['since']}); {sum(r['due'] for r in rows)} due now.")
     print("Removed by skip rules: " + (", ".join(f"{k} {v}" for k, v in skips.most_common()) or "none")
           + f"; {len(rows) - sum(skips.values())} to fetch.")
     print("Top domains to fetch: " + ", ".join(f"{d} {n}" for d, n in domains.most_common(15)))

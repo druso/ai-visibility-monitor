@@ -204,6 +204,7 @@ def store_result(con, response_id, engine, provider, data, brands):
     try:
         store.extract(con, response_id, engine, provider, data)
         mentions.mentions(con, [response_id], brands)
+        mentions.object_brands(con, [response_id], brands)
         light.answer(con, response_id)
     except Exception as e:
         con.rollback()

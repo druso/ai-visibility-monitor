@@ -6,10 +6,11 @@ import streamlit as st
 
 from dashboard import definitions
 from dashboard.queries import sources as qs
+from dashboard.queries.answers import ROLES
 from dashboard.views import common as c
 from dashboard.views.overview import headline_analysis
 
-TYPES = {"cited and inline": ("cited", "inline"), "cited": ("cited",), "inline": ("inline",), "listed": ("listed",)}
+ROLES_HELP = "Cited: a source mark or a link in the answer. Listed: a page the engine shows or found, but doesn't cite."
 
 
 def mix_chart(mix):
@@ -61,7 +62,7 @@ def page_detail(page_id):
                               for s in ctx["sources"] for q in s["answer_quotes"]]).drop_duplicates()
         if len(backs):
             st.dataframe(backs, hide_index=True, width="stretch")
-        st.dataframe(srcs[["run_date", "provider", "engine", "prompt_number", "prompt", "source_type", "rank"]],
+        st.dataframe(srcs[["run_date", "provider", "engine", "prompt_number", "prompt", "role", "linked", "rank"]],
                      hide_index=True, width="stretch")
     with st.expander("Page text"):
         st.markdown(ctx["version"]["text_md"] or "_no text extracted_")
@@ -81,13 +82,11 @@ def render(f):
         st.dataframe(mix.assign(share=mix["share"].map(c.pct)).pivot(index="group", columns="engine", values="share"),
                      width="stretch")
 
-    types = TYPES[st.radio("Source types", list(TYPES), horizontal=True, key="src_types",
-                           help="Cited: the engine's source list. Inline: links in the answer text. Listed: "
-                                "Gemini's Sources panel, not cited in the answer.")]
+    role = st.radio("Sources", list(ROLES), horizontal=True, key="src_role", help=ROLES_HELP)
     left, right = st.columns([2, 3])
     with left:
         st.markdown("**Top domains** (select one for its answers)")
-        dom = c.q(qs.top_domains, f, 30, types)
+        dom = c.q(qs.top_domains, f, 30, (role,))
         devent = st.dataframe(dom.assign(share=dom["share"].map(c.pct)), hide_index=True, width="stretch",
                               on_select="rerun", selection_mode="single-row", key="top_domains",
                               column_config={
@@ -100,11 +99,11 @@ def render(f):
             d = dom.iloc[drows[0]]["domain"]
             c.examples_button(f"All answers citing {d}, and their share over time",
                               {"kind": "citation", "scope": "domain", "domain": d,
-                               "types": next(k for k, v in TYPES.items() if v == types)}, key="ex_domain_btn")
+                               "role": role}, key="ex_domain_btn")
     with right:
         st.markdown("**Top pages** (select one for its detail)")
         analysis = headline_analysis()
-        pages = c.q(qs.top_pages, f, 50, types, analysis)
+        pages = c.q(qs.top_pages, f, 50, (role,), analysis)
         cols = ["url", "owner", "group", "page_type", "answers", "prompts", "engines", "age_days", "names_ours"] + \
                (["headline"] if "headline" in pages.columns else [])
         event = st.dataframe(pages[cols], hide_index=True, width="stretch", on_select="rerun",

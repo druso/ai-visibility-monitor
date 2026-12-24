@@ -11,7 +11,7 @@ from collection import redirects
 from connectors import oxylabs, retry, web
 from conftest import DATABASES, database, external
 from extraction import parsers, store
-from extraction.parsers import common
+from extraction.parsers import google
 from storage import db
 
 GOTO = "https://www.google.com/goto?url="
@@ -98,6 +98,16 @@ def test_resolved_redirects_become_sources(con):
     store.extract_all(con, force=True)
     assert urls_of(con, 1) == [PAGE_A, REAL, PAGE_B]
     assert redirects.resolve(con, direct=Direct({})) == {}
+
+
+def test_the_brands_of_what_the_answer_shows_follow(con):
+    """An older parser read no products: the extraction that follows a redirect does, and their brands are matched."""
+    raw = reply(("Orchard Hall is open from 8 AM.", [A]))
+    raw["results"][0]["json"]["products"] = {"items": [{"title": "Orchard Hall Seed Box"}]}
+    con.execute("UPDATE responses SET raw_json = ? WHERE id = 2", (gzip.compress(json.dumps(raw).encode()),))
+    redirects.resolve(con, direct=Direct({A: to(PAGE_A), B: to(PAGE_B)}))
+    assert [r[0] for r in con.execute("SELECT b.name FROM product_brands j JOIN brands b ON b.id = j.brand_id")] == [
+        "Orchard Hall"]
 
 
 def test_a_dead_redirect_fails_after_its_attempts(con):
@@ -191,8 +201,8 @@ def test_what_counts_as_a_page(url, page):
 
 
 def test_only_goto_links_are_redirects():
-    assert common.is_redirect(A) and not common.is_redirect("https://www.google.com/searchviewer/10?x=1")
-    assert not common.is_redirect("https://gardenguide.example/goto?url=x")
+    assert google.is_redirect(A) and not google.is_redirect("https://www.google.com/searchviewer/10?x=1")
+    assert not google.is_redirect("https://gardenguide.example/goto?url=x")
 
 
 PAD = "Open from  [Highlight start] {} [Highlight end] , all year."
@@ -207,10 +217,10 @@ PAD = "Open from  [Highlight start] {} [Highlight end] , all year."
 def test_highlight_marks_are_dropped_from_both_google_engines(marked, clean):
     md = f"# AI Mode reply for gardens\n\n{marked}\n\nCopied to clipboard\n"
     for engine, block in (("google_ai_mode", {}), ("google_ai_overview", {"results": {}})):
-        assert parsers.parse("oxylabs", engine, {"results": [{"json": block, "markdown": md}]})["answer_md"] == clean
+        assert parsers.parse("oxylabs", engine, {"results": [{"json": block, "markdown": md}]}).answer_md == clean
     j = {"response_text": marked, "citations": [{"text": marked, "urls": [REAL]}]}
     out = parsers.parse("oxylabs", "google_ai_mode", {"results": [{"json": j}]})
-    assert out["answer_md"] == clean and out["cited"][0]["answer_quotes"] == [clean]
+    assert out.answer_md == clean and out.sources[0].answer_quotes == [clean]
 
 
 def test_inline_redirect_links_keep_only_their_text():
@@ -220,6 +230,6 @@ def test_inline_redirect_links_keep_only_their_text():
           "[Website](/goto?url=CAES3)\n\nCopied to clipboard\n")
     for engine, block in (("google_ai_mode", {}), ("google_ai_overview", {"results": {}})):
         out = parsers.parse("oxylabs", engine, {"results": [{"json": block, "markdown": md}]})
-        assert out["answer_md"] == ("Visit **Orchard Hall** or the [old] mill, see "
+        assert out.answer_md == ("Visit **Orchard Hall** or the [old] mill, see "
                                     "[the guide](https://gardenguide.example/a).\n\n"
                                     "“A quiet walk.” Garden Forum · 1 year ago")

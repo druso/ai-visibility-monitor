@@ -107,7 +107,7 @@ tick, spending, deploy checks, logs and backups, with Railway as a worked exampl
 |---|---|
 | [overview.md](docs/overview.md) | What it measures, the pipeline step by step, the dashboard |
 | [configuration.md](docs/configuration.md) | The configuration folder: seeds, analyses, `settings.yaml` |
-| [database.md](docs/database.md) | Tables and columns, source types, light analyses, example queries |
+| [database.md](docs/database.md) | What every object is, tables and columns, light analyses, example queries |
 | [llm_analysis.md](docs/llm_analysis.md) | LLM analyses: definitions, the queue, Azure batches and the sync pool, evaluation |
 | [providers.md](docs/providers.md) | Oxylabs, Bright Data and Azure OpenAI: APIs, payloads, quirks |
 | [deployment.md](docs/deployment.md) | Services, variables, the tick, spending, logs, backups, known limits |

@@ -3,8 +3,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import config
-import extraction
 from connectors import oxylabs, retry
+from extraction.parsers import oxylabs as parser
 
 GIVE_UP_AFTER = 8   # submits refused in a row, each after its own retries: the rest wait for the next tick
 
@@ -49,7 +49,7 @@ def fetch(request_id, rows):
     if data is None:
         return None
     row = rows[0]
-    why = extraction.incomplete("oxylabs", row["engine"], data)
-    if why == extraction.TRUNCATED and (row["attempts"] or 0) >= config.MAX_ATTEMPTS:
+    why = parser.incomplete(row["engine"], data)
+    if why == parser.TRUNCATED and (row["attempts"] or 0) >= config.MAX_ATTEMPTS:
         why = None
     return [(row["id"], data, why)]

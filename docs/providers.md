@@ -4,7 +4,7 @@ The paid services the pipeline calls: **Oxylabs** (answers and pages), **Bright 
 **Azure OpenAI** (LLM analyses). Each has one module in `src/connectors/` holding its auth, endpoints, payloads
 and retries; no connector touches the database ([development.md](development.md#connectors)). Prices are
 in `src/config.py`; costs and the Azure limit: [deployment.md](deployment.md#spending). Where each engine's sources are read in the replies:
-[database.md](database.md#source-types).
+[database.md](database.md#where-each-reply-gives-its-sources).
 
 ## Which provider
 
@@ -58,20 +58,29 @@ Web Scraper API, `connectors/oxylabs.py`. Key `oxylab_key`.
 ### ChatGPT
 
 - `POST /v1/async/scrape/chatgpt`, `"output": ["json"], "search": true` (web browsing and citations).
-- Fields under `results[0].json`: `markdown_text`, `response_text`, `citations[]` (title, url, text), `links[]`,
-  `ads[]`, `shopping_products[]`.
-- Inline links (such as a brand's site linked as "Official website") are not always in `citations[]`; `links[]` is not the
-  inline links (it repeats the source list). The parser's mapping: [database.md](database.md#source-types).
+- Fields under `results[0].json`: `markdown_text`, `markdown_json` (the same answer as a tree), `response_text`,
+  `citations[]` (`title`, `url`, `text` = the site's name, `source`), `links[]`, `ads[]`, `shopping_products[]`,
+  `places`, `search_queries[]`, `raw_response`, `llm_model` (the model that answered; not in every reply).
+- **`citations[]` is every page Oxylabs found anywhere in the reply,** not the pages the answer cites. `source` (from 18
+  November 2026) says where it found each: `text` (a source mark in the answer), `search` (found by ChatGPT's search),
+  `images`, `shopping`, `offers`. A page found in two places has two entries.
+- **`raw_response`** is ChatGPT's own stream, a list of events as JSON strings. The answer is there as a small program
+  that lays out its paragraphs, texts and source marks, so it gives every page behind a mark and the mark's place; the
+  `searchSources` of its reasoning events give the pages the search found. Its shape is ChatGPT's and undocumented:
+  `extraction/parsers/chatgpt.py` describes what is read and treats any other shape as not told.
+- Links in the text (such as a brand's site linked as "Official website") are only in `markdown_json`; `links[]` repeats
+  `citations[]` and isn't used.
+- The parser's mapping: [database.md](database.md#where-each-reply-gives-its-sources).
 - `markdown_text` embeds product and transfer cards as `![](data:image/png;base64,…)` (over half the answers, up to
   ~23k characters each): the parser drops them.
-- `ads[]` (sponsored tours) is not stored.
+- A link in the text to a page of `ads[]` is no source.
 
 ### Gemini
 
 - `POST /v1/async/scrape/gemini`, `"output": ["json"]`.
 - Fields: `markdown_text`, `response_text`, `citations[]` (with the answer sentence each backs),
   `additional_results.sources_results[]` (the Sources panel), `model`.
-- Inline links are only in `markdown_text` (Markdown links, minus images and Google hosts).
+- Links in the text are only in `markdown_text` (Markdown links, minus images and Google hosts).
 - `markdown_text` carries image captions and video cards, dropped from the answer
   ([database.md](database.md#gemini-answer-text-oxylabs)).
 
@@ -107,6 +116,34 @@ Web Scraper API, `connectors/oxylabs.py`. Key `oxylab_key`.
   `response_text` drops the title, and the cards' citation urls are `google.com/searchviewer` links, often to the
   wrong place. The answer is read from the markdown instead, as for AI Overview.
 
+### Products, ads and places
+
+What `extraction/parsers/oxylabs.py` reads into the tables of [database.md](database.md#tables). Oxylabs leaves an empty
+field out, so the date a field is known since (`COVERS`) tells "none" from "not provided". It marks no ad as served and
+not shown.
+
+| Object | Engine, placement | Field | Known since |
+|---|---|---|---|
+| Product, offer | ChatGPT, `answer` | `shopping_products[]`: `title`, `description`, `rating`, `reviews_count`, `badge`; `offers[]`: `merchant`, `price`, `price_str`, `currency`, `url` | 2026-12-22 |
+| | AI Mode, `answer` | `products.items[]`: the same, one merchant on the card itself, and `price_old`; `url` is Google's product viewer | 2026-12-22 |
+| | AI Overview, `results_page` | `popular_products[].items[]`: `title`, `description`, `rating`, `rating_count`, `currency`; `sellers[]`: `seller_name`, `price_str`, `price_old_str` | 2026-12-22 |
+| Ad | ChatGPT, `answer` | `ads[]`: `ad_type` (not in the first replies), `advertiser_info.name`, `title`, `description`, `price`, `price_strikethrough`, `currency`, `url` | 2026-11-11 |
+| | AI Overview, `results_page` | `paid[]`: `title`, `desc`, `url`, `url_shown`; always of kind `text`, and names no advertiser | 2026-11-11 |
+| | AI Mode, `answer` | `sponsored_results[]`: `source.title` (the advertiser), `title`, `description`, `source.url`; always of kind `text` | 2026-11-18 |
+| Place | ChatGPT, `answer` | `places.items[]`: `title`, `category`, `rating`, `rating_count`, `price`, `address`, `website`, `url` | 2026-12-09 |
+| | AI Mode, `answer` | `places.items[]`: the same, without a listing `url` | 2026-12-02 |
+| Search query | ChatGPT | `search_queries[]` | 2026-12-22 |
+
+- A ChatGPT product card repeats its first offer (sometimes with the shop's name where the offer has the seller's), so
+  the card's own merchant and price are read only when it has no `offers[]`.
+- An ad keeps the link the reply gives, a Google redirect for every `sponsored_results[]` (`google.com/aclk`) and some
+  `paid[]` (`/goto`). Its `domain` is the site the ad shows (`url_shown`), else its link's, and NULL for Google's: a
+  sponsored result has none. An advertiser's name is never read as a site, even when it looks like one.
+- A card without a name is dropped, as is an ad with neither title nor advertiser. A field that is missing or of another
+  type than expected is NULL: a half-empty card never fails an answer.
+- Not read: images, product ids, delivery notes, a place's description, phone and coordinates; the results page's
+  `pla` (shopping ads), `hotels`, `local_pack`; the `sitelinks` of `paid[]` and `sponsored_results[]`.
+
 ### Pages
 
 The page scraper's `oxylabs` and `oxylabs_js` routes use the realtime endpoint, one page per call:
@@ -132,12 +169,16 @@ Scraper API, `connectors/brightdata.py`, collection in `collection/brightdata.py
 - One snapshot per engine per 10 prompts (`BATCH`): a snapshot returns only when all its records are done. Each input
   carries the response id as `index`, to match the records back. `raw_json` drops the `*html` and `response_raw`
   fields (~1 MB a record).
-- Full schemas: `https://docs.brightdata.com/scrapers-full.json`.
+- Full schemas: `https://docs.brightdata.com/scrapers-full.json`. The fields that tell cited pages from listed ones
+  are read as documented there; no reply with them has been read yet (`COVERS` in `extraction/parsers/brightdata.py`
+  has no dates).
+- `links_attached[]` are the links in the answer's text.
+- No products, ads, places or search queries are read from its replies.
 
 | Engine | Dataset | Notes |
 |---|---|---|
-| ChatGPT | `gd_m7aof0k82r803d5bjm` | needs `require_sources: true`, or the citations come back empty; a job then takes 5–8 min. Can return fewer records than it was sent |
-| Gemini | `gd_mbz66arm2mf9cu856y` | no Sources panel (no `listed` sources) |
+| ChatGPT | `gd_m7aof0k82r803d5bjm` | needs `require_sources: true`, or the citations come back empty; a job then takes 5–8 min. Can return fewer records than it was sent. `search_sources[]` and `search_sources_more[]`: the pages the search found |
+| Gemini | `gd_mbz66arm2mf9cu856y` | `citations[].cited`: false for a page that is only listed |
 | AI Overview | `gd_mfz5x93lmsjjjylob` (Google SERP) | takes `keyword`; the overview in `aio_markdown` / `aio_citations`, often without citations; about one search at a time, ~3.5 min each |
 | AI Mode | `gd_mcswdt6z2elth3zqr2` | citation urls are home pages only |
 

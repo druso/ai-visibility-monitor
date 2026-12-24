@@ -8,22 +8,20 @@ import pandas as pd
 from dashboard.queries import frame, page_context
 from dashboard.queries import metrics as m
 
-USED = ("cited", "inline")
 
-
-def _sources(con, f, types=USED):
+def _sources(con, f, roles=("cited",)):
     """Source rows of the window's answers: source_details joined with the base set."""
     sql, params = m.base_sql(f, 0)
-    return frame(con, "SELECT d.response_id, d.engine, d.source_type, d.page_id, d.url, d.domain, d.domain_type, "
+    return frame(con, "SELECT d.response_id, d.engine, d.role, d.page_id, d.url, d.domain, d.domain_type, "
                       "d.type_group, d.owner, d.page_type, d.age_days FROM source_details d "
-                      f"WHERE d.source_type IN ({','.join('?' * len(types))}) "
-                      f"AND d.response_id IN (SELECT response_id FROM ({sql}) b)", [*types, *params])
+                      f"WHERE d.role IN ({','.join('?' * len(roles))}) "
+                      f"AND d.response_id IN (SELECT response_id FROM ({sql}) b)", [*roles, *params])
 
 
-def mix(con, f, types=("cited",)):
+def mix(con, f, roles=("cited",)):
     """Per engine, the share of cited sites (a site once per answer) by owner (ours / competitor / third party) and,
     for third parties, by type group: engine, owner, group, sites, share."""
-    s = _sources(con, f, types).drop_duplicates(["response_id", "domain"])
+    s = _sources(con, f, roles).drop_duplicates(["response_id", "domain"])
     if s.empty:
         return pd.DataFrame(columns=["engine", "owner", "group", "sites", "share"])
     s["group"] = s["type_group"].where(s["owner"] == "third_party", s["owner"])
@@ -36,19 +34,19 @@ def mix(con, f, types=("cited",)):
 
 
 def fetched(con, f):
-    """{'pages': pages cited or inline in the window, 'fetched': of them with a fetched version (or alias of one)}."""
+    """{'pages': pages cited in the window, 'fetched': of them with a fetched version (or alias of one)}."""
     sql, params = m.base_sql(f, 0)
     row = con.execute(
         "SELECT COUNT(DISTINCT p.id), COUNT(DISTINCT CASE WHEN t.current_version_id IS NOT NULL THEN p.id END) "
         "FROM sources s JOIN pages p ON p.id = s.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
-        f"WHERE s.source_type IN ('cited', 'inline') AND s.response_id IN (SELECT response_id FROM ({sql}) b)",
+        f"WHERE s.role = 'cited' AND s.response_id IN (SELECT response_id FROM ({sql}) b)",
         params).fetchone()
     return {"pages": row[0], "fetched": row[1]}
 
 
-def top_domains(con, f, limit=30, types=USED):
+def top_domains(con, f, limit=30, roles=("cited",)):
     """Domains by answers using them: domain, owner, group, answers, share (of window answers), engines."""
-    s = _sources(con, f, types)
+    s = _sources(con, f, roles)
     n = len(m.answers(con, f))
     if s.empty:
         return pd.DataFrame(columns=["domain", "owner", "group", "answers", "share", "engines"])
@@ -59,12 +57,12 @@ def top_domains(con, f, limit=30, types=USED):
     return g.sort_values(["answers", "domain"], ascending=[False, True]).head(limit).reset_index(drop=True)
 
 
-def top_pages(con, f, limit=50, types=USED, analysis=None):
+def top_pages(con, f, limit=50, roles=("cited",), analysis=None):
     """Pages by answers using them: page_id, url, domain, owner, group, page_type, age_days (latest answer),
     answers, prompts, engines, version_id (the current version's, None if never fetched), names_ours, ours_first,
     n_brands, and the analysis's headline field on the page's current version (`headline`, when an analysis is given
     and has one). The same columns when there are none."""
-    s = _sources(con, f, types)
+    s = _sources(con, f, roles)
     if s.empty:
         return pd.DataFrame(columns=["page_id", "url", "domain", "owner", "group", "page_type", "age_days", "answers",
                                      "prompts", "engines", "version_id", "names_ours", "ours_first", "n_brands"])

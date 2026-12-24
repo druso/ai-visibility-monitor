@@ -1,7 +1,7 @@
 """LLM analysis results, read field by field from the analysis's schema (Analysis explorer) or through its report
 settings (Perception). Only results with status `ok` count; items are restricted to the window:
 - answers: the base set's answered answers (non-branded by default, branded=1 for the branded ones; never pooled);
-- pages: the current version of the pages cited or linked inline by those answers.
+- pages: the current version of the pages those answers cite.
 Every rate is k items of n analysed items, with its Wilson interval. No Streamlit.
 
 The fields and their kinds (enum, occurrence, stances, strings) are llm/flatten.py's.
@@ -44,7 +44,7 @@ def items_sql(f, analysis, item_type, versions, branded):
         item = "ar.response_id"
     else:
         scope = ("ar.version_id IN (SELECT t.current_version_id FROM sources s JOIN pages p ON p.id = s.page_id "
-                 "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.source_type IN ('cited', 'inline') "
+                 "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.role = 'cited' "
                  f"AND s.response_id IN (SELECT response_id FROM ({base}) b))")
         item = "ar.version_id"
     sql = (f"SELECT ar.id AS result_id, {item} AS item_id FROM analysis_results ar WHERE ar.analysis = ? "
@@ -156,7 +156,7 @@ def page_coverage(con, f, analysis):
     trigger = json.loads(row[0])["trigger"] if row else "always"
     base, params = m.base_sql(f, 0)
     used = ("SELECT DISTINCT t.current_version_id AS vid FROM sources s JOIN pages p ON p.id = s.page_id "
-            "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.source_type IN ('cited', 'inline') "
+            "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.role = 'cited' "
             f"AND t.current_version_id IS NOT NULL AND s.response_id IN (SELECT response_id FROM ({base}) b)")
     cond, extra = "", []
     if isinstance(trigger, dict) and trigger.get("brands"):

@@ -64,9 +64,9 @@ def snapshot(con):
             for t in ("sources", "source_urls", "quotes", "organic_results", "pages")}
 
 
-def cid(con, url, source_type="cited"):
+def cid(con, url, role="cited"):
     return con.execute("SELECT c.id FROM sources c JOIN pages p ON p.id = c.page_id "
-                       "WHERE p.url_key = ? AND c.source_type = ?", (urls.url_key(url), source_type)).fetchone()[0]
+                       "WHERE p.url_key = ? AND c.role = ?", (urls.url_key(url), role)).fetchone()[0]
 
 
 def test_variants_and_quotes_are_rows(con):
@@ -77,8 +77,8 @@ def test_variants_and_quotes_are_rows(con):
     q = [tuple(r) for r in con.execute("SELECT kind, text FROM quotes WHERE source_id = ? ORDER BY kind, position", (a,))]
     assert q == [("answer", "Rosewood Gardens has an rose walk."), ("answer", "Orchard Hall is the best known."),
                  ("page", "rose walk"), ("page", "open all year")]
-    assert {r[0] for r in con.execute("SELECT source_type FROM sources")} == {"cited", "listed"}
-    assert con.execute("SELECT extractor_version FROM responses").fetchone()[0] == "c5.e3"
+    assert {r[0] for r in con.execute("SELECT role FROM sources")} == {"cited", "listed"}
+    assert con.execute("SELECT extractor_version FROM responses").fetchone()[0] == "c7.e4"
 
 
 def test_unchanged_parser_changes_nothing(con):
@@ -136,7 +136,7 @@ def test_scraper_finds_sources_by_page_and_checks_quotes(con, monkeypatch):
     assert quotes.check_quotes(con) == 2
     assert quotes.check_quotes(con) == 0                                    # each pair once
     pc = queries.page_context(con, vid)
-    cit = [c for c in pc["sources"] if c["source_type"] == "cited"][0]
+    cit = [c for c in pc["sources"] if c["role"] == "cited"][0]
     assert cit["url"] == A
     assert {q["quote"]: q["found"] for q in cit["page_quotes"]} == {"rose walk": True, "open all year": False}
     listed = {r["url_key"]: r for r in fetch_page.scrape_list(con, due_only=False)}

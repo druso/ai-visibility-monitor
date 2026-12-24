@@ -13,17 +13,21 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import config
+from storage import migrations
 
 SRC = Path(__file__).parent
 
 # Tables in foreign-key order, for copy(). answers_fts (SQLite only) is rebuilt by extraction instead.
 TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "analysis_backfills", "config_changes", "analyses", "prompt_analyses", "runs", "responses", "scheduler_state", "pages", "page_versions", "page_mentions",
-          "sources", "source_urls", "quotes", "quote_checks", "organic_results", "source_redirects", "mentions", "domains", "page_facts", "answer_facts", "source_facts", "jobs",
-          "ticks", "logs", "llm_batches", "analysis_results", "analysis_fields", "confirmed_false_matches"]
+          "sources", "source_urls", "quotes", "quote_checks", "organic_results", "source_redirects",
+          "products", "offers", "ads", "places", "search_queries", "coverage",
+          "mentions", "product_brands", "ad_brands", "place_brands", "domains", "page_facts",
+          "answer_facts", "source_facts", "jobs", "ticks", "logs", "llm_batches", "analysis_results",
+          "analysis_fields", "confirmed_false_matches"]
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
 # lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.
@@ -124,6 +128,7 @@ def connect_sqlite(db_path):
 # EXISTS, so they are added here when missing; schema_pg.sql uses ALTER TABLE ... ADD COLUMN IF NOT EXISTS.
 ADDED_COLUMNS = [("prompts", "intent", "TEXT"), ("prompts", "weight", "REAL NOT NULL DEFAULT 1"),
                  ("responses", "cost", "REAL"), ("responses", "cost_unit", "TEXT"),
+                 ("responses", "not_told", "TEXT"),
                  ("page_versions", "extractor_version", "TEXT")]
 
 
@@ -171,6 +176,7 @@ def ensure_schema(con, where):
 
 def _apply_sqlite(con):
     """Not one transaction (executescript commits as it goes): every step can run again, the version comes last."""
+    migrations.before_schema(con, postgres=False)
     _add_columns(con)
     con.executescript((SRC / "schema.sql").read_text())
     _record_version(con)
@@ -189,6 +195,7 @@ def _apply_postgres(con):
             con.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_S}s'")
             con.execute("SELECT pg_advisory_xact_lock(?)", (SCHEMA_LOCK_ID,))
             if schema_version(con) < SCHEMA_VERSION:   # another process may just have applied it
+                migrations.before_schema(con, postgres=True)
                 con.raw.execute((SRC / "schema_pg.sql").read_text())
                 _record_version(con)
             con.commit()

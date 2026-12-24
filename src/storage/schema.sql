@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS responses (
     answer_md     TEXT,
     answer_text   TEXT,
     raw_json      BLOB,                  -- gzip of the full Oxylabs response, or the Bright Data record minus its HTML
+    not_told      TEXT,                  -- JSON list of what the reply doesn't tell (model.OBJECTS); NULL = not read
     extractor_version TEXT,              -- extraction.extractor_version() that wrote the extracted rows; NULL = never
     extracted_hash    TEXT,              -- hash of the extraction output: unchanged = nothing rewritten
     cost          REAL,                  -- of every attempt, at the price of the day (storage/spend.py); NULL = not finished yet
@@ -120,7 +121,7 @@ CREATE TABLE IF NOT EXISTS scheduler_state (
 
 -- Durable (only added to by extraction and the scraper, never deleted) ------------
 
--- One row per page cited, linked inline or listed by an AI answer (organic results don't create pages). The scraper's
+-- One row per page cited or listed by an AI answer (organic results don't create pages). The scraper's
 -- state and content hang off it, so a rebuild of sources keeps it.
 CREATE TABLE IF NOT EXISTS pages (
     id          INTEGER PRIMARY KEY,
@@ -180,17 +181,20 @@ CREATE TABLE IF NOT EXISTS page_mentions (
 -- Extracted (extraction.store.extract()): written once per answer, rewritten in place only by a new extractor version, so
 -- ids are stable and analyses can point at them. --------------------------------
 
--- An answer's use of a page (a source): one row per answer x page x source type. Never organic results (SEO).
+-- An answer's use of a page (a source): one row per answer x page. Never organic results (SEO).
+-- docs/database.md, "Source".
 CREATE TABLE IF NOT EXISTS sources (
     id            INTEGER PRIMARY KEY,
     response_id   INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
-    source_type   TEXT NOT NULL,         -- cited | inline | listed: defined in docs/database.md
     page_id       INTEGER NOT NULL REFERENCES pages(id),
-    rank          INTEGER NOT NULL,      -- position of the page's first appearance in that list
-    title         TEXT,                  -- inline: the anchor text
+    role          TEXT,                  -- cited | listed; NULL = the reply doesn't tell: in no figure
+    marked        INTEGER,               -- a source mark in the text; NULL = cited, but not told how
+    linked        INTEGER,               -- a link in the text; NULL likewise
+    rank          INTEGER NOT NULL,      -- order of first appearance within the role; pages only linked come last
+    title         TEXT,                  -- only linked: the link's text
     source_name   TEXT,                  -- the engine's label for the source ("City Travel Guide")
     description   TEXT,                  -- the page summary the engine showed
-    UNIQUE (response_id, source_type, page_id)
+    UNIQUE (response_id, page_id)
 );
 CREATE INDEX IF NOT EXISTS ix_sources_page ON sources(page_id);
 
@@ -241,6 +245,91 @@ CREATE TABLE IF NOT EXISTS source_redirects (
     UNIQUE (response_id, url)
 );
 
+-- The product cards of an answer, or of Google's results page around it (placement); docs/database.md, "Product".
+CREATE TABLE IF NOT EXISTS products (
+    id           INTEGER PRIMARY KEY,
+    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    placement    TEXT NOT NULL CHECK (placement IN ('answer', 'results_page')),
+    position     INTEGER NOT NULL,       -- order in the reply, within the placement
+    name         TEXT NOT NULL,
+    description  TEXT,
+    rating       REAL,
+    reviews      INTEGER,
+    badge        TEXT,                   -- the engine's label on the card ("Gardener's choice")
+    UNIQUE (response_id, placement, position)
+);
+
+-- One merchant's price for a product: the only place a product's price is.
+CREATE TABLE IF NOT EXISTS offers (
+    id            INTEGER PRIMARY KEY,
+    product_id    INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    position      INTEGER NOT NULL,
+    merchant      TEXT,                  -- NULL = the card has a price and doesn't say whose
+    price         REAL,                  -- NULL = none, or not readable as one amount
+    price_before  REAL,                  -- the price struck through
+    currency      TEXT,                  -- the code the reply gives; without one, the sign as shown ("$")
+    url           TEXT,
+    url_key       TEXT,                  -- to compare with pages.url_key; no pages row
+    domain        TEXT,                  -- NULL (as url_key) for Google's own links
+    UNIQUE (product_id, position)
+);
+
+-- The ads shown in an answer, or on Google's results page around it.
+CREATE TABLE IF NOT EXISTS ads (
+    id            INTEGER PRIMARY KEY,
+    response_id   INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    placement     TEXT NOT NULL CHECK (placement IN ('answer', 'results_page')),
+    position      INTEGER NOT NULL,
+    kind          TEXT,                  -- product | text, as the engine says; NULL = it doesn't
+    advertiser    TEXT,
+    title         TEXT,
+    description   TEXT,
+    price         REAL,                  -- price, price_before, currency: as in offers
+    price_before  REAL,
+    currency      TEXT,
+    url           TEXT,
+    url_key       TEXT,
+    domain        TEXT,
+    UNIQUE (response_id, placement, position)
+);
+
+-- The places on an answer's map.
+CREATE TABLE IF NOT EXISTS places (
+    id           INTEGER PRIMARY KEY,
+    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    placement    TEXT NOT NULL CHECK (placement IN ('answer', 'results_page')),
+    position     INTEGER NOT NULL,
+    name         TEXT NOT NULL,
+    category     TEXT,
+    rating       REAL,
+    reviews      INTEGER,
+    price        TEXT,                   -- a level ("$$") or a range, as shown: not an amount
+    address      TEXT,
+    website      TEXT,                   -- the place's own site; url_key and domain are its
+    url_key      TEXT,
+    domain       TEXT,
+    url          TEXT,                   -- the listing the engine took the place from
+    UNIQUE (response_id, placement, position)
+);
+
+-- The searches the assistant ran for an answer.
+CREATE TABLE IF NOT EXISTS search_queries (
+    id           INTEGER PRIMARY KEY,
+    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    text         TEXT NOT NULL,
+    UNIQUE (response_id, position)
+);
+
+-- What each parser declares its replies hold (COVERS): written from the code by extraction.store.write_coverage().
+CREATE TABLE IF NOT EXISTS coverage (
+    provider  TEXT NOT NULL,
+    engine    TEXT NOT NULL,
+    object    TEXT NOT NULL,             -- extraction.model.OBJECTS
+    since     TEXT,                      -- date of the first reply known to hold it; NULL = only documented
+    PRIMARY KEY (provider, engine, object)
+);
+
 -- Analysis (rebuildable: never touches the extracted tables) -----------------------
 
 CREATE TABLE IF NOT EXISTS mentions (
@@ -251,6 +340,26 @@ CREATE TABLE IF NOT EXISTS mentions (
     mention_count  INTEGER NOT NULL,
     snippet        TEXT,                 -- text around the first match, to spot false positives
     PRIMARY KEY (response_id, brand_id)
+);
+
+-- Tracked brands in a product's name, an ad's advertiser or title, a place's name (common.brands.brand_mentions).
+-- Never mentions: those are the answer's text.
+CREATE TABLE IF NOT EXISTS product_brands (
+    product_id  INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    PRIMARY KEY (product_id, brand_id)
+);
+
+CREATE TABLE IF NOT EXISTS ad_brands (
+    ad_id       INTEGER NOT NULL REFERENCES ads(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    PRIMARY KEY (ad_id, brand_id)
+);
+
+CREATE TABLE IF NOT EXISTS place_brands (
+    place_id    INTEGER NOT NULL REFERENCES places(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    PRIMARY KEY (place_id, brand_id)
 );
 
 -- Whether a page quote is on a page version (scraper.check_quotes): every version of the source's page, or of
@@ -314,8 +423,8 @@ CREATE TABLE IF NOT EXISTS answer_facts (
     first_brand_id     INTEGER REFERENCES brands(id) ON DELETE SET NULL,
     names_ours         INTEGER NOT NULL,
     ours_first         INTEGER,   -- NULL when no tracked brand is named
-    n_cited            INTEGER NOT NULL,   -- sources (pages) of each type
-    n_inline           INTEGER NOT NULL,
+    n_cited            INTEGER NOT NULL,   -- sources (pages) by role
+    n_linked           INTEGER NOT NULL,   -- of the cited: linked in the text
     n_listed           INTEGER NOT NULL,
     n_cited_domains    INTEGER NOT NULL,
     cited_ours         INTEGER NOT NULL,   -- cited sites (domains, once per answer) by owner
@@ -323,7 +432,7 @@ CREATE TABLE IF NOT EXISTS answer_facts (
     cited_third_party  INTEGER NOT NULL,
     cited_unclassified INTEGER NOT NULL,   -- of cited_third_party: site not classified yet
     cites_ours         INTEGER NOT NULL,
-    links_ours         INTEGER NOT NULL   -- an inline link to one of our sites
+    links_ours         INTEGER NOT NULL   -- a link in the text to one of our sites
 );
 
 -- One row per source: what isn't a plain join.
@@ -480,7 +589,8 @@ CREATE TABLE IF NOT EXISTS schema_version (
 -- The owner rule is the one in analysis/domains.owner().
 DROP VIEW IF EXISTS source_details;
 CREATE VIEW source_details AS
-SELECT s.id AS source_id, s.response_id, r.engine, u.provider, u.run_date, s.source_type, s.rank, s.page_id,
+SELECT s.id AS source_id, s.response_id, r.engine, u.provider, u.run_date,
+       s.role, s.marked, s.linked, s.rank, s.page_id,
        p.url, p.domain, COALESCE(d.type, 'unclassified') AS domain_type, b.name AS domain_brand,
        -- config.DOMAIN_TYPE_GROUPS (a test checks they agree)
        CASE WHEN d.type IN ('editorial', 'local_guide', 'blog') THEN 'editorial' WHEN d.type IN ('review') THEN 'review' WHEN d.type IN ('forum') THEN 'forum' WHEN d.type IN ('social') THEN 'social' WHEN d.type IN ('institution') THEN 'reference' WHEN d.type IN ('booking', 'tour_operator', 'transport') THEN 'commerce' WHEN d.type IN ('official', 'reseller') THEN d.type ELSE 'other' END AS type_group,

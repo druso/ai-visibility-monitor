@@ -3,28 +3,41 @@ docs/providers.md, "Oxylabs"."""
 import re
 from urllib.parse import unquote
 
-from common.urls import domain
-from extraction.parsers import common
+from common.urls import domain, url_key
+from extraction.model import ANSWER, CITED, LISTED, RESULTS_PAGE, Ad, Answer, Place, Product
+from extraction.parsers import chatgpt, common, google
 
 # Bump an engine's number after changing its parser: its answers are then re-extracted (extraction/__init__.py).
-VERSION = {"chatgpt": 2, "gemini": 3, "google_ai_overview": 4, "google_ai_mode": 5}
+VERSION = {"chatgpt": 4, "gemini": 4, "google_ai_overview": 5, "google_ai_mode": 7}
+
+FIRST = "2026-11-11"   # the first reply read
+# Oxylabs leaves an empty field out, so a reply without one doesn't tell "none" from "not provided": these dates do.
+COVERS = {"chatgpt": {"cited": FIRST, "listed": FIRST, "ads": FIRST, "places": "2026-12-09", "products": "2026-12-22",
+                      "search_queries": "2026-12-22"},
+          "gemini": {"cited": FIRST, "listed": FIRST},
+          "google_ai_overview": {"cited": FIRST, "organic": FIRST, "ads": FIRST, "products": "2026-12-22"},
+          "google_ai_mode": {"cited": FIRST, "ads": "2026-11-18", "places": "2026-12-02", "products": "2026-12-22"}}
+
+UNLOADED = "AI Overview not loaded"
+TRUNCATED = "AI Overview truncated"
 
 
-# Google's marks around the passage it highlights, in the markdown and the json text of both engines, each with a space
-# of its own on both sides ("from  [Highlight start] **8 AM** [Highlight end]  on"); sometimes between two bold marks.
-HIGHLIGHT_IN_BOLD = re.compile(r"\*\* ?\[Highlight (?:start|end)\] ?\*\*")
-HIGHLIGHT = re.compile(r" ?\[Highlight (?:start|end)\] ?")
+def incomplete(engine, resp):
+    """Why a finished reply should be collected again instead of stored, or None (database.md, "Google answer text"): an
+    AI Overview Google had started but not loaded when Oxylabs captured the page (its json then shows no overview), or
+    one Google showed only part of (it stops on a title)."""
+    if engine != "google_ai_overview":
+        return None
+    page = _markdown(resp)
+    return UNLOADED if google.unloaded(page) else TRUNCATED if google.truncated(page) else None
 
 
-def _no_highlights(o):
-    """A string, or every string of a nested block, without Google's highlight marks."""
-    if isinstance(o, str):
-        return HIGHLIGHT.sub("", HIGHLIGHT_IN_BOLD.sub("**", o)) if "[Highlight " in o else o
-    if isinstance(o, dict):
-        return {k: _no_highlights(v) for k, v in o.items()}
-    if isinstance(o, list):
-        return [_no_highlights(v) for v in o]
-    return o
+def _markdown(resp):
+    """The page as Markdown, "" when the reply has none."""
+    try:
+        return google.no_highlights(resp["results"][0].get("markdown") or "")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return ""
 
 
 def parsed(resp):
@@ -65,7 +78,7 @@ def _bullet_lists(aio):
     out = []
     for b in sorted(aio.get("bullet_list") or [], key=lambda b: b.get("pos", 0)):
         lines = [f"**{b['list_title']}**"] if b.get("list_title") else []
-        lines += ["- " + common.strip_buttons(p["text"]) for p in b.get("points", []) if p.get("text")]
+        lines += ["- " + google.strip_buttons(p["text"]) for p in b.get("points", []) if p.get("text")]
         out.append("\n".join(lines))
     return out
 
@@ -115,7 +128,7 @@ def _md_links(md):
         d = domain(url)
         if image or d == "google.com" or d.endswith((".google.com", "gstatic.com")):
             continue
-        out.append(common.source(url, common.plain(text)))
+        out.append(common.source(url, common.LINKED, common.plain(text)))
     return out
 
 
@@ -140,224 +153,212 @@ def gemini_md_clean(md):
     return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", md).strip()
 
 
-AD_URL = re.compile(r"[?&;](oppref|olref)=|utm_medium=(cpc|paid)")   # ChatGPT ad links not listed in ads[]
-
 # Inline images embedded as data URIs (ChatGPT's product and transfer cards): up to ~23k characters each of base64,
 # in over half of Oxylabs' ChatGPT answers. Dropped from answer_md.
 DATA_IMAGE = re.compile(r"!\[[^\]]*\]\(data:[^)]*\)")
 
 
-def _chatgpt_oxylabs(j):
-    """Cited sources, inline links and answer quotes of an Oxylabs ChatGPT answer. Inline links are the answer's link
-    nodes (anchor text as title), minus ads and OpenAI's own help links. links[] mixes inline links with a copy of the source list, so its
-    entries that aren't inline are sources: added as cited when missing from citations[]."""
-    cits = common.cits(j.get("citations"), name_field="text")   # citations[].text is the site's name, not a quote
-    blocks, inline = _md_blocks(j.get("markdown_json") or [])
-    ads = {a.get("url") for a in j.get("ads") or [] if isinstance(a, dict)}
-    links = [common.source(u, t) for u, t in inline if u and u not in ads and not AD_URL.search(u)
-             and domain(u) != "help.openai.com"]
-    inline_urls, cited = {u for u, _ in inline}, {c["url"] for c in cits}
-    for l in j.get("links") or []:
-        u = l.get("url") or ""
-        if u and l.get("text") and u not in inline_urls and u not in cited:
-            cits.append(common.source(u, l.get("text")))
-    if not j.get("markdown_json"):   # older replies: links[] entries that aren't sources
-        links = [common.source(l["url"], l.get("text")) for l in j.get("links") or [] if l.get("url") and l["url"] not in cited]
-    common.chip_quotes(blocks, cits)
-    return cits, links
+def _chatgpt(j):
+    """A ChatGPT answer. Its cited pages can be read twice: the source marks of ChatGPT's own stream (raw_response), and
+    citations[] with the origin "text". Used when they agree, or when only one can be read. When they disagree, or the
+    text shows source chips and neither names a page, the roles of the whole answer are unknown: better no figure than a
+    list of everything the search found counted as cited.
+    citations[].source is where Oxylabs found the page: text (a source mark), search (found, not cited), images,
+    shopping, offers. The last three alone make no source. Replies without it list all of them alike."""
+    md = DATA_IMAGE.sub("", j.get("markdown_text") or j.get("response_text") or "")
+    stream = chatgpt.read_stream(j.get("raw_response"))
+    blocks, text_links = _md_blocks(j.get("markdown_json") or [])
+    items = [c for c in j.get("citations") or [] if isinstance(c, dict) and common.readable(c.get("url") or "")]
+    labelled = any(c.get("source") for c in items)
+    pages = {}   # url_key: the citations[] entries of the page
+    for c in items:
+        pages.setdefault(url_key(c["url"]), []).append(c)
+
+    def keys(entries):
+        return list(dict.fromkeys(url_key(x["url"]) for x in entries if common.readable(x["url"])))
+
+    def of_origin(origin):
+        return keys(c for c in items if c.get("source") == origin)
+
+    marks = None if stream.marks is None else keys(p for m in stream.marks for p in m.pages)
+    label = of_origin("text") if labelled else None
+    shown = any(kind == "chip" for kind, _ in blocks)
+    if marks is None and label is None:
+        cited = None if items or shown else []
+    elif marks is not None and label is not None and set(marks) != set(label):
+        cited = None
+    else:
+        cited = marks or label or (None if shown else [])
+    found = None if stream.found is None and not labelled else \
+        list(dict.fromkeys([*of_origin("search"), *keys(stream.found or [])]))
+
+    names = {}   # what the stream calls a page that citations[] lacks
+    for p in [p for m in stream.marks or [] for p in m.pages] + (stream.found or []):
+        if common.readable(p["url"]):
+            names.setdefault(url_key(p["url"]), p)
+
+    def sources(page_keys, how):
+        out = []
+        for k in page_keys:
+            out += common.cits(pages[k], how, name_field="text") if k in pages else \
+                [common.source(names[k]["url"], how, names[k].get("title"), names[k].get("source_name"))]
+        return out
+
+    ads = {common.text(a.get("url")) for a in common.cards(j.get("ads"))}
+    links = [common.source(u, common.LINKED, t) for u, t in text_links if u not in ads and chatgpt.own_link(u)]
+    if cited is None:
+        everything = [k for k, entries in pages.items()
+                      if not labelled or any(c.get("source") in ("text", "search") for c in entries)]
+        used = sources(dict.fromkeys([*(marks or []), *everything]), common.UNKNOWN)
+        used += [common.source(x.url, common.UNKNOWN, x.title) for x in links]
+        not_told = [CITED, LISTED]
+    else:
+        marked = sources(cited, common.MARKED)
+        if stream.marks is None:
+            chatgpt.chip_quotes(blocks, marked)
+        else:
+            chatgpt.mark_quotes(stream.marks, marked, md)
+        used = marked + links + sources(found or [], common.IN_LIST)
+        not_told = [LISTED] if found is None else []
+    return Answer(md, j.get("response_text") or "", j.get("llm_model"), common.usable(used), not_told=not_told,
+                  products=_chatgpt_products(j), ads=_chatgpt_ads(j), places=_places(j),
+                  search_queries=common.texts(j.get("search_queries")))
 
 
-# Google's answer in the markdown output, for both Google engines (an expanded AI Overview renders like AI Mode):
-# a heading "AI Mode reply for <query>" or "AI Mode replied:", then the answer, then (AI Mode) the copy button or
-# (AI Overview) Google's follow-up quiz ("#### Which regions…?", options, "1 of 2") and the sources panel: a list
-# item starting with an image ("* ![](…)"), a favicon or thumbnail alone on its line, or a video source
-# ("YouTube·Channel"). In the answer, favicons are glued to a source chip ("![](…)Site +1"); place cards' images
-# may be bare data URIs, so those don't end it.
-GOOGLE_MD_START = re.compile(r"^#+ AI Mode repl(?:y for .*|ied:?)$", re.M)
-GOOGLE_MD_END = re.compile(
-    r"Copied to clipboard|^#$|^# \S"                                   # copy button, an h1 ("# Shared": sources)
-    r"|^#{2,4} [^\n]*\?\n(?:[^\n]*\n){0,40}?\d+ of \d+$"              # follow-up quiz
-    r"|^\* !\[\]\(|^!\[\]\(https://encrypted-tbn\d\.gstatic\.com/[^)]*\)\s*$"  # sources panel: an item
-    r"|^\w[\w .'&-]*\w·\S"                                              # "YouTube·Channel", "Instagram·Author"
-    r"|^Show all|^AI responses may include mistakes", re.M)
-GOOGLE_MD_UNLOADED = re.compile(r"\s*(?:Loading\.\.\.|Show more)\s*\n")   # an AI Overview Google hadn't loaded
-GOOGLE_MD_DROP = re.compile(
-    r"^\s*(?:!\[[^\]]*\]\([^)]*\).*"            # images, and the source chips glued to them ("![](…)Site +1")
-    r"|---+"                                     # separators between place cards
-    r"|Call|\[(?:Directions|Website)\]\([^)]*\)"  # place-card buttons
-    r"|(?:Open|Closed)[A-ZÀ-Þ][^\n]*"            # place-card opening state glued to its town ("OpenSpringfield, Illinois")
-    r"|\[Learn more\]\([^)]*\)"                 # AI Overview's footer link
-    r"|\d(?:\.\d)?|\(\d[\d.,]*K?\))\s*$")         # place-card rating and review count
+def _chatgpt_products(j):
+    """A card repeats its first offer (with the shop's name where the offer has the seller's), so its own merchant and
+    price count only when it has no offers."""
+    def offer(x):
+        return common.offer(x.get("merchant"), x.get("url"), (x.get("price"), x.get("price_str")), (None, None),
+                            x.get("currency"))
+    return [Product(name, ANSWER, common.text(p.get("description")), common.amount(p.get("rating")),
+                    common.count(p.get("reviews_count")), common.text(p.get("badge")),
+                    [o for x in common.cards(p.get("offers")) for o in offer(x)] or offer(p))
+            for p in common.cards(j.get("shopping_products")) if (name := common.text(p.get("title")))]
 
 
-# Google's product cards: a link to its product viewer whose text is the card, ending "Go to product viewer dialog for
-# this item." In an AI Overview it is inline, the name glued to that phrase ("…MaskGo to product viewer…"); in AI Mode
-# a block: image, name, price, merchant, phrase, one per line. Only the product name stays: price and merchant are
-# shopping data, not the answer naming a brand (database.md, "Google answer text").
-PRODUCT_VIEWER = r"Go to product viewer dialog for this item\.?"
-GOOGLE_PRODUCT_CARD = re.compile(r"\[((?:!\[[^\]]*\]\([^)]*\)|[^\[\]])*?)" + PRODUCT_VIEWER + r"\]\([^)]*\)")
-# Source chips in the answer: a word joiner (U+2060), the source's name, maybe a non-breaking space and "+N" (more
-# sources), at the end of a line ("…renewal.\u2060Example Site +1"). The sources themselves come from the json.
-GOOGLE_CHIP = re.compile(r"(?:\u2060[^\n\u2060]{1,80})+$", re.M)
-
-
-def _product_name(card):
-    """The product name in a product card's link text (images dropped, the first line left)."""
-    lines = [l.strip() for l in re.sub(r"!\[[^\]]*\]\([^)]*\)", "", card).splitlines()]
-    return next((l for l in lines if l), "")
-
-
-def google_answer_clean(md):
-    """Google's answer markdown without product-card extras and source chips."""
-    md = GOOGLE_PRODUCT_CARD.sub(lambda m: _product_name(m.group(1)), md)
-    md = re.sub(PRODUCT_VIEWER, "", md)
-    return GOOGLE_CHIP.sub("", md)
-
-
-GOOGLE_MD_PAA = re.compile(r"People also ask\n\s*\n[^\n]+\n\s*\n\*\*AI Overview\*\*\s*$")   # a question's own answer
-
-
-def _google_md_sections(md):
-    """The page's own "AI Mode reply…" sections (not those answering a "People also ask" question), in page order,
-    each cut at its end marker; None for one Google hadn't loaded."""
+def _chatgpt_ads(j):
     out = []
-    for start in GOOGLE_MD_START.finditer(md):
-        if GOOGLE_MD_PAA.search(md[max(0, start.start() - 400):start.start()]):
-            continue
-        body = md[start.end():]
-        end = GOOGLE_MD_END.search(body)
-        out.append(None if GOOGLE_MD_UNLOADED.match(body) else body[:end.start() if end else len(body)])
-    return out
+    for a in common.cards(j.get("ads")):
+        n, currency = common.price(a.get("price"), a.get("price_str"), a.get("currency"))
+        before, _ = common.price(a.get("price_strikethrough"), a.get("price_strikethrough_str"), None)
+        info = a.get("advertiser_info")
+        out.append(Ad(ANSWER, common.text(a.get("ad_type")),
+                      common.text(info.get("name")) if isinstance(info, dict) else None, common.text(a.get("title")),
+                      common.text(a.get("description")), n, before, currency, common.text(a.get("url"))))
+    return [a for a in out if a.advertiser or a.title]
 
 
-def google_md_unloaded(resp):
-    """True when the markdown shows Google's AI answer but not loaded ("Loading...", or "Can't generate an AI overview
-    right now. Try again later."): the json then shows no AI Overview, though Google had one."""
-    sections = _google_md_sections(_markdown(resp))
-    return bool(sections) and not any(sections)
+def _places(j):
+    """The places of a ChatGPT or an AI Mode answer; AI Mode gives no listing URL."""
+    return [Place(name, ANSWER, common.text(p.get("category")), common.amount(p.get("rating")),
+                  common.count(p.get("rating_count")), common.text(p.get("price")), common.text(p.get("address")),
+                  common.text(p.get("website")), common.text(p.get("url")))
+            for p in common.cards(j.get("places")) if (name := common.text(p.get("title")))]
 
 
-GOOGLE_MD_STILL_LOADING = re.compile(r"^\s*Loading\.\.\.\s*$", re.M)
-STILL_LOADING_WINDOW = 300   # characters after the answer's end marker; the sources panel comes later
+def _gemini(j):
+    """A Gemini answer: citations[].text is the answer sentence the source backs; links are only in the Markdown;
+    sources_results is the Sources panel."""
+    raw = j.get("markdown_text") or j.get("response_text") or ""
+    used = common.cits(j.get("citations"), common.MARKED, quote_field="text") \
+        + _md_links(j.get("markdown_text") or "") \
+        + common.cits((j.get("additional_results") or {}).get("sources_results"), common.IN_LIST)
+    return Answer(gemini_md_clean(raw), j.get("response_text") or "", j.get("model"), common.usable(used))
 
 
-def google_md_truncated(resp):
-    """True when Google showed only part of its AI Overview: the answer stops on a title with nothing under it ("Top
-    Day Spas in Springfield", then "AI responses may include mistakes"; or a
-    one-sentence overview ending in ":"), or its first sentence loaded and the rest was still "Loading..." just after
-    the answer's end marker (one sentence, "# Shared", "0 files", "Loading...")."""
-    md = _google_md(resp)
-    last = md.splitlines()[-1].strip() if md else ""
-    if bool(last) and (last.endswith(":") or (len(last) < 80 and not re.search(r"[.!?)*]$", last)
-                                              and not last.startswith(("*", "-", "|")))):
-        return True
-    return bool(md) and _google_md_still_loading(_markdown(resp))
+def _ai_mode(j, page):
+    """An AI Mode answer: from the page's markdown (it keeps the place cards' names), else the plain text of the json,
+    where local-pack cards leave "Call Directions Website". citations[].urls are the cited pages, real URLs or redirects
+    (google.is_redirect()); links[] names them (title, site). A citation's text becomes the answer quote of its urls
+    when the answer contains it."""
+    text = re.sub(r"\s*(?:Call )?Directions Website\s*", " ", j.get("response_text") or "").strip()
+    named = {l.get("url"): l for l in j.get("links") or []}
+    used = [common.source(u, common.MARKED, named.get(u, {}).get("text"), named.get(u, {}).get("publisher"),
+                          answer_quote=c["text"] if c.get("text") and c["text"].strip() in text else "")
+            for c in j.get("citations") or [] for u in c.get("urls") or []]
+    md = google.answer_md(page)
+    products = [Product(name, ANSWER, common.text(p.get("description")), common.amount(p.get("rating")),
+                        common.count(p.get("reviews_count")),
+                        offers=common.offer(p.get("merchant"), p.get("url"), (p.get("price"), p.get("price_str")),
+                                            (p.get("price_old"), p.get("price_old_str")), p.get("currency")))
+                for p in common.cards(j.get("products")) if (name := common.text(p.get("title")))]
+    return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used), products=products,
+                  ads=_sponsored(j), places=_places(j))
 
 
-def _google_md_still_loading(md):
-    """True when the first loaded "AI Mode reply…" section is followed, right after its end marker, by "Loading..."."""
-    for start in GOOGLE_MD_START.finditer(md):
-        if GOOGLE_MD_PAA.search(md[max(0, start.start() - 400):start.start()]):
-            continue
-        body = md[start.end():]
-        if GOOGLE_MD_UNLOADED.match(body):
-            continue
-        end = GOOGLE_MD_END.search(body)
-        return bool(end) and bool(GOOGLE_MD_STILL_LOADING.search(body[end.start():end.start() + STILL_LOADING_WINDOW]))
-    return False
+def _sponsored(j):
+    """The text ads under "Sponsored" in an AI Mode answer. Their links are Google's ad redirects, and they show no
+    site."""
+    out = []
+    for a in common.cards(j.get("sponsored_results")):
+        source = a.get("source") if isinstance(a.get("source"), dict) else {}
+        url, site = common.ad_link(source.get("url"))
+        out.append(Ad(ANSWER, "text", common.text(source.get("title")), common.text(a.get("title")),
+                      common.text(a.get("description")), url=url, site=site))
+    return [a for a in out if a.advertiser or a.title]
 
 
-def _markdown(resp):
-    try:
-        return _no_highlights(resp["results"][0].get("markdown") or "")
-    except (KeyError, IndexError, TypeError, AttributeError):
-        return ""
+def _ai_overview(j, page):
+    """An AI Overview, and the search's organic results, products and ads, which Google shows around it. The answer
+    comes from the page's markdown when the reply has it: the json drops the names of the places Google shows as cards
+    or links. The sources are always the json's: the source panel when there is one (rare), then every fragment's and
+    bullet point's references, each with that text as its answer quote; in an unknown shape, every link."""
+    aio = _find_aio(j)
+    if isinstance(aio, list):
+        aio = aio[0] if aio else None
+    if isinstance(aio, dict) and "answer_text" in aio:
+        paras = [" ".join(f.get("text", "") for f in a.get("fragments", [])) for a in aio["answer_text"]]
+        # Most AI Overviews also have bullet lists (bullet_list[].points[].text), often where the brands are.
+        # Their pos counts separately from answer_text's, so the true order is unknown: put them after the
+        # intro paragraph, as Google usually lays them out.
+        paras[1:1] = _bullet_lists(aio)
+        paras = [google.strip_buttons(p) for p in paras]
+        text = "\n\n".join(p for p in paras if p)
+        used = [common.source(i["url"], common.MARKED, i.get("title") or i.get("source"), i.get("source"))
+                for i in (aio.get("source_panel") or {}).get("items") or [] if i.get("url")] \
+            + common.collect_links({k: v for k, v in aio.items() if k != "source_panel"}, common.MARKED)
+    else:
+        text = "\n".join(_flatten_text(aio)) if aio else ""
+        used = common.collect_links(aio, common.MARKED)
+    md = google.answer_md(page)
+    serp = j.get("results") if isinstance(j.get("results"), dict) else {}
+    return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used),
+                  organic=common.organic(serp.get("organic")), products=_popular_products(serp), ads=_paid(serp))
 
 
-# Google's inline links: redirects, relative in the markdown ("[Orchard Hall](/goto?url=<token>)"). Only their text stays:
-# the link leads nowhere outside Google's page, and the json lists the sources. Some are
-# written as images ("![Site · 1 year ago](/goto?…)", the credit of a quoted post).
-GOOGLE_INLINE_REDIRECT = re.compile(r"!?\[!?((?:[^\[\]]|\[[^\[\]]*\])*)\]\((?:https?://www\.google\.com)?/goto\?[^)\s]*\)")
+def _popular_products(serp):
+    """The page's product carousels, in order. A card's link is Google's product viewer; a few give their seller's
+    instead, as a redirect."""
+    out = []
+    for p in [p for block in common.cards(serp.get("popular_products")) for p in common.cards(block)]:
+        offers = [o for s in common.cards(p.get("sellers")) for o in common.offer(
+            s.get("seller_name"), s.get("url") or p.get("url"), (None, s.get("price_str")),
+            (None, s.get("price_old_str")), p.get("currency"))]
+        out.append(Product(common.text(p.get("title")), RESULTS_PAGE, common.text(p.get("description")),
+                           common.amount(p.get("rating")), common.count(p.get("rating_count")), offers=offers))
+    return [p for p in out if p.name]
 
 
-def _google_md(resp):
-    """Google's answer (AI Mode, or an expanded AI Overview) in Oxylabs' markdown output: the first loaded section
-    after an "AI Mode reply…" heading, up to the copy button, follow-up quiz or sources panel, skipping the answers
-    to "People also ask" questions further down the page (the json reads the same section). Unlike the json it keeps the place cards' names (Google's local cards: a
-    title, then the description) and the lists and bold names. Images, chips, ratings, card buttons and product cards'
-    price and merchant are dropped.
-    None when the reply has no markdown (answers stored without the markdown output) or no loaded section."""
-    for section in filter(None, _google_md_sections(_markdown(resp))):
-        lines = [l for l in google_answer_clean(section).splitlines() if not GOOGLE_MD_DROP.match(l)]
-        text = GOOGLE_INLINE_REDIRECT.sub(r"\1", re.sub(r"</?u>", "", "\n".join(lines)))
-        text = re.sub(r"\n{3,}", "\n\n", text).strip()
-        if text:
-            return text
-    return None
+def _paid(serp):
+    """The page's text ads. They name no advertiser, only the site they show."""
+    out = []
+    for a in common.cards(serp.get("paid")):
+        url, site = common.ad_link(a.get("url"), a.get("url_shown"))
+        out.append(Ad(RESULTS_PAGE, "text", title=common.text(a.get("title")), description=common.text(a.get("desc")),
+                      url=url, site=site))
+    return [a for a in out if a.title]
 
 
 def parse(engine, resp):
-    """One Oxylabs reply (an async job's JSON) in the shape every parser returns (parsers/common.py)."""
+    """One Oxylabs reply (an async job's JSON) as an extraction.model.Answer."""
     j = parsed(resp)
-    if engine in ("chatgpt", "gemini"):
-        md = j.get("markdown_text") or j.get("response_text") or ""
-        if engine == "chatgpt":
-            md = DATA_IMAGE.sub("", md)
-            cits, links, panel = *_chatgpt_oxylabs(j), []
-        else:
-            md = gemini_md_clean(md)
-            # citations[].text is the answer sentence the source backs; sources_results is the Sources panel;
-            # inline links are only in the Markdown.
-            cits, links = common.cits(j.get("citations"), quote_field="text"), _md_links(j.get("markdown_text") or "")
-            panel = common.cits((j.get("additional_results") or {}).get("sources_results"))
-        return {"answer_md": md, "answer_text": j.get("response_text") or "", "model": j.get("model"),
-                "has_answer": bool(md.strip()), "cited": common.usable(cits), "inline": common.usable(links),
-                "listed": common.usable(panel), "organic": []}
-    j = _no_highlights(j)
+    if engine == "chatgpt":
+        return _chatgpt(j)
+    if engine == "gemini":
+        return _gemini(j)
     if engine == "google_ai_mode":
-        # Plain text; local-pack cards leave "Call Directions Website" in it. citations[].urls are the cited sources,
-        # real URLs or google.com/goto redirects (common.is_redirect()); links[] names them (title, site). A citation's
-        # text becomes the answer quote of its urls when the answer contains it.
-        # The answer itself comes from the markdown output when the reply has it (_google_md: place-card names).
-        text = re.sub(r"\s*(?:Call )?Directions Website\s*", " ", j.get("response_text") or "").strip()
-        named = {l.get("url"): l for l in j.get("links") or []}
-        cits = [common.source(u, named.get(u, {}).get("text"), named.get(u, {}).get("publisher"),
-                              answer_quote=c["text"] if c.get("text") and c["text"].strip() in text else "")
-                for c in j.get("citations") or [] for u in c.get("urls") or []]
-        md = _google_md(resp)
-        if md:
-            text = common.plain(md)
-        return {"answer_md": md or text, "answer_text": text, "model": None, "has_answer": bool(text.strip()),
-                "cited": common.usable(cits), "inline": [], "listed": [], "organic": []}
+        return _ai_mode(google.no_highlights(j), _markdown(resp))
     if engine == "google_ai_overview":
-        aio = _find_aio(j)
-        if isinstance(aio, list):
-            aio = aio[0] if aio else None
-        if isinstance(aio, dict) and "answer_text" in aio:
-            # Known shape: answer_text[].fragments[].text, cited sources in source_panel.items
-            paras = [" ".join(f.get("text", "") for f in a.get("fragments", [])) for a in aio["answer_text"]]
-            # Most AI Overviews also have bullet lists (bullet_list[].points[].text), often where the brands are.
-            # Their pos counts separately from answer_text's, so the true order is unknown: put them after the
-            # intro paragraph, as Google usually lays them out.
-            paras[1:1] = _bullet_lists(aio)
-            paras = [common.strip_buttons(p) for p in paras]
-            text = "\n\n".join(p for p in paras if p)
-            # Sources: the source panel when there is one (rare), then every fragment's and bullet point's
-            # references, each with that text as its answer quote.
-            panel_items = [common.source(i["url"], i.get("title") or i.get("source"), i.get("source"))
-                           for i in (aio.get("source_panel") or {}).get("items") or [] if i.get("url")]
-            links = panel_items + common.collect_links({k: v for k, v in aio.items() if k != "source_panel"})
-        else:
-            text = "\n".join(_flatten_text(aio)) if aio else ""
-            links = common.collect_links(aio)
-        # The answer itself comes from the markdown output when the reply has it (database.md, "Google answer text"): the json drops the names
-        # of the places Google shows as cards or links. Sources stay those of the json.
-        md = _google_md(resp)
-        if md:
-            text = md
-        serp = j.get("results") if isinstance(j.get("results"), dict) else {}
-        organic = [{"title": o.get("title") or "", "url": o.get("url")} for o in serp.get("organic", [])]
-        return {"answer_md": text, "answer_text": common.plain(md) if md else text, "model": None,
-                "has_answer": bool(text.strip()), "cited": common.usable(links), "inline": [], "listed": [],
-                "organic": common.dedupe(organic)}
+        return _ai_overview(google.no_highlights(j), _markdown(resp))
     raise ValueError(f"unknown engine {engine}")

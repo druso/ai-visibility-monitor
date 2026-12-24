@@ -85,7 +85,7 @@ def add_answer(con, run, prompt_number, text, status="done", engine="google_ai_o
     return rid
 
 
-def add_page(con, url, text, cited_by, source_type="cited", alias_of=None):
+def add_page(con, url, text, cited_by, role="cited", alias_of=None):
     """A page with one fetched version, cited by answer cited_by. Returns the version id."""
     page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen, alias_of) VALUES (?, ?, 'a.eu', "
                        "'2026-11-10', ?) RETURNING id", (url, url, alias_of)).fetchone()[0]
@@ -97,8 +97,8 @@ def add_page(con, url, text, cited_by, source_type="cited", alias_of=None):
         con.execute("INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count) "
                     "VALUES (?,?,?,?,?)", (vid, h["brand_id"], h["first_pos"], h["first_char"], h["count"]))
     rank = con.execute("SELECT COUNT(*) FROM sources WHERE response_id = ?", (cited_by,)).fetchone()[0] + 1
-    con.execute("INSERT INTO sources (response_id, source_type, page_id, rank) VALUES (?,?,?,?)",
-                (cited_by, source_type, page, rank))
+    con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?,?,?,?)",
+                (cited_by, role, page, rank))
     con.commit()
     return vid
 
@@ -288,7 +288,7 @@ def test_pages_cited_by_switched_on_prompts(con):
     add_page(con, "https://a.eu/2", long_text, b)                       # cited by a prompt that is off
     add_page(con, "https://a.eu/3", "Orchard Hall, briefly.", a)         # too few words
     add_page(con, "https://a.eu/4", OTHER + " More words here." * 20, a)  # no Orchard Hall
-    add_page(con, "https://a.eu/5", long_text, a, source_type="listed")  # only listed
+    add_page(con, "https://a.eu/5", long_text, a, role="listed")  # only listed
     add_page(con, "https://a.eu/6", long_text, a, alias_of=1)           # an alias
     page1 = con.execute("SELECT page_id FROM page_versions WHERE id = ?", (v1,)).fetchone()[0]
     assert swept(con, "analyse_page") == [f"orchard_hall:{page1}:{v1}"]
