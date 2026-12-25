@@ -134,7 +134,7 @@ CREATE TABLE IF NOT EXISTS pages (
     route               TEXT,                 -- of the last fetch: direct | oxylabs | oxylabs_js, or a site method's
     http_status         INTEGER,
     last_fetched        TEXT,                 -- UTC ISO 8601
-    next_fetch          TEXT,                 -- due again (retry, or refetch by hand); NULL = not scheduled
+    next_fetch          TEXT,                 -- due again (retry, put off, or refetch by hand); NULL = not scheduled
     attempts            INTEGER NOT NULL DEFAULT 0,   -- failed fetches in a row
     last_error          TEXT,
     current_version_id  INTEGER,              -- page_versions.id of the latest content

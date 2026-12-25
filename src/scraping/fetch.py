@@ -26,6 +26,9 @@ CHALLENGE = re.compile(r"just a moment\.\.\.|attention required|cf-chl-|captcha|
                        r"enable javascript and cookies", re.I)
 
 
+REFUSED_ADDRESS = {"unsafe": "skipped:unsafe", "unresolved": "failed"}   # what web.unsafe() says -> the page's status
+
+
 REFUSED = "Oxylabs refused the account"   # starts a page's error when the key was rejected or the quota used up
 
 
@@ -33,10 +36,12 @@ def cfg():
     return config.SCRAPER
 
 
-def routes():
-    """The routes in the order they are tried (SCRAPER["proxy"])."""
-    return {"never": ["direct"], "fallback": ["direct", "oxylabs", "oxylabs_js"],
-            "first": ["oxylabs", "oxylabs_js", "direct"]}[cfg()["proxy"]]
+def routes(oxy):
+    """The routes that can be used, in the order they are tried (SCRAPER["proxy"]): `direct` alone when Oxylabs (an
+    OxylabsRoute) has no key or no allowance at all."""
+    order = {"never": ["direct"], "fallback": ["direct", "oxylabs", "oxylabs_js"],
+             "first": ["oxylabs", "oxylabs_js", "direct"]}[cfg()["proxy"]]
+    return order if oxy.key and oxy.allowance else ["direct"]
 
 
 class OxylabsRoute:
@@ -63,6 +68,13 @@ class OxylabsRoute:
     def refused(self):
         return f"{REFUSED}: {self.rejected.reason} ({self.rejected})"
 
+    def no_room(self):
+        """The outcome of a page that reserve() refused: `deferred` to a run with requests left, or failed with the
+        refusal of the account, which gives its job back."""
+        if self.rejected:
+            return {"status": "failed", "error": self.refused()}
+        return {"status": "deferred", "error": "waits for a run with Oxylabs requests left"}
+
     def call(self, route, url, request, cost):
         """One request (a connector's function without arguments): (its reply, None), or (None, a failed result).
         cost: what a reply costs, an unreadable one too."""
@@ -86,9 +98,8 @@ class OxylabsRoute:
         if failure:
             return failure
         html = r.get("html") or r.get("content") or ""
-        status = r.get("status_code") or (200 if html else None)
-        return web.result(route, status=status, final_url=(r.get("metadata") or {}).get("url") or url, cost=cost,
-                          content_type="text/html", body=html.encode() if isinstance(html, str) else html)
+        return web.result(route, status=sites.http_code(r), final_url=(r.get("metadata") or {}).get("url") or url,
+                          cost=cost, content_type="text/html", body=html.encode() if isinstance(html, str) else html)
 
 
 def challenged(r):
@@ -123,31 +134,39 @@ def fetch_page(page, ctx, start_route=None):
         return {**out, **sites.fetch(hit, ctx.oxylabs, ctx.brands)}
     if reason := skip_reason(url):
         return {**out, "status": reason}
-    reason, _ = web.unsafe(url, ctx.direct.resolve)
-    if reason:
-        return {**out, "status": "skipped:unsafe", "error": reason}
+    refused, reason, _ = web.unsafe(url, ctx.direct.resolve)
+    if refused:
+        return {**out, "status": REFUSED_ADDRESS[refused], "error": f"{refused}: {reason}"}
     if cfg()["obey_robots"] and not ctx.robots.allowed(url):
         return {**out, "status": "skipped:robots"}
-    order = routes()
+    order = routes(ctx.oxylabs)
     start = start_route or ctx.route_for(urls.domain(url))
-    queue = order[order.index(start):] if start in order else order
+    queue = order[order.index(start):]
     fallback = None   # a thin but usable result, kept in case no route does better
+    waits = False     # a route was left out that a later run may have room for
     i = 0
     while i < len(queue):
         route = queue[i]
         i += 1
         if route != "direct":
             if not ctx.oxylabs.reserve():
+                # A page that had a whole run's allowance to itself doesn't wait: no later run has more for it.
+                asked = len([t for t in tried if t != "direct"])
+                waits = waits or ctx.oxylabs.rejected is not None or asked < ctx.oxylabs.allowance
                 continue
             r = ctx.oxylabs.get(url, js=route == "oxylabs_js")
+            waits = waits or ctx.oxylabs.rejected is not None   # refused on this route: not the page's fault
         else:
             r = ctx.direct.get(url)
         cost += r["cost"]
         tried.append(route)
         out.update(route=route, http_status=r["status"], final_url=r["final_url"], cost=cost,
                    location=None if route == "direct" else cfg()["location"])
-        if r["error"] and r["error"].startswith("unsafe"):
-            return {**out, "status": "skipped:unsafe", "error": r["error"]}
+        if r["refused"]:   # a redirect's address: no other route is asked for it either
+            out.update(status=REFUSED_ADDRESS[r["refused"]], error=r["error"])
+            if fallback and r["refused"] == "unresolved":
+                break
+            return out
         if r["error"] == "too large":
             return {**out, "status": "skipped:too_large"}
         if r["status"] in (404, 410):
@@ -158,8 +177,6 @@ def fetch_page(page, ctx, start_route=None):
             # retries): try the next route.
             out.update(status="blocked" if r["status"] in (401, 403, 429) or challenge else "failed",
                        error=r["error"] or f"HTTP {r['status']}" + (" (challenge page)" if challenge else ""))
-            if ctx.oxylabs.rejected and "direct" not in queue[i:]:
-                break
             continue
         ctype = r["content_type"].split(";")[0].strip().lower()
         if ctype and "html" not in ctype and "xml" not in ctype:
@@ -177,7 +194,7 @@ def fetch_page(page, ctx, start_route=None):
         return {**out, "status": "ok", "extracted": ex, "body": r["body"], "error": None}
     if fallback:
         return {**fallback, "cost": cost, "tried": tried}
-    return {**out, "status": out["status"] or "blocked", "error": out["error"] or "no route available"}
+    return {**out, **ctx.oxylabs.no_room()} if waits else out
 
 
 class Context:
@@ -194,7 +211,8 @@ class Context:
             "SELECT domain, route FROM domains WHERE route IS NOT NULL")} if con else {}
 
     def route_for(self, domain):
-        for name, route in cfg()["domain_routes"].items():
-            if in_domains(domain, [name]):
-                return route
-        return self.routes.get(domain, routes()[0])
+        """Where a domain's pages start: its set or learned route, or the first there is when that can't be used."""
+        order = routes(self.oxylabs)
+        start = next((route for name, route in cfg()["domain_routes"].items() if in_domains(domain, [name])),
+                     self.routes.get(domain))
+        return start if start in order else order[0]

@@ -87,8 +87,8 @@ def fetch(request_id):
 # ---- Pages: the realtime endpoints --------------------------------------------------------------------------------
 
 def scrape(url, js, location, timeout):
-    """One page through /v1/scrape, without or with JavaScript rendering: html or content, status_code,
-    metadata.url."""
+    """One page through /v1/scrape, without or with JavaScript rendering: html or content, metadata.url, and the
+    site's status (scraping.sites.http_code())."""
     return _realtime("/v1/scrape", {"url": url, "output": ["html"], "location": location, "run_js": js}, timeout)
 
 

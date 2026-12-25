@@ -303,29 +303,44 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 
 - **The scrape list:** pages with role `cited` (not only `listed`) in answers from runs on or after
   `SCRAPER["since"]`, not aliases (an alias's citations count for the page it points to). A new kind of page to fetch
-  is its own explicit rule there. One job per page and due date (`<page id>:new` / `<page id>:<next_fetch>`), ordered round-robin by domain (`scatter()`).
-- **A fetched page is done:** nothing refetches on a schedule. `refetch()` (`scraper.py --refetch-page <id or url>`,
-  an alias refetches its target) makes it due; unchanged text reuses the version, changed text is a new version,
+  is its own explicit rule there. One job per page and due date (`<page id>:<next_fetch>`, or `<page id>:new` without
+  one), ordered round-robin by domain (`scatter()`).
+- **A fetched page is done:** nothing refetches on a schedule. `refetch()` (`scraper.py --refetch-page <id or url>`)
+  makes it due; unchanged text reuses the version, changed text is a new version,
   analysed again. `scraper.py --versions <page>` prints a page's versions and how each differs from the previous.
+- **An alias refetched by hand** asks for its own address, not its target's: `leave_target()` makes it a page of its own
+  again (with the text it had itself, if any), and the fetch decides: an alias again if it still leads there, `gone`, or
+  a page with its own text. One that no answer cites stays an alias, since it isn't on the scrape list. An address of a
+  video or thread refetches the page that holds the text.
 - **Per page:** its site's method, if one reads it ([below](#site-methods)). Otherwise: skip rules (social hosts in
   `skip_hosts`, PDFs and other files, `skipped:*`) → SSRF check → robots.txt → routes.
 - **Routes** escalate `direct` → `oxylabs` → `oxylabs_js` (`SCRAPER["proxy"]`: `never` keeps only `direct`, `first`
-  puts it last). Blocked (401/403/429, a challenge page) or failed →
-  the next route. Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no
-  route does better. 404/410 → `gone`. A domain where direct was blocked twice starts at the route that worked
-  (`domains.route`); `SCRAPER["domain_routes"]` presets some, and an instance adds its own. Oxylabs
-  routes run within the run's allowance (`max_oxylabs_per_run`).
+  puts it last). The site's own status decides on each of them, before anything of the page is read, so an error page
+  is never stored nor makes an alias: 401/403/429 or a challenge page is blocked, any other error failed → the next
+  route; 404/410 → `gone`. An Oxylabs reply that names no status is judged by its text, and `http_status` stays NULL.
+  Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no route does better;
+  a 404/410 there is `gone` all the same. A domain where direct was blocked twice starts at the route that worked
+  (`domains.route`); `SCRAPER["domain_routes"]` presets some, and an instance adds its own.
+- **Routes that can't be used** (no Oxylabs key, `--direct-only`, `proxy: never`, a `max_oxylabs_per_run` of 0) aren't in
+  the list (`routes()`), and a site that would start at one starts at the first there is: every page has a route.
+- **Put off:** Oxylabs routes run within the run's allowance (`max_oxylabs_per_run`). When it is used up before a route
+  a page still needed, the page is *deferred*, also after a refused direct request: it keeps its status (NULL if it was
+  never fetched), uses no attempt and is due for the next run. A thin text already in hand is stored instead. A page that
+  had a whole run's allowance to itself isn't put off, since no later run has more for it. When Oxylabs refuses the
+  account, the pages it refused or kept from a route give their jobs back, unless another route reads them.
 - **Challenge pages** count as blocked: on an error status, a challenge pattern anywhere in the page's start; on a
   200, only in its `<title>` (real pages mention captchas).
 - **Retries:** a failed or blocked page is retried by the sweep after 1, 3, 7 days (`retry_after_days`), then given
-  up. The Pipeline page lists those given up and makes them due for one more fetch. Fetch errors are stored on the
+  up. A failed name lookup is such a failure, on the page's address or on a redirect's, and no other route is asked for
+  it. The Pipeline page lists those given up and makes them due for one more fetch. Fetch errors are stored on the
   page and never raise. Queue retries (`max_attempts` 2) are only for crashes.
 - **Direct route limits:** 15 s timeout, ≤5 redirects followed by hand, 4 tries (network errors, 5xx, 429/503 with
   `Retry-After` up to 60 s, longer gives up), 5 MB (`skipped:too_large`), browser-like headers from a small pool of
   user agents, at least 1.5 s between requests to one host (slot reserved under a lock), 5 workers, 40 pages per claim.
 - **SSRF guard** (`web.unsafe()`): the URLs come from AI answers and the cron service shares a private network with
   Postgres. http/https only, ports 80/443, no credentials, no `localhost`/`*.internal`/`*.local`, and no loopback,
-  private, link-local, CGNAT, multicast or ULA address. Checked on every redirect hop and on every route (so all
+  private, link-local, CGNAT, multicast or ULA address: `unsafe`, so the page is `skipped:unsafe`, for good. A name
+  that can't be looked up is `unresolved`, a failure to retry. Checked on every redirect hop and on every route (so all
   routes refuse the same URLs); the connection goes to the checked IP (SNI and certificate checked against the
   host). Keep it that way.
 - **robots.txt** is obeyed on every route unless `SCRAPER["obey_robots"]` is off: `*` rules, cached per host. A
@@ -380,7 +395,7 @@ and replies: [providers.md](providers.md#pages).
   a request, the clean address's own job is completed without one unless it was refetched by hand, and one asked for in
   vain earlier in the run shares that outcome. `url_key()` knows nothing of this.
 - **Allowance:** a read reserves all its requests or isn't made. Without room for it (or with `--direct-only`) the
-  page is *deferred*: it keeps its status (`blocked` if it had none), uses no attempt and is due for the next run.
+  page is put off, like any other.
 - **All or nothing:** a video whose metadata came and whose subtitles request failed is `failed` and retried, both
   requests, like any page; what was paid is recorded. A video or thread that no longer exists is `gone`.
 - **YouTube's text** is the title, the description, then the transcript: automatic captions misspell names that the

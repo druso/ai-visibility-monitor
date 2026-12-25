@@ -62,10 +62,11 @@ def failed_jobs(con):
         "WHERE j.task = 'fetch_page' AND j.status = 'failed' AND p.alias_of IS NULL "
         "AND NOT EXISTS (SELECT 1 FROM jobs x WHERE x.task = j.task AND x.item_key = j.item_key AND x.id > j.id) "
         "ORDER BY j.updated_at, j.id").fetchall()
+    due = {j["page_id"]: j["next_fetch"] or ("new" if j["page_status"] is None else None) for j in rows}
     fetches = [{"id": j["id"], "task": j["task"], "analysis": None, "item": j["url"], "key": j["item_key"],
                 "status": j["status"], "attempts": j["attempts"], "reason": j["last_error"], "at": j["updated_at"]}
                for j in rows
-               if j["item_key"] == f"{j['page_id']}:{'new' if j['page_status'] is None else j['next_fetch']}"]
+               if j["item_key"] == f"{j['page_id']}:{due[j['page_id']]}"]
     return llm_jobs(con) + fetches
 
 

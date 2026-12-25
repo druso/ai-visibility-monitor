@@ -148,8 +148,11 @@ not shown.
 
 The page scraper's `oxylabs` and `oxylabs_js` routes use the realtime endpoint, one page per call:
 `POST /v1/scrape` with `url`, `"output": ["html"]`, `location` and `run_js` (false / true; allow a long client
-timeout with JavaScript). The page is in `results[0]` (`content` or `html`, `status_code`); the final URL after
-redirects is in `results[0].metadata.url`. One attempt per call. The routes and their limits:
+timeout with JavaScript). The page is in `results[0]` (`content` or `html`); the final URL after
+redirects is in `results[0].metadata.url`. The site's own status is in
+`results[0].metadata.statuses.http_request.code`, without and with JavaScript (`scraping.sites.http_code()`, which reads
+a `results[0].status_code` first): a page the site answers with a 404 comes back as HTTP 200 from Oxylabs, with the HTML
+of the site's error page. One attempt per call. The routes and their limits:
 [development.md](development.md#page-scraper).
 
 The [site methods](development.md#site-methods) use realtime endpoints too, one attempt per call:
