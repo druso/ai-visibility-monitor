@@ -60,8 +60,7 @@ def fetch(hit, oxy, brands):
     out = {"route": m.route, "final_url": hit.address, "tried": [m.route],
            "location": config.SCRAPER["location"] if m.located else None}
     if not oxy.reserve(m.requests):
-        return {**out, "tried": [], **({"status": "failed", "error": oxy.refused()} if oxy.rejected else
-                                       {"status": "deferred", "error": "waits for a run with Oxylabs requests left"})}
+        return {**out, "tried": [], **oxy.no_room()}
 
     def ask(request):
         nonlocal sent, code, cost
@@ -98,7 +97,7 @@ def read(method, body, brands=()):
 
 
 def http_code(reply):
-    """The HTTP status the site gave Oxylabs."""
+    """The HTTP status the site gave Oxylabs, or None when the reply names none."""
     return reply.get("status_code") or (statuses(reply).get("http_request") or {}).get("code")
 
 

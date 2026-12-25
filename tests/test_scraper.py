@@ -1,15 +1,19 @@
-"""The page scraper without the network: SSRF guard, routes and escalation, robots.txt, extraction.
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+"""The page scraper without the network: SSRF guard, routes and escalation, robots.txt, extraction, what is
+stored. Run with:  DATABASE_URL= .venv/bin/pytest"""
 import re
 import socket
 from pathlib import Path
 
 import pytest
 
+import config
+import jobqueue
+from conftest import DATABASES, database
 from scraping import extract, fetch
+from storage import db, retries
 from tasks import fetch_page
 from analysis import quotes
-from connectors import web
+from connectors import oxylabs, retry, web
 from common import urls
 
 
@@ -18,6 +22,10 @@ def resolver(*ips):
 
 
 PUBLIC = resolver("93.184.216.34")
+
+
+def no_such_name(host, port):
+    raise socket.gaierror(-2, "Name or service not known")
 
 
 # ---- SSRF guard --------------------------------------------------------------------------------------------------
@@ -30,16 +38,21 @@ PUBLIC = resolver("93.184.216.34")
     "http://example.com:8080/", "http://user:pw@example.com/", "ftp://example.com/", "file:///etc/passwd",
 ])
 def test_unsafe_urls_are_refused(url):
-    reason, _ = web.unsafe(url, PUBLIC)
+    refused, reason, _ = web.unsafe(url, PUBLIC)
     assert reason
 
 
 def test_host_resolving_to_a_private_address_is_refused():
-    assert web.unsafe("https://evil.example/", resolver("93.184.216.34", "10.0.0.5"))[0]
+    assert web.unsafe("https://evil.example/", resolver("93.184.216.34", "10.0.0.5"))[0] == "unsafe"
 
 
 def test_public_host_is_allowed():
-    assert web.unsafe("https://example.com/page", PUBLIC) == (None, ["93.184.216.34"])
+    assert web.unsafe("https://example.com/page", PUBLIC) == (None, None, ["93.184.216.34"])
+
+
+def test_a_failed_lookup_is_not_an_unsafe_address():
+    refused, reason, ips = web.unsafe("https://guide.example/", no_such_name)
+    assert refused == "unresolved" and "not known" in reason and ips == []
 
 
 class FakeResponse:
@@ -221,8 +234,9 @@ def test_proxy_first_falls_back_to_direct(monkeypatch):
     monkeypatch.setattr(failing, "get", lambda url, js: web.result("oxylabs", final_url=url, error="Oxylabs HTTP 500"))
     out = fetch.fetch_page(PAGE, ctx(FakeDirect(), failing))
     assert (out["status"], out["tried"]) == ("ok", ["oxylabs", "oxylabs_js", "direct"])
-    out = fetch.fetch_page(PAGE, ctx(FakeDirect()))   # no key, or the allowance is used up
-    assert (out["status"], out["tried"]) == ("ok", ["direct"])
+    for oxy in (None, FakeOxylabs({}, allowance=0), used_up()):   # no key, no allowance, none left
+        out = fetch.fetch_page(PAGE, ctx(FakeDirect(), oxy))
+        assert (out["status"], out["tried"]) == ("ok", ["direct"])
 
 
 def test_robots_for_another_agent_only_is_ignored():
@@ -238,6 +252,138 @@ def test_robots_for_another_agent_only_is_ignored():
 ])
 def test_skip_rules(url, reason):
     assert fetch.skip_reason(url) == reason
+
+
+# ---- The site's own status, through Oxylabs ------------------------------------------------------------------------
+
+def scraped(html, code=None, where="metadata"):
+    """A reply's results[0] with the site's status in `metadata`, in `status_code`, or in neither."""
+    r = {"html": html.decode(), "metadata": {"url": PAGE["url"]}}
+    if where == "metadata":
+        r["metadata"]["statuses"] = {"http_request": {"code": code}}
+    elif where == "status_code":
+        r["status_code"] = code
+    return r
+
+
+def oxylabs_answers(monkeypatch, found):
+    def scrape(url, js, location, timeout):
+        if isinstance(found, Exception):
+            raise found
+        return found
+    monkeypatch.setattr(oxylabs, "scrape", scrape)
+
+
+REFUSES = {"status": 403, "body": b"no"}                  # a site that refuses the direct route
+NOT_FOUND = LISTICLE.replace(b"/best-gardens", b"/404")   # an error page that names itself as canonical
+
+
+@pytest.mark.parametrize("where", ["metadata", "status_code"])
+@pytest.mark.parametrize("code, status, tried", [
+    (200, "ok", ["direct", "oxylabs"]), (404, "gone", ["direct", "oxylabs"]), (410, "gone", ["direct", "oxylabs"]),
+    (403, "blocked", ["direct", "oxylabs", "oxylabs_js"]), (429, "blocked", ["direct", "oxylabs", "oxylabs_js"]),
+    (500, "failed", ["direct", "oxylabs", "oxylabs_js"])])
+def test_the_sites_status_decides_through_oxylabs_too(monkeypatch, where, code, status, tried):
+    oxylabs_answers(monkeypatch, scraped(LISTICLE, code, where))
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(**REFUSES), fetch.OxylabsRoute("key", 10)))
+    assert (out["status"], out["http_status"], out["tried"]) == (status, code, tried)
+    assert bool(out["extracted"]) == (status == "ok")
+
+
+def test_a_reply_without_a_status_is_judged_by_its_text(monkeypatch):
+    c = ctx(FakeDirect(**REFUSES), fetch.OxylabsRoute("key", 10))
+    oxylabs_answers(monkeypatch, scraped(LISTICLE, where=None))
+    out = fetch.fetch_page(PAGE, c)
+    assert (out["status"], out["http_status"], out["route"]) == ("ok", None, "oxylabs")
+    oxylabs_answers(monkeypatch, scraped(b"<html><head><title>Just a moment...</title></head></html>", where=None))
+    assert fetch.fetch_page(PAGE, c)["status"] == "blocked"
+
+
+# ---- A failed lookup, and a route there is no room for -------------------------------------------------------------
+
+def test_a_failed_lookup_fails_the_page_and_an_unsafe_address_is_final():
+    oxy, d = FakeOxylabs({"oxylabs": LISTICLE}), FakeDirect()
+    d.resolve = no_such_name
+    out = fetch.fetch_page(PAGE, ctx(d, oxy))
+    assert (out["status"], out["tried"], oxy.used) == ("failed", [], 0) and "not known" in out["error"]
+    d.resolve = resolver("10.0.0.5")
+    assert fetch.fetch_page(PAGE, ctx(d, oxy))["status"] == "skipped:unsafe"
+
+
+@pytest.mark.parametrize("target, status", [("lost.example", "failed"), ("inside.example", "skipped:unsafe")])
+def test_a_redirect_is_looked_up_the_same_way(target, status):
+    def resolve(host, port):
+        if host == "lost.example":
+            raise socket.gaierror(-2, "Name or service not known")
+        return resolver("10.0.0.5" if host == "inside.example" else "93.184.216.34")(host, port)
+    c = ctx(direct({"guide.example": FakeResponse(301, {"Location": f"https://{target}/b"})}, resolve),
+            FakeOxylabs({"oxylabs": LISTICLE}))
+    c.robots.allowed = lambda url: True
+    out = fetch.fetch_page(PAGE, c)
+    assert (out["status"], out["tried"], c.oxylabs.used) == (status, ["direct"], 0)
+    assert out["final_url"] == f"https://{target}/b"
+
+
+def used_up(left=0):
+    """Oxylabs with this much of the run's allowance left; its plain route gives a thin text."""
+    oxy = FakeOxylabs({"oxylabs": THIN, "oxylabs_js": LISTICLE})
+    oxy.used = oxy.allowance - left
+    return oxy
+
+
+def start_at(c, route):
+    c.routes = {"guide.example": route}
+    return c
+
+
+def test_without_room_a_page_is_put_off():
+    out = fetch.fetch_page(PAGE, start_at(ctx(FakeDirect(), used_up()), "oxylabs"))         # before any route
+    assert (out["status"], out["tried"]) == ("deferred", [])
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(**REFUSES), used_up()))                     # after a refused direct one
+    assert (out["status"], out["tried"]) == ("deferred", ["direct"])
+    out = fetch.fetch_page(PAGE, start_at(ctx(FakeDirect(), used_up(left=1)), "oxylabs"))   # thin text in hand: kept
+    assert (out["status"], out["tried"], out["extracted"]["title"]) == ("ok", ["oxylabs"], "App")
+
+
+def test_a_page_put_off_between_the_oxylabs_routes_keeps_its_cost(monkeypatch):
+    oxylabs_answers(monkeypatch, scraped(LISTICLE, 500))
+    oxy = fetch.OxylabsRoute("key", 3)
+    oxy.used = 2
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(**REFUSES), oxy))
+    assert (out["status"], out["tried"]) == ("deferred", ["direct", "oxylabs"]) and out["cost"] > 0
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(**REFUSES), fetch.OxylabsRoute("key", 1)))
+    assert out["status"] == "failed"   # it had a whole run's allowance: no later run has more for it
+
+
+def test_a_missing_page_is_gone_even_with_a_thin_text_in_hand(monkeypatch):
+    oxylabs_answers(monkeypatch, scraped(NOT_FOUND, 404))
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(body=THIN), fetch.OxylabsRoute("key", 10)))
+    assert (out["status"], out["tried"], out["extracted"]) == ("gone", ["direct", "oxylabs_js"], None)
+
+
+@pytest.mark.parametrize("start", ["oxylabs", "oxylabs_js"])
+def test_an_account_refused_on_the_last_oxylabs_route_is_not_the_pages_fault(monkeypatch, start):
+    monkeypatch.setitem(fetch.cfg(), "proxy", "first")
+
+    def scrape(url, js, location, timeout):
+        if js:
+            raise retry.QuotaExceeded("HTTP 429", response=None)
+        return scraped(LISTICLE, 500)
+    monkeypatch.setattr(oxylabs, "scrape", scrape)
+    out = fetch.fetch_page(PAGE, start_at(ctx(FakeDirect(**REFUSES), fetch.OxylabsRoute("key", 10)), start))
+    assert out["tried"][-2:] == ["oxylabs_js", "direct"]
+    assert out["status"] == "failed" and out["error"].startswith(fetch.REFUSED)   # its job is given back
+    out = fetch.fetch_page(PAGE, start_at(ctx(FakeDirect(), fetch.OxylabsRoute("key", 10)), start))
+    assert (out["status"], out["route"]) == ("ok", "direct")
+
+
+@pytest.mark.parametrize("oxy", [None, FakeOxylabs({}, allowance=0)], ids=["no key", "no allowance"])
+@pytest.mark.parametrize("route", ["oxylabs", "oxylabs_js"])
+def test_a_start_that_cannot_be_used_is_the_first_route_there_is(oxy, route):
+    c = start_at(ctx(FakeDirect(), oxy), route)
+    out = fetch.fetch_page(PAGE, c)
+    assert (out["status"], out["tried"], c.route_for("guide.example")) == ("ok", ["direct"], "direct")
+    assert fetch.fetch_page(PAGE, start_at(ctx(FakeDirect(**REFUSES), oxy), route))["status"] == "blocked"
 
 
 # ---- Extraction --------------------------------------------------------------------------------------------------
@@ -297,13 +443,11 @@ def test_alias_target(page_url, final_url, canonical, expected):
 
 # ---- Storing fetches: no scheduled refetch, aliases, refetch by hand ------------------------------------------
 
-@pytest.fixture
-def scon(tmp_path):
-    from storage import db
-    c = db.connect(tmp_path / "t.db")
-    db.seed(c)
-    yield c
-    c.close()
+@pytest.fixture(params=DATABASES)
+def scon(request, tmp_path):
+    with database(request.param, tmp_path / "t.db") as c:
+        db.seed(c)
+        yield c
 
 
 def cited_page(con, url):
@@ -352,8 +496,6 @@ def test_an_alias_of_a_fetched_page_adds_no_version(scon):
     assert (a["status"], a["alias_of"]) == ("alias", target["id"])
     assert scon.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 1
     assert scon.execute("SELECT current_version_id FROM pages WHERE id = ?", (target["id"],)).fetchone()[0] == first
-    assert fetch_page.refetch(scon, [alias["id"]]) == 1               # an alias refetches the page it points to
-    assert due(scon) == [target["id"]]
 
 
 def test_scheduled_refetch_dates_are_cleared_once(scon):
@@ -366,6 +508,165 @@ def test_scheduled_refetch_dates_are_cleared_once(scon):
     assert fetch_page.clear_refetch_dates(scon) == 1 and due(scon) == []
     fetch_page.refetch(scon, [page["id"]])
     assert fetch_page.clear_refetch_dates(scon) == 0 and due(scon) == [page["id"]]   # once: a refetch by hand stays
+
+
+def state(con, page):
+    return con.execute("SELECT * FROM pages WHERE id = ?", (page["id"],)).fetchone()
+
+
+def work(con, monkeypatch, c):
+    """One run of the task with this context. Returns how many pages it queued."""
+    monkeypatch.setitem(jobqueue.TASKS["fetch_page"], "setup", lambda: {"ctx": c})
+    n = jobqueue.sweep(con, "fetch_page")
+    jobqueue.work(con, "fetch_page")
+    return n
+
+
+def test_an_error_page_makes_no_alias(scon, monkeypatch):
+    page = cited_page(scon, "https://guide.example/best-gardens")
+    oxylabs_answers(monkeypatch, scraped(NOT_FOUND, 404))
+    work(scon, monkeypatch, ctx(FakeDirect(**REFUSES), fetch.OxylabsRoute("key", 10)))
+    p = state(scon, page)
+    assert (p["status"], p["http_status"], p["alias_of"], p["next_fetch"]) == ("gone", 404, None, None)
+    assert scon.execute("SELECT COUNT(*) FROM pages").fetchone()[0] == 1 and due(scon) == []
+
+
+def test_a_failed_lookup_is_tried_again_and_then_listed(scon, monkeypatch):
+    page, d = cited_page(scon, "https://guide.example/best-gardens"), FakeDirect()
+    d.resolve = no_such_name
+    for attempt in range(1, 5):
+        assert work(scon, monkeypatch, ctx(d)) == 1
+        p = state(scon, page)
+        assert (p["status"], p["attempts"], p["next_fetch"] is None) == ("failed", attempt, attempt == 4)
+        scon.execute("UPDATE pages SET next_fetch = ? WHERE next_fetch IS NOT NULL", (f"2026-11-1{attempt}",))
+        scon.commit()
+    assert [x["id"] for x in retries.exhausted_pages(scon)] == [page["id"]]
+
+
+@pytest.mark.parametrize("route", ["oxylabs", "direct"], ids=["before any route", "after a refused direct one"])
+def test_a_page_put_off_is_due_at_the_next_run_once(scon, monkeypatch, route):
+    page = cited_page(scon, "https://guide.example/best-gardens")
+    work(scon, monkeypatch, start_at(ctx(FakeDirect(**REFUSES), used_up()), route))
+    p = state(scon, page)
+    assert (p["status"], p["attempts"]) == (None, 0) and p["next_fetch"] and "waits" in p["last_error"]
+    assert due(scon) == []                                                      # not again in this run
+    scon.execute("UPDATE pages SET next_fetch = '2026-11-13T00:00:00+00:00'")   # later
+    scon.commit()
+    assert [r["key"] for r in fetch_page.scrape_list(scon)] == [f"{page['id']}:2026-11-13T00:00:00+00:00"]
+    assert jobqueue.sweep(scon, "fetch_page") == 1 and jobqueue.sweep(scon, "fetch_page") == 0
+    scon.execute("UPDATE jobs SET status = 'failed' WHERE status = 'queued'")   # had it crashed: listed by that key
+    assert [j["item"] for j in retries.failed_jobs(scon)] == [page["url"]]
+    scon.rollback()
+    work(scon, monkeypatch, ctx(FakeDirect()))
+    p = state(scon, page)
+    assert (p["status"], p["next_fetch"], p["last_error"]) == ("ok", None, None) and due(scon) == []
+
+
+def test_a_refused_account_gives_back_the_pages_it_kept_from_a_route(scon, monkeypatch):
+    pages = [cited_page(scon, f"https://guide{i}.example/") for i in range(3)]
+    oxylabs_answers(monkeypatch, retry.QuotaExceeded("HTTP 429", response=None))
+    monkeypatch.setitem(config.SCRAPER, "workers", 1)   # the first page is refused, the others not asked for
+    work(scon, monkeypatch, ctx(FakeDirect(**REFUSES), fetch.OxylabsRoute("key", 10)))
+    assert [(state(scon, p)["status"], state(scon, p)["attempts"]) for p in pages] == [(None, 0)] * 3
+    assert [tuple(j) for j in scon.execute("SELECT status, attempts FROM jobs")] == [("queued", 0)] * 3
+
+
+OWN = LISTICLE.replace(b'rel="canonical"', b'rel="next"')   # the same text, leading nowhere else
+
+
+def quote(con, page):
+    """A passage of the page that an answer citing it points at, checked on the text the page has now."""
+    source = con.execute("SELECT id FROM sources WHERE page_id = ?", (page["id"],)).fetchone()[0]
+    con.execute("INSERT INTO quotes (source_id, kind, position, text) VALUES (?, 'page', 0, 'a boating lake')",
+                (source,))
+    quotes.check_quotes(con)
+    con.commit()
+
+
+@pytest.fixture
+def alias(scon):
+    """(a page whose canonical link led to another, fetched one, with a quote of it; that other page)"""
+    target = cited_page(scon, "https://guide.example/best-gardens")
+    fetched(scon, target, LISTICLE)
+    page = cited_page(scon, "https://guide.example/old-gardens")
+    fetched(scon, page, LISTICLE)
+    quote(scon, page)
+    assert state(scon, page)["alias_of"] == target["id"]
+    return page, target
+
+
+def read_as(con, page):
+    """The version a page's facts are of, and those its quotes were checked on."""
+    version = con.execute("SELECT version_id FROM page_facts WHERE page_id = ?", (page["id"],)).fetchone()[0]
+    return version, [r[0] for r in con.execute(
+        "SELECT k.version_id FROM quote_checks k JOIN quotes q ON q.id = k.quote_id JOIN sources s "
+        "ON s.id = q.source_id WHERE s.page_id = ?", (page["id"],))]
+
+
+def test_an_alias_fetched_again_that_still_leads_there_is_an_alias_again(scon, alias, monkeypatch):
+    page, target = alias
+    version = state(scon, target)["current_version_id"]
+    assert read_as(scon, page) == (version, [version])
+    assert fetch_page.refetch(scon, [page["id"]]) == 1
+    scon.commit()
+    assert due(scon) == [page["id"]]                       # that address, not its target
+    assert read_as(scon, page) == (None, [])               # the target's text is not its own
+    assert work(scon, monkeypatch, ctx(FakeDirect())) == 1
+    assert (state(scon, page)["status"], state(scon, page)["alias_of"]) == ("alias", target["id"])
+    assert read_as(scon, page) == (version, [version]) and due(scon) == []
+    assert scon.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 1
+
+
+def test_an_alias_fetched_again_can_be_gone(scon, alias, monkeypatch):
+    page, target = alias
+    fetch_page.refetch(scon, [page["id"]])
+    scon.commit()
+    work(scon, monkeypatch, ctx(FakeDirect(status=404, body=NOT_FOUND)))
+    assert (state(scon, page)["status"], state(scon, page)["alias_of"]) == ("gone", None)
+    assert state(scon, target)["status"] == "ok" and due(scon) == []
+
+
+def test_an_alias_fetched_again_can_be_a_page_of_its_own(scon, alias, monkeypatch):
+    page, target = alias
+    assert fetch_page.refetch(scon, [page["id"], target["id"]]) == 2
+    scon.commit()
+    work(scon, monkeypatch, ctx(FakeDirect(body=OWN)))
+    p = state(scon, page)
+    assert (p["status"], p["alias_of"]) == ("ok", None)
+    assert p["current_version_id"] != state(scon, target)["current_version_id"]
+    assert read_as(scon, page) == (p["current_version_id"], [p["current_version_id"]])
+
+
+@pytest.mark.parametrize("oxy, status, attempts", [(None, "blocked", 1), ("used up", None, 0)])
+def test_an_alias_fetched_again_in_vain_is_a_page_to_try_again(scon, alias, monkeypatch, oxy, status, attempts):
+    page, target = alias
+    fetch_page.refetch(scon, [page["id"]])
+    scon.commit()
+    work(scon, monkeypatch, ctx(FakeDirect(**REFUSES), oxy and used_up()))
+    p = state(scon, page)
+    assert (p["status"], p["alias_of"], p["attempts"]) == (status, None, attempts)
+    assert p["next_fetch"] > fetch_page.now() and due(scon) == []
+    assert state(scon, target)["status"] == "ok"
+
+
+def test_an_alias_no_answer_cites_stays_one(scon, alias):
+    """It isn't on the scrape list: nothing would fetch it."""
+    page, target = alias
+    scon.execute("UPDATE sources SET role = 'listed' WHERE page_id = ?", (page["id"],))
+    assert fetch_page.refetch(scon, [page["id"]]) == 0
+    assert state(scon, page)["alias_of"] == target["id"]
+
+
+def test_an_alias_that_had_a_text_of_its_own_goes_back_to_it(scon):
+    page = cited_page(scon, "https://guide.example/old-gardens")
+    own = fetched(scon, page, OWN)["current_version_id"]
+    target = cited_page(scon, "https://guide.example/best-gardens")
+    fetched(scon, target, LISTICLE)
+    assert fetched(scon, page, LISTICLE)["alias_of"] == target["id"]
+    quote(scon, page)
+    fetch_page.refetch(scon, [page["id"]])
+    assert state(scon, page)["status"] == "ok" and due(scon) == [page["id"]]
+    assert read_as(scon, page) == (own, [own])
 
 
 def test_version_diff():
