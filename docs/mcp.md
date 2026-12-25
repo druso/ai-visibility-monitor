@@ -148,4 +148,5 @@ instance's `.env` first
 `.venv/bin/python -c "import psycopg,sys; psycopg.connect(sys.argv[1], autocommit=True).execute(open('role.sql').read())" "${RAILWAY_DB:?}"`.
 The file holds a password: delete it once run. Remove a login with `DROP ROLE geo_mcp_<name>;`. The view
 `source_details` is dropped and recreated whenever the schema is applied, which a new schema version does
-([development.md](development.md#database-code)); `schema_pg.sql` grants it to `geo_mcp` again each time.
+([development.md](development.md#database-code)); `schema_pg.sql` grants it to `geo_mcp` again each time. What
+only the view reads (`domain_types`) needs no grant.

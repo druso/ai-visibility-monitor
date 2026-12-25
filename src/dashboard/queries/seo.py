@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pandas as pd
 
+import config
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
 from storage import config_tables
@@ -19,13 +20,14 @@ def searches(con, f, top=None):
     top = top or config_tables.actions_settings(con)["organic_top"]
     f = replace(f, engines=(ENGINE,))
     base, params = m.base_sql(f, None, ("done", "no_answer"))
+    official = config.types_with("official")
     df = frame(con,
                "SELECT b.response_id, b.run_date, b.prompt_id, b.number, b.branded, b.status, "
                "(SELECT MIN(o.rank) FROM organic_results o JOIN domains d ON d.domain = o.domain "
-               " JOIN brands br ON br.id = d.brand_id WHERE o.response_id = b.response_id AND d.type = 'official' "
-               " AND br.kind IN ('own', 'own_property')) AS best_rank, "
+               " JOIN brands br ON br.id = d.brand_id WHERE o.response_id = b.response_id "
+               f" AND d.type IN ({','.join('?' * len(official))}) AND br.kind IN ('own', 'own_property')) AS best_rank, "
                "COALESCE(a.cites_ours, 0) AS cited "
-               f"FROM ({base}) b LEFT JOIN answer_facts a ON a.response_id = b.response_id", params)
+               f"FROM ({base}) b LEFT JOIN answer_facts a ON a.response_id = b.response_id", [*official, *params])
     df["in_top"] = df["best_rank"].notna() & (df["best_rank"] <= top)
     df["cited"] = df["cited"].astype(bool)
     return df

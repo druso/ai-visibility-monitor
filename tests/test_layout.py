@@ -6,7 +6,7 @@ from pathlib import Path
 SRC = Path(__file__).parent.parent / "src"
 
 # Entry scripts: run as `python src/<name>.py`; may import anything, imported by nothing in src/.
-ENTRY = {"tick", "app", "collect", "rebuild", "scraper", "llm_analysis", "export", "mcp_server"}
+ENTRY = {"tick", "app", "collect", "rebuild", "labels", "scraper", "llm_analysis", "export", "mcp_server"}
 
 # Layer -> the first-party modules it may import (besides itself). Keys are packages or top-level modules;
 # "extraction.parsers" is stricter than the rest of extraction: parsers are pure, and return extraction.model's objects.

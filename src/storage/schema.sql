@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS brands (
 -- Domain labels: type and owner brand per domain (applies to subdomains); what domain_types.csv seeds.
 CREATE TABLE IF NOT EXISTS domain_labels (
     domain      TEXT PRIMARY KEY,
-    type        TEXT NOT NULL,         -- analysis.domains.TYPES
+    type        TEXT NOT NULL,         -- one of config.DOMAIN_TYPES
     brand       TEXT,                  -- brands.name: official = its owner, reseller = the brand resold
     source      TEXT,                  -- where the label came from: domain_types.csv's own value, hand or app
     note        TEXT
@@ -192,7 +192,7 @@ CREATE TABLE IF NOT EXISTS sources (
     linked        INTEGER,               -- a link in the text; NULL likewise
     rank          INTEGER NOT NULL,      -- order of first appearance within the role; pages only linked come last
     title         TEXT,                  -- only linked: the link's text
-    source_name   TEXT,                  -- the engine's label for the source ("City Travel Guide")
+    source_name   TEXT,                  -- the engine's label for the source ("The City Gazette")
     description   TEXT,                  -- the page summary the engine showed
     UNIQUE (response_id, page_id)
 );
@@ -371,11 +371,19 @@ CREATE TABLE IF NOT EXISTS quote_checks (
     PRIMARY KEY (quote_id, version_id)
 );
 
+-- The domain types the instance declares (settings.yaml, domain_types), for the view source_details: a copy of
+-- config.DOMAIN_TYPES, written at every start (storage/config_tables.sync_domain_types()).
+CREATE TABLE IF NOT EXISTS domain_types (
+    type        TEXT PRIMARY KEY,
+    type_group  TEXT NOT NULL,         -- the group the figures show it under
+    role        TEXT                   -- what the code does with it: config.ROLES; NULL = nothing of its own
+);
+
 -- Per domain: its type and owner brand (analysis/domains.py, from domain_types.csv and rules; rebuildable), and
 -- the route the scraper starts with (pre-set in config or learned) and how it has gone.
 CREATE TABLE IF NOT EXISTS domains (
     domain         TEXT PRIMARY KEY,
-    type           TEXT,                 -- official | reseller | … | unclassified: docs/database.md
+    type           TEXT,                 -- one of domain_types, or a label's that isn't: docs/database.md
     brand_id       INTEGER REFERENCES brands(id) ON DELETE SET NULL,   -- official: its owner; reseller: the brand resold
     type_source    TEXT,                 -- csv | rule:institution | rule:lookalike | NULL (unclassified)
     route          TEXT,                 -- learned: oxylabs after direct was blocked twice
@@ -586,16 +594,15 @@ CREATE TABLE IF NOT EXISTS schema_version (
 );
 
 -- Every source with its answer, page, domain type, owner, page type and source facts: the light analyses joined.
--- The owner rule is the one in analysis/domains.owner().
+-- The owner rule is the one in analysis/domains.owner(). A type that isn't declared has no role, and the group `other`.
 DROP VIEW IF EXISTS source_details;
 CREATE VIEW source_details AS
 SELECT s.id AS source_id, s.response_id, r.engine, u.provider, u.run_date,
        s.role, s.marked, s.linked, s.rank, s.page_id,
        p.url, p.domain, COALESCE(d.type, 'unclassified') AS domain_type, b.name AS domain_brand,
-       -- config.DOMAIN_TYPE_GROUPS (a test checks they agree)
-       CASE WHEN d.type IN ('editorial', 'local_guide', 'blog') THEN 'editorial' WHEN d.type IN ('review') THEN 'review' WHEN d.type IN ('forum') THEN 'forum' WHEN d.type IN ('social') THEN 'social' WHEN d.type IN ('institution') THEN 'reference' WHEN d.type IN ('booking', 'tour_operator', 'transport') THEN 'commerce' WHEN d.type IN ('official', 'reseller') THEN d.type ELSE 'other' END AS type_group,
-       CASE WHEN d.type = 'official' AND b.kind IN ('own', 'own_property') THEN 'ours'
-            WHEN d.type = 'official' AND b.kind = 'competitor' THEN 'competitor'
+       COALESCE(t.type_group, 'other') AS type_group, t.role AS domain_role,
+       CASE WHEN t.role = 'official' AND b.kind IN ('own', 'own_property') THEN 'ours'
+            WHEN t.role = 'official' AND b.kind = 'competitor' THEN 'competitor'
             ELSE 'third_party' END AS owner,
        f.page_type, sf.age_days, sf.organic_rank
 FROM sources s
@@ -603,6 +610,7 @@ JOIN responses r ON r.id = s.response_id
 JOIN runs u ON u.id = r.run_id
 JOIN pages p ON p.id = s.page_id
 LEFT JOIN domains d ON d.domain = p.domain
+LEFT JOIN domain_types t ON t.type = COALESCE(d.type, 'unclassified')
 LEFT JOIN brands b ON b.id = d.brand_id
 LEFT JOIN page_facts f ON f.page_id = p.id
 LEFT JOIN source_facts sf ON sf.source_id = s.id;

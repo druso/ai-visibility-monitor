@@ -1,5 +1,6 @@
-"""Domain types and owners: what kind of site a domain is (official site, reseller, review site, institution, …)
-and whose it is (ours, a competitor's, a third party's). Types are defined in docs/database.md.
+"""Domain types and owners: what kind of site a domain is and whose it is (ours, a competitor's, a third party's). The
+types are the instance's own (config.DOMAIN_TYPES); the rules here assign only types that every instance has, those
+named after a role. docs/database.md, "Domain types".
 
 Labels come from the domain_labels table (storage/config_tables.py; the configuration's domain_types.csv seeds it,
 and the app edits it); a label applies to its subdomains unless a more specific one exists. Domains without a row go through the rules (government
@@ -8,13 +9,11 @@ table by sync(); the owner is derived, never stored (owner())."""
 import re
 import unicodedata
 
+import config
 from common.urls import in_domains
 from storage import config_tables
 
-TYPES = config_tables.LABEL_TYPES               # official, reseller, booking, …: config.DOMAIN_TYPE_GROUPS's keys
-UNCLASSIFIED = "unclassified"
 OWN_KINDS = config_tables.OWN_KINDS
-BRAND_TYPES = config_tables.BRAND_TYPES       # the types whose brand column may be set
 MIN_LOOKALIKE = 6                           # folded brand names shorter than this are not matched in domains
 
 
@@ -50,15 +49,16 @@ def classify(domain, labels, brand_names):
     hits = [b for b in brand_names if len(fold(b)) >= MIN_LOOKALIKE and fold(b) in folded]
     if hits:
         return "reseller", max(hits, key=lambda b: len(fold(b))), "rule:lookalike"
-    return UNCLASSIFIED, None, None
+    return config.UNCLASSIFIED, None, None
 
 
 def owner(type_, brand_kind):
-    """ours | competitor | third_party. The view source_details holds the same rule in SQL."""
-    if type_ == "official" and brand_kind in OWN_KINDS:
-        return "ours"
-    if type_ == "official" and brand_kind == "competitor":
-        return "competitor"
+    """ours | competitor | third_party, by the type's role. The view source_details holds the same rule in SQL."""
+    if config.role(type_) == "official":
+        if brand_kind in OWN_KINDS:
+            return "ours"
+        if brand_kind == "competitor":
+            return "competitor"
     return "third_party"
 
 

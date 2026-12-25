@@ -43,12 +43,12 @@ def call_log(tmp_path, monkeypatch):
 
 def run(path, calls, reads=None):
     """[(is_error, text)] of the calls [(tool, args)] through an in-process client. `reads`, a set, collects the
-    tables the queries read (SQLite authorizer)."""
+    tables the queries read (SQLite authorizer), less those a view reads for them: on Postgres that needs no grant."""
     def connect():
         con = db.connect_readonly(path)
         if reads is not None:
-            def auth(action, table, *_):
-                if action == sqlite3.SQLITE_READ and table:
+            def auth(action, table, _column, _database, view):
+                if action == sqlite3.SQLITE_READ and table and not view:
                     reads.add(table)
                 return sqlite3.SQLITE_OK
             con.set_authorizer(auth)

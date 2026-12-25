@@ -41,8 +41,8 @@ def render(f=None):
                 "**competitor's** when it is a competitor's official site, else **third party**. Third-party sites "
                 "are grouped by type:")
     groups = {}
-    for t, g in config.DOMAIN_TYPE_GROUPS.items():
-        groups.setdefault(g, []).append(t)
+    for t, d in config.DOMAIN_TYPES.items():
+        groups.setdefault(d["group"], []).append(t)
     st.dataframe(pd.DataFrame([{"group": g, "domain types": ", ".join(ts)} for g, ts in groups.items()]),
                  hide_index=True, width="stretch")
 
