@@ -27,7 +27,7 @@ runs while the pipeline is paused (setting `scheduler`, started and paused on th
    fetch_page keeps its share of the time;
 7. while LLM batches are out on Azure or sync LLM jobs are queued, stays to keep them moving (drain_llm()): each
    round runs the sync jobs until the next batch check is due (TICK["llm_poll_s"]), then collects the finished
-   batches and submits the next queued jobs, until nothing is waiting or queued or TICK["llm_drain_s"] is up. Azure's
+   batches and submits the next queued jobs, until nothing is waiting or can run or TICK["llm_drain_s"] is up. Azure's
    enqueued-token limit lets only ~200K tokens be in batches at once, and a batch takes minutes, so without this a
    run's batches went out one per tick; a week of sync work at ~500 prompts takes one or two ticks' drains.
 
@@ -126,9 +126,6 @@ def tick(con, dry_run):
             summary.append(f"{stored} answers stored, {left} pending")
         for run_id, provider in {**touched, **pending}.items():   # a run whose every submit failed is finished too
             runs.finish_run(con, run_id, provider)
-        if rejected := alerts.rejected_keys(con):
-            summary.append(", ".join(f"{p} {v.get('reason', 'key rejected')} (since {v['since'][:16]})"
-                                     for p, v in rejected.items()))
         if undeclared := config_tables.undeclared_types(con):   # seed() printed the line that explains it
             summary.append("labels of undeclared types: " + ", ".join(f"{t} {n}" for t, n in undeclared.items()))
         for row in health.alerts(con):   # an engine whose answers lost their sources (storage/health.py)
@@ -188,6 +185,9 @@ def tick(con, dry_run):
         drained = drain_llm(con, time.time() + config.TICK["llm_drain_s"])
         if drained:
             summary.append(drained)
+        if rejected := alerts.rejected_keys(con):   # last: the queue work above meets Azure's
+            summary.append(", ".join(f"{p} {v.get('reason', 'key rejected')} (since {v['since'][:16]})"
+                                     for p, v in rejected.items()))
     return "; ".join(summary) or "nothing to do"
 
 
@@ -211,16 +211,21 @@ def queued_sync(con, tasks):
     return n
 
 
+WORKED = ("done", "queued", "failed", "submitted")   # a round's outcomes that moved a job on: not a release, a rate
+                                                     # wait, a deferral or a failed poll, which the next round repeats
+
+
 def add_counts(totals, counts):
     for k, v in counts.items():
         totals[k] = min(totals.get(k, v), v) if k == "pool lowest" else totals.get(k, 0) + v
 
 
 def drain_llm(con, until, sleep=time.sleep):
-    """Step 6: while LLM batches are out or sync LLM jobs are queued, work the LLM tasks in rounds until nothing is
-    waiting or queued, or `until` (a time.time()). A round with sync work runs it until the next batch check is due
-    (TICK["llm_poll_s"] from the round's start), then polls and submits; a round with only batches out waits
-    TICK["llm_poll_s"] first. Skips a task that failed earlier in this tick. Returns a summary line, or ''."""
+    """Step 7: while LLM batches are out or sync LLM jobs are queued, work the LLM tasks in rounds, up to `until` (a
+    time.time()). A round with sync work runs it until the next batch check is due (TICK["llm_poll_s"] from the round's
+    start), then polls and submits; a round with only batches out waits TICK["llm_poll_s"] first. After a round that
+    moved no job on (WORKED) the next one waits too, or, with no batch out, the drain ends. Skips a task that failed
+    earlier in this tick. Returns a summary line, or ''."""
     tasks = [t for t in analyse.ITEM_TASKS.values() if t in jobqueue.TASKS and t not in FAILED]
 
     def left():
@@ -254,9 +259,9 @@ def drain_llm(con, until, sleep=time.sleep):
                 print(f"[{name}] ERROR while draining: {type(e).__name__}: {str(e)[:200]}")
                 continue
             add_counts(totals, counts)
-            ran += sum(v for k, v in counts.items() if k not in ("pool lowest", "stopped"))
+            ran += sum(counts.get(k, 0) for k in WORKED)
         out, queued = left()
-        stalled = bool(queued) and not ran   # backoff, the monthly limit or a stopped task: no sync job could run
+        stalled = bool(queued) and not ran   # backoff, a rate limit, the monthly limit, a stopped task: none could run
         if stalled and not out:
             break
     line = ", ".join(f"{k}={v}" for k, v in sorted(totals.items()))

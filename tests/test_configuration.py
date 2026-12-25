@@ -77,11 +77,21 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("page_words:\n  product_paths: ['bikes?']\n", "is not a word of an address"),
     ("page_words:\n  product_schemas: [vehicle]\n", "is not a schema.org type"),
     ("page_words:\n  listing_nouns: [on]\n", "True is not a word or two"),
+    ("schedule: 7\n", "schedule must be a mapping"),
+    *[(f"schedule:\n  collect_every_s: {v}\n", "schedule.collect_every_s must be whole days in seconds, 1 to 60 days")
+      for v in (43_200, 129_600, 0, -86_400, 61 * 86_400, "weekly", "true")],   # half a day, a day and a half, ...
     ("scraper:\n  site_methods: {youtube: oxylab}\n", "scraper.site_methods.youtube must be one of oxylabs, off"),
 ])
 def test_unknown_names_stop_the_start(tmp_path, text, message):
     with pytest.raises(config.SettingsError, match=message):
         config.apply_settings(write(tmp_path, text), settings())
+
+
+@pytest.mark.parametrize("days", [1, 7, 60])
+def test_the_collection_interval_is_whole_days(tmp_path, days):
+    target = settings()
+    config.apply_settings(write(tmp_path, f"schedule:\n  collect_every_s: {days * 86_400}\n"), target)
+    assert target["SCHEDULE"]["collect_every_s"] == days * 86_400
 
 
 def test_site_methods_merge_site_by_site(tmp_path):

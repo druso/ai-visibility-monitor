@@ -53,6 +53,19 @@ def test_seed_fills_empty_tables_from_the_files(con):
     assert "natural origin" in ct.setting(con, "explain.orchard_hall")["values"]["keys"]["nature"]
 
 
+def test_a_repeated_prompt_number_is_refused_naming_both_lines(tmp_path):
+    path = tmp_path / "prompts.csv"
+    head = "number,group_code,group_name,text,external_id,analyses\n"
+    path.write_text(head + "1,A,G,First garden?,,\n2,A,G,Second garden?,,\n\n1,B,G,Third garden?,,\n")
+    with pytest.raises(ValueError, match=r"prompts\.csv, line 5: prompt number 1 is already on line 2"):
+        ct.read_prompts_file(path)
+    path.write_text(head + '1,A,G,"First\ngarden?",,\n2,A,G,Second garden?,,\n1,B,G,"Third\n\ngarden?",,\n')
+    with pytest.raises(ValueError, match=r"line 5: prompt number 1 is already on line 2"):   # where each starts
+        ct.read_prompts_file(path)
+    path.write_text(head + "1,A,G,First garden?,,\n2,A,G,Second garden?,,\n")
+    assert [r["number"] for r in ct.read_prompts_file(path)] == [1, 2]
+
+
 def test_seed_leaves_tables_with_rows_alone(con):
     ct.delete_label(con, ED, "rosewoodgardens.com")
     con.execute("UPDATE brands SET patterns = '[\"rose\"]' WHERE name = 'Rosewood Gardens'")

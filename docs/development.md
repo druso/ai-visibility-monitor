@@ -274,7 +274,8 @@ there). The module docstring describes the cycle; the rules a task must respect:
 - **A failed job stays failed** until its version changes, a backfill or a retry by hand
   (`storage/retries.py`: the same row, attempts starting over; [llm_analysis.md](llm_analysis.md#backfills-and-retries)).
 - **Claims:** `running` + `locked_until` (now + `TICK["lease_s"]`) + an attempt counted; `FOR UPDATE SKIP LOCKED` on
-  Postgres. A job left `running` by a tick that died is queued again once its lock expires (at the start of `work()`).
+  Postgres. A job left `running` by a tick that died is queued again, after its `backoff_s`, once its lock
+  expires (at the start of `work()`).
 - **Exceptions:**
   - one of the task's declared `errors`: retried with backoff up to `max_attempts`, then `failed`;
   - `Permanent`: fails at once;
@@ -286,6 +287,8 @@ there). The module docstring describes the cycle; the rules a task must respect:
     attempt and the pool halves;
   - anything else is a bug: in sync mode that job fails; in batch mode the whole claim is released without an
     attempt; either way the task stops for the run, so a bug can't burn every job's attempts.
+- **The end of a run:** a task's `ended(con)` is called at the end of each `work()`, after a `Stop` too, on the main
+  thread. The LLM tasks record there what Azure answered to the run's calls (`tasks/llm.py`, `record_access()`).
 - **Modes per version:** a task's `modes(con)` gives the versions not on its mode (an LLM analysis with only `sync`
   models); `work()` works the batch versions, then the sync ones through `work_pool()`.
 - **The sync pool** (`work_pool()`): the task registers `prepare` (main thread), `call` (a worker thread: never the

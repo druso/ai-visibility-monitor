@@ -47,8 +47,8 @@ TOOLS = {
                   "brand metrics have a row per brand. Metrics:\n" + _metrics(),
     "get_sources": "Who supplies the answers: top_domains and top_pages (by answers using them, with owner: ours / "
                    "competitor / third party, label group and page type), mix (per engine, the share of cited sites "
-                   "by owner and type), gap_matrix (top third-party pages × the brands they name). Use get_page for "
-                   "one page.",
+                   "by owner and type), gap_matrix (top third-party pages × the brands they name: here `limit` and "
+                   "`total` count pages, each with a row per brand). Use get_page for one page.",
     "get_page": "One cited page: its URL, fetched text (cut at max_chars), brands it names, links to us, the answers "
                 "citing it with quotes, and its LLM results.",
     "get_analysis": "An LLM analysis of the answers (default: the main analysis, named by get_overview). Without "

@@ -280,6 +280,10 @@ def main():
             counts = jobqueue.work(con, name, mode="sync" if args.sync else None, limit=args.limit,
                                    workers=args.workers)
             print(f"[{name}] " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "nothing to do"))
+            waiting, until = jobqueue.waiting_retries(con, name)
+            if waiting:
+                print(f"[{name}] {waiting} jobs wait for their next try, the last until {until[:16]} UTC: a later run "
+                      f"or tick takes them.")
 
 
 if __name__ == "__main__":

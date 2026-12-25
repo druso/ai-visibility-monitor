@@ -115,12 +115,28 @@ clause, so a verbatim quote from such a page can still fail when the page's mark
 
 A reply that fails, or a request that errors, is requeued, up to `max_attempts` (3), then `failed`; Azure's content
 filter (a refused request, or a reply it cut off) fails the job at once, since the same request would be refused
-again. Nothing tries a failed job again by itself under the same version ([retries by hand](#backfills-and-retries)). Attempt *n* goes to
+again. Nothing tries a failed job again by itself under the same version ([retries by hand](#backfills-and-retries)).
+
+**The wait between tries** is `backoff_s` of the task (`config.TASKS`: 1800 s), doubled for each further one: a job's
+three tries fall at about 0, 30 and 90 minutes, each at the first tick after its time. It holds for every failed try: a
+request that errored, a reply refused by a check, the jobs of an expired batch, those a tick that died left running. A
+retry by hand starts at once. `llm_analysis.py` run by hand ends with such jobs still queued, and says how many wait and
+until when.
+
+**When Azure can't be reached** (a lost connection, a timeout, HTTP 5xx, after the client's own retries), a sync request
+uses one of its job's tries; a batch submission or a poll uses none, and the next tick repeats it. A run of a task that
+met such errors and not one call that worked records the alert *not reachable*; the end of the next run with a call that
+worked clears it ([deployment.md](deployment.md#the-tick), "Alerts"). An outage longer than about 90 minutes fails the
+sync jobs first tried at its start: queue them again from the Pipeline page, or give the tasks a fourth try
+(`max_attempts: 4`: about 3.5 hours).
+
+Attempt *n* goes to
 the *n*-th of the analysis's models (the last one for every attempt after), so with one model a
 retry goes to the same model: a second model would give output no eval has measured. Only a
 rejected reply's reason is fed back to the model (`last_error` starting "reply rejected: "); after a request error
 the retry is the plain request. The rejected reply is kept in `jobs.rejected`. A refused request keeps Azure's status, body and
-request id in `last_error`. Auth, permission and not-found errors stop the run without using an attempt. Tokens are summed on the job.
+request id in `last_error`. Auth, permission and not-found errors stop the run without using an attempt; a rejected key
+(401, 403) raises its alert on both paths. Tokens are summed on the job.
 
 Models: the analysis's `models`, else `config.TASKS[...]` `batch_models` /
 `sync_models` (default gpt-4.1-mini); request parameters per model family in

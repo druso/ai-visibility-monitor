@@ -132,11 +132,14 @@ def stances(con, f, analysis, record, enum="stance", quote="quote", keys=None, i
 
 
 def top_values(con, f, analysis, record, field="", item_type="answer", versions=None, branded=0, limit=30):
-    """The most frequent values of a list of strings (or a free scalar): value, k (items), n, rate, lo, hi."""
+    """The most frequent values of a list of strings (or a free scalar): value, k (items), n, rate, lo, hi.
+    attrs["total"]: how many values there are before the cut to `limit`."""
     items, rows = _rows(con, f, analysis, item_type, record, versions, branded)
     counts = rows[rows["field"] == field].groupby("value")["item_id"].nunique().sort_values(ascending=False)
     df = pd.DataFrame({"value": counts.index[:limit], "k": counts.values[:limit].astype(int), "n": len(items)})
-    return stats.add_wilson(df)
+    out = stats.add_wilson(df)
+    out.attrs["total"] = len(counts)
+    return out
 
 
 def evaluated(con, analysis, field):

@@ -1,6 +1,7 @@
 """A collection run end to end (plan, submit, poll, store, extract, match brands) through each provider's adapter,
 with the connectors faked: no API calls. On a temporary SQLite database. Run with:  DATABASE_URL= .venv/bin/pytest"""
 import argparse
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -198,6 +199,9 @@ def oxy(monkeypatch):
 def test_poll_outage_keeps_jobs_pending_then_fails_them_late(con, oxy):
     """P3: a network error or HTTP 5xx while polling leaves the job pending; past the grace it is failed
     'unanswered' and --retry-failed sends it again."""
+    clock = [0]   # stands still but for the wait between two polls: one poll per call, however slow the machine
+    oxy.setattr(runs, "time", SimpleNamespace(time=lambda: clock[0],
+                                              sleep=lambda s: clock.__setitem__(0, clock[0] + 1)))
     oxy.setattr(oxylabs, "submit", lambda engine, prompt, location: f"req-{engine}")
     errors = {"req-chatgpt": requests.ConnectionError("reset"), "req-gemini": requests.ReadTimeout("slow"),
               "req-google_ai_overview": http_error(500)}
@@ -208,13 +212,13 @@ def test_poll_outage_keeps_jobs_pending_then_fails_them_late(con, oxy):
     oxy.setattr(oxylabs, "fetch", fetch)
     started = runs.start(con, args("oxylabs"))
     (run_id, _), = started.items()
-    assert runs.poll_pending(con, started, timeout_s=0.2) == (1, 3)
+    assert runs.poll_pending(con, started, timeout_s=0.5) == (1, 3)
     s = statuses(con, run_id)
     assert [s[e] for e in ("chatgpt", "gemini", "google_ai_overview")] == [("pending", None)] * 3
 
     con.execute("UPDATE responses SET submitted_at = '2026-01-01T00:00:00+00:00' WHERE engine = 'chatgpt'")
     con.commit()
-    runs.poll_pending(con, started, timeout_s=0.05)
+    runs.poll_pending(con, started, timeout_s=0.5)
     status, error = statuses(con, run_id)["chatgpt"]
     assert status == "failed" and error.startswith("unanswered:")
     assert runs.start(con, retry_args()) == {run_id: "oxylabs"}

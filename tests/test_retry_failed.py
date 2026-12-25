@@ -15,7 +15,7 @@ from dashboard.queries import configuration as qc
 from storage import config_tables, db, retries
 from tasks import analyse, fetch_page, llm
 from test_analyse import (ANALYSES, REPLY, TEXT, H, add_answer, add_page, add_run, con, fake, status_error,  # noqa: F401
-                          switch_on, swept)
+                          due, switch_on, swept)
 
 __all__ = ["con", "fake"]
 
@@ -152,8 +152,9 @@ def test_the_retry_by_hand_tells_the_model_what_was_refused(con, fake, mode):
     answers(con, 1)
     swept(con)
     fake.reply = lambda body: BAD
-    for _ in range(4 if mode == "batch" else 3):
+    for _ in range(6 if mode == "batch" else 3):                    # batch: a run sends, the next collects
         jobqueue.work(con, ANSWER, mode=mode, limit=1)
+        due(con)
     assert jobs(con)[0]["status"] == "failed"
     assert len(fake.bodies[0]["messages"]) == 2                     # the first request is the plain one
     fake.reply = lambda body: REPLY if len(body["messages"]) == 3 else BAD

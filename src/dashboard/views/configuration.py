@@ -417,7 +417,7 @@ def schedule(editor):
     st.caption("Each collection spends on the providers (one request per prompt and engine) and on Azure for the "
                "analyses: a shorter interval multiplies both. The LLM tasks pause at Azure's monthly limit, if one is "
                "set (settings.yaml); what was spent is on the Pipeline page.")
-    low, high = config_tables.COLLECT_EVERY_DAYS
+    low, high = config.COLLECT_EVERY_DAYS
     with st.form("cfg_schedule"):
         days = st.number_input("Collect every (days)", low, high, int(every), 1)
         if st.form_submit_button("Save", type="primary", disabled=not editor):

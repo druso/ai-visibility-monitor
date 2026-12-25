@@ -23,8 +23,8 @@ Any other exception is taken for a bug: in sync mode that job is failed; in batc
 using an attempt (one bad item must not fail 10,000 jobs); either way the task stops for this run, so a bug can't
 spend every job's attempts (and API calls) in one go. A batch task guards each item itself (item_failed()): one item
 that raises fails only its own job. A poll that raises one of the task's `errors` (a timeout) leaves its batch
-waiting and the next batch is polled. A job left `running` by a tick that died is queued again once its lock has
-expired.
+waiting and the next batch is polled. A job left `running` by a tick that died is queued again, after the same
+wait, once its lock has expired.
 
 Follow-ups need no wiring: a task's sweep reads what other tasks produced, so the next tick queues it.
 """
@@ -67,7 +67,7 @@ class Busy(Exception):
 
 
 def register(name, *, version, sweep, errors=(), setup=None, modes=None, workers=None, prepare=None, call=None,
-             finish=None, submit=None, poll=None, hold=None):
+             finish=None, submit=None, poll=None, hold=None, ended=None):
     """Add a task. version(con) -> its current version, or a list of them; sweep(con, version, reanalyse) -> item
     keys to queue (with several versions: (key, version) pairs; `version` is then the list); setup() -> a context
     passed to the others (e.g. an API client), or None when the task isn't configured (jobs then stay queued).
@@ -78,10 +78,11 @@ def register(name, *, version, sweep, errors=(), setup=None, modes=None, workers
     jobs.output) or None (main thread); workers(con, versions) -> the pool's size (default 1). Batch mode needs
     submit(con, ctx, jobs), which calls wait(), and poll(con, ctx, external_id, jobs) -> Counter of outcomes, which
     calls complete() or fail() for each finished job. hold(con) -> why no more jobs may be claimed now, or None (batches
-    already sent are still polled). `errors`: the exception types worth a retry."""
+    already sent are still polled). ended(con) is called on the main thread at the end of each work(), after a Stop too.
+    `errors`: the exception types worth a retry."""
     TASKS[name] = {"version": version, "sweep": sweep, "errors": tuple(errors), "setup": setup or (lambda: True),
                    "modes": modes, "workers": workers, "prepare": prepare, "call": call, "finish": finish,
-                   "submit": submit, "poll": poll, "hold": hold}
+                   "submit": submit, "poll": poll, "hold": hold, "ended": ended}
 
 
 def rules(name):
@@ -195,6 +196,12 @@ def release_stale(con, name):
     return n
 
 
+def waiting_retries(con, name):
+    """(how many queued jobs wait for their next try, when the last of them is due)."""
+    return tuple(con.execute("SELECT COUNT(*), MAX(run_after) FROM jobs WHERE task = ? AND status = 'queued' "
+                             "AND run_after > ?", (name, now())).fetchone())
+
+
 # ---- Sweep and work ----------------------------------------------------------------------------------------------
 
 def sweep(con, name, reanalyse=None, dry_run=False):
@@ -265,6 +272,8 @@ def work(con, name, deadline=None, mode=None, limit=None, workers=None, sync_s=N
         con.commit()
         print(f"[{name}] Stopped: {e}")
         counts["stopped"] += 1
+    if t["ended"]:
+        t["ended"](con)
     return counts
 
 

@@ -4,7 +4,7 @@ import pytest
 
 import config
 from conftest import DATABASES, database, external
-from storage import config_tables, db
+from storage import alerts, config_tables, db, retries
 
 HEADER = "number,group_code,group_name,text,external_id,analyses\n"
 
@@ -46,11 +46,13 @@ import copy
 import gzip
 import json
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import jobqueue
 import tasks  # noqa: F401  (registers the queue tasks)
+import tick
 from analysis import mentions
 from common.brands import brand_mentions, load_brands
 from tasks import analyse, llm
@@ -113,6 +115,12 @@ def switch_on(con, numbers, since):
 def swept(con, task="analyse_answer"):
     jobqueue.sweep(con, task)
     return sorted(r[0] for r in con.execute("SELECT item_key FROM jobs WHERE task = ? AND status = 'queued'", (task,)))
+
+
+def due(con):
+    """The jobs' waits are over."""
+    con.execute("UPDATE jobs SET run_after = NULL")
+    con.commit()
 
 
 def completion(reply, tokens=(100, 50)):
@@ -372,6 +380,8 @@ def test_failed_quote_requeues_with_the_reply_kept(con, fake):
     assert json.loads(job["rejected"]) == bad
     assert job["input_tokens"] == 100                       # the rejected attempt's tokens count
     assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 0
+    assert not jobqueue.work(con, "analyse_answer", mode="sync")    # it waits first
+    due(con)
     assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 1
     assert job["last_error"].startswith(llm.REJECTED)
     fed = fake.bodies[-1]["messages"][2]["content"]                 # the reason was fed back, without the marker
@@ -386,7 +396,9 @@ def test_a_request_error_is_not_fed_back_as_a_rejected_reply(con, fake):
     swept(con)
     fake.line_status = lambda custom_id: 500 if custom_id.endswith("-1") else 200   # the first attempt's line errs
     jobqueue.work(con, "analyse_answer", mode="batch")              # submit
-    jobqueue.work(con, "analyse_answer", mode="batch")              # collect (the line errs), resend
+    jobqueue.work(con, "analyse_answer", mode="batch")              # collect (the line errs)
+    due(con)
+    jobqueue.work(con, "analyse_answer", mode="batch")              # resend
     job = con.execute("SELECT * FROM jobs").fetchone()
     assert job["attempts"] == 2 and job["last_error"].startswith("HTTP 500")
     assert jobqueue.work(con, "analyse_answer", mode="batch")["done"] == 1
@@ -688,6 +700,9 @@ def test_one_item_that_cannot_be_built_or_stored_fails_alone(con, fake, monkeypa
                         lambda con, job, *a: {}["bug"] if job["id"] == ids[1] else store(con, job, *a))
     fake.status = "in_progress"
     jobqueue.work(con, "analyse_answer", mode="batch")
+    for _ in range(2):                                              # its other two tries
+        due(con)
+        jobqueue.work(con, "analyse_answer", mode="batch")
     first = con.execute("SELECT status, last_error FROM jobs WHERE id = ?", (ids[0],)).fetchone()
     assert first["status"] == "failed" and first["last_error"].startswith("request: ZeroDivisionError")
     fake.status = "completed"
@@ -910,26 +925,33 @@ def test_a_rejected_reply_and_a_refused_request_use_an_attempt_and_go_to_the_nex
 
     sync_fake.script = script
     item_answers(con, 2, analyses=("orchard_hall_luna",))
-    counts = jobqueue.work(con, "analyse_answer", workers=2, limit=2)   # no retry in this run
+    counts = jobqueue.work(con, "analyse_answer", workers=2)
     assert counts["queued"] == 2 and not counts["done"]
     jobs = {r["item_key"].split(":")[1]: r for r in con.execute("SELECT * FROM jobs ORDER BY id")}
     first, second = jobs.values()
     assert first["last_error"].startswith(llm.REJECTED) and first["rejected"]
     assert second["last_error"].startswith("HTTP 400") and second["model"] == LUNA
+    due(con)
     assert jobqueue.work(con, "analyse_answer", workers=2)["done"] == 2
     assert {(r[0], r[1]) for r in con.execute("SELECT model, attempts FROM jobs")} == {(other, 2)}
     assert "rejected" in sync_fake.bodies[-1]["messages"][-1]["content"] or \
            "rejected" in sync_fake.bodies[-2]["messages"][-1]["content"]   # the reason fed back to the next model
 
 
-def test_a_stop_finishes_the_calls_in_flight_and_claims_nothing_more(con, sync_fake, luna):
-    def script(body, n):
-        if "Item 0." in body["messages"][1]["content"]:
-            raise status_error(openai.AuthenticationError, 401)
+def test_a_stop_finishes_the_calls_in_flight_and_claims_nothing_more(con, sync_fake, luna, monkeypatch):
+    handled, late, release = threading.Event(), [], jobqueue.release   # the pool releases the job of the refused call
 
+    def script(body, n):
+        if "Item 0." in body["messages"][1]["content"] and n == 1:   # once: claimed again, it would work
+            raise status_error(openai.AuthenticationError, 401)
+        if not handled.wait(20):   # the good calls end after it, however slow the machine
+            late.append(n)
+
+    monkeypatch.setattr(jobqueue, "release", lambda con, ids: (release(con, ids), handled.set())[0])
     sync_fake.script = script
     item_answers(con, 8)
     counts = jobqueue.work(con, "analyse_answer", workers=4)
+    assert not late, "the pool didn't handle the 401 within 20 s"
     assert counts["stopped"] == 1 and counts["done"] == 3
     assert statuses(con) == [("done", 1)] * 3 + [("queued", 0)] * 5   # the stopped job used no attempt
     assert len(sync_fake.started) == 4
@@ -1030,3 +1052,215 @@ def test_a_batch_analysis_and_a_sync_analysis_in_one_task(con, sync_fake, tmp_pa
     assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 2
     assert con.execute("SELECT model FROM jobs WHERE status = 'done' AND item_key LIKE 'orchard_hall:%'").fetchone()[0] \
         == "gpt-4.1-mini-global-standard"
+
+
+# ---- An outage: the wait between tries, the alert, the drain -----------------------------------------------------
+
+def waits(con):
+    """Minutes each queued job still waits for its next try, by job id (None: it doesn't)."""
+    now = datetime.now(timezone.utc)
+    return [r[0] and round((datetime.fromisoformat(r[0]) - now).total_seconds() / 60)
+            for r in con.execute("SELECT run_after FROM jobs WHERE status = 'queued' ORDER BY id")]
+
+
+def drain(con, monkeypatch, seconds=70):   # longer than one batch check (TICK["llm_poll_s"])
+    """tick.drain_llm() with its waits counted, not slept. Returns (its summary line, the waits)."""
+    slept = []
+    monkeypatch.setattr(tick, "FAILED", [])
+    return tick.drain_llm(con, time.time() + seconds, sleep=slept.append), slept
+
+
+def refuse(error):
+    return lambda body, n: (_ for _ in ()).throw(error())
+
+
+OUTAGES = {"lost connection": lambda: azure_error(openai.APIConnectionError),
+           "timeout": lambda: azure_error(openai.APITimeoutError),
+           "503": lambda: status_error(openai.InternalServerError, 503)}
+
+
+@pytest.mark.parametrize("outage", OUTAGES)
+def test_an_outage_costs_one_try_and_ends_the_drain_with_an_alert(con, sync_fake, luna, monkeypatch, outage):
+    sync_fake.script = refuse(OUTAGES[outage])
+    item_answers(con, 5)
+    line, slept = drain(con, monkeypatch)
+    assert len(sync_fake.started) == 5 and statuses(con) == [("queued", 1)] * 5
+    assert waits(con) == [30] * 5
+    assert "5 sync queued" in line and not slept
+    alert = alerts.rejected_keys(con)["azure"]
+    assert alert["reason"] == alerts.NOT_REACHABLE and alert["since"]
+    # The second try fails too: twice the wait, and the alert keeps its start.
+    con.execute("UPDATE scheduler_state SET version = ? WHERE task = ?",
+                (json.dumps({"azure": {**alert, "since": "2026-11-12T00:00:00+00:00"}}), alerts.TASK))
+    due(con)
+    drain(con, monkeypatch)
+    assert statuses(con) == [("queued", 2)] * 5 and waits(con) == [60] * 5
+    assert alerts.rejected_keys(con)["azure"]["since"] == "2026-11-12T00:00:00+00:00"
+    sync_fake.script = None
+    due(con)
+    drain(con, monkeypatch)
+    assert statuses(con) == [("done", 3)] * 5 and alerts.rejected_keys(con) == {}
+
+
+def test_one_failed_call_among_good_ones_is_no_outage(con, sync_fake, luna):
+    def script(body, n):
+        if "Item 0." in body["messages"][1]["content"]:
+            raise status_error(openai.InternalServerError, 503)
+
+    sync_fake.script = script
+    item_answers(con, 4)
+    counts = jobqueue.work(con, "analyse_answer", workers=1)
+    assert (counts["queued"], counts["done"]) == (1, 3) and alerts.rejected_keys(con) == {}
+
+
+def test_a_refused_request_shows_that_azure_answers(con, sync_fake, luna):
+    alerts.not_reachable(con, "azure", "APITimeoutError")
+    sync_fake.script = refuse(lambda: status_error(openai.BadRequestError, 400))
+    item_answers(con, 1)
+    jobqueue.work(con, "analyse_answer")
+    assert alerts.rejected_keys(con) == {}
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_rejected_key_in_a_sync_call_raises_the_alert_and_uses_no_try(con, sync_fake, luna, monkeypatch, status):
+    cls = {401: openai.AuthenticationError, 403: openai.PermissionDeniedError}[status]
+    sync_fake.script = refuse(lambda: status_error(cls, status))
+    item_answers(con, 6)
+    line, slept = drain(con, monkeypatch)
+    assert statuses(con) == [("queued", 0)] * 6 and "1 rounds" in line and not slept
+    alert = alerts.rejected_keys(con)["azure"]
+    assert alert["reason"] == "key rejected" and f"HTTP {status}" in alert["error"]
+    sync_fake.script = None
+    drain(con, monkeypatch)
+    assert statuses(con) == [("done", 1)] * 6 and alerts.rejected_keys(con) == {}
+
+
+def test_a_rate_limit_or_an_unknown_deployment_is_no_alert(con, sync_fake, luna):
+    item_answers(con, 1)
+    for error in (lambda: status_error(openai.RateLimitError, 429), lambda: status_error(openai.NotFoundError, 404)):
+        sync_fake.script = refuse(error)
+        jobqueue.work(con, "analyse_answer")
+        assert statuses(con) == [("queued", 0)] and alerts.rejected_keys(con) == {}
+
+
+@pytest.mark.parametrize("outage", OUTAGES)
+def test_a_submission_that_cannot_reach_azure_raises_the_alert(con, fake, outage):
+    answers(con, 2)
+    fake.create_error = OUTAGES[outage]()
+    assert jobqueue.work(con, "analyse_answer", mode="batch")["deferred"] == 2
+    assert statuses(con) == [("queued", 0)] * 2
+    assert alerts.rejected_keys(con)["azure"]["reason"] == alerts.NOT_REACHABLE
+    fake.create_error = None
+    assert jobqueue.work(con, "analyse_answer", mode="batch")["submitted"] == 2
+    assert alerts.rejected_keys(con) == {}
+
+
+@pytest.mark.parametrize("outage", OUTAGES)
+def test_a_poll_that_cannot_reach_azure_raises_the_alert(con, fake, outage):
+    answers(con, 2)
+    fake.status = "in_progress"
+    jobqueue.work(con, "analyse_answer", mode="batch")
+    retrieve = fake.batches.retrieve
+    fake.batches.retrieve = lambda batch_id: (_ for _ in ()).throw(OUTAGES[outage]())
+    assert jobqueue.work(con, "analyse_answer", mode="batch")["poll failed"] == 1
+    assert alerts.rejected_keys(con)["azure"]["reason"] == alerts.NOT_REACHABLE
+    fake.batches.retrieve = retrieve
+    jobqueue.work(con, "analyse_answer", mode="batch")
+    assert alerts.rejected_keys(con) == {}
+
+
+@pytest.mark.parametrize("where", ["submit", "poll"])
+def test_a_rejected_key_in_a_batch_raises_the_alert(con, fake, where):
+    answers(con, 2)
+    error = azure_error(openai.AuthenticationError, 401)
+    if where == "poll":
+        fake.status = "in_progress"
+        jobqueue.work(con, "analyse_answer", mode="batch")
+        fake.batches.retrieve = lambda batch_id: (_ for _ in ()).throw(error)
+    fake.create_error = error
+    assert jobqueue.work(con, "analyse_answer", mode="batch")["stopped"] == 1
+    assert alerts.rejected_keys(con)["azure"]["reason"] == "key rejected"
+
+
+@pytest.mark.parametrize("file_id", ["file-out", "file-err"])
+def test_a_key_rejected_while_a_batch_is_downloaded_raises_the_alert(con, fake, file_id):
+    answers(con, 2)
+    fake.status = "in_progress"
+    jobqueue.work(con, "analyse_answer", mode="batch")
+    fake.status, retrieve, content = "completed", fake.batches.retrieve, fake.files.content
+
+    def retrieve_with_errors(batch_id):
+        batch = retrieve(batch_id)
+        fake.files_store["file-err"], batch.error_file_id = "", "file-err"
+        return batch
+
+    def refuse_file(fid):
+        if fid == file_id:
+            raise azure_error(openai.AuthenticationError, 401)
+        return content(fid)
+
+    fake.batches.retrieve, fake.files.content = retrieve_with_errors, refuse_file
+    assert jobqueue.work(con, "analyse_answer", mode="batch")["poll failed"] == 1
+    assert statuses(con) == [("waiting", 1)] * 2                    # collected once the key works
+    assert alerts.rejected_keys(con)["azure"]["reason"] == "key rejected"
+    fake.files.content = content
+    assert jobqueue.work(con, "analyse_answer", mode="batch")["done"] == 2
+    assert alerts.rejected_keys(con) == {}
+
+
+def test_the_jobs_of_an_expired_batch_wait(con, fake, monkeypatch):
+    answers(con, 2)
+    fake.status = "in_progress"
+    jobqueue.work(con, "analyse_answer", mode="batch")
+    fake.status = "expired"
+    line, slept = drain(con, monkeypatch)
+    assert statuses(con) == [("queued", 1)] * 2 and waits(con) == [30, 30] and fake.n_batches == 1
+    assert "1 rounds" in line and len(slept) == 1
+
+
+def test_a_retry_by_hand_clears_the_wait(con, sync_fake, luna, monkeypatch):
+    sync_fake.script = refuse(OUTAGES["503"])
+    item_answers(con, 1)
+    for _ in range(3):
+        drain(con, monkeypatch)
+        due(con) if statuses(con)[0][0] == "queued" else None
+    assert statuses(con) == [("failed", 3)]
+    retries.retry_jobs(con, "editor", [r[0] for r in con.execute("SELECT id FROM jobs")])
+    assert statuses(con) == [("queued", 0)] and waits(con) == [None]
+
+
+def test_the_drain_ends_when_a_round_only_releases_or_defers(con, sync_fake, luna, monkeypatch):
+    sync_fake.script = refuse(lambda: status_error(openai.RateLimitError, 429))
+    item_answers(con, 3)
+    line, slept = drain(con, monkeypatch)
+    assert "1 rounds" in line and "3 sync queued" in line and not slept
+    assert statuses(con) == [("queued", 0)] * 3
+    monkeypatch.setattr(tick.jobqueue, "work", lambda *a, **kw: {
+        "released": 1, "released (rate limit)": 1, "rate waits": 4, "deferred": 2, "poll failed": 1})
+    line, slept = drain(con, monkeypatch)
+    assert "1 rounds" in line and not slept
+
+
+def test_a_round_that_only_releases_waits_while_a_batch_is_out(con, monkeypatch):
+    out = iter([1, 1, 0])   # at the start, after the first round, after the second
+    monkeypatch.setattr(tick, "waiting_batches", lambda c, tasks: next(out))
+    monkeypatch.setattr(tick, "queued_sync", lambda c, tasks: 1)
+    monkeypatch.setattr(tick.jobqueue, "work", lambda *a, **kw: {"released (rate limit)": 1})
+    line, slept = drain(con, monkeypatch)
+    assert "2 rounds" in line and slept == [config.TICK["llm_poll_s"]]
+
+
+def test_a_run_by_hand_says_how_many_jobs_wait_and_until_when(con, sync_fake, luna, monkeypatch, capsys):
+    import llm_analysis
+    item_answers(con, 3)
+    monkeypatch.setattr(llm_analysis.db, "connect", lambda: con)
+    monkeypatch.setattr(llm_analysis.analyse, "sync_definitions", lambda c: {})
+    monkeypatch.setattr("sys.argv", ["llm_analysis.py"])
+    sync_fake.script = refuse(OUTAGES["503"])
+    llm_analysis.main()
+    until = con.execute("SELECT MAX(run_after) FROM jobs").fetchone()[0]
+    assert f"[analyse_answer] 3 jobs wait for their next try, the last until {until[:16]} UTC" in capsys.readouterr().out
+    due(con)
+    sync_fake.script = None
+    llm_analysis.main()
+    assert "wait for their next try" not in capsys.readouterr().out
