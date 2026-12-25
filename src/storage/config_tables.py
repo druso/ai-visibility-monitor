@@ -574,7 +574,7 @@ def switch_analysis(con, editor, analysis, prompt_ids, on):
 
 
 def request_backfill(con, editor, analysis, prompt_ids=None, date_from=None):
-    """Ask the tick to queue an analysis's earlier items (tasks.analyse.backfill_items()). Returns the request id."""
+    """Ask the tick to queue an analysis's earlier items (tasks.analyse.backfill()). Returns the request id."""
     rid = con.execute("INSERT INTO analysis_backfills (analysis, prompt_ids, date_from, requested_at, editor) "
                       "VALUES (?,?,?,?,?) RETURNING id",
                       (analysis, _json(list(prompt_ids)) if prompt_ids is not None else None, date_from, now(),
@@ -586,12 +586,15 @@ def request_backfill(con, editor, analysis, prompt_ids=None, date_from=None):
 
 
 def pending_backfills(con):
-    return con.execute("SELECT id, analysis, prompt_ids, date_from FROM analysis_backfills WHERE done_at IS NULL "
-                       "ORDER BY id").fetchall()
+    return con.execute("SELECT id, analysis, prompt_ids, date_from, editor FROM analysis_backfills "
+                       "WHERE done_at IS NULL ORDER BY id").fetchall()
 
 
-def finish_backfill(con, request_id, n_queued):
-    con.execute("UPDATE analysis_backfills SET done_at = ?, n_queued = ? WHERE id = ?", (now(), n_queued, request_id))
+def finish_backfill(con, request_id, editor, counts):
+    """Mark a request done: its total in n_queued, the counts by kind in the change log. The caller commits."""
+    con.execute("UPDATE analysis_backfills SET done_at = ?, n_queued = ? WHERE id = ?",
+                (now(), sum(counts.values()), request_id))
+    log(con, editor, "analysis_backfills", request_id, {"done_at": None}, {"queued": counts})
 
 
 # ---- Analyses -------------------------------------------------------------------------------------------------------
