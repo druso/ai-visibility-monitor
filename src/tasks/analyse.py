@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 import config
 import jobqueue
 from llm import checks, definitions, flatten, templates, triggers
+from scraping import sites
 from storage import config_tables, db
 from tasks import llm
 
@@ -112,12 +113,16 @@ def _page_sql(d, answer_scope, scope_params, extra=""):
     name = d["name"]
     key = f"'{name}:' || p.id || ':' || v.id"
     where, params = triggers.where(d["config"]["trigger"], d["config"].get("stopper"), "page")
+    # A video or thread is kept under its clean address, which answers may cite only through its aliases.
+    routes = [m.route for m in sites.METHODS.values()]
+    cited = ("EXISTS (SELECT 1 FROM {} JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
+             f"WHERE {{}} = p.id AND s.role = 'cited' AND {answer_scope})")
     sql = (f"SELECT v.id, {key} AS k FROM pages p JOIN page_versions v ON v.id = p.current_version_id "
            "WHERE p.alias_of IS NULL AND v.word_count >= ? "
-           "AND EXISTS (SELECT 1 FROM sources s JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
-           f"WHERE s.page_id = p.id AND s.role = 'cited' AND {answer_scope}) "
+           f"AND ({cited.format('sources s', 's.page_id')} OR (v.route IN ({','.join('?' * len(routes))}) AND "
+           f"{cited.format('pages a JOIN sources s ON s.page_id = a.id', 'a.alias_of')})) "
            f"AND ({where}) {extra} AND {jobqueue.not_queued(key)} ORDER BY v.id")
-    return sql, [config.SCRAPER["min_words"], *scope_params, *params]
+    return sql, [config.SCRAPER["min_words"], *scope_params, *routes, *scope_params, *params]
 
 
 # Switched on for the answer's prompt, from that day.
