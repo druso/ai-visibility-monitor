@@ -12,7 +12,7 @@
 #
 #   a field with an enum               sentiment: negative              or a list of accepted values: [negative, mixed]
 #   ... inside an object               <object>.<field>: <value>
-#   a list of objects with an enum     risks: {present: [price], absent: [booking]}
+#   a list of objects with an enum     risks: {present: [price], absent: [quality]}
 #   an object of objects with an enum  values: {heritage: positive, setting: not_negative}      (a value, or not_<value>)
 #   a list of strings                  false_matches: [Orchard Hall]    exactly these names; [] = none
 #                                      missed_brands: {present: [...], absent: [...]}    case and apostrophes ignored; a

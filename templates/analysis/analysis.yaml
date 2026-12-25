@@ -12,7 +12,7 @@ trigger:
 
 # Optional veto: any one of these conditions stops it (same kinds as trigger).
 # stopper:
-#   brands: [Your Hotel]
+#   brands: [Your Other Brand]
 
 # Optional: Azure deployments per mode, one per attempt (a retry uses the next). Default:
 # config.TASKS["analyse_answer" / "analyse_page"].

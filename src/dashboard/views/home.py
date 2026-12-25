@@ -7,9 +7,6 @@ from dashboard import definitions
 from dashboard.queries import ops
 from dashboard.views import common as c
 
-ENGINE_NAMES = {"chatgpt": "ChatGPT", "gemini": "Gemini", "google_ai_overview": "Google AI Overview",
-                "google_ai_mode": "Google AI Mode"}
-
 # (page path, what it answers): the map of the dashboard, in reading order.
 SECTIONS = [
     ("overview", "Are we visible, is it changing, and against whom? The headline figures with their margins, the "
@@ -55,7 +52,7 @@ def render(f=None):
         "Actions page ranks what to do next.")
 
     st.subheader("How it works")
-    engines = ", ".join(ENGINE_NAMES.get(e, e) for e in p["engines"]) or ", ".join(config.ENGINES)
+    engines = ", ".join(definitions.ENGINE_NAMES.get(e, e) for e in p["engines"]) or ", ".join(config.ENGINES)
     steps = [
         ("Questions", f"{p['prompts']} questions a customer might ask, grouped by theme; {p['non_branded']} don't "
                       "name our brands (the fair test of visibility), the others ask about us by name."),

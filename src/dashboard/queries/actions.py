@@ -38,7 +38,7 @@ STEPS = {
                       "Brand-supporting citation rate on the target prompts"),
     "lift_on_page": ("Ask the site for a fuller mention: a section of our own, our distinctive facts, a link.",
                      "Headline rate on the target prompts"),
-    "counter_risk": ("Answer the risk: send the site current facts (booking, prices, capacity, safety status), and "
+    "counter_risk": ("Answer the risk: send the site current facts (prices, availability, quality, safety), and "
                      "answer it on our own pages too.", "The risk's occurrence in answers"),
     "displace_competitor": ("Publish or improve our page answering the same question as the competitor's page, with "
                             "the facts it gives.", "Visibility on the target prompts"),
