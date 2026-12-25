@@ -13,7 +13,7 @@ import config
 from common.brands import brand_mentions
 from common.urls import in_domains
 from connectors import oxylabs
-from scraping.extract import content_hash
+from scraping.extract import content_hash, safe_join
 
 # route: recorded on the page and its versions, and what says how a stored reply is read. item(url): the id of the
 # video or thread at this URL, or None. address: its one clean address. requests: what one read takes at most.
@@ -141,7 +141,7 @@ def video_id(url):
     elif parts == ["watch"]:
         found = query.get("v", [""])[0]
     else:
-        found = parts[1] if len(parts) > 1 and parts[0] in ("shorts", "embed", "live") else ""
+        found = parts[1] if len(parts) > 1 and parts[0] in ("shorts", "embed", "live", "v") else ""
     return found if VIDEO_ID.fullmatch(found) and found not in NOT_VIDEOS else None
 
 
@@ -189,16 +189,22 @@ def track(tracks, spoken):
 
 # ---- Reddit -------------------------------------------------------------------------------------------------------
 
-THREAD = re.compile(r"(?:/(?:r|u|user)/[^/]+)?/comments/([a-z0-9]+)(?:/|$)", re.I)
+THREAD = re.compile(r"(?:(?:/(?:r|u|user)/[^/]+)?/comments|/gallery)/([a-z0-9]+)(?:/|$)", re.I)
 LEFT_OUT = {"[deleted]", "[removed]", "[ removed by reddit ]"}
 
 # Fields that name a user, besides every author*: blanked in the stored reply.
 USER_FIELDS = {"approved_by", "awarders", "banned_by", "link_author", "mod_reason_by", "mod_reports", "removed_by",
                "user_reports"}
-# u/name and links to a user's page, in Markdown (which escapes _) and in quoted HTML; r/u_name and u_name are a user's
-# own page as a subreddit. Another site's URL is matched first, and kept whole.
-USER = re.compile(r"(https?://(?!(?:[\w-]+\.)*reddit\.com)[^\s<>()\[\]\"&]+)"
-                  r"|(?<![A-Za-z0-9])/?u/[\w\\-]{3,}|/user/[\w\\-]+|(?<![A-Za-z0-9])/?r/u_[\w\\-]+|\Au_[\w-]+\Z", re.I)
+# Addresses on Reddit that name a user: their page, their page as a subreddit (r/u_name) and a message to them, plain or
+# percent-encoded in another address. Markdown escapes _.
+SLASH = r"(?:/|%(?:25)*2F)"
+PROFILE = (rf"{SLASH}u(?:ser)?{SLASH}[\w\\-]+|{SLASH}r{SLASH}u\\?_[\w\\-]+"
+           rf"|{SLASH}message{SLASH}compose(?:(?!&(?:quot|[lg]t);)[^\s<>()\[\]\"])*")
+REDDIT_PROFILE = re.compile(rf"(?<=reddit\.com)(?:{PROFILE})", re.I)
+# The same without the site, u/name in a text, and the subreddit and domain of a post on a user's page (u_name,
+# self.u_name). Another site's URL is matched first, and only the Reddit addresses in it are cut.
+USER = re.compile(rf"(https?://(?!(?:[\w-]+\.)*reddit\.com)[^\s<>()\[\]\"&]+)|{PROFILE}"
+                  r"|(?<![A-Za-z0-9])(?:u/[\w\\-]{3,}|r/u\\?_[\w\\-]+)|\A(?:self\.)?u\\?_[\w\\-]+\Z", re.I)
 
 
 def thread_id(url):
@@ -237,13 +243,14 @@ def without_users(node):
         profile = str(node.get("subreddit") or "").lower().startswith("u_")
         return {k: None if k.startswith("author") or k in USER_FIELDS or (profile and k == "subreddit_id")
                 else without_users(v) for k, v in node.items()}
-    return USER.sub(lambda m: m.group(1) or "", node) if isinstance(node, str) else node
+    return USER.sub(lambda m: REDDIT_PROFILE.sub("", m.group(1) or ""), node) if isinstance(node, str) else node
 
 
 def read_thread(listings):
-    """Title, post, then the comments, each followed by its replies."""
+    """Title, post (a crosspost has no text of its own: the original's), then the comments, each with its replies."""
     post = listings[0]["data"]["children"][0]["data"]
-    title, texts = html.unescape(post.get("title") or ""), [written(post.get("selftext"))]
+    original = (post.get("crosspost_parent_list") or [{}])[0]
+    title, texts = html.unescape(post.get("title") or ""), [written(post.get("selftext") or original.get("selftext"))]
 
     def walk(listing):
         for child in listing["data"]["children"]:
@@ -253,7 +260,7 @@ def read_thread(listings):
                     walk(child["data"]["replies"])
     walk(listings[1])
     text = paragraphs(f"# {title}", *texts)
-    linked = post.get("url") if post.get("is_self") is False else None
+    linked = safe_join("https://www.reddit.com/", post.get("url") or "") if post.get("is_self") is False else None
     return {"title": title, "site_name": "Reddit", "published": utc_day(post.get("created_utc")),
             "modified": utc_day(post.get("edited")), "text": text, "links": links_in(text, first=linked)}
 

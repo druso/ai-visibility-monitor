@@ -346,14 +346,17 @@ def main_page(con, hit):
 def one_read(con, pages, ids, ctx):
     """A video or thread is read once in a run, whatever the number of its addresses among the pages: (read_as, done).
     read_as: per page id, the page whose fetch gives its outcome (itself, unless it shares another's). done: the
-    outcomes known without a fetch: of what has its text already (store() makes the page its alias), and of what this
-    run asked for in vain (ctx.unread)."""
+    outcomes known without a fetch: of what has its text already (store() makes the page its alias; None for the page
+    that holds the text, when it came through another address since its job was queued), and of what this run asked for
+    in vain (ctx.unread)."""
     read_as, done, first = {i: i for i in ids}, {}, {}
     for i in ids:
         if not (hit := sites.find(pages[i]["url"], ctx.sites)):
             continue
         main = main_page(con, hit)
-        if main and main["id"] != i and main["current_version_id"]:
+        if main and main["id"] == i and main["status"] == "ok" and not main["next_fetch"]:   # set: refetched by hand
+            done[i] = None
+        elif main and main["id"] != i and main["current_version_id"]:
             done[i] = {"page_id": i, "status": "ok", "route": None, "http_status": None, "error": None, "cost": 0.0,
                        "final_url": main["url_key"], "extracted": {}, "body": None, "tried": [], "location": None}
         elif hit.address in ctx.unread:
@@ -404,15 +407,19 @@ def submit(con, ctx_args, jobs):
     to_fetch = [i for i in ids if read_as[i] == i and i not in done]
     with ThreadPoolExecutor(cfg()["workers"]) as pool:
         done.update(zip(to_fetch, pool.map(fetch_one, to_fetch)))
-    ctx.unread |= {out["final_url"]: out for out in (done[i] for i in to_fetch) if not isinstance(out, Exception)
+    ctx.unread |= {out["final_url"]: out for out in (done[i] for i in to_fetch) if isinstance(out, dict)
                    and sites.by_route(out["route"]) and out["status"] in ("gone", "blocked", "failed")}
-    outcomes = [done[i] if read_as[i] == i or isinstance(done[read_as[i]], Exception)
-                else {**done[read_as[i]], "page_id": i, "cost": 0.0} for i in ids]   # one read, paid once
+    outcomes = [done[j] if i == j or isinstance(done[j], Exception) else {**done[j], "page_id": i, "cost": 0.0}
+                for i, j in read_as.items()]   # one read, paid once
     counts = Counter()
     for job, out in zip(jobs, outcomes):
         if isinstance(out, Exception):
             jobqueue.item_failed(con, job, "fetch", out)
             counts["error"] += 1
+            continue
+        if out is None:
+            jobqueue.complete(con, job, json.dumps({"status": "ok", "route": None}))
+            counts["already read"] += 1
             continue
         jobqueue.add_usage(con, job["id"], cost=out["cost"])   # spent, even if storing fails
         if ctx.oxylabs.rejected and out["status"] != "ok" and (out["error"] or "").startswith(REFUSED):

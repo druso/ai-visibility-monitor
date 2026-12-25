@@ -128,7 +128,7 @@ def read(url, ctx=None):
 @pytest.mark.parametrize("url", [
     WATCH + VIDEO, f"https://m.youtube.com/watch?app=desktop&v={VIDEO}&t=93", f"https://youtu.be/{VIDEO}?t=5",
     f"https://www.youtube.com/shorts/{VIDEO}", f"https://youtube.com/embed/{VIDEO}?start=4",
-    f"https://www.youtube.com/live/{VIDEO}/",
+    f"https://www.youtube.com/live/{VIDEO}/", f"https://www.youtube.com/v/{VIDEO}",
     f"https://consent.youtube.com/m?continue=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{VIDEO}%26cbrd%3D1&gl=VA",
 ])
 def test_every_address_of_a_video_is_the_same_one(oxy, url):
@@ -138,7 +138,7 @@ def test_every_address_of_a_video_is_the_same_one(oxy, url):
 @pytest.mark.parametrize("url", [
     THREAD, "https://old.reddit.com/r/VisitingValdoria/comments/1ABC23", "https://redd.it/1abc23",
     "https://www.reddit.com/comments/1abc23/", THREAD + "k9x8y7/?context=3",
-    "https://www.reddit.com/user/valdoria_walker/comments/1abc23/title/",
+    "https://www.reddit.com/user/valdoria_walker/comments/1abc23/title/", "https://www.reddit.com/gallery/1abc23",
 ])
 def test_every_address_of_a_thread_is_the_same_one(oxy, url):
     assert sites.find(url, sites.active()).address == "https://www.reddit.com/comments/1abc23"
@@ -282,6 +282,15 @@ def test_a_link_post_lists_its_link(oxy):
     assert ex["links"] == [{"url": "https://guide.example/gardens", "text": ""}] and ex["modified"] == "2026-04-13"
 
 
+def test_a_crosspost_has_the_original_text_and_its_link(oxy):
+    original = {"title": "Which garden?", "selftext": "Orchard Hall has the older trees.", "author": "first_poster"}
+    oxy.threads["1abc23"] = thread(is_self=False, selftext="", url="/r/ValdoriaGardens/comments/9zz/which_garden/",
+                                   crosspost_parent_list=[original])
+    ex = read(THREAD)["extracted"]
+    assert ex["text_md"].endswith("Orchard Hall has the older trees.") and len(ex["mentions"]) == 1
+    assert ex["links"] == [{"url": "https://www.reddit.com/r/ValdoriaGardens/comments/9zz/which_garden/", "text": ""}]
+
+
 def test_nothing_stored_names_a_user(oxy):
     shared = {"author": "first_poster", "author_flair_text": "first_poster of Ellerton", "subreddit": "u_first_poster",
               "subreddit_id": "t5_77", "subreddit_name_prefixed": "u/first_poster",
@@ -296,6 +305,24 @@ def test_nothing_stored_names_a_user(oxy):
     for kept in (out["body"].decode(), out["extracted"]["text_md"]):
         assert not re.search(r"tulip|first_poster|strict_mod|valdoria_walker|gardener_one|t2_|t5_77", kept, re.I)
     assert "VisitingValdoria" in out["body"].decode()
+
+
+@pytest.mark.parametrize("text", [
+    "r/u\\_tulip_fan", "https://www.reddit.com/r/u\\_tulip\\_fan/", "u_tulip_fan", "self.u_tulip_fan",
+    "https://www.reddit.com/message/compose/?to=tulip_fan&amp;subject=tulips",
+    "/message/compose?to=/u/tulip_fan",
+    "https://www.reddit.com/login?dest=https%3A%2F%2Fwww.reddit.com%2Fuser%2Ftulip_fan",
+    "https://guide.example/go?to=https://www.reddit.com/user/tulip_fan/comments/",
+    "https://guide.example/go?x=1&u=https%3A%2F%2Fold.reddit.com%2Fu%2Ftulip_fan%2F",
+    "https://guide.example/go?to=https%253A%252F%252Fwww.reddit.com%252Fuser%252Ftulip_fan",
+    "https://guide.example/go?to=https%3A%2F%2Fwww.reddit.com%2Fr%2Fu_tulip_fan"])
+def test_every_way_to_name_a_user_is_cut(text):
+    assert "tulip" not in sites.without_users({"x": text})["x"]
+
+
+def test_a_message_link_is_cut_out_of_its_markup():
+    markup = "&lt;a href=&quot;https://www.reddit.com{}&quot;&gt;write to me&lt;/a&gt; today"
+    assert sites.without_users(markup.format("/message/compose/?to=tulip_fan")) == markup.format("")
 
 
 @pytest.mark.parametrize("text", [
@@ -355,12 +382,12 @@ def cite(con, *addresses):
     return ids
 
 
-def work(con, monkeypatch, allowance=20, key="test"):
+def work(con, monkeypatch, allowance=20, key="test", limit=None):
     """One run of the task."""
     ctx = context(allowance, key)
     monkeypatch.setitem(jobqueue.TASKS["fetch_page"], "setup", lambda: {"ctx": ctx})
     jobqueue.sweep(con, "fetch_page")
-    return jobqueue.work(con, "fetch_page")
+    return jobqueue.work(con, "fetch_page", limit=limit)
 
 
 def state(con, page_id):
@@ -432,7 +459,8 @@ def test_a_read_page_is_refetched_through_any_of_its_addresses(con, oxy, monkeyp
     con.commit()
     oxy.subtitles[VIDEO] = reply(json={"auto_generated": {"en": words("the roses are out")}})
     work(con, monkeypatch)
-    v = con.execute("SELECT * FROM page_versions WHERE id = ?", (state(con, main["id"])["current_version_id"],)).fetchone()
+    current = state(con, main["id"])["current_version_id"]
+    v = con.execute("SELECT * FROM page_versions WHERE id = ?", (current,)).fetchone()
     assert v["text_md"].endswith("the roses are out") and len(oxy.asked) == 4
 
 
@@ -445,7 +473,7 @@ def test_what_a_run_cannot_ask_waits_without_an_attempt(con, oxy, monkeypatch):
     con.commit()
     work(con, monkeypatch, key=None)                              # --direct-only
     assert (state(con, done["id"])["status"], state(con, done["id"])["attempts"]) == ("ok", 0) and len(oxy.asked) == 2
-    con.execute("UPDATE pages SET next_fetch = '2026-11-13T00:00:00+00:00' WHERE next_fetch IS NOT NULL")   # a tick later
+    con.execute("UPDATE pages SET next_fetch = '2026-11-13T00:00:00+00:00' WHERE next_fetch IS NOT NULL")   # later
     con.commit()
     assert sorted(due(con)) == sorted([first, second])
     work(con, monkeypatch)
@@ -468,6 +496,44 @@ def test_a_video_asked_for_in_vain_is_not_asked_again_in_the_run(con, oxy, monke
     work(con, monkeypatch)
     assert [state(con, i)["status"] for i in ids] == ["gone"] * 3
     assert len(oxy.asked) == 1 and spent(con) == pytest.approx(PAGE_PRICE)
+
+
+def test_a_shared_read_that_raises_fails_only_its_own_pages(con, oxy, monkeypatch):
+    a, b, good = cite(con, WATCH + VIDEO + "&t=10", WATCH + VIDEO + "&t=20", WATCH + OTHER)
+    real = fetch_page.fetch_page
+
+    def fails(page, ctx):
+        if VIDEO in page["url"]:
+            raise ValueError("a bug")
+        return real(page, ctx)
+    monkeypatch.setattr(fetch_page, "fetch_page", fails)
+    assert not work(con, monkeypatch, limit=3)["stopped"]
+    jobs = {int(r["item_key"].split(":")[0]): r for r in con.execute("SELECT * FROM jobs")}
+    assert [jobs[i]["last_error"] for i in (a, b)] == ["fetch: ValueError: a bug"] * 2
+    assert jobs[good]["status"] == "done" and jobs[good]["cost"] == pytest.approx(2 * PAGE_PRICE)
+
+
+def test_the_clean_address_in_a_later_claim_is_not_read_again(con, oxy, monkeypatch):
+    monkeypatch.setitem(config.TASKS["fetch_page"], "batch_size", 1)
+    videos = [VIDEO, OTHER, SILENT]
+    timed = skipped(con, *(WATCH + v + "&t=10" for v in videos))
+    clean = skipped(con, *(WATCH + v for v in videos))
+    counts = fetch_page.retry_skipped(con)["oxylabs_youtube"]
+    con.commit()
+    work(con, monkeypatch, limit=4)                                    # the last two stay queued for the next run
+    assert con.execute("SELECT COUNT(*) FROM jobs WHERE status = 'queued'").fetchone()[0] == 2
+    monkeypatch.setitem(oxy.subtitles, VIDEO, reply(json={"auto_generated": {"en": words("another take")}}))
+    work(con, monkeypatch)
+    assert len(oxy.asked) == counts["requests"] == 6 and spent(con) == pytest.approx(counts["cost"])
+    assert [state(con, i)["alias_of"] for i in timed] == clean and due(con) == []
+    assert {state(con, i)["status"] for i in clean} == {"ok"}
+    assert con.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 3
+    assert {r[0] for r in con.execute("SELECT status FROM jobs")} == {"done"}
+    fetch_page.refetch(con, clean[:1])                                 # by hand: read again
+    con.execute("UPDATE pages SET next_fetch = '2026-11-13T00:00:00+00:00' WHERE next_fetch IS NOT NULL")   # later
+    con.commit()
+    work(con, monkeypatch)
+    assert len(oxy.asked) == 8
 
 
 def test_a_refused_account_gives_the_pages_back_and_records_what_was_paid(con, oxy, monkeypatch):

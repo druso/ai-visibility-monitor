@@ -366,7 +366,8 @@ and replies: [providers.md](providers.md#pages).
 - **One read per video or thread:** its addresses (`&t=`, `youtu.be`, `/shorts/`, a consent wall's `continue`, a
   thread's short address or one of its comments) become aliases of the page with the clean address, created if new.
   `one_read()` groups those of one claim before the fetches; a page whose video was read before becomes an alias without
-  a request, and one asked for in vain earlier in the run shares that outcome. `url_key()` knows nothing of this.
+  a request, the clean address's own job is completed without one unless it was refetched by hand, and one asked for in
+  vain earlier in the run shares that outcome. `url_key()` knows nothing of this.
 - **Allowance:** a read reserves all its requests or isn't made. Without room for it (or with `--direct-only`) the
   page is *deferred*: it keeps its status (`blocked` if it had none), uses no attempt and is due for the next run.
 - **All or nothing:** a video whose metadata came and whose subtitles request failed is `failed` and retried, both
@@ -375,9 +376,10 @@ and replies: [providers.md](providers.md#pages).
   title and description spell right, so a brand is found there. The uploader's subtitles come before the automatic ones,
   in the spoken language first. A video without subtitles keeps its title and description, often a thin page.
 - **Reddit's text** is the title, the post, then the comments in order, each followed by its replies; removed and
-  deleted ones are left out, and so are those Reddit only counts (past 500).
+  deleted ones are left out, and so are those Reddit only counts (past 500). A crosspost has the original's text.
 - **No Reddit user is stored:** `without_users()` blanks the fields that name one, crossposts included, and cuts
-  `u/name` and links to user pages out of every text, before the reply is stored. A name written without `u/` stays.
+  `u/name` and Reddit addresses that name a user (their page, a message to them; also inside another site's URL) out of
+  every text, before the reply is stored. A name written without `u/` stays.
 - **What is stored** in `page_versions.html_gz` is the reply as JSON: for YouTube both replies of the provider, for
   Reddit the site's own JSON without its users. `reextract()` reads it with the route's method, on or off. A change to
   a method's reading bumps `scraping/extract.py`'s `VERSION`, like any extraction rule.
