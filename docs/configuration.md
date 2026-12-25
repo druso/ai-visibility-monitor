@@ -66,7 +66,7 @@ tasks:
 scraper:
   since: "2026-01-15"             # only pages cited by answers from runs on or after this date
   domain_routes:                  # sites known to refuse a direct request: the route to start with
-    hard-to-read.example: oxylabs_js    # direct, oxylabs or oxylabs_js (with JavaScript)
+    hard-to-read.example: oxylabs_js    # direct, oxylabs or oxylabs_js (with JavaScript); direct without Oxylabs
 ```
 
 ### Site types
