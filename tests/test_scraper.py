@@ -355,6 +355,28 @@ def test_a_page_put_off_between_the_oxylabs_routes_keeps_its_cost(monkeypatch):
     assert out["status"] == "failed"   # it had a whole run's allowance: no later run has more for it
 
 
+def test_a_missing_page_is_gone_even_with_a_thin_text_in_hand(monkeypatch):
+    oxylabs_answers(monkeypatch, scraped(NOT_FOUND, 404))
+    out = fetch.fetch_page(PAGE, ctx(FakeDirect(body=THIN), fetch.OxylabsRoute("key", 10)))
+    assert (out["status"], out["tried"], out["extracted"]) == ("gone", ["direct", "oxylabs_js"], None)
+
+
+@pytest.mark.parametrize("start", ["oxylabs", "oxylabs_js"])
+def test_an_account_refused_on_the_last_oxylabs_route_is_not_the_pages_fault(monkeypatch, start):
+    monkeypatch.setitem(fetch.cfg(), "proxy", "first")
+
+    def scrape(url, js, location, timeout):
+        if js:
+            raise retry.QuotaExceeded("HTTP 429", response=None)
+        return scraped(LISTICLE, 500)
+    monkeypatch.setattr(oxylabs, "scrape", scrape)
+    out = fetch.fetch_page(PAGE, start_at(ctx(FakeDirect(**REFUSES), fetch.OxylabsRoute("key", 10)), start))
+    assert out["tried"][-2:] == ["oxylabs_js", "direct"]
+    assert out["status"] == "failed" and out["error"].startswith(fetch.REFUSED)   # its job is given back
+    out = fetch.fetch_page(PAGE, start_at(ctx(FakeDirect(), fetch.OxylabsRoute("key", 10)), start))
+    assert (out["status"], out["route"]) == ("ok", "direct")
+
+
 @pytest.mark.parametrize("oxy", [None, FakeOxylabs({}, allowance=0)], ids=["no key", "no allowance"])
 @pytest.mark.parametrize("route", ["oxylabs", "oxylabs_js"])
 def test_a_start_that_cannot_be_used_is_the_first_route_there_is(oxy, route):
@@ -552,6 +574,15 @@ def test_a_refused_account_gives_back_the_pages_it_kept_from_a_route(scon, monke
 OWN = LISTICLE.replace(b'rel="canonical"', b'rel="next"')   # the same text, leading nowhere else
 
 
+def quote(con, page):
+    """A passage of the page that an answer citing it points at, checked on the text the page has now."""
+    source = con.execute("SELECT id FROM sources WHERE page_id = ?", (page["id"],)).fetchone()[0]
+    con.execute("INSERT INTO quotes (source_id, kind, position, text) VALUES (?, 'page', 0, 'a boating lake')",
+                (source,))
+    quotes.check_quotes(con)
+    con.commit()
+
+
 @pytest.fixture
 def alias(scon):
     """(a page whose canonical link led to another, fetched one, with a quote of it; that other page)"""
@@ -559,11 +590,7 @@ def alias(scon):
     fetched(scon, target, LISTICLE)
     page = cited_page(scon, "https://guide.example/old-gardens")
     fetched(scon, page, LISTICLE)
-    source = scon.execute("SELECT id FROM sources WHERE page_id = ?", (page["id"],)).fetchone()[0]
-    scon.execute("INSERT INTO quotes (source_id, kind, position, text) VALUES (?, 'page', 0, 'a boating lake')",
-                 (source,))
-    quotes.check_quotes(scon)
-    scon.commit()
+    quote(scon, page)
     assert state(scon, page)["alias_of"] == target["id"]
     return page, target
 
@@ -610,6 +637,18 @@ def test_an_alias_fetched_again_can_be_a_page_of_its_own(scon, alias, monkeypatc
     assert read_as(scon, page) == (p["current_version_id"], [p["current_version_id"]])
 
 
+@pytest.mark.parametrize("oxy, status, attempts", [(None, "blocked", 1), ("used up", None, 0)])
+def test_an_alias_fetched_again_in_vain_is_a_page_to_try_again(scon, alias, monkeypatch, oxy, status, attempts):
+    page, target = alias
+    fetch_page.refetch(scon, [page["id"]])
+    scon.commit()
+    work(scon, monkeypatch, ctx(FakeDirect(**REFUSES), oxy and used_up()))
+    p = state(scon, page)
+    assert (p["status"], p["alias_of"], p["attempts"]) == (status, None, attempts)
+    assert p["next_fetch"] > fetch_page.now() and due(scon) == []
+    assert state(scon, target)["status"] == "ok"
+
+
 def test_an_alias_no_answer_cites_stays_one(scon, alias):
     """It isn't on the scrape list: nothing would fetch it."""
     page, target = alias
@@ -624,8 +663,10 @@ def test_an_alias_that_had_a_text_of_its_own_goes_back_to_it(scon):
     target = cited_page(scon, "https://guide.example/best-gardens")
     fetched(scon, target, LISTICLE)
     assert fetched(scon, page, LISTICLE)["alias_of"] == target["id"]
+    quote(scon, page)
     fetch_page.refetch(scon, [page["id"]])
-    assert state(scon, page)["status"] == "ok" and read_as(scon, page)[0] == own and due(scon) == [page["id"]]
+    assert state(scon, page)["status"] == "ok" and due(scon) == [page["id"]]
+    assert read_as(scon, page) == (own, [own])
 
 
 def test_version_diff():

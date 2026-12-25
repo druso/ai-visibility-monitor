@@ -100,6 +100,7 @@ def leave_target(con, page):
     con.execute("DELETE FROM quote_checks WHERE quote_id IN (SELECT q.id FROM quotes q JOIN sources s "
                 "ON s.id = q.source_id WHERE s.page_id = ?) AND version_id IN (SELECT id FROM page_versions "
                 "WHERE page_id = ?)", (page["id"], page["alias_of"]))
+    quotes.check_quotes(con, [page["id"]])
     light.page(con, page["id"])
     return True
 

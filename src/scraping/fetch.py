@@ -155,6 +155,7 @@ def fetch_page(page, ctx, start_route=None):
                 waits = waits or ctx.oxylabs.rejected is not None or asked < ctx.oxylabs.allowance
                 continue
             r = ctx.oxylabs.get(url, js=route == "oxylabs_js")
+            waits = waits or ctx.oxylabs.rejected is not None   # refused on this route: not the page's fault
         else:
             r = ctx.direct.get(url)
         cost += r["cost"]

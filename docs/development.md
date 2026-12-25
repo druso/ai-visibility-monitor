@@ -318,8 +318,8 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
   puts it last). The site's own status decides on each of them, before anything of the page is read, so an error page
   is never stored nor makes an alias: 401/403/429 or a challenge page is blocked, any other error failed → the next
   route; 404/410 → `gone`. An Oxylabs reply that names no status is judged by its text, and `http_status` stays NULL.
-  Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no route does better.
-  A domain where direct was blocked twice starts at the route that worked
+  Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no route does better;
+  a 404/410 there is `gone` all the same. A domain where direct was blocked twice starts at the route that worked
   (`domains.route`); `SCRAPER["domain_routes"]` presets some, and an instance adds its own.
 - **Routes that can't be used** (no Oxylabs key, `--direct-only`, `proxy: never`, a `max_oxylabs_per_run` of 0) aren't in
   the list (`routes()`), and a site that would start at one starts at the first there is: every page has a route.
@@ -327,7 +327,7 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
   a page still needed, the page is *deferred*, also after a refused direct request: it keeps its status (NULL if it was
   never fetched), uses no attempt and is due for the next run. A thin text already in hand is stored instead. A page that
   had a whole run's allowance to itself isn't put off, since no later run has more for it. When Oxylabs refuses the
-  account, the pages it kept from a route give their jobs back.
+  account, the pages it refused or kept from a route give their jobs back, unless another route reads them.
 - **Challenge pages** count as blocked: on an error status, a challenge pattern anywhere in the page's start; on a
   200, only in its `<title>` (real pages mention captchas).
 - **Retries:** a failed or blocked page is retried by the sweep after 1, 3, 7 days (`retry_after_days`), then given
