@@ -223,10 +223,11 @@ def pages(con):
 
 def thin_pages(con):
     """Fetched pages whose current text is under SCRAPER["min_words"] words (no page analysis reads them): what the
-    extraction and the rendered route couldn't get, most cited first. html_kb: the stored HTML, gzipped."""
+    extraction and the rendered route couldn't get, or videos without subtitles, most cited first (aliases' answers
+    included). html_kb: the stored page, gzipped."""
     return frame(con, "SELECT p.url, v.route, v.word_count AS words, LENGTH(v.html_gz) / 1024 AS html_kb, "
-                      "(SELECT COUNT(DISTINCT s.response_id) FROM sources s "
-                      " WHERE s.role = 'cited' AND s.page_id = p.id) AS answers "
+                      "(SELECT COUNT(DISTINCT s.response_id) FROM sources s JOIN pages a ON a.id = s.page_id "
+                      " WHERE s.role = 'cited' AND COALESCE(a.alias_of, a.id) = p.id) AS answers "
                       "FROM pages p JOIN page_versions v ON v.id = p.current_version_id "
                       "WHERE p.status = 'ok' AND v.word_count < ? ORDER BY answers DESC, p.url",
                  (config.SCRAPER["min_words"],))

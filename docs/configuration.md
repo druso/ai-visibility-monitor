@@ -40,7 +40,7 @@ Each top-level key names a setting of `src/config.py` in lower case and override
 
 - a mapping merges key by key (a nested mapping too), so only what differs needs writing;
 - anything else (a list, a number, a text) replaces the default;
-- an unknown setting, a provider or task the code doesn't have, a wrong `proxy` or `obey_robots`, or a price or limit that
+- an unknown setting, a provider or task the code doesn't have, a wrong `proxy`, `obey_robots` or `site_methods`, or a price or limit that
   isn't an amount, stops the start with an error naming it.
 
 The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `perspective`,
@@ -84,6 +84,39 @@ redirects:
   proxy: first
   obey_robots: false
 ```
+
+### Site methods
+
+Some sites are read in a way of their own instead of through the general fetch: `scraper.site_methods` names, per site,
+the provider that reads it, or `off`.
+
+| Site | Values | Default | What it reads |
+|---|---|---|---|
+| `youtube` | `oxylabs`, `off` | `oxylabs` | a video: title, description and transcript, two requests |
+| `reddit` | `oxylabs`, `off` | `off` | a thread: the post and its comments, one request |
+
+```yaml
+scraper:
+  site_methods:
+    reddit: oxylabs
+```
+
+- **Turning `reddit` on means not obeying Reddit's robots.txt**, which disallows automated reading of the whole site:
+  the method doesn't read it, whatever `obey_robots` says. That is why it is off by default. It changes nothing for any
+  other site. Whoever runs the instance is responsible for respecting the terms of the sites it reads.
+- **They need Oxylabs:** without its key, or with `proxy: never`, or with a `max_oxylabs_per_run` smaller than what one
+  read takes, a method counts as off. There is no other way in: a page a method reads is never fetched directly.
+- **Off,** a site's pages are treated like any other: YouTube is skipped (`skip_hosts`), Reddit is left to its robots.txt.
+  So are, on or off, the pages a method can't read: a channel, a playlist, a subreddit.
+- **A skipped page stays skipped** when its method is turned on, or the key is set, later. To read those pages, by hand,
+  since it spends:
+
+  ```bash
+  python src/scraper.py --retry-skipped --dry-run   # counts pages, distinct reads, requests and cost; writes nothing
+  python src/scraper.py --retry-skipped             # makes them due and fetches, like any run, all that is due
+  ```
+
+How it works: [development.md](development.md#site-methods).
 
 ## Secrets
 

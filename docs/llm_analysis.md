@@ -32,7 +32,8 @@ the pipeline collects and the dashboard shows the text-search figures, and the P
   uses the same job keys, so nothing is analysed twice.
 - **Items.** Answers: `done`, of a switched-on prompt, from a run on or after the switch date, once the run has
   nothing queued or pending (one batch per collection). Pages: the current version of a page (not an alias, at least
-  `SCRAPER["min_words"]` words) cited by such an answer.
+  `SCRAPER["min_words"]` words) cited by such an answer; for a video or thread read by a
+  [site method](development.md#site-methods), cited itself or through one of its aliases.
 
 ## On the queue
 
