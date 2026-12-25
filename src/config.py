@@ -197,7 +197,8 @@ TASKS = {
 #   proxy         when a request goes through Oxylabs (paid) instead of straight from this machine: "never";
 #                 "fallback": when the direct request is refused or fails; "first": before the direct one, which is
 #                 then the fallback
-#   obey_robots   leave alone what the site's robots.txt disallows, on either route
+#   obey_robots   leave alone what the site's robots.txt disallows, on either route (not asked of a page that a site
+#                 method reads: SCRAPER["site_methods"])
 # Google's source redirects (src/collection/redirects.py): AI Mode's sources are google.com/goto links. Google's
 # robots.txt disallows them: with obey_robots they are not looked up, and those answers lack these sources.
 REDIRECTS = {
@@ -217,7 +218,7 @@ SOURCE_HEALTH = {
 }
 
 # The page scraper (src/tasks/fetch_page.py, src/scraping/). The scrape list is pages cited (not only listed)
-# in answers from runs on or after `since`, minus aliases and skipped hosts.
+# in answers from runs on or after `since`, minus aliases and skipped hosts (less what a site method reads).
 SCRAPER = {
     "since": "1970-01-01",                # ISO date: only answers from runs on or after it (default: all)
     # No scheduled refetch: a fetched page is done; refetch by hand (scraper.py --refetch-page,
@@ -235,6 +236,9 @@ SCRAPER = {
     "location": "US",                     # Oxylabs routes: the engines answer as US users
     "proxy": "fallback",                  # never | fallback | first (above)
     "obey_robots": True,
+    # Sites read in their own way (src/scraping/sites.py): the provider that reads each, or "off". They need an Oxylabs
+    # key. Turning reddit on means not obeying Reddit's robots.txt (docs/configuration.md, "Site methods").
+    "site_methods": {"youtube": "oxylabs", "reddit": "off"},
     "domain_routes": {"tripadvisor.com": "oxylabs_js", "reddit.com": "oxylabs"},   # start there; learned ones in `domains`
     "skip_hosts": ["facebook.com", "instagram.com", "tiktok.com", "youtube.com", "youtu.be", "x.com", "twitter.com",
                    "linkedin.com", "pinterest.com", "threads.net"],
@@ -319,10 +323,12 @@ class SettingsError(ValueError):
 
 
 PROXY = ("never", "fallback", "first")
+SITE_METHODS = {"youtube": ("oxylabs",), "reddit": ("oxylabs",)}   # the providers that can read each site
 
 
 def _check_web(path, key, value):
-    """proxy and obey_robots, of scraper and redirects: a typo must not switch robots.txt off or spend money."""
+    """proxy, obey_robots and site_methods, of scraper and redirects: a typo must not switch robots.txt off or spend
+    money."""
     if not isinstance(value, dict):
         raise SettingsError(f"{path}: {key} must be a mapping")
     if "proxy" in value and value["proxy"] not in PROXY:
@@ -331,6 +337,15 @@ def _check_web(path, key, value):
         raise SettingsError(f"{path}: {key}.obey_robots must be true or false")
     if "routes" in value:
         raise SettingsError(f"{path}: {key}.routes is not a setting: use {key}.proxy")
+    methods = value.get("site_methods", {})
+    if not isinstance(methods, dict):
+        raise SettingsError(f"{path}: {key}.site_methods must be a mapping")
+    for site, provider in methods.items():
+        if site not in SITE_METHODS:
+            raise SettingsError(f"{path}: unknown {key}.site_methods entry {site!r} (known: {', '.join(SITE_METHODS)})")
+        if provider not in (*SITE_METHODS[site], OFF, False):   # YAML reads a bare off as false
+            raise SettingsError(f"{path}: {key}.site_methods.{site} must be one of "
+                                f"{', '.join((*SITE_METHODS[site], OFF))}")
 
 
 def _amount(value):

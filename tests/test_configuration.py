@@ -59,10 +59,23 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("redirects:\n  proxy: off\n", "redirects.proxy must be one of never, fallback, first"),
     ("scraper:\n  obey_robots: 'no'\n", "scraper.obey_robots must be true or false"),
     ("scraper:\n  routes: [direct]\n", "use scraper.proxy"),
+    ("scraper:\n  site_methods: oxylabs\n", "scraper.site_methods must be a mapping"),
+    ("scraper:\n  site_methods: {redit: oxylabs}\n", "unknown scraper.site_methods entry 'redit'"),
+    ("scraper:\n  site_methods: {reddit: on}\n", "scraper.site_methods.reddit must be one of oxylabs, off"),
+    ("scraper:\n  site_methods: {youtube: oxylab}\n", "scraper.site_methods.youtube must be one of oxylabs, off"),
 ])
 def test_unknown_names_stop_the_start(tmp_path, text, message):
     with pytest.raises(config.SettingsError, match=message):
         config.apply_settings(write(tmp_path, text), settings())
+
+
+def test_site_methods_merge_site_by_site(tmp_path):
+    target = settings()
+    assert target["SCRAPER"]["site_methods"] == {"youtube": "oxylabs", "reddit": "off"}
+    config.apply_settings(write(tmp_path, "scraper:\n  site_methods: {reddit: oxylabs}\n"), target)
+    assert target["SCRAPER"]["site_methods"] == {"youtube": "oxylabs", "reddit": "oxylabs"}
+    config.apply_settings(write(tmp_path, "scraper:\n  site_methods: {youtube: off}\n"), target)
+    assert target["SCRAPER"]["site_methods"]["youtube"] is False                       # YAML's reading of a bare off
 
 
 def test_the_azure_limit_is_an_amount_or_none(tmp_path):

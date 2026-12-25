@@ -1,6 +1,7 @@
-"""Fetch one page through its routes and extract it: skip rules (social hosts, files), robots.txt (on
-every route, unless SCRAPER["obey_robots"] is off), then the routes in order (routes()): `direct` (connectors/web.py),
-`oxylabs` and `oxylabs_js` (connectors/oxylabs.py, within this run's allowance). Runs in worker threads: no database. Context is built once per run, in the main thread."""
+"""Fetch one page and extract it. A page its site's method reads (sites.py) goes to that method; any other through skip
+rules (social hosts, files), robots.txt (on every route, unless SCRAPER["obey_robots"] is off), then the routes in
+order (routes()): `direct` (connectors/web.py), `oxylabs` and `oxylabs_js` (connectors/oxylabs.py, within this run's
+allowance). Runs in worker threads: no database. Context is built once per run, in the main thread."""
 import re
 import threading
 from urllib.parse import urlsplit
@@ -13,6 +14,7 @@ from common.urls import in_domains
 from connectors import oxylabs, web
 from connectors.retry import KeyRejected
 from common.brands import load_brands
+from scraping import sites
 from scraping.extract import extract
 
 
@@ -38,37 +40,51 @@ def routes():
 
 
 class OxylabsRoute:
-    """The Oxylabs routes (connectors/oxylabs.py scrape(), without or with JavaScript rendering) with this run's
-    allowance (max_oxylabs_per_run). A rejected key or a used-up quota stops the run."""
+    """The page requests to Oxylabs, of its two routes (get(): without or with JavaScript rendering) and of the site
+    methods (call()), with this run's allowance (max_oxylabs_per_run). A rejected key or a used-up quota stops the
+    run."""
     def __init__(self, key, allowance):
         self.key, self.allowance, self.lock = key, allowance, threading.Lock()
         self.used = 0
         self.rejected = None   # the retry.KeyRejected (or QuotaExceeded) when Oxylabs refuses the account: the run stops
 
-    def available(self):
-        return bool(self.key) and self.rejected is None and self.used < self.allowance
-
-    def reserve(self):
+    def reserve(self, n=1):
+        """Room for n requests, all or none."""
         with self.lock:
-            if not self.available():
+            if not self.key or self.rejected is not None or self.used + n > self.allowance:
                 return False
-            self.used += 1
+            self.used += n
             return True
+
+    def give_back(self, n):
+        with self.lock:
+            self.used -= n
+
+    def refused(self):
+        return f"{REFUSED}: {self.rejected.reason} ({self.rejected})"
+
+    def call(self, route, url, request, cost):
+        """One request (a connector's function without arguments): (its reply, None), or (None, a failed result).
+        cost: what a reply costs, an unreadable one too."""
+        try:
+            return request(), None
+        except KeyRejected as e:
+            self.rejected = e
+            return None, web.result(route, final_url=url, error=self.refused())
+        except oxylabs.ScrapeError as e:
+            return None, web.result(route, final_url=url, error=str(e))
+        except oxylabs.BadReply as e:
+            return None, web.result(route, final_url=url, error=f"Oxylabs reply: {e}", cost=cost)
+        except requests.RequestException as e:
+            return None, web.result(route, final_url=url, error=f"{type(e).__name__}: {e}"[:300])
 
     def get(self, url, js):
         route = "oxylabs_js" if js else "oxylabs"
         cost = config.PROVIDER_PRICES["oxylabs"]["page_js" if js else "page"]
-        try:
-            r = oxylabs.scrape(url, js, cfg()["location"], cfg()["oxylabs_timeout_s"])
-        except KeyRejected as e:
-            self.rejected = e
-            return web.result(route, final_url=url, error=f"{REFUSED}: {e.reason} ({e})")
-        except oxylabs.ScrapeError as e:
-            return web.result(route, final_url=url, error=str(e))
-        except oxylabs.BadReply as e:
-            return web.result(route, final_url=url, error=f"Oxylabs reply: {e}", cost=cost)
-        except requests.RequestException as e:
-            return web.result(route, final_url=url, error=f"{type(e).__name__}: {e}"[:300])
+        r, failure = self.call(
+            route, url, lambda: oxylabs.scrape(url, js, cfg()["location"], cfg()["oxylabs_timeout_s"]), cost)
+        if failure:
+            return failure
         html = r.get("html") or r.get("content") or ""
         status = r.get("status_code") or (200 if html else None)
         return web.result(route, status=status, final_url=(r.get("metadata") or {}).get("url") or url, cost=cost,
@@ -98,11 +114,13 @@ def skip_reason(url):
 
 
 def fetch_page(page, ctx, start_route=None):
-    """Fetch one page through its routes and extract it. Runs in a worker thread: no database. Returns an outcome
-    dict for store()."""
+    """Fetch one page by its site's method or through its routes, and extract it. Runs in a worker thread: no database.
+    Returns an outcome dict for store()."""
     url, cost, tried = page["url"], 0.0, []
     out = {"page_id": page["id"], "status": None, "route": None, "http_status": None, "error": None, "cost": 0.0,
-           "final_url": None, "extracted": None, "body": None, "tried": tried}
+           "final_url": None, "extracted": None, "body": None, "tried": tried, "location": None}
+    if hit := sites.find(url, ctx.sites):
+        return {**out, **sites.fetch(hit, ctx.oxylabs, ctx.brands)}
     if reason := skip_reason(url):
         return {**out, "status": reason}
     reason, _ = web.unsafe(url, ctx.direct.resolve)
@@ -126,7 +144,8 @@ def fetch_page(page, ctx, start_route=None):
             r = ctx.direct.get(url)
         cost += r["cost"]
         tried.append(route)
-        out.update(route=route, http_status=r["status"], final_url=r["final_url"], cost=cost)
+        out.update(route=route, http_status=r["status"], final_url=r["final_url"], cost=cost,
+                   location=None if route == "direct" else cfg()["location"])
         if r["error"] and r["error"].startswith("unsafe"):
             return {**out, "status": "skipped:unsafe", "error": r["error"]}
         if r["error"] == "too large":
@@ -162,12 +181,15 @@ def fetch_page(page, ctx, start_route=None):
 
 
 class Context:
-    """What a run's workers share: the fetchers, robots.txt cache, brands and each domain's starting route."""
+    """What a run's workers share: the fetchers, robots.txt cache, brands, the site methods that are on and each
+    domain's starting route."""
     def __init__(self, con, oxylabs_key=None, oxylabs_allowance=0, direct=None):
         self.direct = direct or web.Direct()
         self.robots = web.Robots(self.direct)
         self.oxylabs = OxylabsRoute(oxylabs_key, oxylabs_allowance)
         self.brands = load_brands(con) if con else []
+        self.sites = sites.active()
+        self.unread = {}   # clean address -> outcome, of the videos and threads this run asked for in vain
         self.routes = {r["domain"]: r["route"] for r in con.execute(
             "SELECT domain, route FROM domains WHERE route IS NOT NULL")} if con else {}
 

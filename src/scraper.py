@@ -2,15 +2,16 @@
 
 Queue task `fetch_page` (jobqueue.py, worked by tick.py): one job per page and due date. The scrape list is the
 `pages` cited (not only listed) by answers from runs on or after SCRAPER["since"],
-minus aliases; a page is due when new, when made due by hand (--refetch, --refetch-page), or when a failed or blocked
-fetch's retry is due (there is no scheduled refetch). Each claimed group is fetched in parallel (SCRAPER["workers"]),
-then stored.
+minus aliases; a page is due when new, when made due by hand (--refetch, --refetch-page, --retry-skipped), or when a
+failed or blocked fetch's retry is due (there is no scheduled refetch). Each claimed group is fetched in parallel
+(SCRAPER["workers"]), then stored.
 
-Per page: skip rules (social hosts, PDFs and other files) -> robots.txt (SCRAPER["obey_robots"]) -> routes in order
-`direct` (requests, SSRF-checked on every redirect hop, pinned to the checked IP, a delay per host) -> `oxylabs`
-(Web Scraper API, when direct is blocked) -> `oxylabs_js` (rendered, when the text is too thin). A domain where
-direct was blocked twice starts at the route that worked (`domains.route`). Extraction: trafilatura (main text as
-Markdown, tables kept) plus metadata, outbound links, a content hash and brand mentions. Fetch errors are recorded
+A video or thread its site's method reads (scraping/sites.py) goes to that method, once whatever the number of its
+addresses. Any other page: skip rules (social hosts, PDFs and other files) -> robots.txt (SCRAPER["obey_robots"]) ->
+routes in order `direct` (requests, SSRF-checked on every redirect hop, pinned to the checked IP, a delay per host) ->
+`oxylabs` (Web Scraper API, when direct is blocked) -> `oxylabs_js` (rendered, when the text is too thin). A domain
+where direct was blocked twice starts at the route that worked (`domains.route`). Extraction: trafilatura (main text
+as Markdown, tables kept) plus metadata, outbound links, a content hash and brand mentions. Fetch errors are recorded
 on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never raise.
 
     python src/scraper.py --list                # the scrape list, with skip reasons, before anything is fetched
@@ -20,6 +21,8 @@ on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never r
     python src/scraper.py --url <url>           # fetch and extract one URL; prints the result, writes nothing
     python src/scraper.py --refetch             # make every fetched page due now and fetch
     python src/scraper.py --refetch-page 740 --refetch-page <url>   # refetch these pages (ids or URLs) now
+    python src/scraper.py --retry-skipped --dry-run   # skipped pages a site method now reads: count and cost
+    python src/scraper.py --retry-skipped       # make them due now and fetch
     python src/scraper.py --versions 740        # a page's versions and how each differs from the one before
 
 A fetched page is done: nothing refetches it on a schedule. Refetch by hand, then compare with --versions; a new
@@ -37,8 +40,8 @@ from storage import db, logs, spend
 import jobqueue
 from scraping.fetch import Context, cfg, fetch_page
 from common import urls
-from scraping import diff
-from tasks.fetch_page import TASK, oxylabs_allowance, refetch, register, scrape_list
+from scraping import diff, sites
+from tasks.fetch_page import TASK, oxylabs_allowance, refetch, register, retry_skipped, scrape_list
 
 
 # ---- CLI ---------------------------------------------------------------------------------------------------------
@@ -60,7 +63,8 @@ def print_list(con, csv_path=None):
     print("Removed by skip rules: " + (", ".join(f"{k} {v}" for k, v in skips.most_common()) or "none")
           + f"; {len(rows) - sum(skips.values())} to fetch.")
     print("Top domains to fetch: " + ", ".join(f"{d} {n}" for d, n in domains.most_common(15)))
-    starts = Counter(Context(con).route_for(r["domain"]) for r in rows if not r["skip"])
+    ctx = Context(con)
+    starts = Counter(r["hit"].method.route if r["hit"] else ctx.route_for(r["domain"]) for r in rows if not r["skip"])
     print("Starting route: " + ", ".join(f"{k} {v}" for k, v in starts.most_common()))
 
 
@@ -74,6 +78,14 @@ def print_status(con):
           f"Oxylabs spend ${spend.jobs_this_month(con, llm=False):.3f} this month")
     for r in con.execute("SELECT route, COUNT(*) n FROM pages WHERE status = 'ok' GROUP BY 1"):
         print(f"  fetched via {r['route']}: {r['n']}")
+
+
+def print_skipped(counts, dry_run):
+    print(f"Skipped pages a site method reads, {'would be ' if dry_run else ''}due again: "
+          + ("; ".join(f"{route}: {c['pages']} pages, {c['reads']} distinct reads, up to {c['requests']} requests, "
+                       f"about ${c['cost']:.3f}" for route, c in sorted(counts.items())) or "none") + ".")
+    print(f"Site methods on: {', '.join(m.route for m in sites.active()) or 'none'} (SCRAPER[\"site_methods\"], with an "
+          f"Oxylabs key); at most {cfg()['max_oxylabs_per_run']} requests a run, the rest at the next.")
 
 
 def page_ids(con, refs):
@@ -141,8 +153,13 @@ def main():
     ap.add_argument("--refetch", action="store_true", help="make every fetched page due now")
     ap.add_argument("--refetch-page", action="append", metavar="ID_OR_URL",
                     help="make this fetched page due now (repeatable); then fetch")
+    ap.add_argument("--retry-skipped", action="store_true",
+                    help="make the skipped pages that a site method now reads due now, and fetch; with --dry-run, only "
+                         "count them, their requests and cost")
     ap.add_argument("--versions", metavar="ID_OR_URL", help="print a page's versions and their differences; exit")
     args = ap.parse_args()
+    if args.retry_skipped and args.direct_only:
+        ap.error("--retry-skipped needs Oxylabs: not with --direct-only")
 
     con = db.connect()
     db.seed(con)
@@ -154,7 +171,13 @@ def main():
         fetch_one_url(con, args.url, args.direct_only)
     elif args.versions:
         print_versions(con, args.versions)
+    elif args.retry_skipped and args.dry_run:
+        print_skipped(retry_skipped(con, dry_run=True), dry_run=True)
     else:
+        if args.retry_skipped:
+            counts = retry_skipped(con)
+            con.commit()
+            print_skipped(counts, dry_run=False)
         if args.refetch or args.refetch_page:
             n = refetch(con, None if args.refetch else page_ids(con, args.refetch_page))
             con.commit()
