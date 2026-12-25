@@ -363,7 +363,8 @@ SQLite the FTS5 query syntax as typed, so the same query can behave differently 
 | `mentions` | tracked brand named in an answer | `response_id`, `brand_id`, `first_pos` (1 = first tracked brand named), `first_char`, `mention_count`, `snippet` (text around the first match) |
 | `product_brands`, `ad_brands`, `place_brands` | tracked brand in a product, an ad or a place | `product_id` / `ad_id` / `place_id`, `brand_id`. Same patterns as `mentions` (`analysis.mentions.object_brands()`); an ad's advertiser and title are matched each on its own |
 | `quote_checks` | page quote × version of its page | `quote_id`, `version_id`, `found` (0/1): whether the passage is on that version (`analysis.quotes.check_quotes()`, against the source's page or the page it is an alias of) |
-| `domains` | domain of a page, organic result, offer, ad, place or fetch | `type` (see [Domain types](#domain-types)), `brand_id` (`official`: its owner; `reseller`: the brand it resells), `type_source` (`csv`, `rule:institution`, `rule:lookalike`, NULL = unclassified). Also the scraper's `route` (learned start route: Oxylabs after direct was blocked twice), `blocked_count`, `last_ok` |
+| `domains` | domain of a page, organic result, offer, ad, place or fetch | `type` (see [Domain types](#domain-types)), `brand_id` (role `official`: its owner; `reseller`: the brand it resells), `type_source` (`csv`, `rule:institution`, `rule:lookalike`, NULL = unclassified). Also the scraper's `route` (learned start route: Oxylabs after direct was blocked twice), `blocked_count`, `last_ok` |
+| `domain_types` | domain type the instance declares | `type`, `type_group`, `role`: a copy of `settings.yaml`'s declaration, made equal to it at every start, so that `source_details` can join it. Not copied between databases |
 | `page_facts` | page | see [Light analyses](#light-analyses) |
 | `answer_facts` | answer with status `done` | see [Light analyses](#light-analyses) |
 | `source_facts` | source | `age_days`, `organic_rank`: see [Light analyses](#light-analyses) |
@@ -585,18 +586,21 @@ rules): `version_id`, `page_type`, `type_rule` (the rule that set it), `is_home`
 `/en`, `/en-us/`, `/index.html`), `path_depth`, text facts, brand order, `links_to_ours` (outbound links to our own
 sites).
 
-`page_type` (`analysis/pages.py`), the first rule that matches:
+`page_type` (`analysis/pages.py`), the first rule that matches. The instance's words are those of its `page_words`
+([configuration.md](configuration.md#page-type-words)):
 
-1. On a `social` domain: `video` (YouTube, TikTok, Instagram reels, Facebook videos, Vimeo URLs), else `social_post`.
-2. On a `forum` domain, unless `is_home`: `thread`.
+1. On a domain whose type has the role `social`: `video` (YouTube, TikTok, Instagram reels, Facebook videos, Vimeo
+   URLs), else `social_post`.
+2. On one whose type has the role `forum`, unless `is_home`: `thread`.
 3. `is_home`: `home`.
-4. `product`: a path segment is, or starts with followed by `-`, one of `tour(s)`, `ticket(s)`, `book`,
-   `booking(s)`, `product(s)`, `activity`, `activities`, `package(s)`, `day-tour(s)` (so `tickets-t1`); or the page's
-   types (`meta_types`) include Product, Offer, AggregateOffer, TouristTrip, Event, Hotel or LodgingBusiness and no
-   article type (a Product nested in a blog post's JSON-LD is no shop).
+4. `product`: a path segment is, or starts with followed by `-`, `product`, `products` or one of the instance's
+   `product_paths` (so `products-from-the-north`); or the page's types (`meta_types`) include Product, Offer,
+   AggregateOffer or one of the instance's `product_schemas`, and no article type (a Product nested in a blog post's
+   JSON-LD is no shop).
 5. Not fetched: `unknown` (rules 1–4 work from the URL and the domain alone).
 6. `listing`: a ranking title ("best …" except best time/way/month/season/price/deal, "top 5", "5 best", "10 … to
-   visit", "most relaxing … hotels", "… vs …", "versus", "compar…", "alternatives"), or 3 or more tracked brands
+   try", "the finest … picks", "… vs …", "versus", "compar…", "alternatives"; also "10 … to" one of the instance's
+   `listing_verbs`, and "most …", "top …" or a number before one of its `listing_nouns`), or 3 or more tracked brands
    named in its headings (a section per brand; a review naming others in passing isn't one).
 7. `article`: types Article, NewsArticle, BlogPosting or `og:type` article; or dated (`published`) with 300+ words.
 8. Otherwise `other`.
@@ -615,14 +619,16 @@ the one the engine saw; known only for fetched, dated pages), `organic_rank` (AI
 the same search's organic results, matched on `url_key`).
 
 The view **`source_details`** joins every source with its answer (engine, provider, run date), page, domain
-(`domain_type`, `domain_brand`, `owner`), `page_type` and source facts.
+(`domain_type`, `type_group`, `domain_role`, `domain_brand`, `owner`), `page_type` and source facts.
 
 ### Domain types
 
 From `domain_labels` (one row per domain, applying to its subdomains unless a more specific row exists; seeded from
-the configuration's `domain_types.csv`, then edited in the app); each type has a generic group
-(`config.DOMAIN_TYPE_GROUPS`, `source_details.type_group`) the dashboard uses. A domain without a label goes through
-two rules (`analysis/domains.py`, `classify()`):
+the configuration's `domain_types.csv`, then edited in the app). The types are the instance's own, declared in its
+`settings.yaml` with a group, which the figures show, and where the code must do something with them a role
+([configuration.md](configuration.md#site-types)); the table `domain_types` holds them for `source_details`
+(`type_group`, `domain_role`). The code asks for a type's role, never for its name. A domain without a label goes through
+two rules (`analysis/domains.py`, `classify()`), which give types named after a role:
 
 1. **Institution:** `.gov`, `.edu`, `.mil`, `.int`, or `.gov.<cc>`, `.govt.<cc>`, `.edu.<cc>`, `.ac.<cc>`,
    `.mil.<cc>` → `institution`.
@@ -635,41 +641,24 @@ Else `unclassified`.
 
 **Labelling** (Configuration › Domain labels, or the seed CSV): `python src/rebuild.py domains --unclassified` lists
 the unclassified domains by the answers citing them, the worklist. **Every tracked brand's own site needs a label**,
-or the lookalike rule calls it a reseller of itself (so do other businesses named after a brand or its place, e.g. a
-hotel called after a tracked brand). Check a lookalike hit's homepage before trusting it: other businesses share
-brand names (a restaurant abroad, a place with a similar name); a wrong hit becomes a label (`official`, no brand).
+or the lookalike rule calls it a reseller of itself (so do other businesses named after a brand or its
+place). Check a lookalike hit's homepage before trusting it: other businesses share brand names (a restaurant abroad, a
+place with a similar name); a wrong hit becomes a label (`official`, no brand).
 
-| Type | Group | What it is |
-|---|---|---|
-| `official` | official | a business's own site; `brand_id` = its owner when tracked |
-| `reseller` | reseller | unofficial seller or lookalike trading on a brand's name; `brand_id` = that brand |
-| `booking` | commerce | OTA or booking marketplace |
-| `tour_operator` | commerce | sells its own tours or transfers |
-| `transport` | commerce | airlines, airports, car and camper rental |
-| `review` | review | review platform |
-| `forum` | forum | discussion and Q&A |
-| `social` | social | social and video platforms |
-| `editorial` | editorial | magazines, newspapers, guidebooks |
-| `local_guide` | editorial | local travel guide sites |
-| `blog` | editorial | personal or small travel blogs |
-| `institution` | reference | tourism boards, government, science |
-| `other` | other | labelled, none of the above |
-| `unclassified` | other | no label, no rule |
-
-**Owner** (in `source_details` and `answer_facts`, never stored): `ours` = `official` with a brand of kind `own` or
-`own_property`; `competitor` = `official` with a competitor brand; `third_party` = everything else, resellers of our
-brands included.
+**Owner** (in `source_details` and `answer_facts`, never stored): `ours` = a type with the role `official` and
+a brand of kind `own` or `own_property`; `competitor` = the same with a competitor brand; `third_party` = everything
+else, resellers of our brands included.
 
 ## Known limits
 
 - **Domain labels** cover only the domains labelled so far (and the two rules); the rest is `unclassified` until
   labelled, so owner and type shares are of the labelled part.
 - **Page types** are rules on the URL, the page's metadata and its headings: reliable for `home` and `listing`,
-  rougher for `article` and `other`, where guide, attraction and FAQ pages blur.
+  rougher for `article` and `other`, where guides, company pages and FAQs blur.
 - **`age_days`** is known for about a fifth of sources (fetched pages with a published date).
 - **An engine's error message can be stored as an answer** (a Gemini "Sorry, something went wrong" as `done`): it
   counts as an answer naming no brand.
-- **An ad card inside an answer can count as a mention** (a Tripadvisor "<Brand> Tours & Tickets" card in
+- **An ad card inside an answer can count as a mention** (a marketplace's "<Brand> offers" card in
   ChatGPT's answer text). The ads ChatGPT gives apart (`ads`) never do.
 - **Products, offers, ads and places are stored and in no figure yet:** no dashboard page or MCP tool reads them.
 - **An offer's or ad's `domain` can be a tracker's:** some links go through an ad network, and the shop behind isn't

@@ -338,6 +338,8 @@ def analyses(editor):
 def labels(editor):
     st.markdown("What kind of site each domain is (and, for official and reseller sites, whose). Every tracked "
                 "brand's own site needs a label, or the lookalike rule calls it a reseller.")
+    if note := _fresh(config_tables.undeclared_note):
+        st.warning(note)
     un = c.q(qc.unlabelled)
     st.markdown("**Most used unlabelled domains** (select one to label it)")
     event = st.dataframe(un, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
@@ -350,7 +352,7 @@ def labels(editor):
         with st.form("cfg_label"):
             cols = st.columns([2, 1, 1, 2])
             domain = cols[0].text_input("Domain", key="cfg_l_domain")
-            type_ = cols[1].selectbox("Type", config_tables.LABEL_TYPES, help=definitions.tooltip("type_group"))
+            type_ = cols[1].selectbox("Type", config_tables.label_types(), help=definitions.tooltip("type_group"))
             brand = cols[2].selectbox("Brand", ["", *sorted(brand_names)],
                                       help="Official: its owner; reseller: the brand it resells. Else empty.")
             note = cols[3].text_input("Note")

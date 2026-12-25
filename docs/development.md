@@ -7,9 +7,9 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 
 ## Code layout
 
-`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `rebuild`, `scraper`, `llm_analysis`,
-`export`, `mcp_server`; `streamlit run src/app.py`), `config.py` (the settings we choose), `jobqueue.py` (the queue)
-and one package per layer. `scripts/` holds the maintainer's tools, which are not in the image: `release_check.py`
+`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `rebuild`, `labels`, `scraper`,
+`llm_analysis`, `export`, `mcp_server`; `streamlit run src/app.py`), `config.py` (the settings we choose), `jobqueue.py`
+(the queue) and one package per layer. `scripts/` holds the maintainer's tools, which are not in the image: `release_check.py`
 ([testing.md](testing.md#before-and-after-a-release)) and `check_neutral.py`
 ([testing.md](testing.md#brand-neutrality)).
 
@@ -60,7 +60,7 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   `ENGINES` and its price in `config.PROVIDER_PRICES`, its branch in the provider's parser (`parse()`) with an entry in that module's
   `VERSION` and `COVERS`, a reply in `tests/test_contract.py`, which every parser must pass, and fixtures in
   `tests/fixtures/`; its row in [database.md](database.md#where-each-reply-gives-its-sources);
-  its name and colour in the dashboard (`ENGINE_NAMES` in `views/home.py` and `views/actions.py`, `ENGINE_COLORS` in
+  its name and colour in the dashboard (`ENGINE_NAMES` in `definitions.py` and `views/actions.py`, `ENGINE_COLORS` in
   `views/common.py`). **Adding a queue task** = a module in `tasks/`, its import line in `tasks/__init__.py`, its
   rules in `config.TASKS`.
 
@@ -78,7 +78,11 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   use of a page, *cited* only the role `cited`; a *mention* is a tracked brand named in a text, never a link.
   `page_versions.links` are a page's outbound links, not sources.
 - **Nothing brand- or industry-specific in code or views.** The brands, prompts and labels are configuration; one
-  deployment tracks one brand set.
+  deployment tracks one brand set. **The core has no list of categories,** not even a neutral one: site types, their groups
+  and an industry's words are declared by the instance ([configuration.md](configuration.md#site-types)). Code that treats
+  some sites differently asks for a role (`config.role()`, `config.types_with()`, `source_details.domain_role`); a new
+  behaviour adds a role to `config.ROLES`, never a type. `tests/test_categories.py` runs a second industry and fails when a
+  category or a word of one industry comes back into the code.
 - **Configuration lives in the database** (`storage/config_tables.py`): brands, prompts, domain labels, settings,
   annotations, every change logged in `config_changes`. `brands.json`, `prompts.csv`, `domain_types.csv` and
   `analyses/<name>/report.yaml` only seed empty tables: editing a file changes nothing in a database that has rows.
@@ -86,7 +90,8 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   The Docker image holds no configuration folder ([configuration.md](configuration.md)): an instance builds `FROM`
   it and copies its own into `/app/config`, or mounts one there.
 - **A configuration change** moves `config_tables.config_version()`; the tick (or `rebuild.py`) then runs
-  `analysis.apply_config()`: answer and page mentions, `prompts.branded`, light analyses. The dashboard writes only
+  `analysis.apply_config()`: answer and page mentions, `prompts.branded`, light analyses. The declared site types and
+  words are part of that version. The dashboard writes only
   configuration tables (through `config_tables`, after `common.editor_form()`) and, on the Pipeline page, queues failed
   work again (`storage/retries.py`, logged); rebuilds, backfills and the retried work are the tick's.
 - **Secrets** come from the service's variables when hosted and, locally, from the environment, the instance's `.env`,
@@ -130,7 +135,8 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 - **A new column on an existing table:** add it to the `CREATE TABLE` in both schemas, to `db.ADDED_COLUMNS` (SQLite
   has no `ADD COLUMN IF NOT EXISTS`, so `db.py` adds missing ones) and as `ALTER TABLE … ADD COLUMN IF NOT EXISTS` in
   `schema_pg.sql`. `CREATE TABLE IF NOT EXISTS` alone adds new tables, never columns.
-- **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version`: a copy gets its own).
+- **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version` and `domain_types`: a copy
+  gets its own, the latter from the configuration it is opened with).
 - **Any other change to an existing table** (a renamed column, a new unique key, rows to merge) is a function in
   `storage/migrations.py`, run before the schema file is applied. It looks at what the database has and does nothing
   where it doesn't apply. The figures read from the migrated rows must hold until the next tick extracts the answers
@@ -240,7 +246,8 @@ place that knows the shape of its replies; what belongs to an engine whoever scr
 
 - **Where they run:** `light.answer()` from `collection.runs.store_result()`, `light.page()` after each page fetch,
   `light.rebuild()` in full (`rebuild.py light`, the tick after a version change, `apply_config()`).
-- **Version** = `light.VERSION` + a hash of the `brands` and `domain_labels` tables. Bump `VERSION` after changing a
+- **Version** = `light.VERSION` + a hash of the `brands` and `domain_labels` tables and of the declared types and
+  words. Bump `VERSION` after changing a
   rule (in any of the four modules); the tick then rebuilds. Mentions, and the brands of products, ads and places, have
   `analysis/mentions.VERSION` (bump after changing a matching rule, there or in `common/brands.py`).
 - Pure functions take plain values; only `light.py` and `domains.sync()` touch the database.
@@ -306,8 +313,8 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
   puts it last). Blocked (401/403/429, a challenge page) or failed →
   the next route. Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no
   route does better. 404/410 → `gone`. A domain where direct was blocked twice starts at the route that worked
-  (`domains.route`); `SCRAPER["domain_routes"]` presets some. Oxylabs routes run within the run's allowance
-  (`max_oxylabs_per_run`).
+  (`domains.route`); `SCRAPER["domain_routes"]` presets some, and an instance adds its own. Oxylabs
+  routes run within the run's allowance (`max_oxylabs_per_run`).
 - **Challenge pages** count as blocked: on an error status, a challenge pattern anywhere in the page's start; on a
   200, only in its `<title>` (real pages mention captchas).
 - **Retries:** a failed or blocked page is retried by the sweep after 1, 3, 7 days (`retry_after_days`), then given

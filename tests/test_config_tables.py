@@ -231,22 +231,7 @@ def test_a_backfill_request_is_queued_by_the_tick(con):
     assert con.execute("SELECT n_queued FROM analysis_backfills").fetchone()[0] == 1
 
 
-# ---- Domain type groups --------------------------------------------------------------------------------------------
-
-def test_the_view_groups_types_as_config_does(con):
-    assert set(ct.LABEL_TYPES) | {"unclassified"} == set(config.DOMAIN_TYPE_GROUPS)
-    rid = add_answer(con, "x")
-    for i, t in enumerate(config.DOMAIN_TYPE_GROUPS):
-        d = f"d{i}.eu"
-        page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?,?,?, '2026-11-02') "
-                           "RETURNING id", (d, f"https://{d}/", d)).fetchone()[0]
-        con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
-                    (rid, page, i))
-        if t != "unclassified":
-            con.execute("INSERT INTO domains (domain, type) VALUES (?,?)", (d, t))
-    got = {r[0]: r[1] for r in con.execute("SELECT domain_type, type_group FROM source_details")}
-    assert got == config.DOMAIN_TYPE_GROUPS
-
+# ---- Settings ------------------------------------------------------------------------------------------------------
 
 def test_the_collection_interval_is_a_logged_setting_with_a_default(con):
     assert ct.collect_every_days(con) == config.SCHEDULE["collect_every_s"] // 86400   # no setting: the default

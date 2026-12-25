@@ -22,8 +22,6 @@ import config
 
 KINDS = ("own", "own_property", "competitor")
 OWN_KINDS = ("own", "own_property")
-LABEL_TYPES = tuple(t for t in config.DOMAIN_TYPE_GROUPS if t != "unclassified")   # analysis.domains.TYPES
-BRAND_TYPES = ("official", "reseller")      # the label types whose brand may be set
 
 # The action rules' thresholds and lever weights; the `actions` setting overrides any of them.
 ACTION_DEFAULTS = {
@@ -203,7 +201,9 @@ def read_reports(root=None):
 
 def seed(con):
     """Fill the empty configuration tables from the seed files; settings missing a key get its default. Tables that
-    have rows are left alone: the database is the source of truth. Commits. Returns the number of prompts added."""
+    have rows are left alone: the database is the source of truth. The declared domain types come from settings.yaml
+    each time, and labels of a type it doesn't declare are named. Commits. Returns the number of prompts added."""
+    sync_domain_types(con)
     if _empty(con, "brands"):
         con.executemany("INSERT INTO brands (name, kind, patterns) VALUES (?,?,?) ON CONFLICT (name) DO NOTHING",
                         [(n, k, json.dumps(p, ensure_ascii=False)) for n, (k, p) in read_brands_file().items()])
@@ -237,7 +237,51 @@ def seed(con):
     con.executemany("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO NOTHING",
                     [(k, _json(v)) for k, v in defaults.items()])
     con.commit()
+    if note := undeclared_note(con):
+        print(note)
     return n_new
+
+
+# ---- Domain types ---------------------------------------------------------------------------------------------------
+
+def label_types():
+    """The types a label can have: every declared one but `unclassified`, which is having no label."""
+    return [t for t in config.DOMAIN_TYPES if t != config.UNCLASSIFIED]
+
+
+def brand_types():
+    """The types whose label can name a brand: the site of its owner, or of one who resells it."""
+    return config.types_with("official", "reseller")
+
+
+def sync_domain_types(con):
+    """Make the table domain_types, which the view source_details reads, what settings.yaml declares. Writes only a
+    difference. The caller commits."""
+    declared = {t: (d["group"], d["role"]) for t, d in config.DOMAIN_TYPES.items()}
+    stored = {r["type"]: (r["type_group"], r["role"])
+              for r in con.execute("SELECT type, type_group, role FROM domain_types")}
+    for t in stored.keys() - declared.keys():
+        con.execute("DELETE FROM domain_types WHERE type = ?", (t,))
+    changed = [(t, *d) for t, d in declared.items() if stored.get(t) != d]
+    if changed:
+        con.executemany("INSERT INTO domain_types (type, type_group, role) VALUES (?,?,?) ON CONFLICT (type) "
+                        "DO UPDATE SET type_group = excluded.type_group, role = excluded.role", changed)
+
+
+def undeclared_types(con):
+    """{type: labels} of the labels whose type settings.yaml doesn't declare. They stay as they are: no role, in the
+    group `other`, until they get a declared type."""
+    return {r[0]: r[1] for r in con.execute("SELECT type, COUNT(*) FROM domain_labels GROUP BY type ORDER BY type")
+            if r[0] not in label_types()}
+
+
+def undeclared_note(con):
+    """A line naming them, or None."""
+    if not (types := undeclared_types(con)):
+        return None
+    return ("Domain labels of a type that settings.yaml doesn't declare, shown in the group "
+            f"'{config.OTHER_GROUP}': " + ", ".join(f"{t} ({n})" for t, n in types.items())
+            + ". Declare the type (domain_types), or give these domains a declared one (src/labels.py).")
 
 
 # ---- Readers --------------------------------------------------------------------------------------------------------
@@ -268,10 +312,13 @@ def labels(con):
 
 
 def our_domains(con):
-    """The domains of our own sites: labelled official, with a brand of kind own or own_property."""
+    """The domains of our own sites: a label whose type has the role official, with a brand of kind own or
+    own_property."""
+    types = config.types_with("official")
     return {r["domain"] for r in con.execute(
-        "SELECT l.domain FROM domain_labels l JOIN brands b ON b.name = l.brand WHERE l.type = 'official' "
-        f"AND b.kind IN ({','.join('?' * len(OWN_KINDS))})", OWN_KINDS)}
+        "SELECT l.domain FROM domain_labels l JOIN brands b ON b.name = l.brand "
+        f"WHERE l.type IN ({','.join('?' * len(types))}) AND b.kind IN ({','.join('?' * len(OWN_KINDS))})",
+        [*types, *OWN_KINDS])}
 
 
 def is_ours(domain, ours):
@@ -315,15 +362,16 @@ def _hash(obj):
 
 
 def matching_hash(con):
-    """Hash of what brand matching and domain classification read: brands and domain labels (the light analyses'
-    version includes it)."""
+    """Hash of what brand matching, domain classification and the page-type rules read: brands, domain labels, and the
+    domain types and words settings.yaml declares (the light analyses' version includes it)."""
     return _hash({"brands": [(b["name"], b["kind"], b["patterns"]) for b in brands(con)],
-                  "labels": sorted((d, t, b) for d, (t, b) in labels(con).items())})
+                  "labels": sorted((d, t, b) for d, (t, b) in labels(con).items()),
+                  "types": config.DOMAIN_TYPES, "words": config.PAGE_WORDS})
 
 
 def config_version(con):
-    """Hash of brands, domain labels and active prompts: when it changes, the tick and rebuild.py rebuild what is
-    derived from them (analysis.apply_config())."""
+    """Hash of brands, domain labels, declared types and words, and active prompts: when it changes, the tick
+    and rebuild.py rebuild what is derived from them (analysis.apply_config())."""
     prompts = [tuple(r) for r in con.execute("SELECT id, text FROM prompts WHERE active = 1 ORDER BY id")]
     return _hash({"matching": matching_hash(con), "prompts": prompts})
 
@@ -460,27 +508,45 @@ def delete_brand(con, editor, name):
 def check_label(domain, type_, brand, brand_names):
     if not domain or "/" in domain or " " in domain:
         raise ConfigError(f"{domain!r} is not a domain (e.g. example.com)")
-    if type_ not in LABEL_TYPES:
-        raise ConfigError(f"unknown type {type_!r} (one of {', '.join(LABEL_TYPES)})")
+    if type_ not in label_types():
+        raise ConfigError(f"unknown type {type_!r} (settings.yaml, domain_types, declares {', '.join(label_types())})")
     if brand and brand not in brand_names:
         raise ConfigError(f"brand {brand!r} is not a tracked brand")
-    if brand and type_ not in BRAND_TYPES:
-        raise ConfigError(f"a brand only goes with {' or '.join(BRAND_TYPES)}")
+    if brand and type_ not in brand_types():
+        raise ConfigError(f"a brand only goes with {' or '.join(brand_types())}")
 
 
-def save_label(con, editor, domain, type_, brand=None, note=None):
+def save_label(con, editor, domain, type_, brand=None, note=None, source="app"):
+    """Add or change a label. Logged and committed. Returns True if something changed."""
     domain, brand, note = domain.strip().lower(), (brand or None), (note or None)
     check_label(domain, type_, brand, brand_names(con))
     row = con.execute("SELECT type, brand, note FROM domain_labels WHERE domain = ?", (domain,)).fetchone()
     before = dict(zip(("type", "brand", "note"), row)) if row else None
     after = {"type": type_, "brand": brand, "note": note}
     if before == after:
-        return
-    con.execute("INSERT INTO domain_labels (domain, type, brand, source, note) VALUES (?,?,?,'app',?) "
+        return False
+    con.execute("INSERT INTO domain_labels (domain, type, brand, source, note) VALUES (?,?,?,?,?) "
                 "ON CONFLICT (domain) DO UPDATE SET type = excluded.type, brand = excluded.brand, "
-                "source = excluded.source, note = excluded.note", (domain, type_, brand, note))
+                "source = excluded.source, note = excluded.note", (domain, type_, brand, source, note))
     log(con, editor, "domain_labels", domain, before, after)
     con.commit()
+    return True
+
+
+def label_changes(con, path=None):
+    """What the labels file has that the table lacks or has otherwise: (new, changed, only_here). new and changed: rows
+    {domain, type, brand, note, source, before}, before the table's {type, brand, note} or None; only_here: the domains
+    labelled in the table alone, which an import leaves. A bad file raises ValueError."""
+    labels, rows = read_labels_file(path, brand_names(con)), _read_label_rows(path)
+    here = {r["domain"]: {"type": r["type"], "brand": r["brand"], "note": r["note"]}
+            for r in con.execute("SELECT domain, type, brand, note FROM domain_labels")}
+    new, changed = [], []
+    for d, (t, b) in labels.items():
+        after = {"type": t, "brand": b, "note": (rows[d].get("note") or "").strip() or None}
+        if here.get(d) != after:
+            (changed if d in here else new).append(
+                {"domain": d, **after, "source": (rows[d].get("source") or "").strip() or None, "before": here.get(d)})
+    return new, changed, sorted(here.keys() - labels.keys())
 
 
 def delete_label(con, editor, domain):

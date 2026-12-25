@@ -15,7 +15,8 @@ runs while the pipeline is paused (setting `scheduler`, started and paused on th
    (storage/health.py);
 4. re-derives past data when a deploy changed a parser or rule (collection/derived.py: re-extraction, mentions,
    light analyses), else rebuilds mentions, page mentions and the light analyses when the configuration (brands,
-   domain labels, active prompts: storage/config_tables.py) changed; reads stored pages again when the
+   domain labels, declared types and words, active prompts: storage/config_tables.py) changed; reads stored pages
+   again when the
    page-extraction rules changed (tasks/fetch_page.reextract(), for up to TICK["pages_reextract_s"], later ticks
    carry on); queues the backfills requested in the app.
    The re-derivation runs while the pipeline is paused too (it calls nothing outside the database);
@@ -128,6 +129,8 @@ def tick(con, dry_run):
         if rejected := alerts.rejected_keys(con):
             summary.append(", ".join(f"{p} {v.get('reason', 'key rejected')} (since {v['since'][:16]})"
                                      for p, v in rejected.items()))
+        if undeclared := config_tables.undeclared_types(con):   # seed() printed the line that explains it
+            summary.append("labels of undeclared types: " + ", ".join(f"{t} {n}" for t, n in undeclared.items()))
         for row in health.alerts(con):   # an engine whose answers lost their sources (storage/health.py)
             print(f"Source health: {health.describe(row)}.")
             summary.append(f"source health: {row['engine']} {row['state']} ({row['provider']} run {row['run_id']})")

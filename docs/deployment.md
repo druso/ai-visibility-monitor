@@ -85,6 +85,8 @@ itself for a moment, so on Postgres:
   - An earlier one, on SQLite, starts, puts its own `source_details` view back and leaves the version at 3; its queries
     fail, and so do the new release's afterwards (`no such column: s.source_type`). No data is lost: apply the schema
     again (next point) with the new release.
+  Schema version 4 only adds to 3 (the table `domain_types`, which `source_details` reads), so a release that works on 3
+  works on it.
 - **Applying it again:** a database with the current version isn't checked, so a view or an index dropped or replaced
   by other code stays so. `DELETE FROM schema_version;` makes the next process that starts apply the whole schema, on
   SQLite and on Postgres; tables that are already in the current shape keep their rows.

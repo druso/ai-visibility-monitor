@@ -10,7 +10,7 @@ from common.brands import brand_mentions, load_brands
 from common.urls import domain as url_domain
 from storage import config_tables
 
-VERSION = 2   # bump when a rule changes (here, in pages.py, text.py or domains.py): version() then changes
+VERSION = 3   # bump when a rule changes (here, in pages.py, text.py or domains.py): version() then changes
 
 PAGE_COLS = ("version_id", "page_type", "type_rule", "is_home", "path_depth", *text.FIELDS, "n_brands",
              "first_brand_id", "names_ours", "ours_first", "links_to_ours")
@@ -18,7 +18,8 @@ BATCH = 200
 
 
 def version(con):
-    """The rules' version and a hash of the brands and domain labels: a full rebuild is due when this changes."""
+    """The rules' version and a hash of what they read (config_tables.matching_hash()): a full rebuild is due
+    when this changes."""
     return f"{VERSION}.{config_tables.matching_hash(con)}"
 
 

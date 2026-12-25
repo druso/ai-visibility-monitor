@@ -1,5 +1,6 @@
 """What Claude reads to choose a tool and explain a figure: the server's instructions and each tool's description.
 The metric and term texts come from dashboard/definitions.py, so they are the dashboard's."""
+import config
 from dashboard import definitions
 from dashboard.queries import metrics as m
 
@@ -9,9 +10,10 @@ def _metrics():
                      f"{d.prompts})" for k, d in sorted(definitions.METRICS.items()) if k in m.METRICS)
 
 
-INSTRUCTIONS = f"""Read-only access to this instance's AI visibility tracking data: AI answers (ChatGPT, Gemini, Google AI Overview,
-Google AI Mode) to a fixed set of prompts, collected weekly, with the brands they name, the sources they cite and LLM
-analyses of them. The figures are the tracking dashboard's own, computed with its definitions.
+INSTRUCTIONS = f"""Read-only access to this instance's AI visibility tracking data: AI answers
+({definitions.ENGINES}) to a fixed set of prompts, asked as a user in {", ".join(config.LOCATIONS)}
+on a schedule (get_overview: `collect_every_days`), with the brands they name, the sources they cite and LLM analyses
+of them. The figures are the tracking dashboard's own, computed with its definitions.
 
 How to read the figures:
 - {definitions.TERMS['window'].short} Every window tool says the window and filters it used: state them.

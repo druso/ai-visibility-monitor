@@ -12,10 +12,11 @@ default `config/` next to `src/`; in the Docker image `/app/config`).
 | `prompts.csv` | seed of the `prompts` table and the analyses switched on per prompt | no prompts until added in Configuration |
 | `domain_types.csv` | seed of `domain_labels`: a domain's type and owner brand | domains are typed by the built-in rules only |
 | `analyses/<name>/` | the LLM analyses, one folder each ([llm_analysis.md](llm_analysis.md)); a new one starts from [`templates/analysis/`](../templates/analysis/README.md) | no LLM analysis |
-| `settings.yaml` | overrides of the settings in `src/config.py` (below) | the code's defaults |
+| `settings.yaml` | overrides of the settings in `src/config.py`, and the instance's [site types](#site-types) and [page-type words](#page-type-words) (below) | the code's defaults |
 
 The seed files fill **empty** tables only, at the first start: after that the database is the source of truth, edited
-in the dashboard's Configuration page, and the files are its download format (Configuration › Downloads). Analysis
+in the dashboard's Configuration page, and the files are its download format (Configuration › Downloads). A changed
+`domain_types.csv` can be [applied to a running database](#applying-the-labels-file). Analysis
 folders are loaded at every start: a changed folder becomes a new version of its analysis.
 
 Every file is optional: an instance can start from an empty folder and be set up entirely in the dashboard.
@@ -40,12 +41,14 @@ Each top-level key names a setting of `src/config.py` in lower case and override
 
 - a mapping merges key by key (a nested mapping too), so only what differs needs writing;
 - anything else (a list, a number, a text) replaces the default;
-- an unknown setting, a provider or task the code doesn't have, a wrong `proxy`, `obey_robots` or `site_methods`, or a price or limit that
-  isn't an amount, stops the start with an error naming it.
+- an unknown setting, a provider or task the code doesn't have, a wrong `proxy`, `obey_robots`, `site_methods` or
+  `domain_routes`, a price or limit that isn't an amount, or a wrong type or word (below) stops the start with an error
+  naming it.
 
 The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `perspective`,
 `provider_prices`, `schedule`, `tick`, `tasks`, `scraper`, `redirects`, `llm_models`, `llm_batch`, `llm_sync`, `llm_prices`,
-`llm_monthly_limit_usd` ([Spending](deployment.md#spending)). What each means is in the comments of `src/config.py`.
+`llm_monthly_limit_usd` ([Spending](deployment.md#spending)), `domain_types`, `page_words`. What each
+means is in the comments of `src/config.py`.
 
 ```yaml
 locations: [GB]                   # the engines answer as users in the United Kingdom
@@ -62,7 +65,75 @@ tasks:
 
 scraper:
   since: "2026-01-15"             # only pages cited by answers from runs on or after this date
+  domain_routes:                  # sites known to refuse a direct request: the route to start with
+    hard-to-read.example: oxylabs_js    # direct, oxylabs or oxylabs_js (with JavaScript)
 ```
+
+### Site types
+
+The core has no list of site categories: which kinds of site matter is the instance's to say. `domain_types` declares
+them, each with the **group** the figures show it under and, where the core must do something with it, a **role**:
+
+```yaml
+domain_types:                                    # a maker of bicycles
+  magazine: {group: press}
+  dealer: {group: commerce}
+  club_board: {group: community, role: forum}    # its pages are threads
+  institution: {group: reference}                # a role's own type, in a group of our choice
+```
+
+| Role | What the core does with a site of such a type |
+|---|---|
+| `official` | the business's own site: its label may name a brand. With a brand of ours it is "ours", with a competitor's "competitor", in every figure |
+| `reseller` | its label may name the brand it resells. Of ours: no page to get onto, and the action *Reseller cited*. The lookalike rule gives it |
+| `forum` | its pages, but the home page, are of the page type `thread` |
+| `social` | its pages are `video` or `social_post` |
+| `institution` | no page a brand gets onto. The rule for government and education suffixes gives it |
+
+- **A type without a role** only sorts sites: it is shown under its group, as a third party.
+- **Each role is a type too,** of the same name, always there: with nothing declared these are the types, each in a group
+  of its own name. Declare one to change its group; its role is fixed. `unclassified` (no label, no rule; group `other`)
+  is the core's and can't be declared.
+- **Names** are lower-case words (`club_board`). Several types can share a group or a role. The figures show the groups in
+  the order they are declared, the first six with a colour of their own on the Sources chart. `ours`, `competitor`,
+  `third_party` and `untracked brand site` can't be groups: the figures use them for sites shown by owner.
+- **A type that isn't declared** is refused in `domain_types.csv` and in Configuration › Domain labels. One that the
+  database already has is kept: its sites are third parties in the group `other`, without a role, and every start, the
+  tick's summary and Configuration › Domain labels name it with its number of labels.
+- **A changed declaration** applies at the next start of each service; the next tick rebuilds the page types and owners.
+
+**To rename or replace a type,** change it in `settings.yaml` and in `domain_types.csv`, deploy, then apply the file:
+
+#### Applying the labels file
+
+`src/labels.py` brings a database that already has labels up to `domain_types.csv`, through the same checks and change
+log as the Configuration page:
+
+```bash
+python src/labels.py --dry-run --changed                # what it would add and change
+python src/labels.py --editor "Data team"               # adds the domains without a label
+python src/labels.py --editor "Data team" --changed     # and gives the others the file's type, brand and note
+```
+
+`--changed` overwrites what was edited in the app since the file was downloaded: read the dry run first. Labels that are
+only in the database are never touched.
+
+### Page-type words
+
+A page's type (`product`, `listing`, `article`…: [database.md](database.md#light-analyses)) is its format, and the same in
+every industry; the words that give it away are not. The core knows those that hold anywhere (`/products/…`, schema.org
+`Product` and `Offer`, "best", "vs"). `page_words` adds the industry's:
+
+```yaml
+page_words:
+  product_paths: [bikes, frame-sets]        # /bikes/… and /bikes-for-children are product pages
+  product_schemas: [Vehicle]                # schema.org types of what is sold
+  listing_nouns: [bicycles, bike lights]    # "The most comfortable bicycles", "7 bike lights": rankings
+  listing_verbs: [ride]                     # "12 hills to ride"
+```
+
+They are plain words, matched whole and in any case, not patterns: write the singular and the plural where both occur. A
+word YAML reads as something else (`on`, `no`) needs quotes. A change applies as one of the types does.
 
 ### Proxy and robots.txt
 

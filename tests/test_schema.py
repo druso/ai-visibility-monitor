@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import config
 from conftest import DATABASES, database
 from storage import db
 
@@ -43,11 +44,11 @@ def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", (SRC / f).read_text()) for f in ("schema.sql", "schema_pg.sql"))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (3, "37d8b13a7b56")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (4, "7ab727708d8c")
 
 
-def test_a_copy_takes_every_table_but_the_schema_version():
-    assert set(db.TABLES) == set(parse(SRC / "schema.sql")[0]) - {"schema_version"}
+def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():
+    assert set(db.TABLES) == set(parse(SRC / "schema.sql")[0]) - {"schema_version", "domain_types"}
 
 
 @pytest.fixture(params=DATABASES)
@@ -70,6 +71,18 @@ def test_a_database_from_before_versions_gets_the_schema(con):
     db.ensure_schema(con, "test")
     assert db.schema_version(con) == db.SCHEMA_VERSION
     con.execute("SELECT * FROM source_details").fetchall()
+
+
+def test_a_database_of_the_schema_before_gets_the_declared_types_with_the_view(con):
+    con.execute("DROP VIEW source_details")
+    con.execute("DROP TABLE domain_types")
+    con.execute("UPDATE schema_version SET version = 3")
+    con.commit()
+    db.ensure_schema(con, "test")
+    assert db.schema_version(con) == db.SCHEMA_VERSION
+    assert {r["type"]: {"group": r["type_group"], "role": r["role"]}
+            for r in con.execute("SELECT * FROM domain_types")} == config.DOMAIN_TYPES
+    con.execute("SELECT domain_role, owner FROM source_details").fetchall()
 
 
 def test_an_older_image_leaves_a_newer_database_alone(con, capsys):

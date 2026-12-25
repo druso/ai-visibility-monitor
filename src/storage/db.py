@@ -17,7 +17,8 @@ from storage import migrations
 
 SRC = Path(__file__).parent
 
-# Tables in foreign-key order, for copy(). answers_fts (SQLite only) is rebuilt by extraction instead.
+# Tables in foreign-key order, for copy(). Not domain_types: each database gets it from the configuration it is opened
+# with. answers_fts (SQLite only) is rebuilt by extraction instead.
 TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "analysis_backfills", "config_changes", "analyses", "prompt_analyses", "runs", "responses", "scheduler_state", "pages", "page_versions", "page_mentions",
           "sources", "source_urls", "quotes", "quote_checks", "organic_results", "source_redirects",
           "products", "offers", "ads", "places", "search_queries", "coverage",
@@ -27,7 +28,7 @@ TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "anal
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
 # lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.
@@ -179,6 +180,7 @@ def _apply_sqlite(con):
     migrations.before_schema(con, postgres=False)
     _add_columns(con)
     con.executescript((SRC / "schema.sql").read_text())
+    _declare_types(con)
     _record_version(con)
     con.commit()
 
@@ -197,6 +199,7 @@ def _apply_postgres(con):
             if schema_version(con) < SCHEMA_VERSION:   # another process may just have applied it
                 migrations.before_schema(con, postgres=True)
                 con.raw.execute((SRC / "schema_pg.sql").read_text())
+                _declare_types(con)
                 _record_version(con)
             con.commit()
             return
@@ -206,6 +209,12 @@ def _apply_postgres(con):
     raise SchemaBusy(f"The schema of {location()} needs an update to version {SCHEMA_VERSION}, but another session "
                      f"kept it locked (a running tick, or a process applying the schema). Nothing was changed: start "
                      f"again once it has finished.") from refused
+
+
+def _declare_types(con):
+    """The declared domain types, with the schema: its view gives no owner without them."""
+    from storage import config_tables
+    config_tables.sync_domain_types(con)
 
 
 def _record_version(con):

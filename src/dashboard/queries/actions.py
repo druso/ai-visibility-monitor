@@ -26,7 +26,7 @@ from storage import config_tables
 
 BROKEN = ("gone", "failed", "blocked")
 TYPES = ("earned", "refresh", "publish", "competitor_copy")
-INSTITUTIONS = ("institution",)   # weather office, road safety, government: not a page a brand gets onto
+NOT_REACHABLE = ("institution",)  # roles (config.ROLES) of sites that are not a page a brand gets onto
 NO_BRAND_GAP = 0.7                # "Get onto a page" when the page names no tracked brand (maybe off-topic)
 
 RULES = {}   # key -> function(ctx) -> [action]
@@ -38,7 +38,7 @@ STEPS = {
                       "Brand-supporting citation rate on the target prompts"),
     "lift_on_page": ("Ask the site for a fuller mention: a section of our own, our distinctive facts, a link.",
                      "Headline rate on the target prompts"),
-    "counter_risk": ("Answer the risk: send the site current facts (booking, prices, capacity, safety status), and "
+    "counter_risk": ("Answer the risk: send the site current facts (prices, availability, quality, safety), and "
                      "answer it on our own pages too.", "The risk's occurrence in answers"),
     "displace_competitor": ("Publish or improve our page answering the same question as the competitor's page, with "
                             "the facts it gives.", "Visibility on the target prompts"),
@@ -93,11 +93,11 @@ class Context:
 
     def _uses(self):
         """Cited sources of the window's answers, on the page they resolve to (an alias's target): response_id,
-        engine, page_id, url, domain, domain_type, domain_brand, owner, status, last_error, version_id, prompt_id,
+        engine, page_id, url, domain, domain_role, domain_brand, owner, status, last_error, version_id, prompt_id,
         number."""
         sql, params = m.base_sql(self.f, 0)
         u = frame(self.con,
-                  "SELECT d.response_id, d.engine, t.id AS page_id, t.url, d.domain, d.domain_type, d.domain_brand, "
+                  "SELECT d.response_id, d.engine, t.id AS page_id, t.url, d.domain, d.domain_role, d.domain_brand, "
                   "d.owner, t.status, t.last_error, t.current_version_id AS version_id FROM source_details d "
                   "JOIN pages p ON p.id = d.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
                   f"WHERE d.role = 'cited' AND d.response_id IN (SELECT response_id FROM ({sql}) b)", params)
@@ -179,10 +179,10 @@ class Context:
                            domain=p["domain"])
 
     def third_party_pages(self, skip=()):
-        """Third-party pages (not a reseller of ours, nor of a domain type in `skip`) used by ≥ min_answers answers,
+        """Third-party pages (not a reseller of ours, nor of a role in `skip`) used by ≥ min_answers answers,
         fetched."""
-        u = self.uses[(self.uses["owner"] == "third_party") & ~self.uses["domain_type"].isin(skip)
-                      & ~((self.uses["domain_type"] == "reseller") & self.uses["domain_brand"].isin(self.own))]
+        u = self.uses[(self.uses["owner"] == "third_party") & ~self.uses["domain_role"].isin(skip)
+                      & ~((self.uses["domain_role"] == "reseller") & self.uses["domain_brand"].isin(self.own))]
         g = self.by_page(u)
         return g[(g["answers"] >= self.s["min_answers"]) & g["version_id"].notna()]
 
@@ -211,7 +211,7 @@ def _us_label(ctx):
 @rule("get_onto_page")
 def get_onto_page(ctx):
     out = []
-    for _, p in ctx.third_party_pages(skip=INSTITUTIONS).iterrows():
+    for _, p in ctx.third_party_pages(skip=NOT_REACHABLE).iterrows():
         if ctx.names_us(p["version_id"]):
             continue
         b = ctx.brands_on(p["version_id"])
@@ -360,7 +360,7 @@ def seo_gap(ctx):
 
 @rule("reseller_cited")
 def reseller_cited(ctx):
-    u = ctx.uses[(ctx.uses["domain_type"] == "reseller") & ctx.uses["domain_brand"].isin(ctx.own)]
+    u = ctx.uses[(ctx.uses["domain_role"] == "reseller") & ctx.uses["domain_brand"].isin(ctx.own)]
     out = []
     for domain, g in u.groupby("domain"):
         ids = sorted(set(g["response_id"]))

@@ -228,7 +228,7 @@ example case with its control, and the principles.
 
 - `cases.yaml`: one entry per case: `id`, `problem` (the class of error it tests, e.g. `P1`; the report groups by
   it), `why`, `source` (where its text comes from), `control: true` when the label it tests *should* fire, and
-  `expect`, what we expect. A case asserts only what it tests (e.g. `risks: {absent: [booking]}`); unset fields are
+  `expect`, what we expect. A case asserts only what it tests (e.g. `risks: {absent: [price]}`); unset fields are
   not checked.
 - `cases/<id>.md`: the text, with YAML front matter: `item_type` (`answer`, `page`), `context` (the template
   variables: question and engine, or URL, title and date; neutral defaults for the ones left out) and

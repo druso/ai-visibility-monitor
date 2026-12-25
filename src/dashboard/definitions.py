@@ -7,6 +7,8 @@ that every metric and rule has an entry, so a new figure can't ship without its 
 """
 from dataclasses import dataclass
 
+import config
+
 
 @dataclass(frozen=True)
 class Definition:
@@ -19,6 +21,11 @@ class Definition:
 
 
 NON_BRANDED = "non-branded"
+ENGINE_NAMES = {"chatgpt": "ChatGPT", "gemini": "Gemini", "google_ai_overview": "Google AI Overview",
+                "google_ai_mode": "Google AI Mode"}
+# What the settings say of the collection, for the texts below and the MCP server's (mcpserver/descriptions.py).
+ENGINES = ", ".join(ENGINE_NAMES.get(e, e) for e in config.ENGINES)
+SAMPLES = "one sample" if config.SAMPLES_PER_PROMPT == 1 else f"{config.SAMPLES_PER_PROMPT} samples"
 
 METRICS = {
     "ai_answer_rate": Definition(
@@ -87,7 +94,7 @@ TERMS = {
     "window": Definition(
         "Window",
         "The weeks the figures are read over: 4 ISO weeks (Monday–Sunday) ending with the chosen week, by default.",
-        "Collection is weekly with one sample per prompt and engine, so a single week is too small to read. "
+        f"A collection takes {SAMPLES} per prompt and engine, so a single one is too small to read. "
         "Figures use rolling windows (4 weeks by default) and compare a window with the previous one of the same "
         "length; there are no week-on-week claims. A week is the ISO week of the run's date."),
     "wilson": Definition(
@@ -171,8 +178,9 @@ TERMS = {
         "Oxylabs is the main provider, Bright Data a backup; each collects its own answers."),
     "engine": Definition(
         "Engines",
-        "ChatGPT, Gemini, Google AI Overview, Google AI Mode.",
-        "Answers are collected through the providers as a US user, one sample per prompt and engine each week."),
+        f"{ENGINES}.",
+        f"Answers are collected through the providers as a user in {', '.join(config.LOCATIONS)}, {SAMPLES} per prompt "
+        "and engine in each collection."),
     "action_score": Definition(
         "Action score",
         "Prompt weight × reach × brand gap × lever weight: how much the action could move, for ranking only.",
@@ -189,17 +197,16 @@ TERMS = {
         "The kind of work an action asks for, to route it to the right team."),
     "type_group": Definition(
         "Domain type group",
-        "The kind of site: editorial, review, forum, social, reference, commerce, other; official and reseller "
-        "sites are shown by owner.",
-        "Groups of the domain types (Configuration › Domain labels), so figures never depend on an industry's own "
-        "types."),
+        f"The kind of site: {', '.join(config.type_groups())}; official and reseller sites are shown by owner.",
+        "Groups of the domain types (Configuration › Domain labels). Types and groups are declared in settings.yaml, "
+        "`domain_types`."),
 }
 
 RULES = {
     "get_onto_page": Definition(
         "Get onto a page",
         "A third-party page the answers use that doesn't name us: get us onto it (PR, partnership, an update request).",
-        "Fires for a third-party page (not a reseller of ours, not an institution such as the weather office) cited "
+        "Fires for a third-party page (not a reseller of ours, not an institution such as a government office) cited "
         "by at least `min_answers` of the window's non-branded answers, fetched, whose current "
         "version names none of our brands (from the perspective: that brand). Brand gap: 1 + 0.1 per competitor the "
         "page names (max 1.5); 0.7 when it names no tracked brand (it may be off-topic). Type: earned. Verify with "
@@ -211,7 +218,7 @@ RULES = {
         "`lift_value`). Brand gap 0.6. Type: earned. Verify with the headline rate on the target prompts."),
     "counter_risk": Definition(
         "Counter a risk",
-        "A third-party page the answers use that raises a soft risk about us (crowds, price, touristy…): answer it.",
+        "A third-party page the answers use that raises a soft risk about us (price, quality, delays…): answer it.",
         "As *Get onto a page*, but the page's LLM analysis lists at least one risk (the analysis runs only on pages "
         "naming us). One action per page, with every risk and its quote. Brand gap 1. Type: earned. Verify with the "
         "risk's occurrence in answers."),
@@ -248,7 +255,7 @@ RULES = {
         "gap 1. Type: refresh. Verify with the domain citation rate in AI Overviews."),
     "reseller_cited": Definition(
         "Reseller cited",
-        "A site reselling our tickets is cited in answers: push for our own site to be cited instead.",
+        "A site reselling what we sell is cited in answers: push for our own site to be cited instead.",
         "Fires for a domain labelled as a reseller of one of our brands, cited by at least one non-branded "
         "answer. Brand gap 1. Type: earned. Verify with its citations."),
 }

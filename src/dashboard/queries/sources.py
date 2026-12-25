@@ -9,10 +9,13 @@ from dashboard.queries import frame, page_context
 from dashboard.queries import metrics as m
 
 
+OWNED = {"official": "untracked brand site", "reseller": "reseller"}   # a role's group in mix(), whatever its type's
+
+
 def _sources(con, f, roles=("cited",)):
     """Source rows of the window's answers: source_details joined with the base set."""
     sql, params = m.base_sql(f, 0)
-    return frame(con, "SELECT d.response_id, d.engine, d.role, d.page_id, d.url, d.domain, d.domain_type, "
+    return frame(con, "SELECT d.response_id, d.engine, d.role, d.page_id, d.url, d.domain, d.domain_role, "
                       "d.type_group, d.owner, d.page_type, d.age_days FROM source_details d "
                       f"WHERE d.role IN ({','.join('?' * len(roles))}) "
                       f"AND d.response_id IN (SELECT response_id FROM ({sql}) b)", [*roles, *params])
@@ -26,8 +29,7 @@ def mix(con, f, roles=("cited",)):
         return pd.DataFrame(columns=["engine", "owner", "group", "sites", "share"])
     s["group"] = s["type_group"].where(s["owner"] == "third_party", s["owner"])
     # A third party's own site (official site of an untracked brand, or a reseller of ours): not "ours".
-    s.loc[(s["owner"] == "third_party") & s["group"].isin(["official", "reseller"]), "group"] = \
-        s["group"].map({"official": "untracked brand site", "reseller": "reseller"})
+    s.loc[(s["owner"] == "third_party") & s["domain_role"].isin(list(OWNED)), "group"] = s["domain_role"].map(OWNED)
     out = s.groupby(["engine", "owner", "group"]).size().rename("sites").reset_index()
     out["share"] = out["sites"] / out.groupby("engine")["sites"].transform("sum")
     return out
