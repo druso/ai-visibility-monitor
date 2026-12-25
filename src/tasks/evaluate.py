@@ -47,6 +47,10 @@ def run_case(cl, req, models):
             completion = call(cl, req, model, last_error, out)
         except (azure_openai.RequestFailed, openai.APIError) as e:
             last_error = str(e)
+            if isinstance(e, llm.Filtered):
+                out["errors"].append(last_error)
+                out["first_error"] = out["first_error"] or last_error
+                break
             out["errors"].append(last_error)
             if attempt == 1:
                 out["first_error"] = last_error
@@ -59,6 +63,11 @@ def run_case(cl, req, models):
         try:
             out["data"] = llm.parse_reply(completion, req, check)
             out["first_ok"] = attempt == 1
+            break
+        except llm.Filtered as e:   # as production: not sent again
+            out["errors"].append(str(e))
+            if attempt == 1:
+                out["first_error"] = str(e)
             break
         except llm.Rejected as e:
             last_error = str(e)

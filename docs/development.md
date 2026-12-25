@@ -22,7 +22,7 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`; `migrations.py`: changes to existing tables), configuration tables, recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
+| `storage/` | Connection and schemas (`db.py`; `migrations.py`: changes to existing tables), configuration tables, failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -87,7 +87,8 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   it and copies its own into `/app/config`, or mounts one there.
 - **A configuration change** moves `config_tables.config_version()`; the tick (or `rebuild.py`) then runs
   `analysis.apply_config()`: answer and page mentions, `prompts.branded`, light analyses. The dashboard writes only
-  configuration tables (through `config_tables`, after `common.editor_form()`); rebuilds and backfills are the tick's.
+  configuration tables (through `config_tables`, after `common.editor_form()`) and, on the Pipeline page, queues failed
+  work again (`storage/retries.py`, logged); rebuilds, backfills and the retried work are the tick's.
 - **Secrets** come from the service's variables when hosted and, locally, from the environment, the instance's `.env`,
   then the checkout's `.env` (`config.secret()`; [configuration.md](configuration.md#secrets); list in
   `.env.example`). Never print or commit them.
@@ -260,9 +261,11 @@ there). The module docstring describes the cycle; the rules a task must respect:
 - **Jobs are unique per (task, `item_key`, version).** A task's `version(con)` may return several current versions
   (the LLM tasks: one per analysis); queued jobs of an old version are skipped *before* items are listed.
 - **Sweeps** list the items that qualify and have no job; filter with `jobqueue.not_queued()` (skipped jobs don't
-  count). Follow-ups need no hook: each sweep reads what other tasks produced. Analysis names are SQL literals in the
+  count, though a skipped job of the same version still holds its key: only a backfill queues it again). Follow-ups need no hook: each sweep reads what other tasks produced. Analysis names are SQL literals in the
   sweep: `llm.definitions.NAME` keeps them `[a-z0-9_]`. The sweeps' correlated SQL is fine at today's volume; check
   the Postgres plans when it grows.
+- **A failed job stays failed** until its version changes, a backfill or a retry by hand
+  (`storage/retries.py`: the same row, attempts starting over; [llm_analysis.md](llm_analysis.md#backfills-and-retries)).
 - **Claims:** `running` + `locked_until` (now + `TICK["lease_s"]`) + an attempt counted; `FOR UPDATE SKIP LOCKED` on
   Postgres. A job left `running` by a tick that died is queued again once its lock expires (at the start of `work()`).
 - **Exceptions:**
@@ -308,7 +311,8 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 - **Challenge pages** count as blocked: on an error status, a challenge pattern anywhere in the page's start; on a
   200, only in its `<title>` (real pages mention captchas).
 - **Retries:** a failed or blocked page is retried by the sweep after 1, 3, 7 days (`retry_after_days`), then given
-  up. Fetch errors are stored on the page and never raise. Queue retries (`max_attempts` 2) are only for crashes.
+  up. The Pipeline page lists those given up and makes them due for one more fetch. Fetch errors are stored on the
+  page and never raise. Queue retries (`max_attempts` 2) are only for crashes.
 - **Direct route limits:** 15 s timeout, ≤5 redirects followed by hand, 4 tries (network errors, 5xx, 429/503 with
   `Retry-After` up to 60 s, longer gives up), 5 MB (`skipped:too_large`), browser-like headers from a small pool of
   user agents, at least 1.5 s between requests to one host (slot reserved under a lock), 5 workers, 40 pages per claim.

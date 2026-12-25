@@ -209,7 +209,7 @@ start it creates the schema and seeds empty configuration tables, but it calls n
    the pages they lead to ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
    ([configuration.md](configuration.md#proxy-and-robotstxt)).
 5. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version)
-   and queues the backfills asked for in the app.
+   and queues the backfills asked for in the app or with `--backfill --request`.
 6. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as
    batches until `TICK["time_budget_s"]`. The LLM tasks come first; their sync analyses (a pool of parallel requests)
    get at most `TICK["llm_sync_s"]` (180 s) each, so a sync backlog leaves `fetch_page` its share of the time. Each
@@ -244,7 +244,8 @@ the SQLite file locally); a second tick, or `collect.py` (which takes the same l
 
 **Records.** Each tick is a row in `ticks` (start, end, a summary line) and its whole output a row in `logs`
 ([Logs and backups](#logs-and-backups)). The Pipeline page shows the checks, the next collection, runs, source health
-per engine, costs, the queue, the thin pages, Azure batches and the logs.
+per engine, costs, the queue, the thin pages, the failed work (with a retry for each, behind the admin password like
+start and pause), Azure batches and the logs.
 
 **Alerts.** Above them, the Pipeline page shows a red alert per provider that refuses the account
 (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"

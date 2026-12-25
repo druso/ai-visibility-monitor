@@ -94,9 +94,18 @@ def now(offset_s=0):
 
 def not_queued(key_sql):
     """SQL condition for a sweep: the item `key_sql` has no job of this task yet (with reanalyse: none of this
-    version). Skipped jobs don't count. Parameters, in order: task, version, reanalyse."""
+    version). Skipped jobs don't count, but a skipped job of the same version (the version replaced, then current
+    again) still holds its key: enqueue() adds nothing for it, and only a backfill queues it again.
+    Parameters, in order: task, version, reanalyse."""
     return (f"NOT EXISTS (SELECT 1 FROM jobs j WHERE j.task = ? AND j.item_key = CAST({key_sql} AS TEXT) "
             f"AND j.status != 'skipped' AND (j.version = ? OR NOT ?))")
+
+
+def not_current(key_sql):
+    """SQL condition for a backfill: the item `key_sql` has no job of this task and version that is queued, running,
+    waiting or done. Parameters, in order: task, version."""
+    return (f"NOT EXISTS (SELECT 1 FROM jobs j WHERE j.task = ? AND j.item_key = CAST({key_sql} AS TEXT) "
+            f"AND j.version = ? AND j.status IN ('queued', 'running', 'waiting', 'done'))")
 
 
 # ---- Job state changes (the caller commits) ----------------------------------------------------------------------

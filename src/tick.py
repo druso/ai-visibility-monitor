@@ -161,7 +161,7 @@ def tick(con, dry_run):
         con.rollback()
         print(f"Bad analysis, definitions not loaded (the previous ones stay in use): {e}")
     if backfills := analyse.run_backfills(con, dry_run=dry_run):
-        summary.append("backfills " + ", ".join(f"#{k}: {v} queued" for k, v in backfills.items()))
+        summary.append("backfills " + ", ".join(f"#{k}: {analyse.kinds(v)} queued" for k, v in backfills.items()))
     for name in jobqueue.TASKS:
         # A task that crashes (a bug, a value the database refuses) must not stop the tasks after it: its work is
         # rolled back, the traceback printed, and the tick goes on; main() then ends the run as an error.

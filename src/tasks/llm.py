@@ -13,9 +13,9 @@ the client's own retries waits in the worker (LLM_SYNC["rate_waits"]) without us
 job is released (jobqueue.Busy) and the pool shrinks.
 
 A reply that fails validation or the task's check, or a request that errors, sends the job round again on the next
-model, up to the task's max_attempts. Only a rejected reply's reason is fed back to the model (its last_error starts
-with REJECTED); a request error has no reply to fix. A rejected reply is kept on the job (jobs.rejected, cut at 8 KB)
-next to last_error. Auth, permission and not-found errors stop the run without using an attempt.
+model, up to the task's max_attempts (Azure's content filter fails it at once: Filtered). Only a rejected reply's
+reason is fed back to the model (its last_error starts with REJECTED); a request error has no reply to fix. A rejected
+reply is kept on the job (jobs.rejected, cut at 8 KB) next to last_error. Auth, permission and not-found errors stop the run without using an attempt.
 
 Batches respect Azure's enqueued-token limit per deployment (config.LLM_BATCH): a submission takes only the jobs
 that fit next to the deployment's batches still open (any task), and the rest wait, without using an attempt, for a
@@ -52,6 +52,11 @@ class Rejected(ValueError):
         self.reply = reply
 
 
+class Filtered(jobqueue.Permanent, azure_openai.RequestFailed):
+    """Azure's content filter refused the request or cut off the reply: the same request would be refused again, so
+    the job fails at once and only a retry by hand sends it again."""
+
+
 def feedback(last_error):
     """What a retry tells the model about the previous attempt: a rejected reply's reason, else nothing (a refused
     request, a missing batch line or an expired batch had no reply to fix)."""
@@ -80,8 +85,10 @@ def request_body(req, model, last_error=None):
 
 def parse_reply(completion, req, check=None):
     """The validated JSON of a chat completion (a dict, as in a batch output line). check(data) may raise ValueError
-    too. Raises Rejected, with the raw reply."""
+    too. Raises Rejected, with the raw reply, or Filtered."""
     choice = completion["choices"][0]
+    if choice.get("finish_reason") == azure_openai.CONTENT_FILTER:
+        raise Filtered("the reply was cut off by the content filter")
     message = choice["message"]
     raw = message.get("content") or ""
     try:
@@ -139,7 +146,8 @@ def call(cl, req, model, last_error=None):
     except azure_openai.CONFIG_ERRORS as e:
         raise stop(e) from e
     except openai.APIStatusError as e:
-        raise azure_openai.RequestFailed(azure_openai.describe(e)) from e
+        failed = Filtered if e.code == azure_openai.CONTENT_FILTER else azure_openai.RequestFailed
+        raise failed(azure_openai.describe(e)) from e
 
 
 def rate_limited(e):
@@ -294,7 +302,8 @@ def collect(con, task, job, line):
             raise ValueError("no result for this request in the batch output")
         if line.get("error") or response.get("status_code") != 200:
             err = line.get("error") or body.get("error") or {}
-            raise ValueError(f"HTTP {response.get('status_code')}: {err.get('message') or err}")
+            failed = Filtered if err.get("code") == azure_openai.CONTENT_FILTER else ValueError
+            raise failed(f"HTTP {response.get('status_code')}: {err.get('message') or err}")
         req = task["request"](con, job)
         data = parse_reply(body, req, lambda d: task["check"](con, job, d, req))
         task["store"](con, job, data, req, job["model"])
@@ -302,7 +311,7 @@ def collect(con, task, job, line):
         return "done"
     except ValueError as e:
         keep_rejected(con, job["id"], e)
-        return jobqueue.fail(con, job, e)
+        return jobqueue.fail(con, job, e, permanent=isinstance(e, jobqueue.Permanent))
 
 
 def record(con, b, output=None):

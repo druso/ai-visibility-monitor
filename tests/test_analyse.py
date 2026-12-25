@@ -225,21 +225,22 @@ def test_backfill_takes_earlier_items_once(con):
     switch_on(con, [1], "2026-11-10")
     assert swept(con) == [f"orchard_hall:{a_new}:{H}"]
     d = analyse.definition(con, "orchard_hall")
-    keys = analyse.backfill_items(con, "answer", d, date_from="2026-10-01")
-    assert keys == [(f"orchard_hall:{a_old}:{H}", d["version"])]   # the new one already has a job
-    jobqueue.enqueue(con, "analyse_answer", keys, None)
-    assert analyse.backfill_items(con, "answer", d) == []
+    found = analyse.backfill_items(con, "answer", d, date_from="2026-10-01")
+    assert found == {"new": [f"orchard_hall:{a_old}:{H}"], "failed": [], "older": []}   # the new one has a job
+    assert analyse.backfill(con, d, "2026-10-01", dry_run=True)["analyse_answer"]["new"] == 1
+    assert analyse.backfill(con, d, "2026-10-01")["analyse_answer"] == {"new": 1, "failed": 0, "older": 0}
+    assert analyse.backfill_items(con, "answer", d) == {"new": [], "failed": [], "older": []}
     p3 = con.execute("SELECT id FROM prompts WHERE number = 3").fetchone()[0]
-    assert len(analyse.backfill_items(con, "answer", d, prompt_ids=[p3], date_to="2026-10-31")) == 1
+    assert len(analyse.backfill_items(con, "answer", d, prompt_ids=[p3], date_to="2026-10-31")["new"]) == 1
 
 
 def test_switch_on_and_off(con):
     pids = [r[0] for r in con.execute("SELECT id FROM prompts WHERE number IN (1, 2)")]
     con.execute("DELETE FROM prompt_analyses")
-    assert analyse.switch(con, "orchard_hall", True, pids) == 2
-    assert analyse.switch(con, "orchard_hall", True, pids) == 0
-    assert {r[0] for r in con.execute("SELECT since FROM prompt_analyses")} == {analyse.today()}
-    assert analyse.switch(con, "orchard_hall", False, pids[:1]) == 1
+    assert config_tables.switch_analysis(con, "tests", "orchard_hall", pids, True) == 2
+    assert config_tables.switch_analysis(con, "tests", "orchard_hall", pids, True) == 0
+    assert {r[0] for r in con.execute("SELECT since FROM prompt_analyses")} == {config_tables.today()}
+    assert config_tables.switch_analysis(con, "tests", "orchard_hall", pids[:1], False) == 1
 
 
 def test_an_answer_is_analysed_again_when_its_text_changes_not_its_sources(con):

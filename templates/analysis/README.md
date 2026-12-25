@@ -99,7 +99,7 @@ change: [llm_analysis.md](../../docs/llm_analysis.md#evaluation).
 
 ```bash
 python src/llm_analysis.py --analysis my_analysis --switch on --prompts all      # or 1-25,48; from today on
-python src/llm_analysis.py --analysis my_analysis --backfill --from 2026-11-01   # earlier items, on purpose
+python src/llm_analysis.py --analysis my_analysis --backfill --from 2026-11-01   # earlier items, and failed or older-version ones
 ```
 
 Or in the app: Configuration › Analyses (switches and backfill requests; the tick queues a requested backfill).

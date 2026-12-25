@@ -225,7 +225,7 @@ def test_a_backfill_request_is_queued_by_the_tick(con):
     con.execute("UPDATE responses SET extracted_hash = 'x' WHERE id = ?", (rid,))
     analysis.apply_config(con)
     req = ct.request_backfill(con, ED, "orchard_hall", prompt_ids=[1], date_from="2026-11-01")
-    assert analyse.run_backfills(con) == {req: 1}
+    assert analyse.run_backfills(con) == {req: {"new": 1, "failed": 0, "older": 0}}
     assert con.execute("SELECT item_key FROM jobs").fetchone()[0] == f"orchard_hall:{rid}:{analyse.answer_hash('The Orchard Hall is lovely.')}"
     assert analyse.run_backfills(con) == {}
     assert con.execute("SELECT n_queued FROM analysis_backfills").fetchone()[0] == 1

@@ -20,7 +20,13 @@ last), sync-only analyses (`models` with only `sync`) through a pool of parallel
     python src/llm_analysis.py --analysis my_analysis --switch on --prompts 1-25,48   # from today on
     python src/llm_analysis.py --analysis my_analysis --switch off --prompts all
     python src/llm_analysis.py --analysis my_analysis --backfill --from 2026-10-22 [--to ...] [--prompts ...]
-                                                  # queue earlier items (default: the prompts switched on), then work
+                                                  # queue earlier items with no result of the current version: new,
+                                                  # failed, older version (default: the prompts switched on), then work
+    python src/llm_analysis.py --analysis my_analysis --backfill --request [--from ...] [--prompts ...]
+                                                  # only store the request: the next tick queues and works it
+
+    python src/llm_analysis.py --retry [--analysis my_analysis] [--dry-run]   # queue the failed jobs again
+    python src/llm_analysis.py --retry my_analysis:3087:0f3a9c... [...]      # these job keys, failed or done
 
     python src/llm_analysis.py --eval my_analysis               # the eval cases (config/analyses/my_analysis/eval/), 3 runs
     python src/llm_analysis.py --eval my_analysis --variant config/analyses/my_analysis --variant <draft folder> \
@@ -41,7 +47,7 @@ import sys
 
 import config
 import jobqueue
-from storage import db, logs, spend
+from storage import config_tables, db, logs, retries, spend
 import tasks  # noqa: F401  (registers the queue tasks)
 from connectors import azure_openai
 from llm import definitions
@@ -102,6 +108,45 @@ def prompt_ids(con, spec):
     return [by_number[n] for n in sorted(wanted)]
 
 
+def retry(con, d, keys, editor, dry_run):
+    """Queue failed jobs of the current versions again (of analysis `d`, or all); with `keys`, those jobs, failed or
+    done. Only queues."""
+    jobs = retries.llm_jobs(con, ("failed", "done") if keys else ("failed",))
+    jobs = [j for j in jobs if (not keys or j["key"] in keys) and (not d or j["analysis"] == d["name"])]
+    for j in jobs:
+        print(f"[{j['task']}] {j['key']} ({j['status']}): {(j['reason'] or '')[:200]}")
+    for key in sorted(set(keys) - {j["key"] for j in jobs}):
+        print(f"Not queued: {key} (no failed or done job of the current version for this item as it is now).")
+    if dry_run:
+        return print(f"{len(jobs)} jobs would be queued again.")
+    n = retries.retry_jobs(con, editor, [j["id"] for j in jobs])
+    print(f"{n} jobs queued again: the next tick works them (or `python src/llm_analysis.py`).")
+
+
+def backfill(con, d, args):
+    """Queue an analysis's earlier items, or with --request only store the request for the tick. Returns False when
+    there is nothing for this run to work."""
+    ids = prompt_ids(con, args.prompts) if args.prompts else None
+    preview = args.dry_run or args.request
+    counts = analyse.backfill(con, d, args.date_from, args.date_to, ids, preview)
+    for task, n in counts.items():
+        print(f"[{task}] Backfill of {d['name']}: {analyse.kinds(n)} items"
+              f"{' would be' if preview else ''} queued.")
+    if args.dry_run:
+        con.rollback()
+        return False
+    if args.request:
+        rid = config_tables.request_backfill(con, args.editor, d["name"], ids, args.date_from)
+        print(f"Backfill #{rid} requested: the next tick queues and works it.")
+        return False
+    total = {kind: sum(n[kind] for n in counts.values()) for kind in analyse.BACKFILL_KINDS}
+    config_tables.log(con, args.editor, "analysis_backfills", "cli", None,
+                      {"analysis": d["name"], "prompt_ids": ids, "date_from": args.date_from,
+                       "date_to": args.date_to, "queued": total})
+    con.commit()
+    return True
+
+
 def one_item(con, d, item):
     """One sync request on an answer (`3087`, `a3087`) or page version (`p1120`); the reply printed, not stored."""
     item_type, item_id = ("page", int(item[1:])) if item.startswith("p") else ("answer", int(item.lstrip("a")))
@@ -123,6 +168,8 @@ def one_item(con, d, item):
         print(f"Status if stored: {analyse.status(con, d, item_type, item_id, req['context']['brands_found_list'])}")
     except llm.Rejected as e:
         print(f"Rejected: {e}\n{e.reply}")
+    except llm.Filtered as e:
+        print(f"Filtered: {e}")
     print(f"Tokens: {usage.get('prompt_tokens')} input, {usage.get('completion_tokens')} output.")
 
 
@@ -162,7 +209,11 @@ def main():
                                          "analysis to publish for when it is not --eval's")
     ap.add_argument("--item", help="answer id (3087) or page version id (p1120): one sync request, printed")
     ap.add_argument("--switch", choices=["on", "off"], help="switch the analysis on (from today) or off for --prompts")
-    ap.add_argument("--backfill", action="store_true", help="queue earlier items of the analysis")
+    ap.add_argument("--backfill", action="store_true",
+                    help="queue earlier items of the analysis with no result of its current version")
+    ap.add_argument("--request", action="store_true", help="backfill: only store the request, for the tick")
+    ap.add_argument("--retry", nargs="*", metavar="JOB_KEY",
+                    help="queue failed jobs again (--analysis: its own); with job keys, those, failed or done")
     ap.add_argument("--prompts", help="`all` or prompt numbers and ranges, e.g. 1-25,48")
     ap.add_argument("--from", dest="date_from", help="backfill: runs on or after this date (YYYY-MM-DD)")
     ap.add_argument("--to", dest="date_to", help="backfill: runs on or before this date")
@@ -175,10 +226,15 @@ def main():
     ap.add_argument("--publish", metavar="RUN_DIR", help="eval: publish this run (data/eval/<analysis>/<time>/) as "
                                                         "the analysis's evaluation in the database (the dashboard's "
                                                         "pass rates); runs nothing")
-    ap.add_argument("--editor", default=os.environ.get("USER") or "cli", help="publish: name for the change log")
+    ap.add_argument("--editor", default=os.environ.get("USER") or "cli",
+                    help="publish, switch, backfill, retry: name for the change log")
     args = ap.parse_args()
     if args.eval:
         return run_eval(args)
+    if args.request and not args.backfill:
+        sys.exit("--request goes with --backfill.")
+    if args.request and args.date_to:
+        sys.exit("--request can't take --to: a stored request has no end date.")
 
     con = db.connect()
     try:
@@ -198,27 +254,25 @@ def main():
             sys.exit(f"No analysis {args.analysis}: --list shows them.")
     elif args.item or args.switch or args.backfill:
         sys.exit("--item, --switch and --backfill need --analysis.")
+    if args.retry is not None:
+        return retry(con, d, args.retry, args.editor, args.dry_run)
     if args.item:
         return one_item(con, d, args.item)
     if args.switch:
         if not args.prompts:
             sys.exit("--switch needs --prompts (`all` or numbers, e.g. 1-25,48).")
-        n = analyse.switch(con, d["name"], args.switch == "on", prompt_ids(con, args.prompts))
+        n = config_tables.switch_analysis(con, args.editor, d["name"], prompt_ids(con, args.prompts),
+                                          args.switch == "on")
         return print(f"{d['name']} switched {args.switch} for {n} prompts" + (" from today." if args.switch == "on" else "."))
 
     if not args.dry_run:
         spend.fill(con)   # the monthly limit reads every LLM job's cost
+    if args.backfill and not backfill(con, d, args):
+        return
     for item_type, name in analyse.ITEM_TASKS.items():
         if args.backfill:
             if item_type not in d["config"]["applies_to"]:
                 continue
-            keys = analyse.backfill_items(con, item_type, d, args.date_from, args.date_to,
-                                          prompt_ids(con, args.prompts) if args.prompts else None)
-            if not args.dry_run:
-                jobqueue.enqueue(con, name, keys, None)
-                con.commit()
-            n = len(keys)
-            print(f"[{name}] Backfill of {d['name']}: {n} items{' would be' if args.dry_run else ''} queued.")
         else:
             n = jobqueue.sweep(con, name, reanalyse=args.reanalyse or None, dry_run=args.dry_run)
             print(f"[{name}] {n} new items{' would be' if args.dry_run else ''} queued.")
