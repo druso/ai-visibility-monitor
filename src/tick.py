@@ -221,10 +221,11 @@ def add_counts(totals, counts):
 
 
 def drain_llm(con, until, sleep=time.sleep):
-    """Step 6: while LLM batches are out or sync LLM jobs are queued, work the LLM tasks in rounds until nothing is
-    waiting or queued, no batch is out and a round moved no job on (WORKED), or `until` (a time.time()).
-    A round with sync work runs it until the next batch check is due (TICK["llm_poll_s"] from the round's start), then
-    polls and submits; a round with only batches out waits TICK["llm_poll_s"] first. Skips a task that failed earlier in this tick. Returns a summary line, or ''."""
+    """Step 7: while LLM batches are out or sync LLM jobs are queued, work the LLM tasks in rounds, up to `until` (a
+    time.time()). A round with sync work runs it until the next batch check is due (TICK["llm_poll_s"] from the round's
+    start), then polls and submits; a round with only batches out waits TICK["llm_poll_s"] first. After a round that
+    moved no job on (WORKED) the next one waits too, or, with no batch out, the drain ends. Skips a task that failed
+    earlier in this tick. Returns a summary line, or ''."""
     tasks = [t for t in analyse.ITEM_TASKS.values() if t in jobqueue.TASKS and t not in FAILED]
 
     def left():

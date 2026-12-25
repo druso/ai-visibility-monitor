@@ -1176,6 +1176,32 @@ def test_a_rejected_key_in_a_batch_raises_the_alert(con, fake, where):
     assert alerts.rejected_keys(con)["azure"]["reason"] == "key rejected"
 
 
+@pytest.mark.parametrize("file_id", ["file-out", "file-err"])
+def test_a_key_rejected_while_a_batch_is_downloaded_raises_the_alert(con, fake, file_id):
+    answers(con, 2)
+    fake.status = "in_progress"
+    jobqueue.work(con, "analyse_answer", mode="batch")
+    fake.status, retrieve, content = "completed", fake.batches.retrieve, fake.files.content
+
+    def retrieve_with_errors(batch_id):
+        batch = retrieve(batch_id)
+        fake.files_store["file-err"], batch.error_file_id = "", "file-err"
+        return batch
+
+    def refuse_file(fid):
+        if fid == file_id:
+            raise azure_error(openai.AuthenticationError, 401)
+        return content(fid)
+
+    fake.batches.retrieve, fake.files.content = retrieve_with_errors, refuse_file
+    assert jobqueue.work(con, "analyse_answer", mode="batch")["poll failed"] == 1
+    assert statuses(con) == [("waiting", 1)] * 2                    # collected once the key works
+    assert alerts.rejected_keys(con)["azure"]["reason"] == "key rejected"
+    fake.files.content = content
+    assert jobqueue.work(con, "analyse_answer", mode="batch")["done"] == 2
+    assert alerts.rejected_keys(con) == {}
+
+
 def test_the_jobs_of_an_expired_batch_wait(con, fake, monkeypatch):
     answers(con, 2)
     fake.status = "in_progress"
@@ -1207,6 +1233,15 @@ def test_the_drain_ends_when_a_round_only_releases_or_defers(con, sync_fake, lun
         "released": 1, "released (rate limit)": 1, "rate waits": 4, "deferred": 2, "poll failed": 1})
     line, slept = drain(con, monkeypatch)
     assert "1 rounds" in line and not slept
+
+
+def test_a_round_that_only_releases_waits_while_a_batch_is_out(con, monkeypatch):
+    out = iter([1, 1, 0])   # at the start, after the first round, after the second
+    monkeypatch.setattr(tick, "waiting_batches", lambda c, tasks: next(out))
+    monkeypatch.setattr(tick, "queued_sync", lambda c, tasks: 1)
+    monkeypatch.setattr(tick.jobqueue, "work", lambda *a, **kw: {"released (rate limit)": 1})
+    line, slept = drain(con, monkeypatch)
+    assert "2 rounds" in line and slept == [config.TICK["llm_poll_s"]]
 
 
 def test_a_run_by_hand_says_how_many_jobs_wait_and_until_when(con, sync_fake, luna, monkeypatch, capsys):

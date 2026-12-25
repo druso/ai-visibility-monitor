@@ -220,9 +220,9 @@ start it creates the schema and seeds empty configuration tables, but it calls n
 7. **Drains the LLM queue.** While Azure batches are out or sync LLM jobs are queued, it stays (`drain_llm()`), up to
    `TICK["llm_drain_s"]`, in rounds: a round runs the sync jobs until the next batch check is due
    (`TICK["llm_poll_s"]`), then collects the finished batches and sends the next jobs that fit; with only batches
-   out, it waits `TICK["llm_poll_s"]` first. A round that finished, failed, queued again or sent no job (they wait for
-   their next try, a rate limit, the monthly limit, a configuration stop, Azure out of reach) is followed by a wait too,
-   or ends the drain when no batch is out. The drain is longer than the cron interval
+   out, it waits `TICK["llm_poll_s"]` first. A round that moved no job on (none finished, failed, was queued again or
+   sent: a wait before the next try, a rate limit, the monthly limit, a configuration stop, Azure out of reach) is
+   followed by a wait too, or ends the drain when no batch is out. The drain is longer than the cron interval
    on purpose: Azure's enqueued-token limit lets only about one batch out at a time
    ([llm_analysis.md](llm_analysis.md#on-the-queue)), so without the drain a run's batches would go out one per tick;
    and a week of sync analysis at ~500 prompts takes one or two drains. The cron's runs are skipped meanwhile.
@@ -254,10 +254,11 @@ start and pause), Azure batches and the logs.
 account (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"
 (Oxylabs' HTTP 429 `QUOTA_EXCEEDED`, Bright Data's HTTP 402: the plan must renew or be raised;
 [providers.md](providers.md#retries)). The provider's work waits untouched, each tick sends one request to try
-again, and the first call that works clears the alert. Amber for Azure: "azure can't be reached", since when, when a run of an
-LLM task met lost connections, timeouts or HTTP 5xx and not one call that worked. The work waits and is tried again by
-itself ([llm_analysis.md](llm_analysis.md#on-the-queue)); the next run with a call that works clears it. The tick's
-summary line and the page's checks name them all.
+again, and the first call that works clears the alert. Amber for Azure: "azure can't be reached", since when and when it
+was last met: a run of an LLM task met lost connections, timeouts or HTTP 5xx and not one call that worked. It clears at
+the next call that works. Queued work is tried again by itself ([llm_analysis.md](llm_analysis.md#on-the-queue)); work
+whose tries ran out must be queued again under Failed work, and with nothing else queued the alert stays until then. The
+tick's summary line and the page's checks name them all.
 
 **Source health.** An engine can keep answering while its answers stop carrying their sources (a provider changes the
 shape of its reply, a parser no longer finds them): every run looks healthy, and only that engine's citation figures

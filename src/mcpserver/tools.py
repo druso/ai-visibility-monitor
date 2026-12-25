@@ -148,7 +148,7 @@ def _known_brands(con, f, brands):
         raise Invalid(f"unknown brands {bad}; see list_brands (and '{m.US}')")
     if f.perspective and m.US in brands:
         raise Invalid(f"these figures are read as {f.perspective}'s, and have no {m.US!r}: pass perspective: "
-                      f"\"{m.US}\" for all ours as one, or name the brands one by one")
+                      f"\"{m.US}\" for all ours as one")
 
 
 def _field(con, analysis, field):

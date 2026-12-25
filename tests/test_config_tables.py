@@ -59,6 +59,9 @@ def test_a_repeated_prompt_number_is_refused_naming_both_lines(tmp_path):
     path.write_text(head + "1,A,G,First garden?,,\n2,A,G,Second garden?,,\n\n1,B,G,Third garden?,,\n")
     with pytest.raises(ValueError, match=r"prompts\.csv, line 5: prompt number 1 is already on line 2"):
         ct.read_prompts_file(path)
+    path.write_text(head + '1,A,G,"First\ngarden?",,\n2,A,G,Second garden?,,\n1,B,G,"Third\n\ngarden?",,\n')
+    with pytest.raises(ValueError, match=r"line 5: prompt number 1 is already on line 2"):   # where each starts
+        ct.read_prompts_file(path)
     path.write_text(head + "1,A,G,First garden?,,\n2,A,G,Second garden?,,\n")
     assert [r["number"] for r in ct.read_prompts_file(path)] == [1, 2]
 

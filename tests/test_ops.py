@@ -3,6 +3,7 @@ the readiness checks of the Pipeline page (dashboard/queries/ops.py), the export
 SQLite database."""
 import gzip
 import io
+import json
 import sys
 import time
 import zipfile
@@ -330,6 +331,9 @@ def test_a_provider_that_cannot_be_reached_shows_since_when(con, monkeypatch):
                 (alerts.rejected_keys(con)["azure"]["since"][:10], alerts.TASK))
     con.commit()
     alerts.not_reachable(con, "azure", "APITimeoutError: Request timed out.")
+    con.execute("UPDATE scheduler_state SET version = ? WHERE task = ?", (json.dumps(
+        {"azure": {**alerts.rejected_keys(con)["azure"], "last": "2026-12-24T09:30:00+00:00"}}), alerts.TASK))
+    con.commit()
     since = alerts.rejected_keys(con)["azure"]["since"][:16]
     assert not since.startswith("2026-11-01")                    # another reason: another start
     check = next(x for x in ops.checks(con) if x["check"] == "Every provider takes our key and can be reached")
@@ -346,7 +350,9 @@ def test_a_provider_that_cannot_be_reached_shows_since_when(con, monkeypatch):
     at = AppTest.from_function(page, default_timeout=30).run()
     assert not at.exception
     text = next(w.value for w in at.warning if "azure" in w.value)
-    assert "can't be reached" in text and since in text and "nothing to fix on our side" in text
+    assert "can't be reached" in text and since in text and "last met 2026-12-24T09:30 UTC" in text
+    assert "nothing to fix on our side" in text and "clears at the next call that works" in text
+    assert "Queued work is tried again by itself" in text and "must be queued again under Failed work" in text
     assert not any("rejected its key" in e.value for e in at.error)
 
 

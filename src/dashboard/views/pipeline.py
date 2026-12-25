@@ -73,9 +73,10 @@ def render(f=None):
                      "untouched, and each tick tries again with one request; it carries on once the plan renews or "
                      "is raised.", icon=":material/money_off:")
         elif v.get("reason") == alerts.NOT_REACHABLE:
-            st.warning(f"**{provider} can't be reached** since {v['since'][:16]} UTC ({v['error']}). Its work waits and "
-                       "is tried again by itself: there is nothing to fix on our side. A job whose tries run out "
-                       "meanwhile is listed under Failed work, below, to queue again by hand.", icon=":material/cloud_off:")
+            st.warning(f"**{provider} can't be reached** since {v['since'][:16]} UTC, last met {v['last'][:16]} UTC "
+                       f"({v['error']}). There is nothing to fix on our side: this clears at the next call that works. "
+                       "Queued work is tried again by itself; work whose tries ran out must be queued again under "
+                       "Failed work, below.", icon=":material/cloud_off:")
         else:
             st.error(f"**{provider} rejected its key** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
                      "untouched, and each tick tries again; fix the key (Railway variables) and it carries on.",

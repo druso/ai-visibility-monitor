@@ -386,7 +386,7 @@ def poll_batch(con, cl, task, batch_id, jobs):
         raise stop(e) from e
     record(con, b)
     if b.status == "completed":
-        out, err = azure_openai.file_text(cl, b.output_file_id), azure_openai.file_text(cl, b.error_file_id)
+        out, err = (heard(task, azure_openai.file_text, cl, f) for f in (b.output_file_id, b.error_file_id))
         record(con, b, output=out + err)
         lines = {**azure_openai.parse_lines(err), **azure_openai.parse_lines(out)}
         for job in jobs:

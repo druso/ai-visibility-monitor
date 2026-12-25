@@ -258,7 +258,7 @@ def test_gap_matrix_counts_pages_and_never_cuts_a_pages_brands(cut_path):
 def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
     call(path, tool, **args)                                                  # our brands as one: it answers
     said = error(path, tool, perspective="River Cabins", **args)
-    assert "River Cabins" in said and 'perspective: "Our brands"' in said
+    assert "River Cabins" in said and 'perspective: "Our brands"' in said and "one by one" not in said
     monkeypatch.setattr(tools.config, "PERSPECTIVE", "River Cabins")          # the instance opens on that brand
     assert error(path, tool, **args) == said
     assert call(path, tool, perspective=m.US, **args)["filters"]["us"] == m.US

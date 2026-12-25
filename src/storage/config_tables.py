@@ -85,15 +85,16 @@ def read_prompts_file(path=None, own_patterns=None):
     path = path or config.PROMPTS_FILE
     if not path.exists():
         return []
-    rows, lines = [], {}   # lines: prompt number -> its line
+    rows, lines = [], {}   # lines: prompt number -> the line its record starts on
     with open(path, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for r in reader:
             r["number"] = int(r["number"])
+            line = reader.line_num - sum(v.count("\n") for v in r.values() if isinstance(v, str))
             if r["number"] in lines:
-                raise ValueError(f"{path}, line {reader.line_num}: prompt number {r['number']} is already on line "
+                raise ValueError(f"{path}, line {line}: prompt number {r['number']} is already on line "
                                  f"{lines[r['number']]}")
-            lines[r["number"]] = reader.line_num
+            lines[r["number"]] = line
             rows.append(r)
     for r in rows:
         r["branded"] = int(names_own_brand(r["text"], own_patterns))
