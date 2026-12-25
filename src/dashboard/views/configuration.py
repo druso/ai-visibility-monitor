@@ -474,8 +474,8 @@ def downloads(editor):
 
 
 def change_log(editor):
-    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "analysis_backfills", "jobs", "pages", "domain_labels",
-              "settings", "annotations"]
+    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "analysis_backfills", "jobs", "pages",
+              "domain_labels", "settings", "annotations"]
     table = st.selectbox("Table", tables, format_func=lambda t: t or "all")
     log = _fresh(qc.changes, 500, table or None)
     st.dataframe(log, hide_index=True, width="stretch",

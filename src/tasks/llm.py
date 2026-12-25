@@ -13,9 +13,9 @@ the client's own retries waits in the worker (LLM_SYNC["rate_waits"]) without us
 job is released (jobqueue.Busy) and the pool shrinks.
 
 A reply that fails validation or the task's check, or a request that errors, sends the job round again on the next
-model, up to the task's max_attempts (Azure's content filter fails it at once: Filtered). Only a rejected reply's reason is fed back to the model (its last_error starts
-with REJECTED); a request error has no reply to fix. A rejected reply is kept on the job (jobs.rejected, cut at 8 KB)
-next to last_error. Auth, permission and not-found errors stop the run without using an attempt.
+model, up to the task's max_attempts (Azure's content filter fails it at once: Filtered). Only a rejected reply's
+reason is fed back to the model (its last_error starts with REJECTED); a request error has no reply to fix. A rejected
+reply is kept on the job (jobs.rejected, cut at 8 KB) next to last_error. Auth, permission and not-found errors stop the run without using an attempt.
 
 Batches respect Azure's enqueued-token limit per deployment (config.LLM_BATCH): a submission takes only the jobs
 that fit next to the deployment's batches still open (any task), and the rest wait, without using an attempt, for a
