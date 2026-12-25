@@ -191,7 +191,8 @@ TICK = {
 # Rules per task; the code is registered by the module named in the comment. Defaults in jobqueue.DEFAULTS:
 #   mode          "sync" (a pool of parallel calls, jobqueue.work_pool) or "batch" (submit a group, poll it in later
 #                 ticks); an LLM analysis whose `models` has only `sync` runs sync whatever the task's mode
-#   max_attempts  attempts per job, the first included; backoff_s: wait before a retry, doubled each time
+#   max_attempts  attempts per job, the first included; backoff_s: seconds before the first retry, doubled for each
+#                 further one, whatever the failure (docs/llm_analysis.md, "On the queue")
 #   limit         jobs claimed per tick (None = no cap); batch_size: jobs per claim in batch mode
 #   reanalyse     True = a new task version (prompt or schema change) queues again the items an older one did
 TASKS = {
@@ -204,6 +205,7 @@ TASKS = {
     "analyse_answer": {
         "mode": "batch",                  # 24 h window; fine at weekly volume
         "max_attempts": 3,
+        "backoff_s": 1800,                # tries about 0, 30 and 90 minutes after the first failure
         "batch_size": 10_000,             # per Azure batch file (limit 100,000 / 200 MB)
         "reanalyse": True,                # a new analysis version re-analyses earlier items
         "batch_models": ["gpt-4.1-mini-global-batch"],   # the evaluated model; others after their own eval
@@ -212,6 +214,7 @@ TASKS = {
     "analyse_page": {
         "mode": "batch",
         "max_attempts": 3,
+        "backoff_s": 1800,
         "batch_size": 10_000,
         "reanalyse": True,                # a new analysis version re-analyses earlier items
         "batch_models": ["gpt-4.1-mini-global-batch"],   # the evaluated model; others after their own eval

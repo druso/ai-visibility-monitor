@@ -52,6 +52,8 @@ means is in the comments of `src/config.py`.
 
 - **`schedule.collect_every_s`**, the seconds between collections until an interval is set in the app (Configuration ›
   Schedule), must be whole days, 1 to 60 (86400 to 5184000), as there: a provider has one run per day.
+- **`tasks.<task>.backoff_s`**: the seconds a job waits after its first failed try, doubled after each further one (1800
+  for the LLM tasks: [llm_analysis.md](llm_analysis.md#on-the-queue)); **`max_attempts`**: its tries, the first included.
 
 ```yaml
 locations: [GB]                   # the engines answer as users in the United Kingdom

@@ -313,13 +313,52 @@ def test_collect_waits_for_a_running_tick(con, monkeypatch, capsys):
 
 def test_a_rejected_key_shows_on_the_pipeline_page(con):
     from storage import alerts
-    check = lambda: next(x for x in ops.checks(con) if x["check"] == "No provider rejected its key or used up its quota")  # noqa: E731
+    check = lambda: next(x for x in ops.checks(con) if x["check"] == "Every provider takes our key and can be reached")  # noqa: E731
     assert check()["ok"]
     alerts.key_rejected(con, "oxylabs", "HTTP 401: bad key")
     assert not check()["ok"] and "oxylabs" in check()["detail"] and not check()["required"]
     assert ops.status(con)["rejected_keys"]["oxylabs"]["error"] == "HTTP 401: bad key"
     alerts.key_ok(con, "oxylabs")
     assert check()["ok"]
+
+
+def test_a_provider_that_cannot_be_reached_shows_since_when(con, monkeypatch):
+    from storage import alerts
+    from streamlit.testing.v1 import AppTest
+    alerts.key_rejected(con, "azure", "HTTP 401: bad key")
+    con.execute("UPDATE scheduler_state SET version = REPLACE(version, ?, '2026-11-01') WHERE task = ?",
+                (alerts.rejected_keys(con)["azure"]["since"][:10], alerts.TASK))
+    con.commit()
+    alerts.not_reachable(con, "azure", "APITimeoutError: Request timed out.")
+    since = alerts.rejected_keys(con)["azure"]["since"][:16]
+    assert not since.startswith("2026-11-01")                    # another reason: another start
+    check = next(x for x in ops.checks(con) if x["check"] == "Every provider takes our key and can be reached")
+    assert not check["ok"] and not check["required"] and f"azure: not reachable since {since}" in check["detail"]
+
+    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})
+    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
+    monkeypatch.setattr(tick.jobqueue, "TASKS", {})
+    assert f"azure not reachable (since {since})" in tick.tick(con, False)
+
+    def page():
+        from dashboard.views import pipeline
+        pipeline.render()
+    at = AppTest.from_function(page, default_timeout=30).run()
+    assert not at.exception
+    text = next(w.value for w in at.warning if "azure" in w.value)
+    assert "can't be reached" in text and since in text and "nothing to fix on our side" in text
+    assert not any("rejected its key" in e.value for e in at.error)
+
+
+def test_the_ticks_summary_names_what_its_own_queue_work_met(con, monkeypatch):
+    from storage import alerts
+    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})
+    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
+    monkeypatch.setattr(tick.jobqueue, "TASKS", {"analyse_answer": {}})
+    monkeypatch.setattr(tick.jobqueue, "sweep", lambda *a, **kw: 0)
+    monkeypatch.setattr(tick, "drain_llm", lambda c, until: "")
+    monkeypatch.setattr(tick.jobqueue, "work", lambda c, name, **kw: alerts.not_reachable(c, "azure", "HTTP 503") or {})
+    assert "azure not reachable (since" in tick.tick(con, False)
 
 
 def test_the_tick_looks_up_redirects_and_survives_their_crash(con, monkeypatch):
