@@ -171,6 +171,7 @@ def type_groups():
 SCHEDULE = {
     "collect_every_s": 7 * 24 * 3600,     # weekly: the default; the app's setting `schedule` (Configuration › Schedule)
 }
+COLLECT_EVERY_DAYS = (1, 60)   # the interval's range, in whole days, here and in the app: a run is known by its date
 
 TICK = {
     "time_budget_s": 600,     # stop claiming queue jobs after this; the next tick carries on
@@ -388,6 +389,17 @@ def _check_web(path, key, value):
         raise SettingsError(f"{path}: {key}.domain_routes must map each domain to one of {', '.join(ROUTES)}")
 
 
+def _check_schedule(path, key, value):
+    if not isinstance(value, dict):
+        raise SettingsError(f"{path}: {key} must be a mapping")
+    if "collect_every_s" not in value:
+        return
+    every, (low, high) = value["collect_every_s"], COLLECT_EVERY_DAYS
+    if type(every) is not int or every % 86400 or not low <= every // 86400 <= high:
+        raise SettingsError(f"{path}: {key}.collect_every_s must be whole days in seconds, {low} to {high} days "
+                            f"({low * 86400} to {high * 86400})")
+
+
 def _amount(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
 
@@ -488,6 +500,8 @@ def apply_settings(path=SETTINGS_FILE, target=None):
                 raise SettingsError(f"{path}: unknown {key} entry {unknown[0]!r} (known: {', '.join(target[name])})")
         if name == "PERSPECTIVE" and value is not None and not (isinstance(value, str) and value.strip()):
             raise SettingsError(f"{path}: perspective must be one of our brands' names, or null")
+        if name == "SCHEDULE":
+            _check_schedule(path, key, value)
         if name in ("SCRAPER", "REDIRECTS"):
             _check_web(path, key, value)
         if name in ("PROVIDER_PRICES", "LLM_PRICES", "LLM_MONTHLY_LIMIT_USD", "TASKS"):

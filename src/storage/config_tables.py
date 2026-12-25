@@ -78,16 +78,24 @@ def read_brands_file(path=None):
 
 def read_prompts_file(path=None, own_patterns=None):
     """Rows of prompts.csv: number, group_code, group_name, text, external_id, analyses (`;`-joined), and optionally
-    intent and weight. `branded` is computed from our brands' patterns (default: the seed brands)."""
+    intent and weight. `branded` is computed from our brands' patterns (default: the seed brands). A number used twice
+    raises ValueError naming both lines."""
     if own_patterns is None:
         own_patterns = [p for kind, pats in config.BRANDS.values() if kind in OWN_KINDS for p in pats]
     path = path or config.PROMPTS_FILE
     if not path.exists():
         return []
+    rows, lines = [], {}   # lines: prompt number -> its line
     with open(path, newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
+        reader = csv.DictReader(f)
+        for r in reader:
+            r["number"] = int(r["number"])
+            if r["number"] in lines:
+                raise ValueError(f"{path}, line {reader.line_num}: prompt number {r['number']} is already on line "
+                                 f"{lines[r['number']]}")
+            lines[r["number"]] = reader.line_num
+            rows.append(r)
     for r in rows:
-        r["number"] = int(r["number"])
         r["branded"] = int(names_own_brand(r["text"], own_patterns))
         r["external_id"] = r.get("external_id") or None
         r["analyses"] = [a.strip() for a in (r.get("analyses") or "").split(";") if a.strip()]
@@ -756,9 +764,6 @@ def set_scheduler(con, editor, enabled):
     set_setting(con, editor, "scheduler", {"enabled": bool(enabled)})
 
 
-COLLECT_EVERY_DAYS = (1, 60)   # the range the app accepts
-
-
 def collect_every_days(con):
     """Days between scheduled collections: setting `schedule` (Configuration › Schedule), else config.SCHEDULE."""
     days = (setting(con, "schedule") or {}).get("collect_every_days")
@@ -766,12 +771,13 @@ def collect_every_days(con):
 
 
 def set_collect_every_days(con, editor, days):
-    """Collect every `days` days (whole days, 1-60), counted from the start of the last scheduled collection. Logged."""
+    """Collect every `days` days (whole days, config.COLLECT_EVERY_DAYS), counted from the start of the last scheduled
+    collection. Logged."""
     try:
         days = int(days)
     except (TypeError, ValueError):
         raise ConfigError("the interval is a whole number of days") from None
-    low, high = COLLECT_EVERY_DAYS
+    low, high = config.COLLECT_EVERY_DAYS
     if not low <= days <= high:
         raise ConfigError(f"the interval must be {low} to {high} days")
     set_setting(con, editor, "schedule", {"collect_every_days": days})

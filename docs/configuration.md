@@ -9,7 +9,7 @@ default `config/` next to `src/`; in the Docker image `/app/config`).
 | Path | What it holds | Without it |
 |---|---|---|
 | `brands.json` | seed of the `brands` table: `{name: {kind, patterns}}` ([database.md](database.md#tables)) | no brands until added in Configuration |
-| `prompts.csv` | seed of the `prompts` table and the analyses switched on per prompt | no prompts until added in Configuration |
+| `prompts.csv` | seed of the `prompts` table and the analyses switched on per prompt; a number used twice stops the seed, naming both lines | no prompts until added in Configuration |
 | `domain_types.csv` | seed of `domain_labels`: a domain's type and owner brand | domains are typed by the built-in rules only |
 | `analyses/<name>/` | the LLM analyses, one folder each ([llm_analysis.md](llm_analysis.md)); a new one starts from [`templates/analysis/`](../templates/analysis/README.md) | no LLM analysis |
 | `settings.yaml` | overrides of the settings in `src/config.py`, and the instance's [site types](#site-types) and [page-type words](#page-type-words) (below) | the code's defaults |
@@ -42,13 +42,16 @@ Each top-level key names a setting of `src/config.py` in lower case and override
 - a mapping merges key by key (a nested mapping too), so only what differs needs writing;
 - anything else (a list, a number, a text) replaces the default;
 - an unknown setting, a provider or task the code doesn't have, a wrong `proxy`, `obey_robots`, `site_methods` or
-  `domain_routes`, a price or limit that isn't an amount, or a wrong type or word (below) stops the start with an error
-  naming it.
+  `domain_routes`, a price or limit that isn't an amount, a collection interval that isn't whole days, or a wrong type
+  or word (below) stops the start with an error naming it.
 
 The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `perspective`,
 `provider_prices`, `schedule`, `tick`, `tasks`, `scraper`, `redirects`, `llm_models`, `llm_batch`, `llm_sync`, `llm_prices`,
 `llm_monthly_limit_usd` ([Spending](deployment.md#spending)), `domain_types`, `page_words`. What each
 means is in the comments of `src/config.py`.
+
+- **`schedule.collect_every_s`**, the seconds between collections until an interval is set in the app (Configuration ›
+  Schedule), must be whole days, 1 to 60 (86400 to 5184000), as there: a provider has one run per day.
 
 ```yaml
 locations: [GB]                   # the engines answer as users in the United Kingdom
