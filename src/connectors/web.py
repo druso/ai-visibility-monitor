@@ -23,22 +23,23 @@ def cfg():
 # ---- Safety: SSRF guard and robots.txt ---------------------------------------------------------------------------
 
 def unsafe(url, resolve=socket.getaddrinfo):
-    """Why the URL must not be fetched, or None, plus the host's addresses (to connect to the checked one). The
-    URLs come from AI answers, and the cron service shares a private network with Postgres."""
+    """(refused, reason, ips): `unsafe` when the URL must not be fetched, `unresolved` when its host's name lookup
+    failed (it may work later), or None, with the host's addresses (to connect to the checked one). The URLs come from
+    AI answers, and the cron service shares a private network with Postgres."""
     s = urlsplit(url)
     if s.scheme not in ("http", "https"):
-        return "not http(s)", []
+        return "unsafe", "not http(s)", []
     if s.username or s.password:
-        return "credentials in the URL", []
+        return "unsafe", "credentials in the URL", []
     try:
         port = s.port
     except ValueError:
-        return "bad port", []
+        return "unsafe", "bad port", []
     if port not in (None, 80, 443):
-        return f"port {port}", []
+        return "unsafe", f"port {port}", []
     host = (s.hostname or "").rstrip(".").lower()
     if not host or host == "localhost" or host.endswith((".internal", ".local", ".localhost")):
-        return f"internal host {host!r}", []
+        return "unsafe", f"internal host {host!r}", []
     try:
         ips = [ipaddress.ip_address(host)]
     except ValueError:
@@ -46,12 +47,12 @@ def unsafe(url, resolve=socket.getaddrinfo):
             ips = sorted({ipaddress.ip_address(a[4][0].split("%")[0]) for a in resolve(host, None)},
                          key=lambda ip: (ip.version, str(ip)))   # IPv4 first
         except (socket.gaierror, UnicodeError, OSError) as e:
-            return f"DNS: {e}", []
+            return "unresolved", f"DNS: {e}", []
     for ip in ips:
         ip4 = getattr(ip, "ipv4_mapped", None) or ip
         if not ip4.is_global or ip4.is_multicast:
-            return f"{host} resolves to a non-public address ({ip})", []
-    return None, [str(ip) for ip in ips]
+            return "unsafe", f"{host} resolves to a non-public address ({ip})", []
+    return None, None, [str(ip) for ip in ips]
 
 
 class Robots:
@@ -121,9 +122,10 @@ class Throttle:
 
 
 def result(route, **kw):
-    """The shape every fetcher returns; errors are returned, not raised."""
+    """The shape every fetcher returns; errors are returned, not raised. refused: what unsafe() said of the address
+    the request, or a redirect of it, would have gone to."""
     return {"route": route, "status": None, "final_url": None, "content_type": "", "body": b"", "cost": 0.0,
-            "error": None, **kw}
+            "error": None, "refused": None, **kw}
 
 
 class Direct:
@@ -137,9 +139,9 @@ class Direct:
         max_bytes = max_bytes or cfg()["max_bytes"]
         headers = browser_headers()
         for _ in range(cfg()["max_redirects"] + 1):
-            reason, ips = unsafe(url, self.resolve)
-            if reason:
-                return result("direct", final_url=url, error=f"unsafe: {reason}")
+            refused, reason, ips = unsafe(url, self.resolve)
+            if refused:
+                return result("direct", final_url=url, refused=refused, error=f"{refused}: {reason}")
             r = self._get_with_retries(url, ips, headers, max_bytes)
             if r["status"] in (301, 302, 303, 307, 308) and r.get("location"):
                 try:
@@ -153,9 +155,9 @@ class Direct:
 
     def hop(self, url):
         """One request, no redirect followed: `location` in the result says where the URL leads."""
-        reason, ips = unsafe(url, self.resolve)
-        if reason:
-            return result("direct", final_url=url, error=f"unsafe: {reason}")
+        refused, reason, ips = unsafe(url, self.resolve)
+        if refused:
+            return result("direct", final_url=url, refused=refused, error=f"{refused}: {reason}")
         return self._get_with_retries(url, ips, browser_headers(), cfg()["max_bytes"])
 
     def _get_with_retries(self, url, ips, headers, max_bytes):

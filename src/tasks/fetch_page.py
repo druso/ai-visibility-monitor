@@ -2,10 +2,11 @@
 
 Queue task `fetch_page` (jobqueue.py, worked by tick.py): one job per page and due date. The scrape list is the
 `pages` cited (not only listed) by answers from runs on or after SCRAPER["since"],
-minus aliases; a page is due when new, when a failed or blocked fetch's retry is due, or when made due by hand
-(refetch(): scraper.py --refetch / --refetch-page; retry_skipped(): --retry-skipped). A fetched page is done: nothing
-refetches it on a schedule (each refetch of a dynamic page would make a new version and a new LLM analysis of
-near-identical text). Each claimed group is fetched in parallel (SCRAPER["workers"]), then stored.
+minus aliases; a page is due when new, when a failed or blocked fetch's retry is due, when an earlier run had no
+Oxylabs requests left for it, or when made due by hand (refetch(): scraper.py --refetch / --refetch-page;
+retry_skipped(): --retry-skipped). A fetched page is done: nothing refetches it on a schedule (each refetch of a
+dynamic page would make a new version and a new LLM analysis of near-identical text). Each claimed group is fetched in
+parallel (SCRAPER["workers"]), then stored.
 
 A video or thread its site's method reads (scraping/sites.py) goes to that method, once whatever the number of its
 addresses that are due (one_read()). Any other page: skip rules (social hosts, PDFs and other files) -> robots.txt
@@ -68,17 +69,39 @@ def clear_refetch_dates(con):
 
 
 def refetch(con, page_ids=None):
-    """Make fetched pages due now, by hand: the given ids (an alias counts as the page it points to), or every
-    fetched page. A new version, if the text changed, becomes the current one and is analysed like any new version.
-    The caller commits. Returns the number of pages made due."""
+    """Make fetched pages due now, by hand: the given ids, or every fetched page. An alias is asked for at its own
+    address (leave_target()); an address of a video or thread counts as the page that holds its text. A new version, if
+    the text changed, becomes the current one and is analysed like any new version. The caller commits. Returns the
+    number of pages made due."""
     clear_refetch_dates(con)
     if page_ids is None:
         return con.execute("UPDATE pages SET next_fetch = ? WHERE status = 'ok'", (now(),)).rowcount
-    ids = {r["id"] for r in con.execute(
-        f"SELECT COALESCE(alias_of, id) AS id FROM pages WHERE id IN ({','.join('?' * len(page_ids)) or 'NULL'})",
-        list(page_ids))}
-    return sum(con.execute("UPDATE pages SET next_fetch = ? WHERE id = ? AND status = 'ok'", (now(), i)).rowcount
-               for i in ids)
+    pages = con.execute(f"SELECT * FROM pages WHERE id IN ({','.join('?' * len(page_ids)) or 'NULL'})",
+                        list(page_ids)).fetchall()
+    n, ids = 0, set()
+    for p in pages:
+        if p["alias_of"] and not sites.find(p["url"], sites.METHODS.values()):   # on or off: a method made it an alias
+            n += leave_target(con, p)
+        else:
+            ids.add(p["alias_of"] or p["id"])
+    return n + sum(con.execute("UPDATE pages SET next_fetch = ? WHERE id = ? AND status = 'ok'", (now(), i)).rowcount
+                   for i in ids)
+
+
+def leave_target(con, page):
+    """Make an alias a page of its own again, due now, with the text it had itself, if any: what was derived from its
+    target's goes. One that no answer cites stays an alias, since nothing would fetch it. Returns whether it left."""
+    if not con.execute("SELECT 1 FROM sources s JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
+                       "WHERE s.page_id = ? AND s.role = 'cited' AND u.run_date >= ? LIMIT 1",
+                       (page["id"], cfg()["since"])).fetchone():
+        return False
+    con.execute("UPDATE pages SET alias_of = NULL, status = ?, next_fetch = ? WHERE id = ?",
+                ("ok" if page["current_version_id"] else None, now(), page["id"]))
+    con.execute("DELETE FROM quote_checks WHERE quote_id IN (SELECT q.id FROM quotes q JOIN sources s "
+                "ON s.id = q.source_id WHERE s.page_id = ?) AND version_id IN (SELECT id FROM page_versions "
+                "WHERE page_id = ?)", (page["id"], page["alias_of"]))
+    light.page(con, page["id"])
+    return True
 
 
 def page_for(con, url):
@@ -134,6 +157,7 @@ def store(con, page, out):
                 if target["current_version_id"]:
                     # The page it points to is already fetched: done. Another version of a dynamic page fetched
                     # minutes later would only queue a second analysis of near-identical text.
+                    quotes.check_quotes(con, [target["id"]])
                     light.page(con, target["id"])
                     return
         ex = out["extracted"]
@@ -173,9 +197,10 @@ def store(con, page, out):
                      now(delays[attempts - 1]) if attempts <= len(delays) else None, attempts,
                      (out["error"] or "")[:1000], page["id"]))
     elif status == "deferred":
-        # Not asked: due for the next run, without using an attempt. In a minute, so never under this job's own key.
-        con.execute("UPDATE pages SET status = COALESCE(status, 'blocked'), next_fetch = ?, last_error = ? "
-                    "WHERE id = ?", (now(1 / 1440), out["error"], page["id"]))
+        # A route it needs had no room: due for the next run, its status kept (NULL: never fetched), without using an
+        # attempt. In a minute, so never under this job's own key.
+        con.execute("UPDATE pages SET next_fetch = ?, last_error = ? WHERE id = ?",
+                    (now(1 / 1440), out["error"], page["id"]))
     else:   # gone, skipped:*: final
         con.execute("UPDATE pages SET status = ?, route = ?, http_status = ?, last_fetched = ?, next_fetch = NULL, "
                     "last_error = ? WHERE id = ?",
@@ -292,8 +317,8 @@ def scrape_list(con, due_only=True):
     out = []
     for r in rows:
         status = r["status"]
-        if status is None:
-            due, key = True, f"{r['id']}:new"
+        if status is None:   # with a date: put off by an earlier run, or an alias to ask for itself (refetch())
+            due, key = not r["next_fetch"] or r["next_fetch"] <= t, f"{r['id']}:{r['next_fetch'] or 'new'}"
         elif status in ("ok", "failed", "blocked") or status.startswith("skipped:"):
             # ok, skipped: made due by hand; failed, blocked: a retry
             due, key = bool(r["next_fetch"] and r["next_fetch"] <= t), f"{r['id']}:{r['next_fetch']}"
