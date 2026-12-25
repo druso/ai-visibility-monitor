@@ -128,8 +128,17 @@ def switched_on(con, analysis):
 
 
 def backfills(con, limit=20):
-    return frame(con, "SELECT id, analysis, prompt_ids, date_from, requested_at, editor, done_at, n_queued "
-                      "FROM analysis_backfills ORDER BY id DESC LIMIT ?", (limit,))
+    """The latest backfill requests; once done, n_queued and how many of each kind (new, failed, older version), as
+    the change log keeps them."""
+    df = frame(con, "SELECT id, analysis, prompt_ids, date_from, requested_at, editor, done_at, n_queued "
+                    "FROM analysis_backfills ORDER BY id DESC LIMIT ?", (limit,))
+    done = {}
+    for key, new in con.execute("SELECT key, new FROM config_changes WHERE table_name = 'analysis_backfills'"):
+        if queued := json.loads(new or "{}").get("queued"):
+            done[key] = queued
+    for kind, column in (("new", "new"), ("failed", "failed"), ("older", "older_version")):
+        df[column] = pd.array([done.get(str(i), {}).get(kind) for i in df["id"]], dtype="Int64")
+    return df
 
 
 def analysis_parts(con, name):
