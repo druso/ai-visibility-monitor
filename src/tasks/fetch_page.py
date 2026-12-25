@@ -404,13 +404,18 @@ def submit(con, ctx_args, jobs):
             return fetch_page(pages[i], ctx)
         except Exception as e:
             return e
-    to_fetch = [i for i in ids if read_as[i] == i and i not in done]
+    to_fetch = [i for i, j in read_as.items() if i == j and i not in done]   # once a page, whatever its jobs
     with ThreadPoolExecutor(cfg()["workers"]) as pool:
         done.update(zip(to_fetch, pool.map(fetch_one, to_fetch)))
     ctx.unread |= {out["final_url"]: out for out in (done[i] for i in to_fetch) if isinstance(out, dict)
                    and sites.by_route(out["route"]) and out["status"] in ("gone", "blocked", "failed")}
-    outcomes = [done[j] if i == j or isinstance(done[j], Exception) else {**done[j], "page_id": i, "cost": 0.0}
-                for i, j in read_as.items()]   # one read, paid once
+    outcomes, paid = [], set()
+    for i in ids:   # one read, paid once
+        out = done[read_as[i]]
+        if isinstance(out, dict) and read_as[i] in paid:
+            out = {**out, "page_id": i, "cost": 0.0}
+        paid.add(read_as[i])
+        outcomes.append(out)
     counts = Counter()
     for job, out in zip(jobs, outcomes):
         if isinstance(out, Exception):

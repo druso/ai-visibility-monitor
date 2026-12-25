@@ -513,6 +513,19 @@ def test_a_shared_read_that_raises_fails_only_its_own_pages(con, oxy, monkeypatc
     assert jobs[good]["status"] == "done" and jobs[good]["cost"] == pytest.approx(2 * PAGE_PRICE)
 
 
+def test_two_jobs_of_one_page_in_a_claim_are_one_read(con, oxy, monkeypatch):
+    """A job left queued, and the one of a later due date."""
+    a, b = cite(con, WATCH + VIDEO, WATCH + OTHER)
+    con.execute("INSERT INTO jobs (task, item_key, version, priority) VALUES ('fetch_page', ?, ?, 1)",
+                (f"{a}:2026-11-13T00:00:00+00:00", fetch_page.VERSION))
+    con.commit()
+    work(con, monkeypatch)
+    assert [r[0] for r in con.execute("SELECT status FROM jobs")] == ["done"] * 3
+    kept = {r[0]: r[1] for r in con.execute("SELECT page_id, final_url FROM page_versions")}
+    assert kept == {a: WATCH + VIDEO, b: WATCH + OTHER}
+    assert len(oxy.asked) == 4 and spent(con) == pytest.approx(4 * PAGE_PRICE)
+
+
 def test_the_clean_address_in_a_later_claim_is_not_read_again(con, oxy, monkeypatch):
     monkeypatch.setitem(config.TASKS["fetch_page"], "batch_size", 1)
     videos = [VIDEO, OTHER, SILENT]
