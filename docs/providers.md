@@ -152,12 +152,29 @@ timeout with JavaScript). The page is in `results[0]` (`content` or `html`, `sta
 redirects is in `results[0].metadata.url`. One attempt per call. The routes and their limits:
 [development.md](development.md#page-scraper).
 
+The [site methods](development.md#site-methods) use realtime endpoints too, one attempt per call:
+
+- **YouTube:** `POST /v1/scrape/media/youtube/metadata` and `…/subtitles`, with `query` (the video id) only.
+  - Metadata in `results[0].json.results`: `title`, `description`, `upload_date` (`YYYYMMDD`), `uploader`,
+    `generated_subtitle_languages`.
+  - Subtitles in `results[0].json[<origin>][<language>].events[].segs[].utf8`, origin `uploader_provided` or
+    `auto_generated`. Without `subtitle_origin` or `language_code`, one request returns every track. A video without
+    subtitles gives `json: {}` with `metadata.statuses.http_request.code` 200. Two requests for one video can split the
+    events differently.
+  - A video that can't be read is still HTTP 200, with `metadata.statuses.video_download.code`: 11201 deleted, 11202
+    unavailable, 11203 private.
+- **Reddit:** `POST /v1/scrape` on `https://www.reddit.com/comments/<thread id>.json?limit=500`, `"output": ["html"]`,
+  `run_js` false; Reddit's JSON is the text of `results[0].html`. The normal thread page holds only part of the
+  comments, and its short address none. The site's status is in `metadata.statuses.http_request.code`, or in the JSON's
+  own `error`.
+
 ### Prices
 
-`PROVIDER_PRICES["oxylabs"]` in `src/config.py`, in USD per job: list prices for ChatGPT, Gemini and AI Overview; AI Mode is
-assumed to cost the same as ChatGPT. Page prices (`page`, `page_js`) are not in Oxylabs' docs: they are estimates.
-Whether asking for json and markdown together costs more than json alone has not been checked on the bill. No
-reply carries a cost (nor does `/v2/stats`, which counts requests); a `faulted` job isn't charged.
+`PROVIDER_PRICES["oxylabs"]` in `src/config.py`, in USD per job: list prices for ChatGPT, Gemini and AI Overview; AI
+Mode is assumed to cost the same as ChatGPT. Page prices (`page`, `page_js`) are not in Oxylabs' docs: they are
+estimates. A site method's request counts as a `page`; no price for the YouTube endpoints is documented. Whether
+asking for json and markdown together costs more than json alone has not been checked on the bill. No reply carries a
+cost (nor does `/v2/stats`, which counts requests); a `faulted` job isn't charged.
 
 ## Bright Data
 
