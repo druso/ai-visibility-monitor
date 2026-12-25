@@ -2,16 +2,19 @@
 
 Queue task `fetch_page` (jobqueue.py, worked by tick.py): one job per page and due date. The scrape list is the
 `pages` cited (not only listed) by answers from runs on or after SCRAPER["since"],
-minus aliases; a page is due when new, when a failed or blocked fetch's retry is due, or when refetched by hand
-(refetch(): scraper.py --refetch / --refetch-page). A fetched page is done: nothing refetches it on a schedule (each
-refetch of a dynamic page would make a new version and a new LLM analysis of near-identical text). Each claimed group is fetched in parallel (SCRAPER["workers"]), then stored.
+minus aliases; a page is due when new, when a failed or blocked fetch's retry is due, or when made due by hand
+(refetch(): scraper.py --refetch / --refetch-page; retry_skipped(): --retry-skipped). A fetched page is done: nothing
+refetches it on a schedule (each refetch of a dynamic page would make a new version and a new LLM analysis of
+near-identical text). Each claimed group is fetched in parallel (SCRAPER["workers"]), then stored.
 
-Per page: skip rules (social hosts, PDFs and other files) -> robots.txt (SCRAPER["obey_robots"]) -> routes in order
-`direct` (requests, SSRF-checked on every redirect hop, pinned to the checked IP, a delay per host) -> `oxylabs`
-(Web Scraper API, when direct is blocked) -> `oxylabs_js` (rendered, when the text is too thin). A domain where
-direct was blocked twice starts at the route that worked (`domains.route`). Extraction: trafilatura (main text as
-Markdown, tables kept) plus metadata, outbound links, a content hash and brand mentions. Fetch errors are recorded
-on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never raise.
+A video or thread its site's method reads (scraping/sites.py) goes to that method, once whatever the number of its
+addresses that are due (one_read()). Any other page: skip rules (social hosts, PDFs and other files) -> robots.txt
+(SCRAPER["obey_robots"]) -> routes in order `direct` (requests, SSRF-checked on every redirect hop, pinned to the
+checked IP, a delay per host) -> `oxylabs` (Web Scraper API, when direct is blocked) -> `oxylabs_js` (rendered, when
+the text is too thin). A domain where direct was blocked twice starts at the route that worked (`domains.route`).
+Extraction: trafilatura (main text as Markdown, tables kept) plus metadata, outbound links, a content hash and brand
+mentions. Fetch errors are recorded on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never
+raise.
 
 By hand: src/scraper.py. Fetching and extraction of one page: scraping/.
 """
@@ -33,7 +36,7 @@ from analysis import light, quotes
 from common import urls
 from connectors import oxylabs
 from scraping.fetch import REFUSED, Context, cfg, fetch_page, skip_reason
-from scraping import extract
+from scraping import extract, sites
 from common.brands import load_brands
 
 
@@ -119,12 +122,15 @@ def store(con, page, out):
         target = page
         if (alias_url := alias_target(page, out)):
             target = page_for(con, alias_url)
+            if target["alias_of"]:
+                target = con.execute("SELECT * FROM pages WHERE id = ?", (target["alias_of"],)).fetchone()
             if target["id"] == page["id"]:
                 target = page
             else:
                 con.execute("UPDATE pages SET status = 'alias', alias_of = ?, route = ?, http_status = ?, "
                             "last_fetched = ?, next_fetch = NULL, attempts = 0, last_error = NULL WHERE id = ?",
                             (target["id"], out["route"], out["http_status"], ts, page["id"]))
+                con.execute("UPDATE pages SET alias_of = ? WHERE alias_of = ?", (target["id"], page["id"]))
                 if target["current_version_id"]:
                     # The page it points to is already fetched: done. Another version of a dynamic page fetched
                     # minutes later would only queue a second analysis of near-identical text.
@@ -143,11 +149,10 @@ def store(con, page, out):
                 (target["id"], ts, ex["content_hash"], out["final_url"], ex["title"], ex["description"],
                  ex["site_name"], ex["lang"], ex["published"], ex["modified"], ex["word_count"], ex["text_md"],
                  json.dumps(ex["links"], ensure_ascii=False), json.dumps(ex.get("meta_types") or []),
-                 gzip.compress(out["body"]), out["route"],
-                 None if out["route"] == "direct" else cfg()["location"], out["cost"],
+                 gzip.compress(out["body"]), out["route"], out["location"], out["cost"],
                  extract.VERSION)).fetchone()[0]
             add_mentions(con, version_id, ex["mentions"])
-        # Raw HTML is kept for the current version only.
+        # The raw page is kept for the current version only.
         con.execute("UPDATE page_versions SET html_gz = NULL WHERE page_id = ? AND id != ? AND html_gz IS NOT NULL",
                     (target["id"], version_id))
         con.execute("UPDATE pages SET status = 'ok', route = ?, http_status = ?, last_fetched = ?, next_fetch = NULL, "
@@ -167,6 +172,10 @@ def store(con, page, out):
                     (status, out["route"], out["http_status"], ts,
                      now(delays[attempts - 1]) if attempts <= len(delays) else None, attempts,
                      (out["error"] or "")[:1000], page["id"]))
+    elif status == "deferred":
+        # Not asked: due for the next run, without using an attempt. In a minute, so never under this job's own key.
+        con.execute("UPDATE pages SET status = COALESCE(status, 'blocked'), next_fetch = ?, last_error = ? "
+                    "WHERE id = ?", (now(1 / 1440), out["error"], page["id"]))
     else:   # gone, skipped:*: final
         con.execute("UPDATE pages SET status = ?, route = ?, http_status = ?, last_fetched = ?, next_fetch = NULL, "
                     "last_error = ? WHERE id = ?",
@@ -190,14 +199,15 @@ def reextract_due(con):
 
 
 def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
-    """Read the stored HTML of the page versions that older extraction rules read (all of them with everything)
-    again, in place: the page didn't change, only the reading of it, so the version keeps its id, date, route and
-    cost, and gets the new text, word count, hash, metadata, links, brand mentions, quote checks and page facts.
-    Only versions with stored HTML (each page's current one) can be read again; older versions keep their text. A new
-    text equal to another version of the same page (its hash taken) keeps the old text, stamped as read. Makes no
-    request. Commits after every `batch` versions, so the stamp (extractor_version) keeps what is done; with seconds,
-    stops once they are up (the tick: TICK["pages_reextract_s"]) and a later call carries on. With dry_run, reads
-    everything and rolls it all back. Returns counts ("left": versions not reached)."""
+    """Read the stored page of the versions that older extraction rules read (all of them with everything) again, a
+    site method's reply with that method, on or off, and any other as HTML, in place: the page didn't change, only the
+    reading of it, so the version keeps its id, date, route and cost, and gets the new text, word count, hash, metadata,
+    links, brand mentions, quote checks and page facts. Only versions with their stored page (each page's current one)
+    can be read again; older versions keep their text. A new text equal to another version of the same page (its hash
+    taken) keeps the old text, stamped as read. Makes no request. Commits after every `batch` versions, so the
+    stamp (extractor_version) keeps what is done; with seconds, stops once they are up (the tick:
+    TICK["pages_reextract_s"]) and a later call carries on. With dry_run, reads everything and rolls it all back.
+    Returns counts ("left": versions not reached)."""
     brands = load_brands(con)
     where = "html_gz IS NOT NULL" if everything else STALE
     ids = [r[0] for r in con.execute(f"SELECT id FROM page_versions WHERE {where} ORDER BY id",
@@ -211,10 +221,12 @@ def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
             if until and time.monotonic() > until:
                 counts["left"] = len(ids) - n
                 break
-        v = con.execute("SELECT v.id, v.page_id, v.final_url, v.content_hash, v.word_count, v.html_gz, p.url "
+        v = con.execute("SELECT v.id, v.page_id, v.route, v.final_url, v.content_hash, v.word_count, v.html_gz, p.url "
                         "FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = ?", (vid,)).fetchone()
         try:
-            ex = extract.extract(gzip.decompress(v["html_gz"]), v["final_url"] or v["url"], brands)
+            body, method = gzip.decompress(v["html_gz"]), sites.by_route(v["route"])
+            ex = sites.read(method, body, brands) if method else extract.extract(body, v["final_url"] or v["url"],
+                                                                                 brands)
         except Exception as e:   # one bad stored page must not stop the rebuild
             print(f"[{TASK}] page version {vid}: extraction failed ({type(e).__name__}: {e}); left as it was.")
             counts["failed"] += 1
@@ -260,34 +272,37 @@ def learn_route(con, domain, route):
 
 
 def scrape_list(con, due_only=True):
-    """Pages on the scrape list: cited (not only listed) in answers from runs since SCRAPER["since"], not
-    aliases. With due_only, only those to fetch now. Each row has its skip reason (or None), the answers and engines
-    using it, and its job key (page id and due date)."""
+    """Pages on the scrape list: cited (not only listed), themselves or through an alias, in answers from runs since
+    SCRAPER["since"], not aliases. With due_only, only those to fetch now. Each row has its site method's Hit (or
+    None), its skip reason (or None), the answers and engines using it, and its job key (page id and due date)."""
     rows = con.execute(
         "SELECT p.id, p.url, p.url_key, p.domain, p.status, p.next_fetch, p.last_fetched, "
         "COUNT(DISTINCT s.response_id) AS answers, MAX(u.run_date) AS last_used "
-        "FROM pages p JOIN sources s ON s.page_id = p.id JOIN responses r ON r.id = s.response_id "
-        "JOIN runs u ON u.id = r.run_id "
+        "FROM sources s JOIN pages a ON a.id = s.page_id JOIN pages p ON p.id = COALESCE(a.alias_of, a.id) "
+        "JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
         "WHERE s.role = 'cited' AND u.run_date >= ? AND p.alias_of IS NULL "
         "GROUP BY p.id, p.url, p.url_key, p.domain, p.status, p.next_fetch, p.last_fetched ORDER BY p.id",
         (cfg()["since"],)).fetchall()
     engines = defaultdict(set)
-    for r in con.execute("SELECT DISTINCT s.page_id, r.engine FROM sources s JOIN responses r ON r.id = s.response_id "
+    for r in con.execute("SELECT DISTINCT COALESCE(p.alias_of, p.id) AS page_id, r.engine FROM sources s "
+                         "JOIN pages p ON p.id = s.page_id JOIN responses r ON r.id = s.response_id "
                          "WHERE s.role = 'cited'"):
         engines[r["page_id"]].add(r["engine"])
-    t = now()
+    t, methods = now(), sites.active()
     out = []
     for r in rows:
         status = r["status"]
         if status is None:
             due, key = True, f"{r['id']}:new"
-        elif status in ("ok", "failed", "blocked"):   # ok: refetched by hand; failed, blocked: a retry
+        elif status in ("ok", "failed", "blocked") or status.startswith("skipped:"):
+            # ok, skipped: made due by hand; failed, blocked: a retry
             due, key = bool(r["next_fetch"] and r["next_fetch"] <= t), f"{r['id']}:{r['next_fetch']}"
         else:
             due, key = False, None
         if due or not due_only:
-            out.append({**dict(r), "skip": skip_reason(r["url"]), "engines": sorted(engines[r["id"]]),
-                        "due": due, "key": key})
+            hit = sites.find(r["url"], methods)
+            out.append({**dict(r), "hit": hit, "skip": None if hit else skip_reason(r["url"]),
+                        "engines": sorted(engines[r["id"]]), "due": due, "key": key})
     return out
 
 
@@ -321,6 +336,58 @@ def setup(direct_only=False):
     return {"direct_only": direct_only}
 
 
+def main_page(con, hit):
+    """The page that holds a video's or thread's text (the one with its clean address, or the page that one is an alias
+    of), or None if there is none yet."""
+    return con.execute("SELECT t.* FROM pages p JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE p.url_key = ?",
+                       (urls.url_key(hit.address),)).fetchone()
+
+
+def one_read(con, pages, ids, ctx):
+    """A video or thread is read once in a run, whatever the number of its addresses among the pages: (read_as, done).
+    read_as: per page id, the page whose fetch gives its outcome (itself, unless it shares another's). done: the
+    outcomes known without a fetch: of what has its text already (store() makes the page its alias; None for the page
+    that holds the text, when it came through another address since its job was queued), and of what this run asked for
+    in vain (ctx.unread)."""
+    read_as, done, first = {i: i for i in ids}, {}, {}
+    for i in ids:
+        if not (hit := sites.find(pages[i]["url"], ctx.sites)):
+            continue
+        main = main_page(con, hit)
+        if main and main["id"] == i and main["status"] == "ok" and not main["next_fetch"]:   # set: refetched by hand
+            done[i] = None
+        elif main and main["id"] != i and main["current_version_id"]:
+            done[i] = {"page_id": i, "status": "ok", "route": None, "http_status": None, "error": None, "cost": 0.0,
+                       "final_url": main["url_key"], "extracted": {}, "body": None, "tried": [], "location": None}
+        elif hit.address in ctx.unread:
+            done[i] = {**ctx.unread[hit.address], "page_id": i, "cost": 0.0}
+        else:
+            read_as[i] = first.setdefault(hit.address, i)
+    return read_as, done
+
+
+def retry_skipped(con, dry_run=False):
+    """Make the skipped pages of the scrape list that a site method now reads due again, by hand. The caller commits.
+    With dry_run, only counts them. Returns {route: {pages, reads (distinct videos or threads not read yet), requests
+    (at most), cost (USD, estimated)}}."""
+    counts, reads = {}, set()
+    for r in scrape_list(con, due_only=False):
+        if not (r["hit"] and (r["status"] or "").startswith("skipped:")):
+            continue
+        m = r["hit"].method
+        c = counts.setdefault(m.route, {"pages": 0, "reads": 0, "requests": 0, "cost": 0.0})
+        c["pages"] += 1
+        main = main_page(con, r["hit"])
+        if r["hit"].address not in reads and not (main and main["current_version_id"]):
+            reads.add(r["hit"].address)
+            c["reads"] += 1
+            c["requests"] += m.requests
+            c["cost"] += m.requests * config.PROVIDER_PRICES["oxylabs"]["page"]
+        if not dry_run:
+            con.execute("UPDATE pages SET next_fetch = ? WHERE id = ?", (now(), r["id"]))
+    return counts
+
+
 def submit(con, ctx_args, jobs):
     """Fetch a claimed group in parallel, store each page and complete its job at once."""
     key, allowance = (None, 0) if ctx_args.get("direct_only") else oxylabs_allowance()
@@ -329,6 +396,7 @@ def submit(con, ctx_args, jobs):
     ids = [int(j["item_key"].split(":")[0]) for j in jobs]
     pages = {r["id"]: r for r in con.execute(
         f"SELECT * FROM pages WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()}
+    read_as, done = one_read(con, pages, ids, ctx)
     con.commit()   # no transaction during the fetches
 
     def fetch_one(i):   # one page that raises (a bug, odd headers) must not take its claim down
@@ -336,17 +404,31 @@ def submit(con, ctx_args, jobs):
             return fetch_page(pages[i], ctx)
         except Exception as e:
             return e
+    to_fetch = [i for i, j in read_as.items() if i == j and i not in done]   # once a page, whatever its jobs
     with ThreadPoolExecutor(cfg()["workers"]) as pool:
-        outcomes = list(pool.map(fetch_one, ids))
+        done.update(zip(to_fetch, pool.map(fetch_one, to_fetch)))
+    ctx.unread |= {out["final_url"]: out for out in (done[i] for i in to_fetch) if isinstance(out, dict)
+                   and sites.by_route(out["route"]) and out["status"] in ("gone", "blocked", "failed")}
+    outcomes, paid = [], set()
+    for i in ids:   # one read, paid once
+        out = done[read_as[i]]
+        if isinstance(out, dict) and read_as[i] in paid:
+            out = {**out, "page_id": i, "cost": 0.0}
+        paid.add(read_as[i])
+        outcomes.append(out)
     counts = Counter()
     for job, out in zip(jobs, outcomes):
         if isinstance(out, Exception):
             jobqueue.item_failed(con, job, "fetch", out)
             counts["error"] += 1
             continue
+        if out is None:
+            jobqueue.complete(con, job, json.dumps({"status": "ok", "route": None}))
+            counts["already read"] += 1
+            continue
+        jobqueue.add_usage(con, job["id"], cost=out["cost"])   # spent, even if storing fails
         if ctx.oxylabs.rejected and out["status"] != "ok" and (out["error"] or "").startswith(REFUSED):
             continue   # left running: released by the Stop below without using an attempt
-        jobqueue.add_usage(con, job["id"], cost=out["cost"])   # spent, even if storing fails
         try:
             with db.savepoint(con):
                 store(con, pages[int(job["item_key"].split(":")[0])], out)

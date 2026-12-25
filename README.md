@@ -16,7 +16,7 @@ works: [overview.md](docs/overview.md).
 |---|---|
 | Engines | ChatGPT (with web search), Gemini, Google AI Overviews, Google AI Mode |
 | Answers | collected through a scraping service, so they are what a real user sees, with citations: **Oxylabs** (the main route) or **Bright Data** ([providers.md](docs/providers.md)) |
-| Cited pages | fetched directly, or through the Oxylabs Web Scraper API when a site blocks a plain request |
+| Cited pages | fetched directly, or through the Oxylabs Web Scraper API when a site blocks a plain request; YouTube videos (transcripts) and, if turned on, Reddit threads through Oxylabs |
 | LLM analyses | **Azure OpenAI** (Batch API and a sync pool) |
 | Storage | Postgres, or SQLite for local development |
 

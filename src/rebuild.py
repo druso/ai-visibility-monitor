@@ -1,5 +1,5 @@
 """Rebuild what is derived from the stored raw replies: re-extract the answers a changed parser makes stale
-(extraction/) and the pages changed extraction rules make stale (scraping/extract.py, from their stored HTML), then
+(extraction/) and the pages changed extraction rules make stale (scraping/, from what is stored of them), then
 rebuild the analyses (analysis/). Makes no API calls. The tick does the same by itself when a
 deploy changes a parser or rule (collection/derived.py); this is the manual way.
 
@@ -9,7 +9,7 @@ deploy changes a parser or rule (collection/derived.py); this is the manual way.
     python src/rebuild.py extract --dry-run   # what a parser change (a bumped parser VERSION) would change
     python src/rebuild.py extract --all       # re-extract every answer
     python src/rebuild.py pages --dry-run     # what newer page-extraction rules would change in the stored pages
-    python src/rebuild.py pages [--all]       # read the stored HTML of pages again (all: even those already current)
+    python src/rebuild.py pages [--all]       # read the stored pages again (all: even those already current)
     python src/rebuild.py mentions            # answer and page mentions, and the brands of products, ads and places
     python src/rebuild.py quotes              # check page quotes against the fetched page versions
     python src/rebuild.py light               # rebuild the light analyses (after changing a rule)
@@ -33,7 +33,7 @@ def main():
     ex = sub.add_parser("extract", help="re-extract answers written by an older extractor version")
     ex.add_argument("--all", action="store_true", help="every answer, whatever its version")
     ex.add_argument("--dry-run", action="store_true", help="count what would change, write nothing")
-    pg = sub.add_parser("pages", help="read the stored HTML of pages again with the current extraction rules")
+    pg = sub.add_parser("pages", help="read the stored pages again with the current extraction rules")
     pg.add_argument("--all", action="store_true", help="every stored page, whatever its extraction version")
     pg.add_argument("--dry-run", action="store_true", help="count what would change, write nothing")
     sub.add_parser("mentions", help="rebuild answer and page mentions, and the brands of products, ads and places")

@@ -86,10 +86,13 @@ analyses can run side by side on the same prompts (e.g. a new model next to the 
 The queue task `fetch_page` (`tasks/fetch_page.py`, fetching in `scraping/`) fetches every page that answers cite
 (one `pages` row each), once: a fetched page is done (refetch by hand with `scraper.py --refetch-page` and compare
 with `--versions`). It tries a plain request first and the Oxylabs Web Scraper API only when a site blocks it or needs
-JavaScript; it obeys robots.txt (so Reddit is skipped; both are settings, [configuration.md](configuration.md#proxy-and-robotstxt)), skips social networks and files, and refuses any URL that
-points at a private or internal address. From each page it keeps the main text as Markdown (trafilatura), its title,
-dates, outbound links and the tracked brands it names, as a new version when the text changes. Every version can be
-traced back to the answers, prompts and quotes that cited it (`page_context()` in `dashboard/queries/__init__.py`).
+JavaScript; it obeys robots.txt (both are settings, [configuration.md](configuration.md#proxy-and-robotstxt)), skips
+social networks and files, and refuses any URL that points at a private or internal address. Two sites have a method
+of their own through Oxylabs ([configuration.md](configuration.md#site-methods)): a YouTube video gives its title,
+description and transcript, a Reddit thread its post and comments (off by default, since Reddit's robots.txt disallows
+it). From each page it keeps the main text as Markdown (trafilatura), its title, dates, outbound links and the tracked
+brands it names, as a new version when the text changes. Every version can be traced back to the answers, prompts and
+quotes that cited it (`page_context()` in `dashboard/queries/__init__.py`).
 Details: [development.md](development.md#page-scraper).
 
 ### 5. LLM analysis of pages

@@ -294,6 +294,22 @@ def test_pages_cited_by_switched_on_prompts(con):
     assert swept(con, "analyse_page") == [f"orchard_hall:{page1}:{v1}"]
 
 
+def test_a_video_is_analysed_when_only_its_aliases_are_cited(con):
+    """Its text is kept under the clean address, cited or not. A redirect's target still has to be cited itself."""
+    run = add_run(con, "2026-11-12")
+    a, b = (add_answer(con, run, n, OTHER) for n in (1, 3))
+    switch_on(con, [1], "2026-11-10")
+    text = TEXT + "\n\n" + "More words here. " * 20
+    keys = []
+    for i, (route, answer) in enumerate((("oxylabs_youtube", a), ("oxylabs_youtube", b), ("direct", a))):
+        vid = add_page(con, f"https://a.eu/{i}", text, a, role="listed")
+        page = con.execute("SELECT page_id FROM page_versions WHERE id = ?", (vid,)).fetchone()[0]
+        con.execute("UPDATE page_versions SET route = ? WHERE id = ?", (route, vid))
+        add_page(con, f"https://a.eu/{i}?t=10", text, answer, alias_of=page)
+        keys.append(f"orchard_hall:{page}:{vid}")
+    assert swept(con, "analyse_page") == keys[:1]
+
+
 def test_contexts(con):
     run = add_run(con, "2026-11-12")
     a = add_answer(con, run, 1, TEXT)

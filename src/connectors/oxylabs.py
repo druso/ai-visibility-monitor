@@ -40,11 +40,11 @@ _session = requests.Session()
 
 
 class ScrapeError(Exception):
-    """/v1/scrape answered with an HTTP error other than a rejected key."""
+    """A realtime endpoint answered with an HTTP error other than a rejected key."""
 
 
 class BadReply(Exception):
-    """/v1/scrape answered 200 with a body that isn't the expected JSON."""
+    """A realtime endpoint answered 200 with a body that isn't the expected JSON."""
 
 
 def authorize():
@@ -84,17 +84,26 @@ def fetch(request_id):
     return None
 
 
-# ---- Pages: the realtime endpoint ---------------------------------------------------------------------------------
+# ---- Pages: the realtime endpoints --------------------------------------------------------------------------------
 
 def scrape(url, js, location, timeout):
-    """One page through /v1/scrape, without or with JavaScript rendering; one attempt (the scraper escalates and
-    retries). Returns the reply's results[0] (html or content, status_code, metadata.url). Raises retry.KeyRejected,
+    """One page through /v1/scrape, without or with JavaScript rendering: html or content, status_code,
+    metadata.url."""
+    return _realtime("/v1/scrape", {"url": url, "output": ["html"], "location": location, "run_js": js}, timeout)
+
+
+def youtube(kind, video_id, timeout):
+    """One YouTube video's `metadata` or `subtitles` (every track there is), in the reply's `json`."""
+    return _realtime(f"/v1/scrape/media/youtube/{kind}", {"query": video_id}, timeout)
+
+
+def _realtime(path, payload, timeout):
+    """One attempt (the scraper escalates and retries). Returns the reply's results[0]. Raises retry.KeyRejected,
     ScrapeError, BadReply or requests.RequestException."""
-    r = request("POST", "/v1/scrape", retries=0, timeout=timeout,
-                json={"url": url, "output": ["html"], "location": location, "run_js": js})
+    r = request("POST", path, retries=0, timeout=timeout, json=payload)
     if r.status_code != 200:
         raise ScrapeError(f"Oxylabs HTTP {r.status_code}: {r.text[:200]}")
     try:
         return r.json()["results"][0]
-    except (ValueError, KeyError, IndexError) as e:
+    except (ValueError, KeyError, IndexError, TypeError) as e:
         raise BadReply(str(e)) from e

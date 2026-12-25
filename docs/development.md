@@ -19,7 +19,7 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 | `collection/` | Collection runs (`runs.py`: plan, submit, poll, store), one adapter per provider, `derived.py` (re-derivation after a version change), `redirects.py` (Google's source redirects). |
 | `extraction/` | Raw reply → answer, sources, URL variants, quotes, organic results, products, ads, places, search queries (`store.py`), through one parser per provider (`parsers/`, each with its extractor versions); what a parser returns is `model.py`. |
 | `analysis/` | Rebuildable analyses of extracted data: brand mentions, the brands of products, ads and places, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
-| `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`); no database (worker threads). |
+| `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
 | `storage/` | Connection and schemas (`db.py`; `migrations.py`: changes to existing tables), configuration tables, recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
@@ -292,13 +292,13 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 `connectors/web.py`, settings in `config.SCRAPER`, CLI `scraper.py`.
 
 - **The scrape list:** pages with role `cited` (not only `listed`) in answers from runs on or after
-  `SCRAPER["since"]`, not aliases. A new kind of page to fetch is its own explicit rule there. One job per page and
-  due date (`<page id>:new` / `<page id>:<next_fetch>`), ordered round-robin by domain (`scatter()`).
+  `SCRAPER["since"]`, not aliases (an alias's citations count for the page it points to). A new kind of page to fetch
+  is its own explicit rule there. One job per page and due date (`<page id>:new` / `<page id>:<next_fetch>`), ordered round-robin by domain (`scatter()`).
 - **A fetched page is done:** nothing refetches on a schedule. `refetch()` (`scraper.py --refetch-page <id or url>`,
   an alias refetches its target) makes it due; unchanged text reuses the version, changed text is a new version,
   analysed again. `scraper.py --versions <page>` prints a page's versions and how each differs from the previous.
-- **Per page:** skip rules (social hosts in `skip_hosts`, PDFs and other files, `skipped:*`) → SSRF check →
-  robots.txt → routes.
+- **Per page:** its site's method, if one reads it ([below](#site-methods)). Otherwise: skip rules (social hosts in
+  `skip_hosts`, PDFs and other files, `skipped:*`) → SSRF check → robots.txt → routes.
 - **Routes** escalate `direct` → `oxylabs` → `oxylabs_js` (`SCRAPER["proxy"]`: `never` keeps only `direct`, `first`
   puts it last). Blocked (401/403/429, a challenge page) or failed →
   the next route. Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no
@@ -317,11 +317,13 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
   private, link-local, CGNAT, multicast or ULA address. Checked on every redirect hop and on every route (so all
   routes refuse the same URLs); the connection goes to the checked IP (SNI and certificate checked against the
   host). Keep it that way.
-- **robots.txt** is obeyed on every route unless `SCRAPER["obey_robots"]` is off: `*` rules, cached per host. A disallowed page is `skipped:robots` and never
-  goes through Oxylabs either (so Reddit is skipped).
+- **robots.txt** is obeyed on every route unless `SCRAPER["obey_robots"]` is off: `*` rules, cached per host. A
+  disallowed page is `skipped:robots` and never goes through Oxylabs either (so Reddit is skipped, unless its site
+  method is on).
 - **Aliases:** a redirect, or a `rel=canonical` on the same domain, makes the page an alias of the target page
   (created if new), which gets the content. A canonical that switches the path's language segment (`/en/` → `/it/`)
-  or points to another domain is ignored.
+  or points to another domain is ignored. If the target is an alias itself, the page it points to is taken; the
+  aliases of a page that becomes one follow it.
 - **Extraction** (`scraping/extract.py`): trafilatura's main text as Markdown (tables kept), run in recall mode and in
   its default mode, the longer kept (recall mode alone can settle on one block, such as a customer review on a shop's
   product page, and miss the copy default mode finds), falling back to the page's visible text under `min_words`;
@@ -330,16 +332,16 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 - **Thin pages:** fetched, but under `min_words` words even rendered (a bot or paywall page, a page built in the
   browser): page analyses skip them, and the Pipeline page lists them, most cited first.
 - **After changing the extraction,** bump `scraping/extract.py`'s `VERSION` (recorded per version as
-  `extractor_version`). `python src/rebuild.py pages --dry-run` reads the stored HTML of the stale versions and rolls
+  `extractor_version`). `python src/rebuild.py pages --dry-run` reads the stored pages of the stale versions and rolls
   back, printing how many changed, are no longer (or now) thin, and already had an LLM analysis of the old text; then
   `python src/rebuild.py pages` (all in one go, committed every 50 pages), or let the tick do it: it checks
   `reextract_due()` every tick, paused too, and reads for up to `TICK["pages_reextract_s"]` (180 s); the
   `extractor_version` stamp keeps what is done, so the next tick carries on. A page takes about 0.2 s to read again
-  (both modes, measured on 200 stored pages, database writes not included), so ~3,000 stored pages take about
-  10 minutes: four ticks or a few more, about an hour at the 15-minute cron. Each
-  version is read again in place: same id, date and route, new text, hash, metadata, mentions, quote checks and page
-  facts, since the page didn't change, only the reading of it. Only current versions keep their HTML; older ones keep
-  their text. LLM analyses of a re-read version are not redone.
+  (both modes, measured on 200 stored pages, database writes not included), so ~3,000 stored pages take about 10
+  minutes: four ticks or a few more, about an hour at the 15-minute cron. Each version is read again in place: same
+  id, date and route, new text, hash, metadata, mentions, quote checks and page facts, since the page didn't change,
+  only the reading of it. Only current versions keep their HTML or JSON; older ones keep their text. LLM analyses of a
+  re-read version are not redone.
 - **No headless browser:** `oxylabs_js` covers JavaScript pages and challenges; Chromium would add ~400 MB to the
   image.
 - **Workers never touch the database** (SQLite connections are per thread): `scraping.fetch.fetch_page()` returns an
@@ -347,6 +349,43 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 - **Bump `tasks.fetch_page.VERSION` after fixing a fetch bug:** the sweep counts only this version's jobs, so pages
   whose job the bug failed are queued again. A change to what `store()` keeps needs no bump: pages fetched before
   keep NULL in the new field, so rules reading it must accept NULL.
+
+### Site methods
+
+`scraping/sites.py`: a site whose pages the general fetch can't read, or reads badly, has a method of its own. The
+settings (`SCRAPER["site_methods"]`) and what they mean: [configuration.md](configuration.md#site-methods); the requests
+and replies: [providers.md](providers.md#pages).
+
+- **A method** (`Method`) is the hosts it covers, the id of the video or thread at a URL (`item()`, None for a page it
+  can't read), its one clean address, the requests a read takes, how to fetch it, how to read the stored reply, and its
+  route: `oxylabs_youtube`, `oxylabs_reddit`. The route is recorded on the page and the version, and says how the stored
+  reply is read.
+- **`active()` decides which are on** (setting, key, `proxy`, allowance) and `find()` which one reads a URL. The scrape
+  list, `--list`, `--retry-skipped` and `fetch_page()` all ask them, so they agree. A page a method reads meets no skip
+  rule, robots.txt check, route or SSRF check: only its id leaves, in a request to the provider.
+- **One read per video or thread:** its addresses (`&t=`, `youtu.be`, `/shorts/`, a consent wall's `continue`, a
+  thread's short address or one of its comments) become aliases of the page with the clean address, created if new.
+  `one_read()` groups those of one claim before the fetches; a page whose video was read before becomes an alias without
+  a request, the clean address's own job is completed without one unless it was refetched by hand, and one asked for in
+  vain earlier in the run shares that outcome. `url_key()` knows nothing of this.
+- **Allowance:** a read reserves all its requests or isn't made. Without room for it (or with `--direct-only`) the
+  page is *deferred*: it keeps its status (`blocked` if it had none), uses no attempt and is due for the next run.
+- **All or nothing:** a video whose metadata came and whose subtitles request failed is `failed` and retried, both
+  requests, like any page; what was paid is recorded. A video or thread that no longer exists is `gone`.
+- **YouTube's text** is the title, the description, then the transcript: automatic captions misspell names that the
+  title and description spell right, so a brand is found there. The uploader's subtitles come before the automatic ones,
+  in the spoken language first. A video without subtitles keeps its title and description, often a thin page.
+- **Reddit's text** is the title, the post, then the comments in order, each followed by its replies; removed and
+  deleted ones are left out, and so are those Reddit only counts (past 500). A crosspost has the original's text.
+- **No Reddit user is stored:** `without_users()` blanks the fields that name one, crossposts included, and cuts
+  `u/name` and Reddit addresses that name a user (their page, a message to them; also inside another site's URL) out of
+  every text, before the reply is stored. A name written without `u/` stays.
+- **What is stored** in `page_versions.html_gz` is the reply as JSON: for YouTube both replies of the provider, for
+  Reddit the site's own JSON without its users. `reextract()` reads it with the route's method, on or off. A change to
+  a method's reading bumps `scraping/extract.py`'s `VERSION`, like any extraction rule.
+- **Page analyses** count the citations of such a page's aliases, since answers may never cite the clean address
+  ([llm_analysis.md](llm_analysis.md)).
+- **Adding a provider for a site,** or a site: a `Method` in `METHODS` and its name in `config.SITE_METHODS`.
 
 ## LLM analyses
 

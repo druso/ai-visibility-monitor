@@ -131,7 +131,7 @@ CREATE TABLE IF NOT EXISTS pages (
     first_seen  TEXT NOT NULL,           -- run_date of the first answer citing it
     -- The scraper's state (scraper.py)
     status              TEXT,                 -- NULL = never fetched | ok | alias | gone | blocked | failed | skipped:<reason>
-    route               TEXT,                 -- direct | oxylabs | oxylabs_js: the route of the last fetch
+    route               TEXT,                 -- of the last fetch: direct | oxylabs | oxylabs_js, or a site method's
     http_status         INTEGER,
     last_fetched        TEXT,                 -- UTC ISO 8601
     next_fetch          TEXT,                 -- due again (retry, or refetch by hand); NULL = not scheduled
@@ -156,10 +156,10 @@ CREATE TABLE IF NOT EXISTS page_versions (
     published     TEXT,                  -- dates found in the page, YYYY-MM-DD
     modified      TEXT,
     word_count    INTEGER NOT NULL,
-    text_md       TEXT,                  -- main content as Markdown (trafilatura)
+    text_md       TEXT,                  -- main content as Markdown (trafilatura, or a site method)
     links         TEXT,                  -- JSON list of {url, text}: outbound links, resolved against final_url
     meta_types    TEXT,                  -- JSON list: "og:<og:type>" and the JSON-LD @type values (Article, Product, …)
-    html_gz       BLOB,                  -- gzip of the HTML; kept for the current version only
+    html_gz       BLOB,                  -- gzip of the HTML, or of a site method's JSON (by route); current version only
     route         TEXT NOT NULL,
     location      TEXT,                  -- Oxylabs routes: the country asked for (SCRAPER["location"]); NULL on the direct route
     cost          REAL NOT NULL DEFAULT 0,
