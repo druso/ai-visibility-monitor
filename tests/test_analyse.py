@@ -938,14 +938,20 @@ def test_a_rejected_reply_and_a_refused_request_use_an_attempt_and_go_to_the_nex
            "rejected" in sync_fake.bodies[-2]["messages"][-1]["content"]   # the reason fed back to the next model
 
 
-def test_a_stop_finishes_the_calls_in_flight_and_claims_nothing_more(con, sync_fake, luna):
-    def script(body, n):
-        if "Item 0." in body["messages"][1]["content"]:
-            raise status_error(openai.AuthenticationError, 401)
+def test_a_stop_finishes_the_calls_in_flight_and_claims_nothing_more(con, sync_fake, luna, monkeypatch):
+    handled, late, release = threading.Event(), [], jobqueue.release   # the pool releases the job of the refused call
 
+    def script(body, n):
+        if "Item 0." in body["messages"][1]["content"] and n == 1:   # once: claimed again, it would work
+            raise status_error(openai.AuthenticationError, 401)
+        if not handled.wait(20):   # the good calls end after it, however slow the machine
+            late.append(n)
+
+    monkeypatch.setattr(jobqueue, "release", lambda con, ids: (release(con, ids), handled.set())[0])
     sync_fake.script = script
     item_answers(con, 8)
     counts = jobqueue.work(con, "analyse_answer", workers=4)
+    assert not late, "the pool didn't handle the 401 within 20 s"
     assert counts["stopped"] == 1 and counts["done"] == 3
     assert statuses(con) == [("done", 1)] * 3 + [("queued", 0)] * 5   # the stopped job used no attempt
     assert len(sync_fake.started) == 4
