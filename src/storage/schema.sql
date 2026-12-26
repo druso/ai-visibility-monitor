@@ -158,7 +158,7 @@ CREATE TABLE IF NOT EXISTS page_versions (
     html_gz       BLOB,                  -- gzip of the HTML, or of a site method's JSON (by route); current version only
     route         TEXT NOT NULL,
     location      TEXT,                  -- Oxylabs routes: the country asked for (SCRAPER["location"]); NULL on the direct route
-    extractor_version TEXT,              -- scraping/extract.py VERSION that read the text; NULL = before versions
+    extractor_version TEXT,              -- scraping/extract.py VERSION that read the text; another = read again
     UNIQUE (page_id, content_hash)
 );
 

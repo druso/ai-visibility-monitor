@@ -195,24 +195,6 @@ def test_sql_md5_matches_python(con):
     assert con.execute("SELECT md5(?)", ("Orcherd hall",)).fetchone()[0] == db.md5("Orcherd hall")
 
 
-def test_old_answer_keys_are_moved_once_and_nothing_is_queued_again(con):
-    run = builders.run(con, "2026-11-12")
-    a = add_answer(con, run, 1, TEXT)
-    b = add_answer(con, run, 2, TEXT)
-    switch_on(con, [1, 2], "2026-11-10")
-    v = analyse.current(con, "answer")["orchard_hall"]["version"]
-    # Jobs under the old key: keyed on extracted_hash; b's is of an older extraction (history, left alone).
-    for rid, text_hash in ((a, "h"), (b, "h0")):
-        builders.job(con, key=f"orchard_hall:{rid}:{text_hash}", version=v, status="done")
-    con.execute("DELETE FROM scheduler_state WHERE task = ?", (analyse.KEYS_STATE,))
-    con.commit()
-    assert analyse.migrate_answer_keys(con) == 1
-    keys = {r[0] for r in con.execute("SELECT item_key FROM jobs")}
-    assert keys == {f"orchard_hall:{a}:{analyse.answer_hash(TEXT)}", f"orchard_hall:{b}:h0"}
-    assert swept(con) == [f"orchard_hall:{b}:{analyse.answer_hash(TEXT)}"]   # only b, whose job was of another text
-    assert analyse.migrate_answer_keys(con) == 0                             # once
-
-
 def test_pages_cited_by_switched_on_prompts(con):
     run = builders.run(con, "2026-11-12")
     a = add_answer(con, run, 1, OTHER)                   # the citing answer needs no Orchard Hall itself

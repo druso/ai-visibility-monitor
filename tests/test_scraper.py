@@ -493,18 +493,6 @@ def test_an_alias_of_a_fetched_page_adds_no_version(scon):
     assert scon.execute("SELECT current_version_id FROM pages WHERE id = ?", (target["id"],)).fetchone()[0] == first
 
 
-def test_scheduled_refetch_dates_are_cleared_once(scon):
-    page = cited_page(scon, "https://guide.example/best-gardens")
-    fetched(scon, page, LISTICLE)
-    scon.execute("DELETE FROM scheduler_state WHERE task = ?", (fetch_page.REFETCH_OFF,))
-    scon.execute("UPDATE pages SET next_fetch = '2026-11-15T00:00:00+00:00'")   # due, set by the old schedule
-    scon.commit()
-    assert due(scon) == [page["id"]]
-    assert fetch_page.clear_refetch_dates(scon) == 1 and due(scon) == []
-    fetch_page.refetch(scon, [page["id"]])
-    assert fetch_page.clear_refetch_dates(scon) == 0 and due(scon) == [page["id"]]   # once: a refetch by hand stays
-
-
 def state(con, page):
     return con.execute("SELECT * FROM pages WHERE id = ?", (page["id"],)).fetchone()
 

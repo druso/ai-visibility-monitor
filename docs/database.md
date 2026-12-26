@@ -298,7 +298,7 @@ A brand rename updates `domain_labels.brand`. Past LLM results keep the old name
 |---|---|---|
 | `runs` | provider per collection day | `run_date`, `provider` (`oxylabs`, `brightdata`), `started_at`, `finished_at`, `status` (`running`, `done`, `partial`) |
 | `responses` | prompt × engine × location × sample in a run | `run_id`, `prompt_id`, `engine` (`chatgpt`, `gemini`, `google_ai_overview`, `google_ai_mode`), `location` (country code), `sample_no`, `status`, `attempts`, `request_id` (provider job id), `submitted_at`, `completed_at`, `error`, `model`, `answer_md`, `raw_json`, `extractor_version` (parser version that extracted it, `extraction.extractor_version()`), `extracted_hash` (hash of the extraction output: unchanged = nothing rewritten), `not_told` (JSON list, see [Concepts](#concepts); NULL = not extracted since the column exists), `cost` and `cost_unit` (`USD`, `credits`: every finished attempt, at the price of its day; empty until one finishes; [deployment.md](deployment.md#spending)) |
-| `scheduler_state` | recurring task or one-off step | `task`, `last_started` (when it last ran), `version` (text or JSON); the rows are below |
+| `scheduler_state` | recurring task, or state the pipeline keeps | `task`, `last_started` (when it last ran), `version` (text or JSON); the rows are below |
 
 The `scheduler_state` rows:
 
@@ -310,8 +310,6 @@ The `scheduler_state` rows:
 | `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of every parser's extractor version and `COVERS`, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick re-extracts, writes `coverage` and rebuilds brand matches, light analyses and quote checks |
 | `config` | `version`: `config_tables.config_version()` the last `analysis.apply_config()` applied |
 | `light` | when the light analyses were last rebuilt in full, and `analysis.light.version()` of that rebuild |
-| `answer_job_keys` | one-time migration: present = the answer jobs' keys are on the hash of `answer_md` (`tasks/analyse.py`) |
-| `page_refetch_off` | one-time migration: present = no fetched page carries a scheduled refetch date (`tasks/fetch_page.py`) |
 
 The `responses.status` values (collection sets them; extraction only switches an answer between `done` and
 `no_answer`, when a new parser finds an answer where there was none or the reverse) are:

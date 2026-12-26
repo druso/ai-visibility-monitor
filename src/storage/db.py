@@ -148,7 +148,7 @@ def _has_table(con, name):
 
 
 def schema_version(con):
-    """The schema version the database has; 0 for an empty database or one from before versions were kept."""
+    """The schema version the database has; 0 for an empty database, or one whose version was deleted."""
     row = con.execute("SELECT version FROM schema_version").fetchone() if _has_table(con, "schema_version") else None
     return row[0] if row else 0
 

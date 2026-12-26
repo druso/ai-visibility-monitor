@@ -51,29 +51,11 @@ def now(offset_days=0):
     return (datetime.now(timezone.utc) + timedelta(days=offset_days)).isoformat(timespec="seconds")
 
 
-REFETCH_OFF = "page_refetch_off"   # scheduler_state row: the scheduled refetch dates were cleared
-
-
-def clear_refetch_dates(con):
-    """Once per database: drop the refetch dates the former scheduled refetch set on fetched pages.
-    Returns the number of pages."""
-    if con.execute("SELECT 1 FROM scheduler_state WHERE task = ?", (REFETCH_OFF,)).fetchone():
-        return 0
-    n = con.execute("UPDATE pages SET next_fetch = NULL WHERE status = 'ok' AND next_fetch IS NOT NULL").rowcount
-    con.execute("INSERT INTO scheduler_state (task, last_started) VALUES (?, ?) ON CONFLICT (task) DO NOTHING",
-                (REFETCH_OFF, now()))
-    con.commit()
-    if n:
-        print(f"[{TASK}] Scheduled refetch is off: {n} fetched pages no longer due again.")
-    return n
-
-
 def refetch(con, page_ids=None):
     """Make fetched pages due now, by hand: the given ids, or every fetched page. An alias is asked for at its own
     address (leave_target()); an address of a video or thread counts as the page that holds its text. A new version, if
     the text changed, becomes the current one and is analysed like any new version. The caller commits. Returns the
     number of pages made due."""
-    clear_refetch_dates(con)
     if page_ids is None:
         return con.execute("UPDATE pages SET next_fetch = ? WHERE status = 'ok'", (now(),)).rowcount
     pages = con.execute(f"SELECT * FROM pages WHERE id IN ({','.join('?' * len(page_ids)) or 'NULL'})",
@@ -343,7 +325,6 @@ def scatter(rows):
 def sweep(con, version, reanalyse):
     """Due pages without a job of this scraper version. Only this version's jobs count, so a job failed by a bug
     is queued again once VERSION is bumped with the fix."""
-    clear_refetch_dates(con)
     queued = {r["item_key"] for r in con.execute(
         "SELECT item_key FROM jobs WHERE task = ? AND version = ? AND status != 'skipped'", (TASK, version))}
     return [r["key"] for r in scatter(scrape_list(con)) if r["key"] not in queued]
