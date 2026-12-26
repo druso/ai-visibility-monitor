@@ -470,6 +470,13 @@ def due(con):
     return sorted(r["id"] for r in fetch_page.scrape_list(con))
 
 
+def test_a_page_is_fetched_while_its_collection_is_under_way(scon):
+    """Its text is there when the collection ends and the analyses start."""
+    page = cited_page(scon, "https://guide.example/best-gardens")
+    scon.execute("UPDATE collections SET ended_at = NULL")
+    assert due(scon) == [page["id"]]
+
+
 def test_a_fetched_page_is_done_until_refetched_by_hand(scon):
     page = cited_page(scon, "https://guide.example/best-gardens")
     assert due(scon) == [page["id"]]

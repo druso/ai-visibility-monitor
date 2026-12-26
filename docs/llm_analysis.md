@@ -30,7 +30,7 @@ the pipeline collects and the dashboard shows the text-search figures, and the P
   is analysed only on purpose, by a [backfill](#backfills-and-retries).
 - **Items.** Answers: those that count and have a text, of a switched-on prompt, from a collection dated on or after the
   switch date, once it has ended (one batch per collection). Pages: the current text of a page (not an alias, at least
-  `SCRAPER["min_words"]` words) cited by such an answer; for a video or thread read by a
+  `SCRAPER["min_words"]` words) cited by such an answer, so of an ended collection too; for a video or thread read by a
   [site method](development.md#site-methods), cited itself or through one of its aliases.
 
 ## On the queue

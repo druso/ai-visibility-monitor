@@ -110,14 +110,15 @@ def _answer_sql(d, scope, scope_params, todo):
 
 
 def _page_sql(d, answer_scope, scope_params, todo):
-    """_answer_sql() for the current page texts cited by answers of `answer_scope` (id: the text's)."""
+    """_answer_sql() for the current page texts cited by such answers, of ended collections, in `answer_scope` (id: the
+    text's)."""
     name = d["name"]
     key = f"'{name}:' || p.id || ':' || v.id"
     where, params = triggers.where(d["config"]["trigger"], d["config"].get("stopper"), "page")
     # A video or thread is kept under its clean address, which answers may cite only through its aliases.
     routes = [m.route for m in sites.METHODS.values()]
     cited = ("EXISTS (SELECT 1 FROM {} JOIN current_answers a ON a.answer_id = s.answer_id "
-             f"WHERE {{}} = p.id AND s.role = 'cited' AND {answer_scope})")
+             f"WHERE {{}} = p.id AND s.role = 'cited' AND a.ended_at IS NOT NULL AND {answer_scope})")
     sql = (f"SELECT v.id, {key} AS k FROM pages p JOIN page_texts v ON v.id = p.current_text_id "
            "WHERE p.alias_of IS NULL AND v.word_count >= ? "
            f"AND ({cited.format('sources s', 's.page_id')} OR (v.route IN ({','.join('?' * len(routes))}) AND "

@@ -139,6 +139,18 @@ def test_answers_wait_for_the_end_of_their_collection(con):
     assert len(swept(con)) == 2
 
 
+def test_a_cited_page_waits_for_the_end_of_the_collection_too(con):
+    """For the sweep and for a backfill; it is fetched meanwhile (test_scraper.py)."""
+    run = builders.collection(con, "2026-11-12", ended_at=None)
+    add_page(con, "https://guide.example/a", TEXT, add_answer(con, run, 1, OTHER))
+    switch_on(con, [1], "2026-11-10")
+    definition = analyse.definition(con, "orchard_hall")
+    pages = lambda: analyse.backfill(con, definition, "2026-10-01", dry_run=True)["analyse_page"]["new"]   # noqa: E731
+    assert swept(con, "analyse_page") == [] and pages() == 0
+    con.execute("UPDATE collections SET ended_at = '2026-11-12T02:00:00+00:00'")
+    assert pages() == 1 and len(swept(con, "analyse_page")) == 1
+
+
 def test_stopper_vetoes(con, tmp_path):
     folder = tmp_path / "analyses" / "orchard_hall"
     shutil.copytree(ANALYSES / "orchard_hall", folder)
