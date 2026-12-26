@@ -5,6 +5,8 @@ An instance overrides the settings below in its configuration folder's settings.
 import json
 import os
 import re
+import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -75,6 +77,25 @@ def secret(name):
     """A secret from the environment (as in Docker, where .env is passed as env vars) or the .env files. None if
     unset."""
     return source(name)[0]
+
+
+@lru_cache(maxsize=1)
+def core_version():
+    """The version of the core that runs: GEO_CORE_VERSION, which a released image carries (Dockerfile); else, in a
+    checkout, git's description of its commit; else "unreleased". Only the checkout's own repository is asked, never one
+    around it or the one a git hook names (GIT_DIR). Read once per process. docs/deployment.md, "The image"."""
+    if version := os.environ.get("GEO_CORE_VERSION", "").strip():
+        return version
+    if (ROOT / ".git").exists():   # a folder, or a worktree's file
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        try:
+            out = subprocess.run(["git", "-C", str(ROOT), "describe", "--tags", "--always"], env=env, timeout=5,
+                                 capture_output=True, encoding="utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError):   # no git, or no reply in time
+            return "unreleased"
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    return "unreleased"
 
 
 # Postgres connection URL (postgresql://user:password@host:port/db?sslmode=require). Unset = the SQLite file DB_PATH.

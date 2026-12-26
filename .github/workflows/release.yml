@@ -30,5 +30,6 @@ jobs:
         with:
           context: .
           push: true
+          build-args: CORE_VERSION=${{ github.ref_name }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

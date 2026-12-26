@@ -312,7 +312,7 @@ The `scheduler_state` rows:
 | `task` | What it records |
 |---|---|
 | `collect` | `last_started`: the current collection slot, the first scheduled collection's time moved forward by whole intervals, so late ticks and manual runs don't shift the schedule |
-| `tick_heartbeat` | the last tick's time, commit, database and the keys it sees (never their values), as JSON in `version` |
+| `tick_heartbeat` | the last tick's time, core version, commit (hosted: the instance repository's), database and the keys it sees (never their values), as JSON in `version` |
 | `key_rejected` | the providers whose key was rejected, whose quota is used up or that can't be reached (Azure), and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected`, `quota used up` or `not reachable` (`storage/alerts.py`) |
 | `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of every parser's extractor version and `COVERS`, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick re-extracts, writes `coverage` and rebuilds brand matches, light analyses and quote checks |
 | `config` | `version`: `config_tables.config_version()` the last `analysis.apply_config()` applied |

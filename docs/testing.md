@@ -30,9 +30,11 @@ TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_test .venv/bin/p
   own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
   `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`, `test_objects.py`, `test_sites.py`,
-  `test_perspective.py`, `test_own_sites.py`: collection end to end, the LLM queue and its batches, every dashboard
+  `test_perspective.py`, `test_own_sites.py`, `test_setup_changes.py`: collection end to end, the LLM queue and its
+  batches, every dashboard
   metric and search, the recorded costs and the Azure limit, source health per engine, products, ads and places, videos
-  and threads, the figures under one brand's perspective), plus `test_schema.py` (what a start does at each schema
+  and threads, the figures under one brand's perspective, what changed in our own set-up),
+  plus `test_schema.py` (what a start does at each schema
   version), `test_transactions.py` (a whole tick, below) and `test_postgres.py` (the schema applied twice, next to a
   held table and by four processes at once, claims that skip locked rows, the advisory lock, SQLite → Postgres → SQLite
   copies with every table and row).
@@ -164,7 +166,8 @@ python3 scripts/check_neutral.py --print-words              # the whole list
 `.github/workflows/tests.yml` runs the whole suite on every push to `main`, `develop` or `task/**` and on pull
 requests to `main` or `develop`: Python 3.12, the pinned versions, SQLite and a Postgres 16 service.
 
-`.github/workflows/release.yml` builds the Docker image on a version tag (`v1.2.3`) and publishes it to GitHub
+`.github/workflows/release.yml` builds the Docker image on a version tag (`v1.2.3`), which the image
+keeps as its version, and publishes it to GitHub
 Container Registry ([deployment.md](deployment.md)).
 
 ## Dependencies

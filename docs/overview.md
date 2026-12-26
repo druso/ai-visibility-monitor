@@ -108,7 +108,9 @@ Postgres when `DATABASE_URL` is set (the deployed setup), otherwise SQLite in `d
 The dashboard (`src/app.py`, `dashboard/`) reads every figure over a window of ISO weeks: a week is the Monday–Sunday
 week of the collection run's date, the window is 4 weeks by default, and the previous window, the one changes are
 measured against, has the same length just before it. Figures come with 95% intervals and a change arrow only when a
-change is significant (neither on the two share metrics; their caveats on the Methodology page). The sidebar picks the
+change is significant (neither on the two share metrics; their caveats on the Methodology page). When a prompt or an
+engine was in only some of the two windows' finished runs, a line on the Overview page says so, with how many: part of
+a change can come from our own set-up. It hides and corrects nothing. The sidebar picks the
 provider (one at a time: providers are never mixed in a figure), engines, prompt groups and window, and sets the
 **perspective**: your own brands as one, or one of them; it opens on the instance's default perspective
 (`settings.yaml`, `perspective`; our brands as one when unset: [configuration.md](configuration.md), "The default perspective"), and
@@ -124,7 +126,8 @@ The share of answers citing a site is out of the answers that cite any source. A
 subdomains apart; a page counts once, under its main address, when several addresses lead to it.
 
 - **Start here:** a landing page ("About this project": the aim, how it works, live counts, a map of the pages).
-- **Analysis:** **Overview** (KPI strip, visibility trend with bands, engine × prompt group), **Prompts** (prompt ×
+- **Analysis:** **Overview** (KPI strip, what changed in our own set-up, visibility trend with bands,
+  engine × prompt group), **Prompts** (prompt ×
   engine grid and the answer inspector), **Perception** (an LLM analysis's report settings: headline, also
   per prompt, tone, risks, strengths, stances; answers and, when the analysis reads them, cited pages; the brand
   description on branded prompts), **Analysis explorer** (any analysis field by field, from its schema, on non-branded
@@ -137,7 +140,8 @@ subdomains apart; a page counts once, under its main address, when several addre
   evidence, a suggested step and the figure that would show it worked. Actions are deterministic: SQL rules plus a
   score, no LLM call. They are computed for the selected window each time, no status is stored, and an action's id (a
   hash of its rule and subject) stays the same across windows.
-- **Operations:** **Pipeline** (checks, start or pause, runs, source health per engine, costs, queue, batches, logs, a
+- **Operations:** **Pipeline** (the core's version, checks, start or pause, runs, source health per engine, costs,
+  queue, batches, logs, a
   download of the logs), **Data
   quality** (what may skew the figures), **Compare analyses** (two LLM analyses of the same items: agreement per
   field, the disagreements with both quotes, cost per item) and **Configuration**: brands (new or changed patterns are

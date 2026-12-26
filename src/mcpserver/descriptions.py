@@ -21,6 +21,7 @@ How to read the figures:
   independent, so it is narrower than the true uncertainty. Share of voice and citation share have none (null) and
   no `change`: they count several units per answer.
 - {definitions.TERMS['change'].short} `change` is 'up'/'down' only then; `small` = {definitions.TERMS['small_n'].short}
+  When `setup_changes` isn't null, say it with the change.
 - Headline figures leave out branded prompts (those naming us) and answers without an AI answer
   (status `no_answer`, Google showed no AI Overview). get_analysis and get_examples read the branded ones instead with
   `prompts: "branded"` (`filters.prompts` says which): never compare or pool the two.
@@ -37,6 +38,7 @@ the answers behind a figure. Don't present a figure with a small n or a wide int
 TOOLS = {
     "get_overview": "What is tracked and collected: prompts, our brands and competitors, engines, providers with "
                     "their first and last run, the default window and perspective, the last and next collection, "
+                    "the version of the core this server runs (`core_version`), "
                     "source health (engines whose answers lost their sources or don't tell which they cite: say so "
                     "before giving citation figures for a `flagged` engine; `ok`, and only it, means that run "
                     "(`run_date`) was checked and normal; a later unfinished run isn't judged). Call first.",
@@ -45,7 +47,9 @@ TOOLS = {
     "list_brands": "The tracked brands: name, kind (own, own_property = ours; competitor) and the text "
                    "patterns that match them in answers; the default perspective.",
     "get_metric": "One dashboard metric over the window. mode compare (default): the window against the previous "
-                  "one, with the significance-tested `change`; window: just this window, optionally by week; trend: "
+                  "one, with the significance-tested `change` and `setup_changes` (the prompts and engines that "
+                  "were in only some of the two windows' finished runs, with a `text` to say; null: none, or nothing "
+                  "to compare); window: just this window, optionally by week; trend: "
                   "per week, rolled over the window's length. Rows have k, n, rate and its 95% interval lo/hi; the "
                   "brand metrics have a row per brand. Metrics:\n" + _metrics(),
     "get_sources": "Who supplies the answers: top_domains and top_pages (by answers using them, with owner: ours, "

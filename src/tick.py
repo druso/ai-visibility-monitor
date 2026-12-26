@@ -2,8 +2,8 @@
 
 On Railway it runs as its own cron service, every 15 minutes (`python src/tick.py`); Railway skips a scheduled run while the
 previous one is still going, so a tick must exit. Every tick first records a heartbeat (scheduler_state
-`tick_heartbeat`: time, commit, database, which keys it sees), which the dashboard's Pipeline page shows; then nothing
-runs while the pipeline is paused (setting `scheduler`, started and paused on that page). A running tick:
+`tick_heartbeat`: time, core version, commit, database, which keys it sees), which the dashboard's Pipeline page shows;
+then nothing runs while the pipeline is paused (setting `scheduler`, started and paused on that page). A running tick:
 1. starts a collection (collection/runs.py, for every provider with a key) when its slot is due: the interval
    (setting `schedule`, Configuration › Schedule; default config.SCHEDULE) after the current slot, give or take
    SLACK, or at once if there has been none. The slot is kept in scheduler_state and moves forward by whole
@@ -277,7 +277,8 @@ KEYS = {**{p: connectors.PROVIDERS[p].KEY for p in config.PROVIDERS}, "azure_end
 
 def heartbeat(con, enabled):
     """Record that a tick ran, where, and with which keys (names only: never a value)."""
-    beat = {"at": jobqueue.now(), "commit": os.environ.get("RAILWAY_GIT_COMMIT_SHA"),
+    beat = {"at": jobqueue.now(), "core_version": config.core_version(),
+            "commit": os.environ.get("RAILWAY_GIT_COMMIT_SHA"),   # hosted: the instance repository's
             "service": os.environ.get("RAILWAY_SERVICE_NAME"), "database": db.location(),
             "keys": {name: bool(config.secret(env)) for name, env in KEYS.items()}, "enabled": enabled}
     con.execute("INSERT INTO scheduler_state (task, last_started, version) VALUES ('tick_heartbeat', ?, ?) "

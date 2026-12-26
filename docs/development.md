@@ -472,6 +472,20 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   reseller, and whether answers cite our sites, go by the address cited, as the citation figures do.
 - **Comparisons:** `metrics.compare()` lists every brand of either window in both. Share of voice and citation
   share have no interval or arrow (`metrics.NO_INTERVAL`).
+- **What we changed between the two windows:** `metrics.setup_changes(con, f, key, analysis)` gives the numbers,
+  `definitions.setup_text()` the sentence, for the Overview page and the MCP server alike.
+  - It counts runs, not dates: two runs on one day are two.
+  - A run counts, from the start of the previous window to the end of the current one, when it is finished
+    (`storage.health.FINISHED`: not `running`, no answer `queued` or `pending`) and at least one answer came back
+    (`done` or `no_answer`) in the metric's base set.
+  - The base set is the metric's own: the chosen provider, engines and prompt groups, active prompts; all of them for
+    `ai_answer_rate`, the non-branded ones as seen from the chosen brand for the others, and for `headline_rate` only
+    those the analysis was on for by the run's date (`prompt_analyses.since`).
+  - In a run, a prompt was asked whatever came back; an engine was there if at least one of its answers came back, so
+    one that failed for a whole run is reported and one failed answer isn't.
+  - Reported: each prompt or engine in some of the counted runs but not in all. None when there is none, or when a
+    window has no counted run. A prompt switched off leaves both windows, so it isn't a
+    change; a run of a few prompts only (`collect.py --prompts`) counts, so the others are reported.
 - **Actions:** one function per rule in `queries/actions.py` (`RULES`, with `STEPS`), texts in
   `definitions.RULES`, levers in `config_tables.ACTION_DEFAULTS`: a test checks all four agree. Rules reading an LLM
   analysis switch off under a perspective it is not about.

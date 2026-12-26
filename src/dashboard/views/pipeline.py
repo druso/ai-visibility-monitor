@@ -96,6 +96,11 @@ def render(f=None):
     beat = state["heartbeat"]
     cols[2].metric("Last tick heartbeat", (beat or {}).get("at", "none yet")[:16],
                    help="The cron service (python src/tick.py) runs every 15 minutes and records this even while paused.")
+    line, differ = ops.core_versions(beat)
+    if differ:
+        st.warning(f"{line}.", icon=":material/difference:")
+    else:
+        st.caption(f"{line}.")
 
     st.subheader("Checks")
     st.dataframe(pd.DataFrame([{"": "✅" if x["ok"] else ("❌" if x["required"] else "⚠️"), "check": x["check"],

@@ -24,7 +24,7 @@ import config
 from common import urls
 from dashboard import stats
 from dashboard.queries import frame
-from storage import config_tables
+from storage import config_tables, health
 
 US = "Our brands"                      # the row standing for all our brands as one
 OUR_OTHER_BRANDS = "our_other_brands"  # under one brand, the owner of our other brands' sites (site_owner())
@@ -123,12 +123,12 @@ def branded_sql(f):
 
 
 def base_sql(f, branded=None, statuses=("done",), start=None):
-    """(sql, params) selecting the base set's answers: id, run_date, engine, status, prompt columns (branded: names
-    us, branded_sql()). branded: 0, 1 or None (both); statuses None = every status; start overrides the window's start
-    (trends read earlier weeks)."""
+    """(sql, params) selecting the base set's answers: id, run_id, run_date, engine, status, prompt columns
+    (branded: names us, branded_sql()). branded: 0, 1 or None (both); statuses None = every status; start
+    overrides the window's start (trends read earlier weeks)."""
     names_us, ids = branded_sql(f)
-    sql = ("SELECT r.id AS response_id, u.run_date, r.engine, r.status, p.id AS prompt_id, p.number, p.group_code, "
-           f"{names_us} AS branded "
+    sql = ("SELECT r.id AS response_id, r.run_id, u.run_date, r.engine, r.status, p.id AS prompt_id, p.number, "
+           f"p.group_code, {names_us} AS branded "
            "FROM responses r JOIN runs u ON u.id = r.run_id JOIN prompts p ON p.id = r.prompt_id "
            "WHERE u.provider = ? AND u.run_date >= ? AND u.run_date <= ? AND p.active = 1")
     params = [*ids, f.provider, start or f.window.start, f.window.end]
@@ -443,6 +443,11 @@ def headline_rate(con, f, analysis, by=(), branded=0):
     return _count(a.assign(flag=a["response_id"].isin(hit)), "flag", by)
 
 
+# SQL: the analysis (a parameter) was on for the prompt of a base set's answer (alias b) by its run's date.
+SWITCHED_ON = ("EXISTS (SELECT 1 FROM prompt_analyses pa WHERE pa.prompt_id = b.prompt_id AND pa.analysis = ? "
+               "AND b.run_date >= pa.since)")
+
+
 def coverage(con, f, analysis, branded=0):
     """{'answers': the base set's answered answers, 'analysed': answers with a result (any status), 'ok': of them
     status ok, 'eligible': answers of prompts with the analysis switched on, from runs on or after `since`, naming a
@@ -450,8 +455,7 @@ def coverage(con, f, analysis, branded=0):
     row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
     trigger = json.loads(row[0])["trigger"] if row else "always"
     sql, params = base_sql(f, branded)
-    switched = (f"SELECT b.response_id FROM ({sql}) b WHERE EXISTS (SELECT 1 FROM prompt_analyses pa WHERE "
-                "pa.prompt_id = b.prompt_id AND pa.analysis = ? AND b.run_date >= pa.since)")
+    switched = f"SELECT b.response_id FROM ({sql}) b WHERE {SWITCHED_ON}"
     if isinstance(trigger, dict) and trigger.get("brands"):
         found = con.execute(f"SELECT m.response_id, br.name FROM mentions m JOIN brands br ON br.id = m.brand_id "
                             f"WHERE br.name IN ({_in(trigger['brands'])}) AND m.response_id IN ({switched})",
@@ -537,6 +541,44 @@ def compare(fn, con, f, key_cols=(), **kw):
                      for k, n, pk, pn in zip(out["k"], out["n"], out["prev_k"], out["prev_n"])]
     out["small"] = out["n"] < stats.MIN_N
     return out
+
+
+def setup_changes(con, f, key, analysis=None):
+    """What we changed ourselves between the two windows compare() reads for metric `key` (`analysis`: headline_rate's):
+    {'runs': how many runs count, 'prompts': [{number, runs}], 'engines': [{engine, runs}]}, the prompts and engines in
+    some of those runs but not in all, or None: all were in every run, or a window has no run to compare.
+
+    A run counts when it is finished (storage/health.py) and at least one answer came back (`done` or `no_answer`) in
+    the metric's base set: every prompt for ai_answer_rate, else the non-branded ones; for headline_rate only prompts
+    the analysis was on for by the run's date. In a run, a prompt was asked whatever came back; an engine needs one
+    answer that came back. The sentence: definitions.setup_text()."""
+    start = f.previous().window.start
+    # The finished runs first, by themselves: in the query below the rule would be checked once per answer.
+    finished = [r[0] for r in con.execute(
+        f"SELECT u.id FROM runs u WHERE u.provider = ? AND u.run_date >= ? AND u.run_date <= ? AND {health.FINISHED}",
+        (f.provider, start, f.window.end)).fetchall()]
+    sql, params = base_sql(f, None if key == "ai_answer_rate" else 0, None, start=start)
+    sql = (f"SELECT b.run_id, b.run_date, b.number, b.engine, b.status FROM ({sql}) b "
+           f"WHERE b.run_id IN ({_in(finished) or 'NULL'})")
+    params = [*params, *finished]
+    if key == "headline_rate":
+        sql, params = f"{sql} AND {SWITCHED_ON}", [*params, analysis]
+    asked = frame(con, sql, params)
+    back = asked[asked["status"].isin(("done", "no_answer"))]
+    dates = back.groupby("run_id")["run_date"].first()
+    current = {d >= f.window.start for d in dates}
+    if current != {True, False}:   # a window without a counted run: nothing is compared
+        return None
+    n = len(dates)
+
+    def partly(df, col):
+        runs = df.groupby(col)["run_id"].nunique()
+        return {k: int(r) for k, r in runs.items() if r < n}
+    prompts, engines = partly(asked[asked["run_id"].isin(dates.index)], "number"), partly(back, "engine")
+    if not prompts and not engines:
+        return None
+    return {"runs": n, "prompts": [{"number": int(k), "runs": r} for k, r in prompts.items()],
+            "engines": [{"engine": e, "runs": r} for e, r in engines.items()]}
 
 
 def trend(fn, con, f, since=None, **kw):
