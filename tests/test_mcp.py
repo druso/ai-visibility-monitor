@@ -12,6 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import builders
 import metrics_db
 import numpy as np
 import pandas as pd
@@ -202,21 +203,15 @@ def cut_path(tmp_path_factory):
     con = metrics_db.build(p)
     ids = {text: con.execute("SELECT id FROM responses WHERE answer_md LIKE ?", (text + "%",)).fetchone()[0]
            for text in ("Visit the Orchard", "The Hidden Garden")}
-    for host, text, cited_by in (("b.example", "The Orchard Hall, then Rosewood Gardens.", ids.values()),
-                                 ("h.example", "Rosewood Gardens in spring.", [ids["Visit the Orchard"]])):
-        page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?, ?, ?, '2026-11-02') "
-                           "RETURNING id", (host + "/", f"https://{host}/", host)).fetchone()[0]
-        version = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, "
-                              "route) VALUES (?, '2026-11-03', ?, 9, ?, 'direct') RETURNING id",
-                              (page, host, text)).fetchone()[0]
-        con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (version, page))
-        con.executemany("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
-                        [(r, page, 5 + page) for r in cited_by])
+    for url, text, cited_by in (("b.example/", "The Orchard Hall, then Rosewood Gardens.", ids.values()),
+                                 ("h.example/", "Rosewood Gardens in spring.", [ids["Visit the Orchard"]])):
+        page = builders.page(con, url, text)
+        for r in cited_by:
+            builders.source(con, r, page)
     result = con.execute("SELECT id FROM analysis_results WHERE response_id = ?",
                          (ids["Visit the Orchard"],)).fetchone()[0]
-    con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) "
-                    "VALUES (?, 'missed_brands', 0, '', ?, ?)",
-                    [(result, i, b) for i, b in enumerate(("Bramble Hollow", "Garden Zeta", "Oak Pavilion"), 1)])
+    builders.result_fields(con, result, [("missed_brands", 0, "", i, b) for i, b in enumerate(
+        ("Bramble Hollow", "Garden Zeta", "Oak Pavilion"), 1)])
     con.commit()
     metrics_db.analysis.apply_config(con)
     con.close()

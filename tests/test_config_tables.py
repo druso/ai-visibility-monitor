@@ -8,6 +8,7 @@ import shutil
 import zipfile
 from datetime import date
 
+import builders
 import pytest
 
 import analysis
@@ -31,11 +32,7 @@ def con(tmp_path):
 
 
 def add_answer(con, text, prompt_number=1):
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at) VALUES ('2026-11-02', 'oxylabs', "
-                      "'2026-11-02T10:00:00') RETURNING id").fetchone()[0]
-    pid = con.execute("SELECT id FROM prompts WHERE number = ?", (prompt_number,)).fetchone()[0]
-    rid = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status, answer_md) "
-                      "VALUES (?,?,'chatgpt','US','done',?) RETURNING id", (run, pid, text)).fetchone()[0]
+    rid = builders.answer(con, builders.run(con), prompt_number, text=text)
     con.commit()
     return rid
 
@@ -301,10 +298,7 @@ def test_a_new_prompt_is_branded_from_our_brands_and_switched_on(con):
 def test_a_brand_edit_rebuilds_mentions_pages_and_branded(con):
     analysis.apply_config(con)
     rid = add_answer(con, "Try Foo Garden, then the Orchard Hall.")
-    page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES ('a.eu/x', 'https://a.eu/x', "
-                       "'a.eu', '2026-11-02') RETURNING id").fetchone()[0]
-    con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                "VALUES (?, '2026-11-03', 'h', 3, 'Foo Garden is lovely', 'direct')", (page,))
+    builders.page(con, "a.eu/x", "Foo Garden is lovely")
     con.commit()
     analysis.apply_config(con)
     assert brands_of(con, rid) == {"Orchard Hall"} and not analysis.config_changed(con)

@@ -101,6 +101,10 @@ only the structure the parser reads (for an Oxylabs Google reply, the markdown a
 AI Overview fragments). No fixture comes from an instance's collected data: when a new reply shape needs a test, write
 a small reply of that shape.
 
+**Rows put into a database by hand** come from `tests/builders.py`, one function per row (`run`, `answer`, `page`,
+`version`, `source`, `organic`, `job`, `result`): the test names what it is about and the builder fills in the rest, so
+a change to a table is one change there. What a reply or a fetch would make goes through the code that stores it.
+
 **A new instance's first screens** are tested by `tests/test_empty_states.py`: every dashboard page (with and
 without a perspective) and every MCP tool on a database with the test configuration and a run whose jobs are all
 still queued, but no answers, pages or analysis results, with and without an analysis loaded. Each shows an empty

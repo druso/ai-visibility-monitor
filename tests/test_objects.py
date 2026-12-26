@@ -6,6 +6,7 @@ import gzip
 import json
 import sqlite3
 
+import builders
 import pytest
 
 import analysis
@@ -206,12 +207,9 @@ def con(request, tmp_path, monkeypatch):
 def collect(c):
     """A run with the three replies, stored as an answer that arrives is."""
     db.seed(c)
-    run = c.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES "
-                    "('2026-12-22', 'oxylabs', '2026-12-22', 'done') RETURNING id").fetchone()[0]
-    prompt = c.execute("SELECT id FROM prompts ORDER BY id LIMIT 1").fetchone()[0]
-    for i, engine in enumerate(REPLIES, 1):
-        c.execute("INSERT INTO responses (id, run_id, prompt_id, engine, location, status) "
-                  "VALUES (?, ?, ?, ?, 'US', 'pending')", (i, run, prompt, engine))
+    run = builders.run(c, "2026-12-22")
+    for engine in REPLIES:
+        builders.answer(c, run, engine=engine, status="pending")
     c.commit()
     for i, (engine, raw) in enumerate(REPLIES.items(), 1):
         runs.store_result(c, i, engine, "oxylabs", raw, load_brands(c))

@@ -4,6 +4,7 @@ import gzip
 import json
 import re
 
+import builders
 import pytest
 
 import config
@@ -372,12 +373,8 @@ def cite(con, *addresses):
     """Pages cited by one answer each. Returns their ids."""
     ids = []
     for url in addresses:
-        run = con.execute("INSERT INTO runs (run_date, started_at, status) VALUES ('2026-11-12', '2026-11-12', 'done') "
-                          "RETURNING id").fetchone()[0]
-        rid = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status) SELECT ?, MIN(id), "
-                          "'chatgpt', 'US', 'done' FROM prompts RETURNING id", (run,)).fetchone()[0]
         ids.append(fetch_page.page_for(con, url)["id"])
-        con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, 1)", (rid, ids[-1]))
+        builders.source(con, builders.answer(con, builders.run(con, "2026-11-12")), ids[-1])
     con.commit()
     return ids
 
@@ -521,8 +518,7 @@ def test_a_shared_read_that_raises_fails_only_its_own_pages(con, oxy, monkeypatc
 def test_two_jobs_of_one_page_in_a_claim_are_one_read(con, oxy, monkeypatch):
     """A job left queued, and the one of a later due date."""
     a, b = cite(con, WATCH + VIDEO, WATCH + OTHER)
-    con.execute("INSERT INTO jobs (task, item_key, version, priority) VALUES ('fetch_page', ?, ?, 1)",
-                (f"{a}:2026-11-13T00:00:00+00:00", fetch_page.VERSION))
+    builders.job(con, "fetch_page", f"{a}:2026-11-13T00:00:00+00:00", fetch_page.VERSION, priority=1)
     con.commit()
     work(con, monkeypatch)
     assert [r[0] for r in con.execute("SELECT status FROM jobs")] == ["done"] * 3
@@ -584,8 +580,8 @@ def skipped(con, *addresses, status="skipped:social"):
     ids = cite(con, *addresses)
     for i in ids:
         con.execute("UPDATE pages SET status = ? WHERE id = ?", (status, i))
-        con.execute("INSERT INTO jobs (task, item_key, version, status, created_at, updated_at) VALUES "
-                    "('fetch_page', ?, ?, 'done', '2026-11-12', '2026-11-12')", (f"{i}:new", fetch_page.VERSION))
+        builders.job(con, "fetch_page", f"{i}:new", fetch_page.VERSION, "done", created_at="2026-11-12",
+                     updated_at="2026-11-12")
     con.commit()
     return ids
 

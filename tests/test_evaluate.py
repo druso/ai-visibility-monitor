@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from builders import FakeAzure
 
 import config
 from llm import definitions, evaluate
@@ -208,17 +209,10 @@ def test_rates_and_consistency_go_by_kind():
     assert s["consistency"] == 6 / 7
 
 
-class FakeAzure:
-    def __init__(self, replies):
-        self.replies, self.bodies = list(replies), []
-        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
-
-    def _create(self, **body):
-        self.bodies.append(body)
-        data = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
-        completion = {"choices": [{"message": {"content": json.dumps(data)}, "finish_reason": "stop"}],
-                      "usage": {"prompt_tokens": 1000, "completion_tokens": 100}}
-        return SimpleNamespace(model_dump=lambda: completion)
+def azure(*replies):
+    """Azure giving these replies in turn, the last one again and again."""
+    replies = list(replies)
+    return FakeAzure(lambda body: replies.pop(0) if len(replies) > 1 else replies[0], tokens=(1000, 100))
 
 
 def test_run_retries_a_bad_quote_and_writes_the_report(tmp_path, monkeypatch):
@@ -233,7 +227,7 @@ def test_run_retries_a_bad_quote_and_writes_the_report(tmp_path, monkeypatch):
     values = definitions.load(ANALYSIS)["schema"]["properties"]["values"]["properties"]
     bad = reply(values, risks=[{"risk": "booking", "quote": "Tickets sell out weeks ahead every single day"}])
     good = reply(values, prominence="passing", sentiment="neutral")
-    cl = FakeAzure([bad, good])
+    cl = azure(bad, good)
     md, out = runner.run(cl, "orchard_hall", None, runs=1, out_dir=tmp_path / "out", workers=1, log=lambda *_: None)
     assert len(cl.bodies) == 2 and "previous reply to this request was rejected" in \
         cl.bodies[1]["messages"][-1]["content"]
@@ -250,7 +244,7 @@ def test_a_bad_expectation_stops_the_run_before_any_request(tmp_path, monkeypatc
     cases = root / "orchard_hall" / "eval" / "cases.yaml"
     cases.write_text(cases.read_text().replace("sentiment: [negative, mixed]", "mood: negative"))
     monkeypatch.setattr(definitions, "ROOT", root)
-    cl = FakeAzure([{}])
+    cl = azure({})
     with pytest.raises(ValueError, match="p3-crowded-control: mood: no scored variant has this field"):
         runner.run(cl, "orchard_hall", None, out_dir=tmp_path / "out", log=lambda *_: None)
     assert not cl.bodies and not (tmp_path / "out").exists()
@@ -276,7 +270,7 @@ def test_a_rate_limit_waits_without_using_an_attempt(monkeypatch):
         calls["n"] += 1
         if calls["n"] <= 2:   # what llm.call raises for Azure's HTTP 429
             raise azure_openai.RequestFailed("HTTP 429: exceeded token rate limit")
-        return FakeAzure([reply(values)])._create(**body)
+        return azure(reply(values))._create(**body)
 
     cl = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=flaky)))
     c = evaluate.load_cases(ANALYSIS / "eval", ["p2-booking-guide-pointer"])[0]

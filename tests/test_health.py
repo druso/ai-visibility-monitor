@@ -7,6 +7,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit, urlunsplit
 
+import builders
 import pytest
 
 import config
@@ -16,6 +17,7 @@ from conftest import DATABASES, database, needs_postgres, postgres
 from dashboard.queries import ops
 from mcpserver import tools
 from storage import db, health
+from tasks import fetch_page
 
 DATES = ["2026-10-05", "2026-10-12", "2026-10-19", "2026-10-26", "2026-11-02", "2026-11-09", "2026-11-16"]
 
@@ -29,30 +31,23 @@ def con(request, tmp_path, monkeypatch):
         yield c
 
 
-def page(con, n):
-    url = f"https://gardens.example/visit/{n}"
-    row = con.execute("SELECT id FROM pages WHERE url_key = ?", (url,)).fetchone()
-    return row[0] if row else con.execute(
-        "INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?, ?, 'gardens.example', '2026-10-01') "
-        "RETURNING id", (url, url)).fetchone()[0]
+def cite(con, answer, pages):
+    """The answer cites this many pages of one site, the same ones as every other answer."""
+    for n in range(pages):
+        builders.source(con, answer, fetch_page.page_for(con, f"https://gardens.example/visit/{n}")["id"])
 
 
 def add_run(con, date, engines, provider="oxylabs", status="done"):
     """A run on `date` with, per engine, (answers, of them with sources, sources each) or a list of extra statuses
     after them, e.g. {"chatgpt": (20, 18, 3)}. Returns the run id."""
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES (?, ?, ?, ?) RETURNING id",
-                      (date, provider, date, status)).fetchone()[0]
-    prompts = [r[0] for r in con.execute("SELECT id FROM prompts ORDER BY id")]
+    run = builders.run(con, date, provider=provider, status=status)
+    numbers = [r[0] for r in con.execute("SELECT number FROM prompts ORDER BY id")]
     for engine, (answers, cited, each, *others) in engines.items():
         statuses = ["done"] * answers + list(others)
         for i, st in enumerate(statuses):
-            r = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status) "
-                            "VALUES (?, ?, ?, 'US', ?, ?) RETURNING id",
-                            (run, prompts[i % len(prompts)], engine, i // len(prompts) + 1, st)).fetchone()[0]
+            r = builders.answer(con, run, numbers[i % len(numbers)], engine, status=st)
             if st == "done" and i < cited:
-                for k in range(each):
-                    con.execute("INSERT INTO sources (response_id, role, page_id, rank) "
-                                "VALUES (?, 'cited', ?, ?)", (r, page(con, k), k + 1))
+                cite(con, r, each)
     con.commit()
     return run
 
@@ -94,9 +89,7 @@ def test_a_loss_that_lasts_stays_flagged_until_repaired(con):
     # Re-extraction restores the sources of every lost run: the flags go by themselves.
     for (rid,) in con.execute("SELECT r.id FROM responses r JOIN runs u ON u.id = r.run_id WHERE u.run_date >= ?",
                               (DATES[3],)).fetchall():
-        for k in range(2):
-            con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
-                        (rid, page(con, k), k + 1))
+        cite(con, rid, 2)
     con.commit()
     assert health.alerts(con) == []
 

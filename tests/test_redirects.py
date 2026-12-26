@@ -3,6 +3,7 @@ answer is extracted again. No network: the direct route and Oxylabs are faked.""
 import gzip
 import json
 
+import builders
 import pytest
 import requests
 
@@ -55,13 +56,9 @@ def con(request, tmp_path, monkeypatch):
     monkeypatch.setitem(config.REDIRECTS, "obey_robots", False)
     with database(request.param, tmp_path / "t.db") as c:
         db.seed(c)
-        run = c.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES "
-                        "('2026-11-10', 'oxylabs', '2026-11-10T00:00:00+00:00', 'done') RETURNING id").fetchone()[0]
-        prompt = c.execute("SELECT id FROM prompts ORDER BY id LIMIT 1").fetchone()[0]
+        run = builders.run(c, "2026-11-10")
         for i, raw in ((1, MIXED), (2, reply(("Orchard Hall is open from 8 AM.", [A])))):
-            c.execute("INSERT INTO responses (id, run_id, prompt_id, engine, location, sample_no, status, raw_json) "
-                      "VALUES (?, ?, ?, 'google_ai_mode', 'US', ?, 'done', ?)",
-                      (i, run, prompt, i, gzip.compress(json.dumps(raw).encode())))
+            builders.answer(c, run, engine="google_ai_mode", raw_json=gzip.compress(json.dumps(raw).encode()))
             store.extract(c, i, "google_ai_mode", "oxylabs", raw)
         c.commit()
         yield c

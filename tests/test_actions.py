@@ -4,6 +4,7 @@ defined. Run with: .venv/bin/pytest"""
 import json
 import re
 
+import builders
 import pytest
 
 import worlds
@@ -118,7 +119,7 @@ def found(con, world):
     test."""
     con.commit()
     rid = con.execute("SELECT ar.id FROM analysis_results ar JOIN pages p ON p.current_version_id = ar.version_id "
-                      "WHERE ar.analysis = ? AND p.url_key = 'blog.example/weak'", (world.analysis,)).fetchone()[0]
+                      "WHERE ar.analysis = ? AND p.url = 'https://blog.example/weak'", (world.analysis,)).fetchone()[0]
 
     def store(rows):
         con.execute("DELETE FROM analysis_fields WHERE result_id = ?", (rid,))
@@ -305,8 +306,7 @@ def test_brand_candidates_come_from_the_declared_field(con, world, settings):
     for item in ("page", "answer"):
         rid = con.execute("SELECT MIN(id) FROM analysis_results WHERE item_type = ?", (item,)).fetchone()[0]
         for n, name in enumerate(("Bramble Hollow", world.rival, "Bramble Hollow "), 1):
-            con.execute("INSERT INTO analysis_fields (result_id, record, position, field, n, value) VALUES "
-                        "(?, 'missed_brands', 0, '', ?, ?)", (rid, n, name))
+            builders.result_fields(con, rid, [("missed_brands", 0, "", n, name)])
     try:
         assert re.search(qc.suggest_pattern("Glass Dome"), "the glass  dome")
         declared = config_tables.setting(con, f"report.{world.analysis}")

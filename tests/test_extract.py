@@ -4,6 +4,7 @@ import gzip
 import json
 import sqlite3
 
+import builders
 import pytest
 
 from analysis import mentions, quotes
@@ -40,11 +41,7 @@ BASE = [(A, "Gardens", "Rosewood Gardens has an rose walk."), (B, "Guide", "Orch
 def con(tmp_path):
     c = db.connect(tmp_path / "t.db")
     db.seed(c)
-    run = c.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES "
-                    "('2026-11-10', 'oxylabs', '2026-11-10T00:00:00+00:00', 'done') RETURNING id").fetchone()[0]
-    prompt = c.execute("SELECT id FROM prompts ORDER BY id LIMIT 1").fetchone()[0]
-    c.execute("INSERT INTO responses (id, run_id, prompt_id, engine, location, status) "
-              "VALUES (1, ?, ?, 'gemini', 'US', 'done')", (run, prompt))
+    builders.answer(c, builders.run(c, "2026-11-10"), engine="gemini")
     c.commit()
     yield c
     c.close()
@@ -127,12 +124,9 @@ def test_scraper_finds_sources_by_page_and_checks_quotes(con, monkeypatch):
     extract(con, gemini(BASE))
     page = con.execute("SELECT id FROM pages WHERE url_key = ?", (urls.url_key(A),)).fetchone()[0]
     # The page redirected to a target page, whose version holds one of the two quoted passages.
-    target = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES "
-                         "('https://a.eu/new', 'https://a.eu/new', 'a.eu', '2026-11-11') RETURNING id").fetchone()[0]
+    target = builders.page(con, "https://a.eu/new")
     con.execute("UPDATE pages SET status = 'alias', alias_of = ? WHERE id = ?", (target, page))
-    vid = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                      "VALUES (?, '2026-11-11T00:00:00+00:00', 'h', 3, 'A **rose** walk by the river.', 'direct') "
-                      "RETURNING id", (target,)).fetchone()[0]
+    vid = builders.version(con, target, "A **rose** walk by the river.", fetched_at="2026-11-11T00:00:00+00:00")
     assert quotes.check_quotes(con) == 2
     assert quotes.check_quotes(con) == 0                                    # each pair once
     pc = sources.page_context(con, metrics.Filters("oxylabs", "2026-11-15"), vid)
@@ -181,13 +175,11 @@ def test_rebuild_runs_once_per_code_version(con, monkeypatch):
 
 
 def _page(con, key, fetched=False, alias_of=None, first_seen="2026-11-10"):
-    pid = con.execute("INSERT INTO pages (url_key, url, domain, first_seen, status, alias_of) VALUES (?,?,?,?,?,?) "
-                      "RETURNING id", (key, key, urls.domain(key), first_seen,
-                                       "alias" if alias_of else ("ok" if fetched else None), alias_of)).fetchone()[0]
+    """A page under a key of older rules: its address as it was given."""
+    pid = builders.page(con, key, url_key=key, status="alias" if alias_of else ("ok" if fetched else None),
+                        alias_of=alias_of, first_seen=first_seen)
     if fetched:
-        vid = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, text_md, word_count, route) "
-                          "VALUES (?, '2026-11-11', 'h', 'Rose walk.', 2, 'direct') RETURNING id", (pid,)).fetchone()[0]
-        con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, pid))
+        builders.version(con, pid, "Rose walk.")
     return pid
 
 

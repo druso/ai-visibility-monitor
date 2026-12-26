@@ -4,6 +4,7 @@ import argparse
 import sys
 from datetime import datetime, timedelta, timezone
 
+import builders
 import pytest
 
 import config
@@ -33,22 +34,14 @@ def con(request, tmp_path, monkeypatch):
         yield c
 
 
-def add_run(con, date, provider="oxylabs"):
-    return con.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES (?, ?, ?, 'done') RETURNING id",
-                       (date, provider, date)).fetchone()[0]
-
-
 def add_answer(con, run, engine, status="done", raw=b"x", cost=None, unit=None, at=NOW):
-    prompt = con.execute("SELECT MIN(id) FROM prompts").fetchone()[0]
-    return con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status, raw_json, cost, cost_unit, "
-                       "completed_at) VALUES (?, ?, ?, 'US', ?, ?, ?, ?, ?) RETURNING id",
-                       (run, prompt, engine, status, raw, cost, unit, at)).fetchone()[0]
+    return builders.answer(con, run, engine=engine, status=status, raw_json=raw, cost=cost, cost_unit=unit,
+                           completed_at=at)
 
 
 def add_job(con, key, task="analyse_answer", tokens=(0, 0), cost=0, model=BATCH, at=NOW, status="done"):
-    return con.execute("INSERT INTO jobs (task, item_key, version, status, model, input_tokens, output_tokens, cost, "
-                       "updated_at) VALUES (?, ?, 'v', ?, ?, ?, ?, ?, ?) RETURNING id",
-                       (task, key, status, model, *tokens, cost, at)).fetchone()[0]
+    return builders.job(con, task, key, status=status, model=model, input_tokens=tokens[0], output_tokens=tokens[1],
+                        cost=cost, updated_at=at)
 
 
 def cost_of(con, table, i):
@@ -85,7 +78,7 @@ def test_an_answer_costs_what_each_delivered_attempt_cost(con, monkeypatch):
 
 
 def test_no_amount_spent_stops_a_collection(con, monkeypatch):
-    add_answer(con, add_run(con, "2026-11-02"), "gemini", cost=1_000_000, unit="USD")
+    add_answer(con, builders.run(con, "2026-11-02"), "gemini", cost=1_000_000, unit="USD")
     monkeypatch.setattr(oxylabs, "authorize", lambda: True)
     monkeypatch.setattr(oxylabs, "submit", lambda engine, prompt, location: engine)
     args = argparse.Namespace(provider="oxylabs", prompts="1", dry_run=False, force=False, retry_failed=False)
@@ -94,7 +87,7 @@ def test_no_amount_spent_stops_a_collection(con, monkeypatch):
 
 
 def test_older_rows_get_their_cost_once(con, monkeypatch):
-    oxy, bright = add_run(con, "2026-11-02"), add_run(con, "2026-11-02", "brightdata")
+    oxy, bright = builders.run(con, "2026-11-02"), builders.run(con, "2026-11-02", provider="brightdata")
     done = add_answer(con, oxy, "chatgpt")
     unparsed = add_answer(con, oxy, "gemini", "failed")                       # delivered, so paid
     faulted = add_answer(con, oxy, "google_ai_mode", "failed", raw=None)
@@ -120,7 +113,7 @@ def test_older_rows_get_their_cost_once(con, monkeypatch):
 
 def test_a_paused_tick_fills_the_costs(con, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["tick.py"])
-    answer = add_answer(con, add_run(con, "2026-11-02"), "chatgpt", raw=None)
+    answer = add_answer(con, builders.run(con, "2026-11-02"), "chatgpt", raw=None)
     con.commit()
     monkeypatch.setattr(tick.derived, "due", lambda c: False)
     tick.main()
@@ -166,8 +159,8 @@ def test_a_model_without_a_price_is_reported(con):
 
 def test_costs_per_month_and_per_collection(con):
     assert all(t.empty for t in ops.costs(con))
-    first, second = add_run(con, "2026-10-28"), add_run(con, "2026-11-04")
-    bright = add_run(con, "2026-11-04", "brightdata")
+    first, second = builders.run(con, "2026-10-28"), builders.run(con, "2026-11-04")
+    bright = builders.run(con, "2026-11-04", provider="brightdata")
     add_answer(con, first, "chatgpt", cost=1, unit="USD", at="2026-11-05T01:00:00+00:00")     # late: its own collection
     add_answer(con, second, "chatgpt", cost=2, unit="USD", at="2026-11-04T10:00:00+00:00")
     add_answer(con, bright, "chatgpt", cost=3, unit="credits", at="2026-11-04T10:00:00+00:00")
@@ -192,7 +185,7 @@ def test_the_pipeline_page_shows_azure_against_its_limit(tmp_path, monkeypatch, 
     monkeypatch.setattr(config, "LLM_MONTHLY_LIMIT_USD", limit)
     c = db.connect()
     db.seed(c)
-    add_run(c, "2026-11-04")
+    builders.run(c, "2026-11-04")
     add_job(c, "l", tokens=(1, 1), cost=0.25)
     c.commit()
     c.close()

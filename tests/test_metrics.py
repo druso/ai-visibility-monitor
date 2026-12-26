@@ -3,6 +3,7 @@ database of tests/metrics_db.py, whose every numerator and denominator is counte
 coverage. Run with: .venv/bin/pytest"""
 import json
 
+import builders
 import metrics_db
 from storage import db
 from conftest import DATABASES, database
@@ -240,9 +241,8 @@ def test_field_examples_with_their_quotes(con):
     assert kn(ev.field_weekly(con, F, "orchard_hall", "", "prominence", "key", by=()).iloc[0]) == (1, 2)
     a1 = con.execute("SELECT id FROM analysis_results WHERE response_id = ?",
                      (response(con, "Visit the Orchard Hall"),)).fetchone()[0]
-    con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) VALUES (?,?,?,?,?,?)",
-                    [(a1, "risks", 1, "risk", 0, "crowds"), (a1, "risks", 1, "quote", 0, "very busy"),
-                     (a1, "risks", 2, "risk", 0, "price"), (a1, "risks", 2, "quote", 0, "pricey")])
+    builders.result_fields(con, a1, [("risks", 1, "risk", 0, "crowds"), ("risks", 1, "quote", 0, "very busy"),
+                                     ("risks", 2, "risk", 0, "price"), ("risks", 2, "quote", 0, "pricey")])
     con.commit()
     crowds = ev.field_items(con, F, "orchard_hall", "risks", "risk", "crowds", "quote")
     assert list(crowds["quote"]) == ["very busy"]                             # the quote of the same entry
@@ -386,7 +386,7 @@ def test_citation_figures_follow_the_perspective(con):
 def test_a_confirmed_false_match_on_a_page_counts_nowhere(con):
     from dashboard.queries import evidence as ev
     from dashboard.queries import sources as qs
-    vid = con.execute("SELECT current_version_id FROM pages WHERE url_key = 'guide.example/x'").fetchone()[0]
+    vid = con.execute("SELECT current_version_id FROM pages WHERE url = 'https://guide.example/x'").fetchone()[0]
     assert m.versions_naming_us(con, F) == {vid}
     con.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) "
                 "VALUES ('page', ?, 'Orchard Hall', 'test', '2026-11-30')", (vid,))

@@ -1,5 +1,6 @@
 """Domain types and owners (analysis/domains.py): the CSV, its matching, the rules, the sync.
 Run with:  .venv/bin/pytest"""
+import builders
 import pytest
 
 from analysis import domains
@@ -135,8 +136,7 @@ def con(tmp_path):
     c = db.connect(tmp_path / "t.db")
     db.seed(c)
     for d in ("orchardhall.com", "support.orchardhall.com", "rosewoodgardensfromellerton.com", "travelblog.example"):
-        c.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?,?,?,'2026-11-10')",
-                  (f"https://{d}/", f"https://{d}/", d))
+        builders.page(c, d)
     c.execute("INSERT INTO domains (domain, route, blocked_count) VALUES ('travelblog.example', 'oxylabs', 2)")
     c.commit()
     yield c
@@ -169,14 +169,9 @@ def test_sync_of_some_domains_only(con):
 
 
 def test_unclassified_worklist_ranks_by_answers(con):
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES "
-                      "('2026-11-10', 'oxylabs', '2026-11-10T00:00:00+00:00', 'done') RETURNING id").fetchone()[0]
-    prompt = con.execute("SELECT id FROM prompts LIMIT 1").fetchone()[0]
+    run = builders.run(con)
     page = con.execute("SELECT id FROM pages WHERE domain = 'travelblog.example'").fetchone()[0]
-    for i in (1, 2):
-        con.execute("INSERT INTO responses (id, run_id, prompt_id, engine, location, sample_no, status) "
-                    "VALUES (?, ?, ?, 'chatgpt', 'US', ?, 'done')", (i, run, prompt, i))
-        con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, 1)",
-                    (i, page))
+    for _ in range(2):
+        builders.source(con, builders.answer(con, run), page)
     domains.sync(con)
     assert [tuple(r) for r in domains.unclassified(con)] == [("travelblog.example", 2, 1)]

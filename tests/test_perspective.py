@@ -1,10 +1,10 @@
 """Whose figures "us" are, reader by reader: our brands as one and under one brand, where answers cite a sister brand's
 site; the base of the citation shares; a page under its main address. The rules: dashboard/queries/metrics.py. Run with:
 DATABASE_URL= .venv/bin/pytest"""
-import json
 import re
 from pathlib import Path
 
+import builders
 import pandas as pd
 import pytest
 import streamlit as st
@@ -57,36 +57,18 @@ def build(path):
     c.executemany("INSERT INTO domain_labels (domain, type, brand) VALUES (?, ?, ?)",
                   [("rivercabins.example", "official", RIVER), ("cabin-resale.example", "reseller", RIVER)])
     c.execute("UPDATE prompts SET text = 'Are the River Cabins quiet?' WHERE number = 3")
-    prompt = dict(c.execute("SELECT number, id FROM prompts").fetchall())
-    run = c.execute("INSERT INTO runs (run_date, provider, started_at) VALUES ('2026-11-02', 'oxylabs', '2026-11-02') "
-                    "RETURNING id").fetchone()[0]
-    page = {}
+    run, page = builders.run(c), {}
     for name, (url, text, status) in PAGES.items():
-        page[name] = c.execute("INSERT INTO pages (url_key, url, domain, first_seen, status) VALUES (?, ?, ?, "
-                               "'2026-11-02', ?) RETURNING id",
-                               (url, f"https://{url}", url.split("/")[0], status)).fetchone()[0]
-        if text:
-            links = json.dumps([{"url": u} for u in ("https://www.orchardhall.com/", "https://shop.rivercabins.example/b",
-                                                     "https://rosewoodgardens.com/")] if name == "guide" else [])
-            vid = c.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route, "
-                            "links) VALUES (?, '2026-11-03', ?, 9, ?, 'direct', ?) RETURNING id",
-                            (page[name], url, text, links)).fetchone()[0]
-            c.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, page[name]))
+        links = ("https://www.orchardhall.com/", "https://shop.rivercabins.example/b", "https://rosewoodgardens.com/")
+        page[name] = builders.page(c, url, text, links if name == "guide" else (), status=status)
     for name, (url, main) in ALIASES.items():
-        page[name] = c.execute("INSERT INTO pages (url_key, url, domain, first_seen, status, alias_of) VALUES (?, ?, ?, "
-                               "'2026-11-02', 'alias', ?) RETURNING id",
-                               (url, f"https://{url}", url.split("/")[0], page[main])).fetchone()[0]
+        page[name] = builders.page(c, url, status="alias", alias_of=page[main])
 
     def answer(name, number, engine, text, cited=(), listed=()):
-        rid = c.execute("INSERT INTO responses (id, run_id, prompt_id, engine, location, sample_no, status, answer_md, "
-                        "extracted_hash) VALUES (?, ?, ?, ?, 'US', ?, 'done', ?, 'h') RETURNING id",
-                        (name, run, prompt[number], engine, name, text)).fetchone()[0]
+        rid = builders.answer(c, run, number, engine, text, id=name)
         for role, names in (("cited", cited), ("listed", listed)):
-            for rank, p in enumerate(names, 1):
-                sid = c.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, ?, ?, ?) RETURNING id",
-                                (rid, role, page[p], rank)).fetchone()[0]
-                url = {**PAGES, **ALIASES}[p][0]
-                c.execute("INSERT INTO source_urls (source_id, position, url) VALUES (?, 1, ?)", (sid, f"https://{url}"))
+            for p in names:
+                builders.source(c, rid, page[p], role)
 
     answer(1, 1, "chatgpt", "The Orchard Hall, then River Cabins.", ("hall", "stay", "gone", "guide", "walks-old"))
     answer(2, 1, "gemini", "River Cabins is calm.", ("stay", "blog", "walks-old", "resale"))
@@ -99,18 +81,13 @@ def build(path):
     answer(9, 4, "chatgpt", "See the Orchard Hall.", ("stay",))
     answer(10, 2, "google_ai_overview", "Gardens abound.", ("hall", "resale"))
     for rid in (5, 10):
-        c.execute("INSERT INTO organic_results (response_id, rank, url, url_key, domain) VALUES (?, 2, "
-                  "'https://rivercabins.example/stay', 'rivercabins.example/stay', 'rivercabins.example')", (rid,))
+        builders.organic(c, rid, 2, "rivercabins.example/stay")
     c.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) "
               "VALUES ('answer', 7, 'Orchard Hall', 'test', '2026-11-14')")
-    job = c.execute("INSERT INTO jobs (task, item_key, version) VALUES ('analyse_page', 'k', 'v') RETURNING id"
-                    ).fetchone()[0]
+    job = builders.job(c, "analyse_page")
     for name in ("walks", "listed"):   # the main analysis flags Rosewood Gardens on both
-        rid = c.execute("INSERT INTO analysis_results (analysis, version, item_type, version_id, job_id, model, status, "
-                        "output) SELECT 'orchard_hall', 'v', 'page', current_version_id, ?, 'm', 'ok', '{}' FROM pages "
-                        "WHERE id = ? RETURNING id", (job, page[name])).fetchone()[0]
-        c.execute("INSERT INTO analysis_fields (result_id, record, position, field, n, value) "
-                  "VALUES (?, 'false_matches', 0, '', 1, 'Rosewood Gardens')", (rid,))
+        builders.result(c, "orchard_hall", job, [("false_matches", 0, "", 1, "Rosewood Gardens")],
+                        version_id=builders.current(c, page[name]))
     c.commit()
     analysis.apply_config(c)
     return c
@@ -154,7 +131,8 @@ def kn(df):
 
 
 def pid(con, name):
-    return con.execute("SELECT id FROM pages WHERE url_key = ?", ({**PAGES, **ALIASES}[name][0],)).fetchone()[0]
+    url = f"https://{({**PAGES, **ALIASES})[name][0]}"
+    return con.execute("SELECT id FROM pages WHERE url = ?", (url,)).fetchone()[0]
 
 
 # ---- The rules (dashboard/queries/metrics.py) ------------------------------------------------------------------------

@@ -2,7 +2,9 @@
 On a temporary SQLite database. Run with:  .venv/bin/pytest"""
 import pytest
 
+import builders
 import config
+from builders import FakeAzure
 from conftest import DATABASES, database, external
 from storage import alerts, config_tables, db, retries
 
@@ -56,8 +58,6 @@ from types import SimpleNamespace
 import jobqueue
 import tasks  # noqa: F401  (registers the queue tasks)
 import tick
-from analysis import mentions
-from common.brands import brand_mentions, load_brands
 from tasks import analyse, llm
 
 ANALYSES = config.ANALYSES_DIR
@@ -76,34 +76,17 @@ def con(request, tmp_path):
         yield c
 
 
-def add_run(con, run_date, status="done"):
-    return con.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES (?, 'oxylabs', ?, ?) "
-                       "RETURNING id", (run_date, run_date + "T00:00:00+00:00", status)).fetchone()[0]
-
-
 def add_answer(con, run, prompt_number, text, status="done", engine="google_ai_overview"):
-    pid = con.execute("SELECT id FROM prompts WHERE number = ?", (prompt_number,)).fetchone()[0]
-    rid = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status, answer_md, extracted_hash) "
-                      "VALUES (?, ?, ?, 'US', ?, ?, 'h1') RETURNING id", (run, pid, engine, status, text)).fetchone()[0]
-    mentions.mentions(con, [rid])
+    rid = builders.answer(con, run, prompt_number, engine, text, status=status)
     con.commit()
     return rid
 
 
 def add_page(con, url, text, cited_by, role="cited", alias_of=None):
     """A page with one fetched version, cited by answer cited_by. Returns the version id."""
-    page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen, alias_of) VALUES (?, ?, 'a.eu', "
-                       "'2026-11-10', ?) RETURNING id", (url, url, alias_of)).fetchone()[0]
-    vid = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, title, word_count, text_md, "
-                      "route) VALUES (?, '2026-11-11', ?, 'Gardens', ?, ?, 'direct') RETURNING id",
-                      (page, url, len(text.split()), text)).fetchone()[0]
-    con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, page))
-    for h in brand_mentions(text, load_brands(con)):
-        con.execute("INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count) "
-                    "VALUES (?,?,?,?,?)", (vid, h["brand_id"], h["first_pos"], h["first_char"], h["count"]))
-    rank = con.execute("SELECT COUNT(*) FROM sources WHERE response_id = ?", (cited_by,)).fetchone()[0] + 1
-    con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?,?,?,?)",
-                (cited_by, role, page, rank))
+    page = builders.page(con, url, alias_of=alias_of)
+    builders.source(con, cited_by, page, role)
+    vid = builders.version(con, page, text, title="Gardens")
     con.commit()
     return vid
 
@@ -126,64 +109,6 @@ def due(con):
     con.commit()
 
 
-def completion(reply, tokens=(100, 50)):
-    return {"choices": [{"message": {"content": json.dumps(reply)}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": tokens[0], "completion_tokens": tokens[1]}}
-
-
-class FakeAzure:
-    """The bits of the OpenAI client the tasks use. reply(body) -> the reply dict for a request body."""
-
-    def __init__(self, reply):
-        self.reply, self.bodies, self.files_store, self.deleted = reply, [], {}, []
-        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
-        self.files = SimpleNamespace(create=self._file_create, content=self._file_content, delete=self._file_delete)
-        self.batches = SimpleNamespace(create=self._batch_create, retrieve=self._batch_retrieve)
-        self.status = "completed"
-        self.create_error = None   # an exception batches.create raises
-        self.batch_errors = None   # the batch's `errors` when retrieved
-        self.line_status = lambda custom_id: 200   # an output line's HTTP status
-
-    def _create(self, **body):
-        self.bodies.append(body)
-        return SimpleNamespace(model_dump=lambda: completion(self.reply(body)))
-
-    def _file_create(self, file, purpose):
-        external("azure upload")
-        fid = f"file-{len(self.files_store) + 1}"
-        self.files_store[fid] = file[1].decode()
-        return SimpleNamespace(id=fid)
-
-    def _file_content(self, fid):
-        external("azure download")
-        return SimpleNamespace(text=self.files_store[fid])
-
-    def _file_delete(self, fid):
-        external("azure delete")
-        self.deleted.append(fid)
-
-    def _batch_create(self, input_file_id, endpoint, completion_window):
-        external("azure batch create")
-        if self.create_error:
-            raise self.create_error
-        self.batch_input = input_file_id
-        self.n_batches = getattr(self, "n_batches", 0) + 1
-        return SimpleNamespace(id=f"batch-{self.n_batches}", status="validating")
-
-    def _batch_retrieve(self, batch_id):
-        external("azure batch poll")
-        out = []
-        for line in self.files_store[self.batch_input].splitlines():
-            req = json.loads(line)
-            self.bodies.append(req["body"])
-            status = self.line_status(req["custom_id"])
-            body = completion(self.reply(req["body"])) if status == 200 else {"error": {"message": "server busy"}}
-            out.append(json.dumps({"custom_id": req["custom_id"], "response": {"status_code": status, "body": body}}))
-        self.files_store["file-out"] = "\n".join(out)
-        return SimpleNamespace(id=batch_id, status=self.status, output_file_id="file-out", error_file_id=None,
-                               input_file_id=self.batch_input, request_counts=None, errors=self.batch_errors)
-
-
 @pytest.fixture
 def fake(monkeypatch):
     holder = FakeAzure(lambda body: REPLY)
@@ -193,7 +118,7 @@ def fake(monkeypatch):
 
 
 def test_sweep_follows_trigger_switch_and_its_date(con):
-    old, new = add_run(con, "2026-11-01"), add_run(con, "2026-11-12")
+    old, new = builders.run(con, "2026-11-01"), builders.run(con, "2026-11-12")
     a = add_answer(con, new, 1, TEXT)                     # Orchard Hall, prompt switched on, after the switch
     add_answer(con, new, 2, OTHER)                        # no Orchard Hall: not triggered
     add_answer(con, new, 3, TEXT)                         # prompt 3 not switched on
@@ -205,7 +130,7 @@ def test_sweep_follows_trigger_switch_and_its_date(con):
 
 
 def test_answers_wait_for_their_run(con):
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     pending = add_answer(con, run, 2, TEXT, status="pending")
     switch_on(con, [1, 2], "2026-11-10")
@@ -221,7 +146,7 @@ def test_stopper_vetoes(con, tmp_path):
         "#   brands: [The Gatehouse]", "  brands: [Rosewood Gardens]")
     (folder / "analysis.yaml").write_text(text)
     assert analyse.sync_definitions(con, tmp_path / "analyses") == {"orchard_hall": "new"}
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)                         # names Rosewood Gardens too: stopped
     only = add_answer(con, run, 2, "The Orchard Hall is near the station.")
     switch_on(con, [1, 2], "2026-11-10")
@@ -229,7 +154,7 @@ def test_stopper_vetoes(con, tmp_path):
 
 
 def test_backfill_takes_earlier_items_once(con):
-    old, new = add_run(con, "2026-10-25"), add_run(con, "2026-11-12")
+    old, new = builders.run(con, "2026-10-25"), builders.run(con, "2026-11-12")
     a_old = add_answer(con, old, 1, TEXT)
     a_new = add_answer(con, new, 1, TEXT)
     add_answer(con, old, 3, TEXT)                         # prompt 3 not switched on
@@ -255,7 +180,7 @@ def test_switch_on_and_off(con):
 
 
 def test_an_answer_is_analysed_again_when_its_text_changes_not_its_sources(con):
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     a = add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     h1 = analyse.answer_hash(TEXT)
@@ -271,16 +196,14 @@ def test_sql_md5_matches_python(con):
 
 
 def test_old_answer_keys_are_moved_once_and_nothing_is_queued_again(con):
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     a = add_answer(con, run, 1, TEXT)
     b = add_answer(con, run, 2, TEXT)
     switch_on(con, [1, 2], "2026-11-10")
     v = analyse.current(con, "answer")["orchard_hall"]["version"]
     # Jobs under the old key: keyed on extracted_hash; b's is of an older extraction (history, left alone).
-    con.execute("INSERT INTO jobs (task, item_key, version, status) VALUES ('analyse_answer', ?, ?, 'done')",
-                (f"orchard_hall:{a}:h1", v))
-    con.execute("INSERT INTO jobs (task, item_key, version, status) VALUES ('analyse_answer', ?, ?, 'done')",
-                (f"orchard_hall:{b}:h0", v))
+    for rid, text_hash in ((a, "h"), (b, "h0")):
+        builders.job(con, key=f"orchard_hall:{rid}:{text_hash}", version=v, status="done")
     con.execute("DELETE FROM scheduler_state WHERE task = ?", (analyse.KEYS_STATE,))
     con.commit()
     assert analyse.migrate_answer_keys(con) == 1
@@ -291,7 +214,7 @@ def test_old_answer_keys_are_moved_once_and_nothing_is_queued_again(con):
 
 
 def test_pages_cited_by_switched_on_prompts(con):
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     a = add_answer(con, run, 1, OTHER)                   # the citing answer needs no Orchard Hall itself
     b = add_answer(con, run, 3, OTHER)                   # prompt 3 not switched on
     switch_on(con, [1], "2026-11-10")
@@ -308,7 +231,7 @@ def test_pages_cited_by_switched_on_prompts(con):
 
 def test_a_video_is_analysed_when_only_its_aliases_are_cited(con):
     """Its text is kept under the clean address, cited or not. A redirect's target still has to be cited itself."""
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     a, b = (add_answer(con, run, n, OTHER) for n in (1, 3))
     switch_on(con, [1], "2026-11-10")
     text = TEXT + "\n\n" + "More words here. " * 20
@@ -323,7 +246,7 @@ def test_a_video_is_analysed_when_only_its_aliases_are_cited(con):
 
 
 def test_contexts(con):
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     a = add_answer(con, run, 1, TEXT)
     ctx = analyse.context(con, "answer", a)
     assert ctx["brands_found_list"] == ["Orchard Hall", "Rosewood Gardens", "Ashby Botanic Park"]
@@ -339,7 +262,7 @@ def test_contexts(con):
 
 
 def test_good_reply_is_stored_and_flattened(con, fake):
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     a = add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     swept(con)
@@ -372,7 +295,7 @@ def test_failed_quote_requeues_with_the_reply_kept(con, fake):
     bad = copy.deepcopy(REPLY)
     bad["values"]["nature"]["quote"] = "It was built by monks in the year 900 as a royal herb garden."
     fake.reply = lambda body: bad if len(body["messages"]) == 2 else REPLY   # fixed once the reason is fed back
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     swept(con)
@@ -393,7 +316,7 @@ def test_failed_quote_requeues_with_the_reply_kept(con, fake):
 
 
 def test_a_request_error_is_not_fed_back_as_a_rejected_reply(con, fake):
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     swept(con)
@@ -412,7 +335,7 @@ def test_a_request_error_is_not_fed_back_as_a_rejected_reply(con, fake):
 
 def test_a_false_match_flag_is_an_alert_until_confirmed(con, fake):
     fake.reply = lambda body: {**REPLY, "false_matches": ["Orchard Hall"]}
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     rid = add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     swept(con)
@@ -435,20 +358,15 @@ def test_result_status_needs_every_trigger_brand_found_confirmed():
 
 
 def test_batch_submit_poll_collect(con, fake):
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     add_answer(con, run, 2, TEXT)
     switch_on(con, [1, 2], "2026-11-10")
     long_text = TEXT + "\n\n" + "More words here. " * 20
     first = add_page(con, "https://a.eu/1", "An older text of the page.", 1)
     # Its text changed: a second version, so the page id (1) and the version id (2) differ.
-    vid = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                      "SELECT page_id, '2026-11-12', 'h2', ?, ?, route FROM page_versions WHERE id = ? RETURNING id",
-                      (len(long_text.split()), long_text, first)).fetchone()[0]
-    con.execute("UPDATE pages SET current_version_id = ? WHERE url = 'https://a.eu/1'", (vid,))
-    for h in brand_mentions(long_text, load_brands(con)):
-        con.execute("INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count) "
-                    "VALUES (?,?,?,?,?)", (vid, h["brand_id"], h["first_pos"], h["first_char"], h["count"]))
+    page = con.execute("SELECT page_id FROM page_versions WHERE id = ?", (first,)).fetchone()[0]
+    vid = builders.version(con, page, long_text, fetched_at="2026-11-12")
     con.commit()
     swept(con)
     swept(con, "analyse_page")
@@ -474,7 +392,7 @@ def test_batch_submit_poll_collect(con, fake):
 
 
 def test_new_version_skips_queued_jobs_of_the_old_one(con, tmp_path):
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     old = analyse.definition(con, "orchard_hall")["version"]
@@ -509,7 +427,7 @@ def small_limit(monkeypatch):
 
 
 def answers(con, n):
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     for i in range(n):
         add_answer(con, run, 1 + i % 2, TEXT, engine=["google_ai_overview", "chatgpt", "gemini"][i // 2])
     switch_on(con, [1, 2], "2026-11-10")
@@ -523,8 +441,7 @@ def statuses(con, task="analyse_answer"):
 def test_batch_takes_only_what_fits_and_the_rest_waits_without_an_attempt(con, fake, small_limit):
     answers(con, 3)
     # An open batch of the other task on the same deployment holds 200 of the 250.
-    con.execute("INSERT INTO jobs (task, item_key, version, status, attempts, external_id) "
-                "VALUES ('analyse_page', 'p', 'v', 'waiting', 1, 'batch-p')")
+    builders.job(con, "analyse_page", status="waiting", attempts=1, external_id="batch-p")
     con.execute("INSERT INTO llm_batches (batch_id, task, model, n_jobs, submitted_at, status, input_gz) "
                 "VALUES ('batch-p', 'analyse_page', ?, 2, '2026-11-12', 'in_progress', ?)",
                 (MODEL, gzip.compress(b'{"custom_id": 1}\n{"custom_id": 2}\n')))
@@ -615,7 +532,7 @@ def test_refused_batch_is_halved_and_sent_again_at_once(con, fake):
 def test_a_reply_with_a_broken_escape_is_repaired_before_it_is_stored(con, fake):
     """A page reply held "Mus\\u0000e9e" (meant \\u00e9); Postgres refuses the NUL, which would crash the tick."""
     fake.reply = lambda body: {**REPLY, "missed_brands": ["Mus\x00e9e Rodin", "Schlossgarten K\x00f6ln", "x\x00"]}
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     swept(con)
@@ -643,7 +560,7 @@ def test_a_poll_timeout_leaves_the_batch_waiting_and_the_task_going(con, fake):
     answers(con, 2)
     fake.status = "in_progress"
     assert jobqueue.work(con, "analyse_answer", mode="batch")["submitted"] == 2
-    run = add_run(con, "2026-11-13")
+    run = builders.run(con, "2026-11-13")
     add_answer(con, run, 1, TEXT, engine="gemini")
     swept(con)
     fake.batches.retrieve = lambda batch_id: (_ for _ in ()).throw(azure_error(openai.APITimeoutError))
@@ -725,7 +642,7 @@ def test_one_item_prints_the_reply_and_its_status(con, monkeypatch, capsys):
         external("azure call")
         return REPLY
     monkeypatch.setattr(azure_openai, "client", lambda: FakeAzure(reply))
-    rid = add_answer(con, add_run(con, "2026-11-10"), 1, TEXT)
+    rid = add_answer(con, builders.run(con, "2026-11-10"), 1, TEXT)
     llm_analysis.one_item(con, analyse.definition(con, "orchard_hall"), f"a{rid}")
     out = capsys.readouterr().out
     assert "Status if stored: ok" in out and "Tokens: 100 input, 50 output." in out
@@ -812,7 +729,7 @@ def switch_all(con, numbers, analyses=("orchard_hall",)):
 
 def item_answers(con, n, analyses=("orchard_hall",)):
     """n answers, one per prompt, each text its own ("Item <i>."), switched on for the analyses and swept."""
-    run = add_run(con, "2026-11-12")
+    run = builders.run(con, "2026-11-12")
     for i in range(n):
         add_answer(con, run, i + 1, TEXT + f"\n\nItem {i}.")
     switch_all(con, range(1, n + 1), analyses)
@@ -1049,7 +966,7 @@ def test_a_batch_analysis_and_a_sync_analysis_in_one_task(con, sync_fake, tmp_pa
     req = analyse.build_request(con, luna, "answer", con.execute("SELECT id FROM responses").fetchone()[0])
     assert req["models"] == {"sync": [LUNA]}
     # --sync runs the batch analysis's queued jobs through the pool too.
-    run = add_run(con, "2026-11-13")
+    run = builders.run(con, "2026-11-13")
     add_answer(con, run, 1, TEXT + "\n\nItem 9.", engine="gemini")
     swept(con)
     assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 2

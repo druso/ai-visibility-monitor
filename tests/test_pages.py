@@ -3,6 +3,7 @@
 Run with:  .venv/bin/pytest"""
 import json
 
+import builders
 import pytest
 from trafilatura.utils import load_html
 
@@ -102,16 +103,11 @@ def con(tmp_path):
 
 
 def add_page(con, url, domain, version=None, mentions=(), alias_of=None):
-    pid = con.execute("INSERT INTO pages (url_key, url, domain, first_seen, alias_of) VALUES (?,?,?,'2026-11-10',?) "
-                      "RETURNING id", (url, url, domain, alias_of)).fetchone()[0]
+    pid = builders.page(con, url, domain=domain, alias_of=alias_of, status="ok" if version else None)
     if version:
-        vid = con.execute(
-            "INSERT INTO page_versions (page_id, fetched_at, content_hash, title, published, word_count, text_md, "
-            "links, meta_types, route) VALUES (?, '2026-11-10', ?, ?, ?, 0, ?, ?, ?, 'direct') RETURNING id",
-            (pid, url, version.get("title"), version.get("published"), version["text_md"],
-             json.dumps([{"url": u, "text": ""} for u in version.get("links", [])]),
-             json.dumps(version.get("meta_types", [])))).fetchone()[0]
-        con.execute("UPDATE pages SET status = 'ok', current_version_id = ? WHERE id = ?", (vid, pid))
+        vid = builders.version(con, pid, version["text_md"], version.get("links", ()), title=version.get("title"),
+                               published=version.get("published"), meta_types=json.dumps(version.get("meta_types", [])))
+        con.execute("DELETE FROM page_mentions WHERE version_id = ?", (vid,))
         for pos, name in enumerate(mentions, 1):
             con.execute("INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count) "
                         "SELECT ?, id, ?, 0, 1 FROM brands WHERE name = ?", (vid, pos, name))

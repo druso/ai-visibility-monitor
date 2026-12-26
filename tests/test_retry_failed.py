@@ -6,6 +6,7 @@ import shutil
 import sys
 
 import openai
+import builders
 import pytest
 
 import config
@@ -14,7 +15,7 @@ import llm_analysis
 from dashboard.queries import configuration as qc
 from storage import config_tables, db, retries
 from tasks import analyse, fetch_page, llm
-from test_analyse import (ANALYSES, REPLY, TEXT, H, add_answer, add_page, add_run, con, fake, status_error,  # noqa: F401
+from test_analyse import (ANALYSES, REPLY, TEXT, H, add_answer, add_page, con, fake, status_error,  # noqa: F401
                           due, switch_on, swept)
 
 __all__ = ["con", "fake"]
@@ -30,7 +31,7 @@ def the(con):
 
 
 def answers(con, n, date="2026-11-12", text=TEXT):
-    run = add_run(con, date)
+    run = builders.run(con, date)
     ids = [add_answer(con, run, i + 1, f"{text}\n\nItem {date} {i}.") for i in range(n)]
     switch_on(con, range(1, n + 1), "2026-11-10")
     return ids
@@ -72,7 +73,7 @@ def test_a_backfill_takes_new_failed_and_older_version_items_and_never_a_current
     con.execute("UPDATE jobs SET status = 'failed', attempts = 3, last_error = ? WHERE version = ? AND item_key = ?",
                 (llm.REJECTED + "the quote", d["version"], key(failed_now)))
     con.commit()
-    run = add_run(con, "2026-10-26")
+    run = builders.run(con, "2026-10-26")
     add_answer(con, run, 1, TEXT + "\n\nNever analysed.")
 
     expected = {ANSWER: {"new": 1, "failed": 1, "older": 1}, "analyse_page": ZERO}
@@ -273,7 +274,7 @@ def cli(tmp_path, monkeypatch):
 
 def test_cli_backfill_request_switch_and_retry(cli, capsys):
     con, run = cli
-    add_answer(con, add_run(con, "2026-10-25"), 1, TEXT)
+    add_answer(con, builders.run(con, "2026-10-25"), 1, TEXT)
     run("--switch", "on", "--prompts", "1")
     assert con.execute("SELECT editor FROM config_changes WHERE table_name = 'prompt_analyses'").fetchone()[0] == "cli"
 

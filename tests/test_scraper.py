@@ -4,6 +4,7 @@ import re
 import socket
 from pathlib import Path
 
+import builders
 import pytest
 
 import config
@@ -452,14 +453,8 @@ def scon(request, tmp_path):
 
 def cited_page(con, url):
     """A page cited by an answer of a run inside the scrape list's window. Returns its row."""
-    run = con.execute("INSERT INTO runs (run_date, started_at, status) VALUES ('2026-11-12', '2026-11-12', 'done') "
-                      "RETURNING id").fetchone()[0]
-    pid = con.execute("SELECT id FROM prompts ORDER BY id").fetchone()[0]
-    rid = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status) "
-                      "VALUES (?, ?, 'chatgpt', 'US', 'done') RETURNING id", (run, pid)).fetchone()[0]
     page = fetch_page.page_for(con, url)
-    con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, 1)",
-                (rid, page["id"]))
+    builders.source(con, builders.answer(con, builders.run(con, "2026-11-12")), page["id"])
     con.commit()
     return page
 
@@ -804,8 +799,8 @@ def test_a_new_reading_equal_to_an_older_version_keeps_the_text(scon):
     vid = stored_with_old_reading(scon)
     page_id = scon.execute("SELECT page_id FROM page_versions WHERE id = ?", (vid,)).fetchone()[0]
     new_hash = extract.extract(SHOP, SHOP_URL, BRANDS)["content_hash"]
-    scon.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, route) "
-                 "VALUES (?, '2026-11-01', ?, 1, 'direct')", (page_id, new_hash))
+    builders.version(scon, page_id, "The same.", fetched_at="2026-11-01", content_hash=new_hash)
+    scon.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, page_id))
     scon.commit()
     assert fetch_page.reextract(scon) == {"read": 1, "kept (text of an older version)": 1}
     assert version_state(scon, vid)[:2] == (13, extract.VERSION)
