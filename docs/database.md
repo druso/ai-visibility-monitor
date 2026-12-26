@@ -644,8 +644,9 @@ the tables above.
 the day they arrive, and `light_version` says which. A version is a hash of the rules' own versions and of what they
 read: the brands, the domain labels, the declared domain types and the page type words; `light_versions` keeps it,
 whole, from its first use. After a change, new records are read with the new version and past ones stay as they are;
-figures over both say so in one line, on the dashboard. A few things are always today's, for every record: a brand's
-name, a prompt's group, intent and weight, a domain type's group, and the default perspective.
+figures over both (the window's answers, their citations and the texts these were read with) say so in one line, on the
+dashboard. A few things are always today's, for every record: a brand's name, a prompt's group, intent and weight, a
+domain type's group, and the default perspective.
 
 **When it runs:**
 - An answer is written: the answer, its question, its sites and its citations (each with the page's current text, if the
@@ -695,7 +696,9 @@ The text search finds a brand's words where another thing is meant. The LLM anal
 (`storage/false_matches.py`). A confirmation takes the brand out of the reply's or the text's mentions at once, brands
 named after it move up one place, and `removed` keeps the mention, to put it back on withdrawal. It holds for every
 later light analysis of that reply (each reading of it) or text. An LLM result whose trigger brands found are all
-confirmed gets the status `false_match` and is in no figure; a withdrawal brings it back.
+confirmed gets the status `false_match` and is in no figure; a withdrawal brings it back. It stays
+out when a later pattern no longer finds the brand. A confirmation and a redo of the same record wait for each other
+(`false_matches.lock()`).
 
 ### Domain types
 

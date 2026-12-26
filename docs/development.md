@@ -496,13 +496,13 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   | Question | Function | Rule |
   |---|---|---|
   | Is this brand us? | `is_ours(f, brand, kind)` | As one: any brand of kind `own` or `own_property`. Under a brand: that brand only |
-  | Whose site is this source? | `site_owner(f, owner, brand)` | The view's `owner`; under a brand, an `ours` site of another of our brands is `our_other_brands` |
-  | Which domains are our sites? (organic results and links, which have no `owner`) | `our_sites(con, f, domains)` | Those whose type has the role `official` and whose brand is us, by today's labels, the most specific one |
+  | Whose site is this source? | `site_owner(f, owner, brand)` | The view's `owner`; under a brand, that brand's official sites are `ours` whatever its kind was then, and an `ours` site of another of our brands is `our_other_brands` |
+  | Which linked domains are our sites? (a page's links; the sites of an answer, organic results included, are as recorded: `with_owner()`) | `our_sites(con, f, domains)` | Those whose type has the role `official` and whose brand is us, by today's labels, the most specific one |
   | Did this answer's question name us? | `branded_sql(f)` | Its `question_brands`, as recorded: as one, a brand of kind `own` or `own_property`; under a brand, that brand |
   | Does this prompt name us today? (prompts shown without an answer) | `config_tables.prompts_naming()` | Today's patterns on the prompt's text |
   | Which of these page texts name us? | `versions_naming_us(con, f, text_ids)` | Mentions of a brand that is us |
   | What was a page's site and type? | `page_sites(con, f, roles)` | As recorded with the latest answer of the window that cites it |
-  | Was the window read with one version of the light analysis? | `light_versions(con, f)` | How many versions its answers have: with more than one, every figure page says so in one line |
+  | Was the window read with one version of the light analysis? | `light_versions(con, f)` | How many versions its answers, their citations and the texts these were read with have: with more than one, every figure page says so in one line |
   | What is a share of answers citing something out of? | `answers_citing(con, f, roles)` | The base set's answers with at least one source in these roles |
 - **Pages and domains:** a page counts once, under its main address (`COALESCE(alias_of, id)`); a domain counts as
   cited, its subdomains apart. An action about a page takes its site from the main address too (`page_sites()`); a

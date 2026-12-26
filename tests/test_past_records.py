@@ -4,6 +4,7 @@ records, a deleted brand stays in the past ones, a confirmed false match changes
 import json
 import re
 import sys
+import threading
 from collections import Counter
 
 import builders
@@ -18,7 +19,7 @@ from common import urls
 from dashboard.queries import answers as qans
 from dashboard.queries import configuration as qc
 from dashboard.queries import metrics as m
-from dashboard.queries import quality, seo
+from dashboard.queries import evidence, quality, seo, sources
 from extraction import store
 from storage import config_tables as ct
 from storage import db, false_matches
@@ -71,6 +72,16 @@ def on_page(con, text_id):
                                       "WHERE m.text_id = ? ORDER BY m.first_pos", (text_id,))]
 
 
+def today(con):
+    return ct.light_settings(*ct.light_tables(con))
+
+
+def edit(con, name, kind=None, patterns=None):
+    """Save a tracked brand with another kind or other patterns."""
+    b = next(b for b in ct.brands(con) if b["name"] == name)
+    ct.save_brand(con, ED, name, kind or b["kind"], patterns or b["patterns"], name)
+
+
 def version_of(con, answer_id):
     return con.execute("SELECT light_version FROM answer_light WHERE answer_id = ?", (answer_id,)).fetchone()[0]
 
@@ -106,7 +117,7 @@ def test_an_edit_changes_no_past_record_and_the_next_answer_has_its_version(con,
     assert all(set(before[t]) <= set(after[t]) for t in before)
     assert version_of(con, old) == v1 != version_of(con, new) == light.version(con)
     kept = dict(con.execute("SELECT version, config FROM light_versions").fetchall())
-    assert kept[light.version(con)] == ct.light_settings(con) and set(kept) == {v1, light.version(con)}
+    assert kept[light.version(con)] == today(con) and set(kept) == {v1, light.version(con)}
     assert m.light_versions(con, F) == 2 and builders.current(con, page)
     light.rebuild(con)                                                                        # by hand
     assert m.light_versions(con, F) == 1 and qc.earlier_settings(con) == 0
@@ -200,6 +211,78 @@ def test_a_paused_tick_makes_the_pages_keys_again_once(con, monkeypatch):
     assert made == [1]
 
 
+def test_a_version_says_the_same_on_every_database(con, tmp_path):
+    """Whatever order a database sorts text in, or has its rows in."""
+    domains = ["a-b.example", "ab.example", "a.c.example", "aa.example", "a_d.example", "z.example", "é.example"]
+    other = db.connect_sqlite(tmp_path / "other.db")
+    db.seed(other)
+    for c, names in ((con, domains), (other, domains[::-1])):
+        for d in names:
+            ct.save_label(c, ED, d, "official", ROSE)
+    assert today(con) == today(other) and light.version(con) == light.version(other)
+    other.close()
+
+
+def test_an_edit_while_the_settings_are_read_is_in_all_of_them_or_in_none(con):
+    class Edited:
+        """The connection, with a brand and a label added by someone else after the first thing it reads."""
+        def __init__(self):
+            self.done = False
+
+        def execute(self, *args):
+            found = con.execute(*args).fetchall()
+            con.commit()
+            if not self.done:
+                self.done, other = True, db.connect()
+                ct.save_brand(other, ED, "Foo Garden", "competitor", ["foo garden"])
+                ct.save_label(other, ED, "foo.example", "official", "Foo Garden")
+                other.close()
+            return Rows(found)
+
+    class Rows(list):
+        fetchall = list.copy
+    setup = light.load(Edited())
+    assert "Foo Garden" in ct.brand_names(con)
+    kept = json.loads(setup.config)
+    names = {b[1] for b in kept["brands"]}
+    assert names == {name for _, name, _ in setup.brands} == set(setup.ids)
+    assert {d for d, _, _ in kept["labels"]} == set(setup.labels) and {b[0] for b in kept["brands"]} == set(setup.kinds)
+    assert ("Foo Garden" in names) == ("foo.example" in setup.labels)
+
+
+def test_a_text_whose_id_was_rolled_back_is_read_as_it_is_now(con):
+    """A pass keeps what it read of each text (Setup.contents)."""
+    page = builders.page(con, "new.example/a")
+    source = builders.source(con, builders.answer(con, builders.collection(con)), page)
+    con.commit()
+    setup = light.load(con)
+    for meta in ('["Product"]', '["Article"]'):
+        con.rollback()
+        con.execute("INSERT INTO page_texts (id, page_id, fetched_at, content_hash, word_count, text_md, meta_types, links, "
+                    "route) VALUES (900, ?, ?, 'h', 1, 'x', ?, '[]', 'direct')", (page, builders.FETCHED, meta))
+        con.execute("UPDATE pages SET current_text_id = 900 WHERE id = ?", (page,))
+        light.page(con, page, setup)
+    assert con.execute("SELECT page_type FROM source_light WHERE source_id = ?", (source,)).fetchone()[0] == "article"
+
+
+def test_two_addresses_that_are_one_page_now_share_its_text(con):
+    main = builders.page(con, "shop.example/tin", TEXT)
+    variant = builders.page(con, "shop.example/tin-old")
+    source = builders.source(con, builders.answer(con, builders.collection(con)), variant)
+    con.execute("UPDATE pages SET url_key = ? WHERE id = ?", ("https://shop.example/tin?variant=3", variant))
+    assert reading.remap(con)["pages merged"] == 1
+    assert con.execute("SELECT text_id FROM source_light WHERE source_id = ?",
+                       (source,)).fetchone()[0] == builders.current(con, main)
+
+
+def test_a_redo_checks_the_quotes_not_checked_yet(con):
+    page = builders.page(con, GUIDE, TEXT)
+    source = builders.source(con, builders.answer(con, builders.collection(con)), page)
+    con.execute("INSERT INTO quotes (source_id, kind, text, position) VALUES (?, 'page', ?, 1)", (source, HIDDEN))
+    light.rebuild(con)
+    assert [tuple(r) for r in con.execute("SELECT text_id, found FROM quote_checks")] == [(builders.current(con, page), 1)]
+
+
 # ---- A brand that changes sides, or goes ------------------------------------------------------------------------------
 
 def visible(con, brand):
@@ -234,6 +317,48 @@ def test_a_site_and_a_question_keep_the_side_of_the_day(con):
     assert dict(con.execute("SELECT answer_id, owner FROM source_details").fetchall()) == {old: "competitor", new: "ours"}
     assert list(m.answers(con, F)["answer_id"]) == [old]
     assert list(m.answers(con, F, branded=1)["answer_id"]) == [new]
+
+
+def test_a_site_that_changed_sides_is_ours_from_its_own_perspective(con):
+    ct.save_label(con, ED, "rosewoodgardens.com", "official", ROSE)
+    old = ask(con, builders.collection(con), "Yes.", ("rosewoodgardens.com/a",))
+    edit(con, ROSE, "own_property")
+    own = m.with_perspective(con, F, ROSE)
+    assert m.domain_citation_rate(con, own)["k"].tolist() == [1] and m.domain_citation_rate(con, F)["k"].tolist() == [0]
+    assert m.page_sites(con, own)["owner"].tolist() == ["ours"] and m.page_sites(con, F)["owner"].tolist() == ["competitor"]
+    assert evidence.citations(con, own, "competitor").empty
+    assert evidence.citations(con, own, "ours")["answer_id"].tolist() == [old]
+
+
+def test_a_domain_is_listed_once_as_its_latest_answer_has_it(con):
+    ask(con, builders.collection(con))
+    ct.save_label(con, ED, "guide.example", "official", ROSE)
+    ask(con, builders.collection(con, "2026-11-04"))
+    edit(con, ROSE, "own_property")
+    ask(con, builders.collection(con, "2026-11-05"), cites=(GUIDE, "guide.example/b"))
+    group = con.execute("SELECT type_group FROM domain_types WHERE type = 'official'").fetchone()[0]
+    top = sources.top_domains(con, F)
+    assert top[["domain", "owner", "group", "answers", "share"]].values.tolist() == [["guide.example", "ours", group, 3, 1]]
+    assert top.attrs["total"] == 1
+    assert sources.mix(con, F)["sites"].tolist() == [1, 1, 1]                   # each citation as it was
+
+
+def test_a_page_text_keeps_the_side_its_brands_had(con):
+    page = builders.page(con, GUIDE, f"{ROSE} is calm.")
+    text = builders.current(con, page)
+    ask(con, builders.collection(con))
+    edit(con, ROSE, "own_property")
+    shown = lambda: sources.top_pages(con, F)[["names_us", "us_first"]].astype(bool).values.tolist()   # noqa: E731
+    assert m.page_mentions(con, [text])["kind"].tolist() == ["competitor"] and shown() == [[False, False]]
+    light.rebuild(con)
+    assert m.page_mentions(con, [text])["kind"].tolist() == ["own_property"] and shown() == [[True, True]]
+
+
+def test_a_deleted_brands_name_is_not_for_another_brand(con):
+    ct.delete_brand(con, ED, ROSE)
+    with pytest.raises(ct.ConfigError, match="deleted brand"):
+        ct.save_brand(con, ED, ROSE, "competitor", ["hidden garden"], HIDDEN)
+    assert HIDDEN in ct.brand_names(con) and ROSE not in ct.brand_names(con)
 
 
 def test_a_deleted_brand_stays_in_past_answers_and_comes_back_by_its_name(con):
@@ -299,6 +424,99 @@ def test_confirmations_hold_through_a_redo_and_a_reply_read_again(con):
     assert named(con, again) == before and rows(con, "page_mentions", text) == page_before
 
 
+def result(con, brands, **item):
+    """An analysis's result about an answer or a page text, triggered by these brands."""
+    con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES ('about', 'v', 1, ?, '', "
+                "'{}') ON CONFLICT DO NOTHING", (json.dumps({"trigger": {"brands": brands}}),))
+    return builders.result(con, "about", builders.job(con), **item)
+
+
+def status(con, result_id):
+    return con.execute("SELECT status FROM analysis_results WHERE id = ?", (result_id,)).fetchone()[0]
+
+
+def records(con):
+    """An answer and a page text, both TEXT: {item type: (the item's id, its column, what lists its brands)}."""
+    text = builders.current(con, builders.page(con, GUIDE, TEXT))
+    return {"answer": (ask(con, builders.collection(con)), "answer_id", named), "page": (text, "text_id", on_page)}
+
+
+@pytest.mark.parametrize("item_type", ["answer", "page"])
+def test_a_result_about_a_false_match_stays_out_when_the_pattern_is_corrected(con, item_type):
+    item, column, brands = records(con)[item_type]
+    about = result(con, [HALL], **{column: item})
+    false_matches.confirm(con, ED, item_type, item, HALL)
+    assert status(con, about) == "false_match"
+    edit(con, HALL, patterns=["nothing matches this"])
+    light.rebuild(con)
+    assert HALL not in brands(con, item) and status(con, about) == "false_match"
+    false_matches.confirm(con, ED, item_type, item, HALL, confirmed_=False)
+    assert status(con, about) == "ok"
+
+
+@pytest.mark.parametrize("item_type", ["answer", "page"])
+def test_a_redo_that_finds_another_trigger_brand_brings_the_result_back(con, item_type):
+    item, column, brands = records(con)[item_type]
+    ct.save_brand(con, ED, "Foo Garden", "competitor", ["nothing matches this"])
+    about = result(con, [HALL, "Foo Garden"], **{column: item})
+    false_matches.confirm(con, ED, item_type, item, HALL)
+    assert status(con, about) == "false_match"
+    edit(con, "Foo Garden", patterns=["foo garden"])
+    light.rebuild(con)
+    assert "Foo Garden" in brands(con, item) and status(con, about) == "ok"
+
+
+def meanwhile(work):
+    """Run work(its own connection) in another thread, which must find something to wait for; returns what ends it."""
+    failed = []
+
+    def run():
+        other = db.connect()
+        try:
+            work(other)
+        except BaseException as e:
+            failed.append(e)
+        finally:
+            other.close()
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(0.7)
+    assert thread.is_alive()
+
+    def end():
+        thread.join(20)
+        assert not thread.is_alive() and not failed
+    return end
+
+
+@pytest.mark.parametrize("item_type", ["answer", "page"])
+def test_a_confirmation_and_a_redo_of_the_same_record_wait_for_each_other(con, item_type):
+    item, _, brands = records(con)[item_type]
+    con.commit()
+
+    def redo(c):
+        (light.answers if item_type == "answer" else light.texts)(c, [item], light.load(c))
+    redo(con)                                                           # not committed yet
+    end = meanwhile(lambda c: false_matches.confirm(c, ED, item_type, item, HALL))
+    con.commit()
+    end()
+    assert brands(con, item) == [ROSE, HIDDEN]
+    con.commit()
+    key = con.execute("SELECT reply_id FROM answers WHERE id = ?", (item,)).fetchone()[0] if item_type == "answer" else item
+    con.commit()
+    false_matches.lock(con, item_type, [key])                           # a confirmation, half way
+    con.execute(f"INSERT INTO false_matches ({false_matches.ITEMS[item_type][0]}, brand_id, editor, at) VALUES (?, "
+                "(SELECT id FROM brands WHERE name = ?), ?, 'now')", (key, ROSE, ED))
+
+    def redo_and_commit(c):
+        redo(c)
+        c.commit()
+    end = meanwhile(redo_and_commit)
+    con.commit()
+    end()
+    assert brands(con, item) == [HIDDEN]
+
+
 # ---- The figures ------------------------------------------------------------------------------------------------------
 
 def test_a_label_edit_does_not_move_a_past_search(con):
@@ -336,7 +554,30 @@ def test_a_prompt_that_becomes_branded_moves_no_figure_until_a_redo(con):
     assert visible(con, ROSE) is None and len(m.answers(con, own, branded=1)) == 1
 
 
+def test_a_window_counts_the_versions_of_its_citations_and_their_texts(con):
+    page, old = builders.page(con, GUIDE, TEXT), builders.page(con, "old.example/a")
+    ask(con, builders.collection(con))
+    builders.source(con, builders.answer(con, builders.collection(con)), old)
+    assert m.light_versions(con, F) == 1
+    ct.save_label(con, ED, "one.example", "official", ROSE)
+    con.execute("UPDATE pages SET alias_of = ?, status = 'alias' WHERE id = ?", (page, old))
+    light.page(con, page, light.load(con))                    # a citation gets a text that had been read before
+    assert m.light_versions(con, F) == 2
+    ct.save_label(con, ED, "two.example", "official", ROSE)
+    ask(con, builders.collection(con, "2026-11-10"))          # after the window: the text is read again
+    assert m.light_versions(con, F) == 3
+
+
+def test_a_page_is_shown_as_the_latest_citation_with_a_text_read_it(con):
+    page = builders.page(con, "new.example/products/a", TEXT)
+    ask(con, builders.collection(con), cites=("new.example/products/a",))
+    last = ask(con, builders.collection(con, "2026-11-04"), cites=("new.example/products/a",))
+    con.execute("UPDATE source_light SET text_id = NULL, page_type = 'unknown' WHERE source_id IN "
+                "(SELECT id FROM sources WHERE answer_id = ?)", (last,))
+    assert m.page_sites(con, F)[["text_id", "page_type"]].values.tolist() == [[builders.current(con, page), "product"]]
+
+
 def test_light_settings_are_json_of_what_the_reading_uses(con):
-    settings = json.loads(ct.light_settings(con))
+    settings = json.loads(today(con))
     assert set(settings) == {"brands", "labels", "types", "words"}
     assert {b[1] for b in settings["brands"]} == set(ct.brand_names(con))
