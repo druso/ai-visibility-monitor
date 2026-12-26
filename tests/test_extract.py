@@ -6,7 +6,7 @@ import json
 import builders
 import pytest
 
-from analysis import mentions, quotes
+from analysis import light, quotes
 import extraction
 from extraction import store
 import config
@@ -50,7 +50,7 @@ def extract(con, raw):
     """Store this as the reply and read it: a new answer, the one that counts. Returns its id."""
     con.execute("UPDATE replies SET raw_json = ? WHERE id = 1", (gzip.compress(json.dumps(raw).encode()),))
     answer_id = store.extract(con, 1, "gemini", "oxylabs", raw)
-    mentions.mentions(con, [answer_id])
+    light.answers(con, [answer_id], light.load(con))
     con.commit()
     return answer_id
 
@@ -98,12 +98,11 @@ def test_a_reply_read_again_leaves_the_earlier_answer_as_it_was(con):
     assert (used[urls.url_key(A)]["rank"], used[urls.url_key(A)]["url"]) == (2, A2)
 
 
-def test_mentions_rebuild_leaves_extraction_alone(con):
+def test_a_redo_of_the_light_analysis_leaves_extraction_alone(con):
     extract(con, gemini(BASE))
     before = snapshot(con)
     con.execute("UPDATE brands SET patterns = ? WHERE name = 'Rosewood Gardens'", (json.dumps(["nothing matches this"]),))
-    mentions.mentions(con)
-    con.commit()
+    light.rebuild(con)
     assert snapshot(con) == before
     assert "Rosewood Gardens" not in {r[0] for r in con.execute(
         "SELECT b.name FROM mentions m JOIN brands b ON b.id = m.brand_id")}
@@ -117,12 +116,11 @@ def test_scraper_finds_sources_by_page_and_checks_quotes(con, monkeypatch):
     target = builders.page(con, "https://a.eu/new")
     con.execute("UPDATE pages SET status = 'alias', alias_of = ? WHERE id = ?", (target, page))
     vid = builders.version(con, target, "A **rose** walk by the river.", fetched_at="2026-11-11T00:00:00+00:00")
-    assert quotes.check_quotes(con) == 2
-    assert quotes.check_quotes(con) == 0                                    # each pair once
+    assert quotes.check_quotes(con) == 0                                    # checked with the text, each pair once
     pc = sources.page_context(con, metrics.Filters("oxylabs", "2026-11-15"), vid)
     cit = [c for c in pc["sources"] if c["role"] == "cited"][0]
     assert cit["url"] == A
-    assert {q["quote"]: q["found"] for q in cit["page_quotes"]} == {"rose walk": True, "open all year": False}
+    assert {q["quote"]: q["found_at_answer"] for q in cit["page_quotes"]} == {"rose walk": True, "open all year": False}
     listed = {r["url_key"]: r for r in fetch_page.scrape_list(con, due_only=False)}
     assert urls.url_key(B) in listed and urls.url_key(PANEL) not in listed
     assert listed[urls.url_key(B)]["engines"] == ["gemini"]
@@ -132,27 +130,6 @@ def test_every_provider_engine_has_a_parser_version():
     for provider in config.PROVIDERS:
         for engine in connectors.PROVIDERS[provider].ENGINES:
             assert extraction.parser_version(provider, engine)
-
-
-def test_the_rebuild_after_a_deploy_reads_no_reply_again(con, monkeypatch):
-    """The tick's rebuild (collection/derived.py): due on a fresh database, not after it ran, due again when the code
-    that derives data from the answers changes. A parser's new version is for `rebuild.py extract`, by hand."""
-    from collection import derived
-    from extraction.parsers import oxylabs
-    extract(con, gemini(BASE))
-    assert derived.due(con)
-    derived.rebuild(con)
-    assert not derived.due(con)
-    monkeypatch.setitem(oxylabs.VERSION, "gemini", oxylabs.VERSION["gemini"] + 1)
-    assert not derived.due(con)
-    monkeypatch.setattr(mentions, "VERSION", mentions.VERSION + 1)
-    assert derived.due(con)
-    con.execute("DELETE FROM mentions")
-    con.commit()
-    derived.rebuild(con)
-    assert con.execute("SELECT COUNT(*) FROM answers").fetchone()[0] == 1
-    assert con.execute("SELECT COUNT(*) FROM mentions").fetchone()[0] > 0
-    assert not derived.due(con)
 
 
 def _page(con, key, fetched=False, alias_of=None):

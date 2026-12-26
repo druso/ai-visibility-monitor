@@ -214,7 +214,6 @@ def cut_path(tmp_path_factory):
     builders.result_fields(con, result, [("missed_brands", 0, "", i, b) for i, b in enumerate(
         ("Bramble Hollow", "Garden Zeta", "Oak Pavilion"), 1)])
     con.commit()
-    metrics_db.analysis.apply_config(con)
     con.close()
     return p
 

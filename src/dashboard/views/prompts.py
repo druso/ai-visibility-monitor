@@ -18,7 +18,7 @@ def _brand_patterns():
 
 
 def highlight(f, md, false_names=()):
-    """The answer as HTML with tracked brands marked: us bold, false matches struck through."""
+    """The answer as HTML with today's tracked brands marked: us bold, false matches struck through."""
     md = md or ""
     spans = []   # (start, end, name, kind) of every match on the raw text
     for name, kind, pats in _brand_patterns():
@@ -51,7 +51,7 @@ def show_answer(f, d, title):
     if not a["has_answer"]:
         st.warning("No AI Overview shown for this search.")
     else:
-        false = {b["name"] for b in d["brands"] if b["false_match"]}
+        false = {b["name"] for b in d["brands"] if b["false_match"]} | set(d["false_matches"])
         st.markdown(" → ".join(f"~~{b['name']}~~" if b["false_match"] else
                                (f"**{b['name']}**" if b["us"] else b["name"])
                                for b in d["brands"]) or "_no tracked brands_",

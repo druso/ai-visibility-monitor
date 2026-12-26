@@ -15,8 +15,8 @@ from datetime import datetime, timezone
 
 import config
 import connectors
+from analysis import light
 from collection import brightdata, oxylabs, reading, redirects
-from common.brands import load_brands
 from connectors import retry
 from storage import alerts, spend
 
@@ -201,7 +201,7 @@ def describe(e):
 def poll_pending(con, providers, timeout_s=POLL_TIMEOUT_S):
     """Poll every pending reply of these providers, whatever its collection, until all are finished or timeout_s has
     passed; then give up those sent too long ago (expire()). Returns (replies finished, still pending)."""
-    brands = load_brands(con)
+    setup = light.load(con)
     start, total = time.time(), 0
     rejected = set()   # providers whose key was rejected in this call: not polled again
     while True:
@@ -262,7 +262,7 @@ def poll_pending(con, providers, timeout_s=POLL_TIMEOUT_S):
                 answered.add(provider)
                 by_id = {row["id"]: row for row in rows}
                 for reply_id, data, error in outcomes:
-                    received(con, by_id[reply_id], data, error, brands)
+                    received(con, by_id[reply_id], data, error, setup)
                 finished += len(rows)
             else:
                 answered.add(provider)
@@ -281,7 +281,7 @@ def poll_pending(con, providers, timeout_s=POLL_TIMEOUT_S):
             time.sleep(POLL_EVERY_S)
 
 
-def received(con, row, data, error, brands):
+def received(con, row, data, error, setup):
     """A poll's outcome for one reply ({id, engine, provider, attempts, latest}). A reply to collect again (`error`) is
     kept when it isn't sent again: it was paid for, and what can be read of it counts. The raw reply is committed before
     it is read, so it is never lost or bought again, whatever happens next. Commits."""
@@ -292,7 +292,7 @@ def received(con, row, data, error, brands):
                 (now(), gzip.compress(json.dumps(data, ensure_ascii=False).encode()), row["id"]))
     spend.charge(con, row["id"], row["provider"], row["engine"])
     con.commit()
-    reading.read(con, row, brands)
+    reading.read(con, row, setup)
     con.commit()
 
 

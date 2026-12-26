@@ -141,8 +141,6 @@ class Context:
     def __init__(self, con, f):
         self.con, self.f = con, f
         self.s = config_tables.actions_settings(con)
-        brands = config_tables.brands(con)
-        self.kinds = {b["name"]: b["kind"] for b in brands}
         self.answers = m.answers(con, f)
         weights = dict(con.execute("SELECT id, weight FROM prompts").fetchall())
         self.answers["weight"] = self.answers["prompt_id"].map(weights).fillna(1.0)
@@ -150,12 +148,12 @@ class Context:
         self.uses = self._uses()
         self.pages = self._pages()
         self.hits = m.hits(con, f)
-        vids = sorted({int(v) for v in self.uses["text_id"].dropna()})
-        self.named = m.page_mentions(con, vids).sort_values("first_pos", kind="stable")   # false matches left out
-        self.versions = frame(con, "SELECT v.id AS text_id, v.title, v.published, v.modified, f.page_type, "
-                                   "f.words, f.question_headings FROM page_texts v LEFT JOIN page_facts f "
-                                   f"ON f.text_id = v.id WHERE v.id IN ({_in(vids)})", vids) \
-            .drop_duplicates("text_id").set_index("text_id")
+        vids = sorted({int(v) for v in self.pages["text_id"].dropna()})
+        self.named = m.page_mentions(con, vids).sort_values("first_pos", kind="stable")
+        types = self.pages[self.pages["text_id"].notna()].drop_duplicates("text_id").set_index("text_id")["page_type"]
+        self.versions = frame(con, "SELECT v.id AS text_id, v.title, v.published, v.modified, l.words, "
+                                   "l.question_headings FROM page_texts v JOIN text_light l ON l.text_id = v.id "
+                                   f"WHERE v.id IN ({_in(vids)})", vids).set_index("text_id").join(types)
         self.analysis, self.report, _ = page_analysis(con, f)
         self.declared = _declared(con, self.analysis, self.report)
         self.fields = self._fields(vids) if self.analysis else pd.DataFrame(
@@ -163,12 +161,12 @@ class Context:
 
     def _uses(self):
         """Cited sources of the window's answers, with the page they resolve to (an alias's target): answer_id,
-        engine, page_id, url, status, last_error, text_id, prompt_id, number; and the site as cited: domain,
+        engine, page_id, url, status, last_error, prompt_id, number; and the site as cited: domain,
         domain_role, domain_brand, owner (metrics.site_owner()), our_reseller (a site reselling us)."""
         sql, params = m.base_sql(self.f, 0)
         u = frame(self.con,
                   "SELECT d.answer_id, d.engine, t.id AS page_id, t.url, d.domain, d.domain_role, d.domain_brand, "
-                  "d.owner, t.status, t.last_error, t.current_text_id AS text_id FROM source_details d "
+                  "d.brand_kind, d.owner, t.status, t.last_error FROM source_details d "
                   "JOIN pages p ON p.id = d.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
                   f"WHERE d.role = 'cited' AND d.answer_id IN (SELECT answer_id FROM ({sql}) b)", params)
         u["owner"] = m.site_owner(self.f, u["owner"], u["domain_brand"])
@@ -177,15 +175,14 @@ class Context:
 
     def _pages(self):
         """The same sources for the rules about a page: the site is the page's own (metrics.page_sites()), whatever
-        address was cited."""
-        site = ["domain", "domain_role", "domain_brand", "owner"]
+        address was cited, with the text it was read with (text_id) and its page_type."""
+        site = ["domain", "domain_role", "domain_brand", "brand_kind", "owner"]
         p = self.uses.drop(columns=site).merge(
-            m.page_sites(self.con, self.f, self.uses["page_id"])[["page_id", *site]], on="page_id")
+            m.page_sites(self.con, self.f)[["page_id", *site, "text_id", "page_type"]], on="page_id")
         return p.assign(our_reseller=self._resells_us(p))
 
     def _resells_us(self, u):
-        brand = u["domain_brand"]
-        return (u["domain_role"] == "reseller") & m.is_ours(self.f, brand, brand.map(self.kinds))
+        return (u["domain_role"] == "reseller") & m.is_ours(self.f, u["domain_brand"], u["brand_kind"])
 
     def _fields(self, vids):
         return frame(self.con, "SELECT ar.text_id, af.record, af.position, af.field, af.value FROM analysis_results "

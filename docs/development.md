@@ -19,13 +19,13 @@ export](#loading-an-older-export)).
 | Package | What it holds |
 |---|---|
 | `connectors/` | One module per external service: `oxylabs` (AI-engine jobs and page scrapes), `brightdata`, `azure_openai`, `web` (the direct route: SSRF guard, robots.txt, throttle), `retry`. Auth, endpoints, retries, prices; no database. |
-| `collection/` | Collections and their replies (`replies.py`: open, send, poll, store, end), one adapter per provider, `reading.py` (a stored reply → an answer with its analyses), `redirects.py` (Google's source redirects), `derived.py` (what is rebuilt when a rule changes). |
+| `collection/` | Collections and their replies (`replies.py`: open, send, poll, store, end), one adapter per provider, `reading.py` (a stored reply → an answer with its analyses), `redirects.py` (Google's source redirects). |
 | `extraction/` | Raw reply → answer, sources, quotes, organic results, products, ads, places, search queries (`store.py`), through one parser per provider (`parsers/`, each with its version per engine); what a parser returns is `model.py`. |
-| `analysis/` | Rebuildable analyses of the answers that count: brand mentions, the brands of products, ads and places, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
+| `analysis/` | The light analysis of each record (`light.py`; `mentions.py`, `domains.py`, `pages.py`, `text.py`) and the quote checks (`quotes.py`). |
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`), configuration tables, failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables, failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), export / restore. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -97,11 +97,11 @@ export](#loading-an-older-export)).
   The app downloads the tables in those formats, to commit as the seed. A reworded prompt is a new row, never an edit.
   The Docker image holds no configuration folder ([configuration.md](configuration.md)): an instance builds `FROM`
   it and copies its own into `/app/config`, or mounts one there.
-- **A configuration change** moves `config_tables.config_version()`; the tick (or `rebuild.py`) then runs
-  `analysis.apply_config()`: answer and page mentions, `prompts.branded`, light analyses. The declared site types and
-  words are part of that version. The dashboard writes only
-  configuration tables (through `config_tables`, after `common.editor_form()`) and, on the Pipeline page, queues failed
-  work again (`storage/retries.py`, logged); rebuilds, backfills and the retried work are the tick's.
+- **A configuration change** makes a new version of the light analysis (`analysis.light.version()`) when it touches what
+  that reads: the brands, the labels, the declared site types or the page words. New records are read with it, past ones
+  stay ([Light analysis](#light-analysis)). The dashboard writes only configuration tables (through `config_tables`,
+  after `common.editor_form()`), confirmed false matches (`storage/false_matches.py`, logged) and, on the Pipeline page,
+  queues failed work again (`storage/retries.py`, logged); backfills and the retried work are the tick's.
 - **Secrets** come from the service's variables when hosted and, locally, from the environment, the instance's `.env`,
   then the checkout's `.env` (`config.secret()`; [configuration.md](configuration.md#secrets); list in
   `.env.example`). Never print or commit them.
@@ -183,9 +183,9 @@ What each state of a reply means: [database.md](database.md#reply).
   error)]`. Oxylabs: one job per row, 8 in parallel. Bright Data: one snapshot per engine per `BATCH` prompts.
 - **Stored, then read.** `received()` commits the raw reply before anything reads it, so a killed process or a parser
   that fails never loses it or buys it again. `reading.read()` is the one place collection calls extraction and
-  analysis: `extract()`, then brand matches and light analyses for that answer, in one savepoint. A reply the parser
+  analysis: `extract()`, then the light analysis of that answer, in one savepoint. A reply the parser
   can't read (`extraction.Unreadable`) is `unreadable`, and the others go on.
-- **An error that isn't the reply's** (a deadlock, a brand deleted since the brands were loaded, a bug after the parser)
+- **An error that isn't the reply's** (a deadlock, a bug after the parser)
   leaves it `received`, with the reason in `error` and nothing of the answer, and the tick ends as an error.
   `read_received()`, at the start of every tick, reads it again, and what a killed process left. The provider's next
   collection is the last try (`read_last()`): what still fails then is `unreadable`, so its collection can end. A reply
@@ -269,28 +269,36 @@ stores an `Answer` and knows no provider.
 - Provider-specific reply quirks are in [providers.md](providers.md); how Google answer text is read in
   [database.md](database.md#google-answer-text-oxylabs).
 
-## Light analyses
+## Light analysis
 
-`analysis/light.py` (`domains.py`, `pages.py`, `text.py`); what they compute is in
-[database.md](database.md#light-analyses).
+`analysis/light.py` (`mentions.py`, `domains.py`, `pages.py`, `text.py`); what it finds, and when, is in
+[database.md](database.md#light-analysis).
 
-- **Where they run:** `light.answer()` from `collection.reading.read()`, `light.page()` after each page fetch,
-  `light.rebuild()` in full (`rebuild.py light`, the tick after a version change, `apply_config()`).
-- **Version** = `light.VERSION` + a hash of the `brands` and `domain_labels` tables and of the declared types and
-  words. Bump `VERSION` after changing a
-  rule (in any of the four modules); the tick then rebuilds. Mentions, and the brands of products, ads and places, have
-  `analysis/mentions.VERSION` (bump after changing a matching rule, there or in `common/brands.py`).
-- Pure functions take plain values; only `light.py` and `domains.sync()` touch the database.
+- **`light.load(con)`** gives the `Setup`: today's rules and configuration, read once for a pass over many records and
+  passed to every function. A pass keeps the one it started with.
+- **Where it runs:** `light.answers()` from `collection.reading.read()`, `light.page()` after each page fetch,
+  `light.text_changed()` for a stored page read again, `light.let_go()` for an alias that is a page of its own again,
+  `light.rebuild()` by hand (`rebuild.py light`). The caller commits, but for `rebuild()`.
+- **Version** = a hash of `light.VERSION`, `mentions.VERSION` and `config_tables.light_settings()`. After changing a
+  rule, bump `light.VERSION` (there, or in `domains.py`, `pages.py`, `text.py`) or `mentions.VERSION` (there, or in
+  `common/brands.py`): new records are read with the new rule, and past ones keep the old until someone runs `rebuild.py
+  light`. A setting the light analysis reads goes in `light_settings()`.
+- **`rebuild.py light`** changes past figures, and there is no way back but a copy: export the database first
+  (`python src/export.py export`). It makes no request.
+- **Figures read the records**, never today's kinds or labels: `kind` of the mention tables, `answer_sites`,
+  `source_light`, `question_brands`. `tests/test_layout.py` lists the few that ask about today (the filters' choices,
+  the configuration pages).
+- Pure functions take plain values; only `light.py`, `mentions.py` and `quotes.py` touch the database.
 - `analysis` may not import `scraping`: helpers both need (`in_domains()`) live in `common/`.
 - **The owner rule exists twice:** in `domains.owner()` and in SQL in the `source_details` view. A test checks they
-  agree; change both. `metrics.page_sites()` says it again for a page's main address, which answers may cite only
+  agree; change both. `metrics.page_sites()` reads it for a page's main address, which answers may cite only
   through an alias; a test holds it to the view too. It is the part that doesn't depend on whose figures "us" are
   (Dashboard, "Perspective").
-- Incremental results must equal a full rebuild (tested): after storing answers and pages one by one,
-  `rebuild.py light` changes no row.
+- Incremental results must equal a full rebuild (tested): after storing answers and pages one by one, with nothing
+  changed in between, `rebuild.py light` changes no row.
 - **Brand patterns** are matched on `common.brands.squeeze(text)` (every run of whitespace as one space, offsets
   mapped back), so patterns are written with plain spaces, not `\s+`: Python look-behinds must be fixed-width.
-- Labelling domains: [database.md](database.md#domain-types) (`rebuild.py domains --unclassified`).
+- Labelling domains: [database.md](database.md#domain-types).
 
 ## Job queue
 
@@ -395,17 +403,17 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 - **After changing the extraction,** bump `scraping/extract.py`'s `VERSION` (recorded per text as
   `page_texts.extractor_version`). `python src/rebuild.py pages --dry-run` reads the stored pages of the stale versions
   and rolls back, printing how many changed, are no longer (or now) thin, and already had an LLM analysis of the old
-  text; then `python src/rebuild.py pages` (all in one go, committed every 50 pages), or let the tick do it: it checks
-  `reextract_due()` every tick, paused too, and reads for up to `TICK["pages_reextract_s"]` (180 s); the
-  `extractor_version` stamp keeps what is done, so the next tick carries on. A page takes about 0.2 s to read again
-  (both modes, measured on 200 stored pages, database writes not included), so ~3,000 stored pages take about 10
-  minutes: four ticks or a few more, about an hour at the 15-minute cron. Each version is read again in place: same id,
-  date and route, new text, hash, metadata, mentions, quote checks and page facts, since the page didn't change, only
-  the reading of it. Only current versions keep their HTML or JSON; older ones keep their text. LLM analyses of a
-  re-read version are not redone.
+  text; then `python src/rebuild.py pages` reads them, committed every 50 pages. The `extractor_version` stamp keeps
+  what is done, so a run that stopped carries on where it was. The tick never does it: until then stored pages keep the
+  text they have. A page takes about 0.2 s to read again (both modes, measured on 200 stored pages, database writes not
+  included), so ~3,000 stored pages take about 10 minutes. Each version is read again in place: same id, date and route,
+  new text, hash, metadata, light analysis (that of the citations read with it too) and quote checks, since the page
+  didn't change, only the reading of it. Only current versions keep their HTML or JSON; older ones keep their text. LLM
+  analyses of a re-read version are not redone.
 - **No headless browser:** `oxylabs_js` covers JavaScript pages and challenges; Chromium would add ~400 MB to the image.
 - **Workers never touch the database** (SQLite connections are per thread): `scraping.fetch.fetch_page()` returns an
-  outcome, `store()` writes it in the main thread, then runs the quote checks and the page's light analyses.
+  outcome, `store()` writes it in the main thread, then runs the text's light analysis, and the citations' that waited
+  for it.
 - **Bump `tasks.fetch_page.VERSION` after fixing a fetch bug:** the sweep counts only this version's jobs, so pages
   whose job the bug failed are queued again. A change to what `store()` keeps needs no bump: pages fetched before keep
   NULL in the new field, so rules reading it must accept NULL.
@@ -488,10 +496,13 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   | Question | Function | Rule |
   |---|---|---|
   | Is this brand us? | `is_ours(f, brand, kind)` | As one: any brand of kind `own` or `own_property`. Under a brand: that brand only |
-  | Whose site is this source? | `site_owner(f, owner, brand)` | The view's `owner`; under a brand, an `ours` site of another of our brands is `our_other_brands` |
-  | Which domains are our sites? (organic results and links, which have no `owner`) | `our_sites(con, f, domains)` | Those whose type has the role `official` and whose brand is us: as classified in `domains`, or, for a domain that isn't there, by its most specific label |
-  | Does this prompt name us? | `branded_sql(f)` | As one: `prompts.branded`. Under a brand: the prompt is in `f.branded_ids` |
-  | Which page texts name us? | `versions_naming_us(con, f)` | Mentions of a brand that is us, confirmed false matches left out |
+  | Whose site is this source? | `site_owner(f, owner, brand)` | The view's `owner`; under a brand, that brand's official sites are `ours` whatever its kind was then, and an `ours` site of another of our brands is `our_other_brands` |
+  | Which linked domains are our sites? (a page's links; the sites of an answer, organic results included, are as recorded: `with_owner()`) | `our_sites(con, f, domains)` | Those whose type has the role `official` and whose brand is us, by today's labels, the most specific one |
+  | Did this answer's question name us? | `branded_sql(f)` | Its `question_brands`, as recorded: as one, a brand of kind `own` or `own_property`; under a brand, that brand |
+  | Does this prompt name us today? (prompts shown without an answer) | `config_tables.prompts_naming()` | Today's patterns on the prompt's text |
+  | Which of these page texts name us? | `versions_naming_us(con, f, text_ids)` | Mentions of a brand that is us |
+  | What was a page's site and type? | `page_sites(con, f, roles)` | As recorded with the latest answer of the window that cites it |
+  | Was the window read with one version of the light analysis? | `light_versions(con, f)` | How many versions its answers, their citations and the texts these were read with have: with more than one, every figure page says so in one line |
   | What is a share of answers citing something out of? | `answers_citing(con, f, roles)` | The base set's answers with at least one source in these roles |
 - **Pages and domains:** a page counts once, under its main address (`COALESCE(alias_of, id)`); a domain counts as
   cited, its subdomains apart. An action about a page takes its site from the main address too (`page_sites()`); a
@@ -552,12 +563,12 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 
 ## Loading an older export
 
-`python scripts/load_export.py <zip>` loads an export made by a release with the tables of before (`runs`, `responses`)
-into an empty database: its prompts, collections, raw replies and resolved redirects, with their ids, read with today's
-parsers. Pages' texts and LLM results stay behind. It is the way on from a database whose schema is too old, and to test
-new code on old data. Use a scratch folder (`DATABASE_URL= GEO_DATA_DIR=<scratch dir> python scripts/load_export.py
-<zip>`) or an empty Postgres. An export with today's schema goes through `export.py restore`; that, `export` and
-`to-postgres`: [deployment.md](deployment.md#logs-and-backups).
+`python scripts/load_export.py <zip>` loads an export made by a release with an earlier schema (its replies in `replies`
+or in `runs` and `responses`) into an empty database: its prompts, collections, raw replies and resolved redirects, with
+their ids, read with today's parsers. Pages' texts and LLM results stay behind. It is the way on from a database whose
+schema is too old, and to test new code on old data. Use a scratch folder (`DATABASE_URL= GEO_DATA_DIR=<scratch dir>
+python scripts/load_export.py <zip>`) or an empty Postgres. An export with today's schema goes through `export.py
+restore`; that, `export` and `to-postgres`: [deployment.md](deployment.md#logs-and-backups).
 
 ## Documentation
 

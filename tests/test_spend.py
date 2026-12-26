@@ -109,7 +109,6 @@ def test_a_paused_tick_fills_the_costs(con, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["tick.py"])
     job = add_job(con, "a", tokens=(1_000_000, 500_000), cost=0)   # its deployment had no price
     con.commit()
-    monkeypatch.setattr(tick.derived, "due", lambda c: False)
     tick.main()
     assert cost_of(con, job) == pytest.approx(0.6)
 

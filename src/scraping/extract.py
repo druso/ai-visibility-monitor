@@ -1,5 +1,5 @@
-"""Extract a fetched HTML page: main text as Markdown (trafilatura, tables kept), metadata, outbound links, a
-content hash and brand mentions. No database."""
+"""Extract a fetched HTML page: main text as Markdown (trafilatura, tables kept), metadata, outbound links and a
+content hash. No database."""
 import hashlib
 import json
 from urllib.parse import urljoin
@@ -9,7 +9,6 @@ from htmldate import find_date
 from trafilatura.utils import load_html
 
 import config
-from common.brands import brand_mentions
 
 # The extraction rules' version, recorded on each page version (page_texts.extractor_version). Bump it when a
 # change here or in a site method's reading (sites.py) would read stored pages differently: tasks/fetch_page.reextract()
@@ -17,8 +16,8 @@ from common.brands import brand_mentions
 VERSION = "2"
 
 
-def extract(body, final_url, brands=()):
-    """Main text (Markdown), metadata, outbound links, content hash and brand mentions of an HTML page."""
+def extract(body, final_url):
+    """Main text (Markdown), metadata, outbound links and content hash of an HTML page."""
     tree = load_html(body)
     text = main_text(body, final_url) if tree is not None else ""
     if tree is not None and len(text.split()) < config.SCRAPER["min_words"]:
@@ -29,7 +28,7 @@ def extract(body, final_url, brands=()):
     out = {"text_md": text, "word_count": len(text.split()), "title": None, "description": None, "site_name": None,
            "lang": None, "published": None, "modified": None, "canonical": None, "links": [], "meta_types": []}
     if tree is None:
-        return {**out, "content_hash": content_hash(text), "mentions": []}
+        return {**out, "content_hash": content_hash(text)}
     meta = trafilatura.extract_metadata(tree, default_url=final_url)
     if meta:
         out.update(title=meta.title, description=meta.description, site_name=meta.sitename, lang=meta.language)
@@ -52,7 +51,6 @@ def extract(body, final_url, brands=()):
     out["links"] = [{"url": u, "text": t} for u, t in seen.items()]
     out["meta_types"] = meta_types(tree)
     out["content_hash"] = content_hash(text)
-    out["mentions"] = brand_mentions(text, brands) if brands else []
     return out
 
 

@@ -187,8 +187,8 @@ def type_groups():
 
 # ---- Tick (src/tick.py, a cron service every 15 minutes) ---------------------------------------------------------------
 # The on/off switch is in the database (setting `scheduler`, storage/config_tables.py), started and paused from the
-# dashboard's Pipeline page. Off (the seed), a tick records its heartbeat and brings past data up to date after a code change
-# (collection/derived.py), nothing else: no collection, no queue work, no API spend. `tick.py --force` ignores it.
+# dashboard's Pipeline page. Off (the seed), a tick records its heartbeat and brings what a code change moved up to date
+# (page keys, costs), nothing else: no collection, no queue work, no API spend. `tick.py --force` ignores it.
 
 # A tick starts a collection when its slot is due: the last slot + collect_every_s, less tick.SLACK (at once if there
 # has been none; docs/deployment.md, "The tick"). What failed is sent again
@@ -202,7 +202,6 @@ TICK = {
     "time_budget_s": 600,     # stop claiming queue jobs after this; the next tick carries on
     "collect_poll_s": 300,    # poll pending collection jobs this long; later ticks fetch the rest
     "redirects_s": 180,       # look up Google's source redirects this long; later ticks do the rest
-    "pages_reextract_s": 180, # read stored pages again (new extraction rules) this long; later ticks do the rest
     "lease_s": 1800,          # a job left running this long by a tick that died is queued again
     "llm_drain_s": 3000,      # then stay this long at most while LLM batches are out, to send the next ones as room
                               # frees (longer than the 15-minute cron: Railway skips a run while the last one is going)

@@ -12,7 +12,7 @@ addresses. Any other page: skip rules (social hosts, PDFs and other files) -> ro
 routes in order `direct` (requests, SSRF-checked on every redirect hop, pinned to the checked IP, a delay per host) ->
 `oxylabs` (Web Scraper API, when direct is blocked) -> `oxylabs_js` (rendered, when the text is too thin). A domain
 where direct was blocked twice starts at the route that worked (`domains.route`). Extraction: trafilatura (main text
-as Markdown, tables kept) plus metadata, outbound links, a content hash and brand mentions. Fetch errors are recorded
+as Markdown, tables kept) plus metadata, outbound links and a content hash. Fetch errors are recorded
 on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never raise.
 
     python src/scraper.py --list                # the scrape list, with skip reasons, before anything is fetched
@@ -42,6 +42,7 @@ from storage import db, logs, spend
 import jobqueue
 from scraping.fetch import Context, cfg, fetch_page
 from common import urls
+from common.brands import brand_mentions, load_brands
 from scraping import diff, sites
 from tasks.fetch_page import TASK, oxylabs_allowance, refetch, register, retry_skipped, scrape_list
 
@@ -139,7 +140,7 @@ def fetch_one_url(con, url, direct_only):
         ex = out["extracted"]
         print(json.dumps({k: ex[k] for k in ("title", "description", "site_name", "lang", "published", "modified",
                                              "canonical", "word_count")}, indent=1, ensure_ascii=False))
-        print(f"{len(ex['links'])} links; brands: {[m['brand'] for m in ex['mentions']]}")
+        print(f"{len(ex['links'])} links; brands: {[m['brand'] for m in brand_mentions(ex['text_md'], load_brands(con))]}")
         print("-" * 80 + "\n" + ex["text_md"][:3000])
 
 

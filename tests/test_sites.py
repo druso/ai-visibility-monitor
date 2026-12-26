@@ -20,7 +20,6 @@ from tasks import fetch_page
 VIDEO, OTHER, SILENT, LOST = "Orchard_Ha1", "Rosewood-02", "NoWords0003", "Deleted0004"
 WATCH = "https://www.youtube.com/watch?v="
 THREAD = "https://www.reddit.com/r/VisitingValdoria/comments/1abc23/orchard_hall_or_rosewood/"
-BRANDS = [(1, "Orchard Hall", [re.compile(r"orchard hall", re.I)])]
 PAGE_PRICE = config.PROVIDER_PRICES["oxylabs"]["page"]
 
 
@@ -116,7 +115,6 @@ class NoDirect:
 
 def context(allowance=20, key="test"):
     c = fetch.Context(None, key, allowance, direct=NoDirect())
-    c.brands = BRANDS
     return c
 
 
@@ -199,7 +197,7 @@ def test_a_video_is_title_description_and_transcript(oxy):
                              "Tickets: https://www.orchardhall.com/day-visit.\n\nwelcome to orchid hall it is spring")
     assert (ex["title"], ex["published"], ex["lang"]) == ("A day at Orchard Hall", "2026-04-12", "en")
     assert ex["links"] == [{"url": "https://www.orchardhall.com/day-visit", "text": ""}]
-    assert [m["brand"] for m in ex["mentions"]] == ["Orchard Hall"]      # the captions misspell it, the title doesn't
+    assert "Orchard Hall" in ex["text_md"]      # the captions misspell it, the title doesn't
     assert oxy.asked == [("metadata", VIDEO), ("subtitles", VIDEO)] and ctx.oxylabs.used == 2
     assert out["cost"] == pytest.approx(2 * PAGE_PRICE) and out["location"] is None
 
@@ -288,7 +286,7 @@ def test_a_crosspost_has_the_original_text_and_its_link(oxy):
     oxy.threads["1abc23"] = thread(is_self=False, selftext="", url="/r/ValdoriaGardens/comments/9zz/which_garden/",
                                    crosspost_parent_list=[original])
     ex = read(THREAD)["extracted"]
-    assert ex["text_md"].endswith("Orchard Hall has the older trees.") and len(ex["mentions"]) == 1
+    assert ex["text_md"].endswith("Orchard Hall has the older trees.")
     assert ex["links"] == [{"url": "https://www.reddit.com/r/ValdoriaGardens/comments/9zz/which_garden/", "text": ""}]
 
 
@@ -567,7 +565,7 @@ def test_the_stored_reply_is_read_again_by_its_method(con, oxy, monkeypatch):
     monkeypatch.setitem(config.SCRAPER, "site_methods", {"youtube": "off", "reddit": "off"})   # reading needs none on
     monkeypatch.setattr(extract, "extract", lambda *a: pytest.fail("read as HTML"))
     counts = fetch_page.reextract(con)
-    assert counts["read"] == counts["changed"] == 2 and not fetch_page.reextract_due(con)
+    assert counts["read"] == counts["changed"] == 2 and fetch_page.reextract(con) == {}
     assert {r["id"]: r["text_md"] for r in con.execute("SELECT id, text_md FROM page_texts")} == before
     stored = {r["route"]: json.loads(gzip.decompress(bytes(r["html_gz"])))
               for r in con.execute("SELECT route, html_gz FROM page_texts")}

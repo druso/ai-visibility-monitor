@@ -100,7 +100,7 @@ def test_resolved_redirects_become_sources(con):
     assert tuple(first)[1:] == ("Orchard Hall guide", "Garden Guide")
     assert {tuple(r) for r in con.execute("SELECT kind, text FROM quotes WHERE source_id = ?", (first[0],))} == {
         ("answer", "Orchard Hall is open from 8 AM."), ("page", "rose walk")}
-    assert one(con, "SELECT COUNT(*) FROM source_facts") == 4   # light analyses follow
+    assert one(con, "SELECT COUNT(*) FROM source_light") == 4   # light analyses follow
     # Offline from here on: reading the reply again takes the stored targets.
     assert reading.read_again(con, everything=True) == {"read": 2}
     assert urls_of(con, 1) == [PAGE_A, REAL, PAGE_B]

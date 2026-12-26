@@ -5,7 +5,7 @@ named after a role. docs/database.md, "Domain types".
 Labels come from the domain_labels table (storage/config_tables.py; the configuration's domain_types.csv seeds it,
 and the app edits it); a label applies to its subdomains unless a more specific one exists. Domains without a row go
 through the rules (government and education suffixes; lookalikes of a tracked brand's name), else stay `unclassified`.
-Written to the `domains` table by sync(); the owner is derived, never stored (owner())."""
+light.py keeps what a site was with each answer (`answer_sites`); the owner is derived, never stored (owner())."""
 import re
 import unicodedata
 
@@ -15,11 +15,6 @@ from storage import config_tables
 
 OWN_KINDS = config_tables.OWN_KINDS
 MIN_LOOKALIKE = 6                           # folded brand names shorter than this are not matched in domains
-
-
-def load_labels(con):
-    """{domain: (type, brand or None)} from the domain_labels table."""
-    return config_tables.labels(con)
 
 
 def fold(text):
@@ -60,35 +55,3 @@ def owner(type_, brand_kind):
         if brand_kind == "competitor":
             return "competitor"
     return "third_party"
-
-
-def sync(con, domains=None):
-    """Classify these domains (all known ones by default: pages, organic results, offers, ads, places, the scraper's)
-    into `domains`. The caller commits. Returns the number of domains written."""
-    if domains is None:
-        domains = [r[0] for r in con.execute(
-            "SELECT domain FROM pages UNION SELECT domain FROM organic_results UNION SELECT domain FROM offers "
-            "UNION SELECT domain FROM ads UNION SELECT domain FROM places UNION SELECT domain FROM domains")]
-    domains = sorted({d for d in domains if d})
-    if not domains:
-        return 0
-    brands = {r["name"]: r["id"] for r in con.execute("SELECT id, name FROM brands")}
-    labels = load_labels(con)
-    rows = []
-    for d in domains:
-        t, b, _ = classify(d, labels, brands)
-        rows.append((d, t, brands.get(b)))
-    con.executemany(
-        "INSERT INTO domains (domain, type, brand_id) VALUES (?,?,?) "
-        "ON CONFLICT (domain) DO UPDATE SET type = excluded.type, brand_id = excluded.brand_id", rows)
-    return len(rows)
-
-
-def unclassified(con, limit=50):
-    """The unclassified domains most cited (answers citing them, of those that count): the labelling worklist."""
-    return con.execute(
-        "SELECT p.domain, COUNT(DISTINCT s.answer_id) AS answers, COUNT(DISTINCT p.id) AS pages "
-        "FROM sources s JOIN current_answers a ON a.answer_id = s.answer_id "
-        "JOIN pages p ON p.id = s.page_id JOIN domains d ON d.domain = p.domain "
-        "WHERE d.type = 'unclassified' AND s.role = 'cited' "
-        "GROUP BY p.domain ORDER BY answers DESC, p.domain LIMIT ?", (limit,)).fetchall()

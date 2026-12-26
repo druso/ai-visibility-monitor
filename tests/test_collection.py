@@ -16,7 +16,6 @@ import rebuild
 import tick
 from analysis import light
 from collection import reading, replies
-from common.brands import load_brands
 from connectors import brightdata, oxylabs, retry
 from conftest import DATABASES, database
 from dashboard.queries import metrics, ops
@@ -426,7 +425,7 @@ def test_a_reply_queued_by_hand_while_the_next_collection_opens_is_not_sent(con,
 
 # ---- An error that isn't the reply's --------------------------------------------------------------------------------
 
-TABLES = ("answers", "sources", "mentions", "pages", "quotes", "answer_facts", "source_facts")
+TABLES = ("answers", "sources", "mentions", "pages", "quotes", "answer_light", "answer_sites", "source_light")
 
 
 def counts(con):
@@ -445,35 +444,32 @@ def stored(con, *engines, day=2, **more):
 
 @pytest.fixture
 def light_fails():
-    real = light.answer
+    real = light.answers
 
-    def broken(con, answer_id):
+    def broken(con, answer_ids, setup):
         if one(con, "SELECT r.engine FROM answers a JOIN replies r ON r.id = a.reply_id WHERE a.id = ?",
-               answer_id) == "gemini":
+               answer_ids[0]) == "gemini":
             raise RuntimeError("deadlock detected")
-        real(con, answer_id)
+        real(con, answer_ids, setup)
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(light, "answer", broken)
+        m.setattr(light, "answers", broken)
         yield m
 
 
-def test_a_brand_deleted_during_the_poll_costs_no_reply(con):
-    """The brands were loaded before: naming a deleted one breaks a key. The next tick reads the reply without it."""
+def test_a_brand_deleted_during_the_poll_is_named_by_the_replies_read_with_it(con):
+    """The settings were loaded before: the version kept with the answer says so. The next tick reads without it."""
     collection_id, (reply_id,) = stored(con, "chatgpt")
-    brands = load_brands(con)
-    con.commit()
-    con.execute("DELETE FROM mentions WHERE brand_id IN (SELECT id FROM brands WHERE name = 'Rosewood Gardens')")
-    con.execute("DELETE FROM brands WHERE name = 'Rosewood Gardens'")
-    con.commit()
+    setup = light.load(con)
+    config_tables.delete_brand(con, "test", "Rosewood Gardens")
     row = {"id": reply_id, "engine": "chatgpt", "provider": "oxylabs"}
-    assert reading.read(con, row, brands) == "not read"
+    assert reading.read(con, row, setup) == "read"
     con.commit()
-    status, error = state(con, collection_id, "chatgpt")
-    assert status == "received" and "foreign key" in error.lower()
-    assert replies.end(con) == [] and reading.not_read(con) == 1
-    assert reading.read_received(con) == {"read": 1} and state(con, collection_id, "chatgpt") == ("read", None)
-    assert [r[0] for r in con.execute("SELECT b.name FROM mentions m JOIN brands b ON b.id = m.brand_id")] == [
-        "Orchard Hall"]
+    other, _ = stored(con, "chatgpt", day=3)
+    assert reading.read_received(con) == {"read": 1} and state(con, other, "chatgpt") == ("read", None)
+    assert [tuple(r) for r in con.execute(
+        "SELECT m.answer_id, b.name FROM mentions m JOIN brands b ON b.id = m.brand_id ORDER BY 1, 2")] == [
+        (1, "Orchard Hall"), (1, "Rosewood Gardens"), (2, "Orchard Hall")]
+    assert one(con, "SELECT COUNT(DISTINCT light_version) FROM answer_light") == 2
 
 
 def test_a_failure_halfway_leaves_nothing_of_the_answer_and_the_others_are_read(con, light_fails):
@@ -523,7 +519,7 @@ def test_reading_again_with_an_error_leaves_the_earlier_answer(con, light_fails)
     before = [tuple(r) for r in con.execute("SELECT id, status, answer_id, error FROM replies ORDER BY id")]
     rows = counts(con)
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(light, "answer", lambda c, i: 1 / 0)
+        m.setattr(light, "answers", lambda *a: 1 / 0)
         m.setattr(reading, "parser_version", lambda *a: "newer")
         assert reading.read_again(con) == {"not read": 1, "unreadable": 1}
     assert [tuple(r) for r in con.execute("SELECT id, status, answer_id, error FROM replies ORDER BY id")] == before
@@ -538,7 +534,7 @@ def test_a_lost_transaction_marks_nothing(con, monkeypatch):
         c.execute("ROLLBACK")
         raise RuntimeError("connection lost")
     with monkeypatch.context() as m:
-        m.setattr(reading.mentions, "mentions", lost)
+        m.setattr(light.mentions, "mentions", lost)
         with pytest.raises(db.TransactionLost, match="RuntimeError: connection lost"):
             reading.read_received(con)
     con.rollback()
@@ -613,7 +609,7 @@ def test_by_hand_a_reply_not_read_is_an_error_too(con, oxy, light_fails, monkeyp
     con.commit()
     monkeypatch.setattr(sys, "argv", ["rebuild.py", "extract", "--all"])
     rebuild.main()
-    monkeypatch.setattr(light, "answer", lambda c, i: 1 / 0)
+    monkeypatch.setattr(light, "answers", lambda *a: 1 / 0)
     with pytest.raises(SystemExit, match="keep the answer they had"):
         rebuild.main()
     assert "Stored replies: not read 1" in capsys.readouterr().out

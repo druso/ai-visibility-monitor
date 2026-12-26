@@ -10,6 +10,7 @@ from dashboard import stats
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
 from dashboard.queries.configuration import missed_brands
+from storage import config_tables
 
 LLM_TASKS = ("analyse_answer", "analyse_page")
 
@@ -55,17 +56,19 @@ def rejections(con, limit=30):
 
 def false_matches(con, f):
     """Per brand, the window's answered answers our text search found it in (all prompts), how many an LLM analysis
-    flagged as a false match (an alert) and how many were confirmed by hand (only those change the figures): brand,
-    kind, found, flagged, confirmed, rate (flagged of found)."""
+    flagged as a false match (an alert) and how many were confirmed by hand (only those change the figures: they are in
+    no mention): brand, kind (today's), found, flagged, confirmed, rate (flagged of found)."""
     sql, params = m.base_sql(f, None)
-    found = frame(con, "SELECT b.name AS brand, b.kind, m.answer_id FROM mentions m JOIN brands b ON b.id = "
-                       f"m.brand_id WHERE m.answer_id IN (SELECT answer_id FROM ({sql}) x)", params)
+    found = frame(con, "SELECT b.name AS brand, b.kind, m.answer_id, 0 AS confirmed FROM mentions m "
+                       f"JOIN brands b ON b.id = m.brand_id WHERE m.answer_id IN (SELECT answer_id FROM ({sql}) x) "
+                       "UNION ALL SELECT b.name, b.kind, a.answer_id, 1 FROM false_matches c "
+                       "JOIN current_answers a ON a.reply_id = c.reply_id JOIN brands b ON b.id = c.brand_id "
+                       f"WHERE c.removed IS NOT NULL AND a.answer_id IN (SELECT answer_id FROM ({sql}) y)",
+                  params + params)
     if found.empty:
         return pd.DataFrame(columns=["brand", "kind", "found", "flagged", "confirmed", "rate"])
-    flagged, confirmed = m.flagged_false_matches(con, f), m.false_matches(con, f)
-    pairs = list(zip(found["answer_id"], found["brand"]))
-    found["flagged"] = [p in flagged for p in pairs]
-    found["confirmed"] = [p in confirmed for p in pairs]
+    flagged = m.flagged_false_matches(con, f)
+    found["flagged"] = [p in flagged for p in zip(found["answer_id"], found["brand"])]
     out = found.groupby(["brand", "kind"]).agg(found=("answer_id", "nunique"), flagged=("flagged", "sum"),
                                                confirmed=("confirmed", "sum")).reset_index()
     out["rate"] = out["flagged"] / out["found"]
@@ -73,30 +76,31 @@ def false_matches(con, f):
 
 
 def false_match_flags(con, f):
-    """Every false-match flag to review: the window's answers (all prompts) and the current versions of the pages
-    they cite (an alias's target: the pages the figures read), with the flagged brand and whether it is
-    confirmed: item_type, item_id, item (engine #prompt, or the page URL), brand, analysis, confirmed, by. The
-    main analysis's flags only (metrics.false_match_source)."""
+    """Every false-match flag to review: the window's answers (all prompts) and the page texts their citations were read
+    with, with the flagged brand and whether it is confirmed: item_type, item_id, item (engine #prompt, or the page
+    URL), brand (its name today), analysis, confirmed, by. The main analysis's flags only
+    (metrics.false_match_source())."""
     sql, params = m.base_sql(f, None)
     source = m.false_match_source(con)
     cols = ["item_type", "item_id", "item", "brand", "analysis", "confirmed", "by"]
     if not source:
         return pd.DataFrame(columns=cols)
-    pairs, args = "ar.analysis = ? AND af.record = ?", list(source)
+    renamed = config_tables.renamed_brands(con)
     df = frame(con, f"""
         SELECT ar.item_type, COALESCE(ar.answer_id, ar.text_id) AS item_id,
                COALESCE(p.url, r.engine || ' #' || pr.number || ' ' || pr.text) AS item, af.value AS brand,
-               ar.analysis, c.editor AS by
+               ar.analysis, r.reply_id, ar.text_id
         FROM analysis_results ar JOIN analysis_fields af ON af.result_id = ar.id
         LEFT JOIN current_answers r ON r.answer_id = ar.answer_id LEFT JOIN prompts pr ON pr.id = r.prompt_id
         LEFT JOIN page_texts v ON v.id = ar.text_id LEFT JOIN pages p ON p.id = v.page_id
-        LEFT JOIN confirmed_false_matches c ON c.item_type = ar.item_type
-             AND c.item_id = COALESCE(ar.answer_id, ar.text_id) AND c.brand = af.value
-        WHERE ({pairs}) AND (ar.answer_id IN (SELECT answer_id FROM ({sql}) x)
-             OR ar.text_id IN (SELECT t.current_text_id FROM sources s JOIN pages c ON c.id = s.page_id
-                                  JOIN pages t ON t.id = COALESCE(c.alias_of, c.id)
-                                  WHERE s.role = 'cited' AND s.answer_id IN (SELECT answer_id FROM ({sql}) y)))
-        ORDER BY ar.item_type, item""", args + params + params)
+        WHERE ar.analysis = ? AND af.record = ? AND (ar.answer_id IN (SELECT answer_id FROM ({sql}) x)
+             OR ar.text_id IN ({m.CITED_TEXTS.format(answers=sql)}))
+        ORDER BY ar.item_type, item""", [*source, *params, *params])
+    by = {(r[0], r[1], r[2]): r[3] for r in con.execute(
+        "SELECT c.reply_id, c.text_id, b.name, c.editor FROM false_matches c JOIN brands b ON b.id = c.brand_id")}
+    df["brand"] = [renamed.get(b, b) for b in df["brand"]]
+    ids = df[["reply_id", "text_id"]].astype(object).where(df[["reply_id", "text_id"]].notna(), None)
+    df["by"] = [by.get((*i, b)) for i, b in zip(ids.itertuples(index=False, name=None), df["brand"])]
     df["confirmed"] = df["by"].notna()
     return df[cols]
 
@@ -129,7 +133,7 @@ def answers_by_engine(con, f):
     e.g. an AI Overview cut to its first sentence)."""
     sql, params = m.questions_sql(f)
     df = frame(con, "SELECT b.answer_id, b.number, b.engine, b.outcome, b.not_told, a.n_cited, a.words "
-                    f"FROM ({sql}) b LEFT JOIN answer_facts a ON a.answer_id = b.answer_id "
+                    f"FROM ({sql}) b LEFT JOIN answer_light a ON a.answer_id = b.answer_id "
                     "WHERE b.ended_at IS NOT NULL", params)
     if df.empty:
         return pd.DataFrame(columns=["engine"])
@@ -144,16 +148,16 @@ def answers_by_engine(con, f):
 
 
 def page_quotes(con, f):
-    """Per engine, the quotes the engine gives from a cited page (Gemini, AI Mode) checked against the page version
-    that applied, and how many were found on it: engine, quotes, checked, found, rate."""
+    """Per engine, the quotes the engine gives from a cited page (Gemini, AI Mode) checked against the page version the
+    citation was read with, and how many were found on it: engine, quotes, checked, found, rate."""
     sql, params = m.base_sql(f, None)
-    df = frame(con, "SELECT b.engine, q.id, MAX(k.found) AS found, COUNT(k.quote_id) AS checks FROM quotes q "
+    df = frame(con, "SELECT b.engine, q.id, k.found FROM quotes q "
                     "JOIN sources s ON s.id = q.source_id JOIN (" + sql + ") b ON b.answer_id = s.answer_id "
-                    "LEFT JOIN quote_checks k ON k.quote_id = q.id WHERE q.kind = 'page' GROUP BY b.engine, q.id",
-               params)
+                    "JOIN source_light l ON l.source_id = s.id LEFT JOIN quote_checks k ON k.quote_id = q.id "
+                    "AND k.text_id = l.text_id WHERE q.kind = 'page'", params)
     if df.empty:
         return pd.DataFrame(columns=["engine", "quotes", "checked", "found", "rate"])
-    df["checked"] = df["checks"] > 0
+    df["checked"] = df["found"].notna()
     out = df.groupby("engine").agg(quotes=("id", "size"), checked=("checked", "sum"),
                                    found=("found", lambda s: int((s == 1).sum()))).reset_index()
     out["rate"] = out["found"] / out["checked"].where(out["checked"] > 0)

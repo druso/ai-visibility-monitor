@@ -23,8 +23,8 @@ from urllib.parse import urlsplit
 import requests
 
 import config
+from analysis import light
 from collection import reading
-from common.brands import load_brands
 from common.urls import domain
 from connectors import oxylabs, retry, web
 from extraction import store
@@ -119,7 +119,7 @@ def resolve(con, seconds=None, direct=None):
         give_up(con, FORBIDDEN)
         con.commit()
         return Counter({"not looked up (robots.txt)": len(rows)})
-    resolver, brands = Resolver(con, direct), load_brands(con)
+    resolver, setup = Resolver(con, direct), light.load(con)
     con.commit()   # nor while a redirect is looked up
     until = time.monotonic() + seconds if seconds is not None else None
     refused = False
@@ -142,7 +142,7 @@ def resolve(con, seconds=None, direct=None):
             counts["to retry" if status == "pending" else status] += 1
             left += status == "pending"
         if not left and len(looked_up) == len(group):
-            counts["not read"] += reading.read(con, {**group[0], "id": reply_id}, brands) == "not read"
+            counts["not read"] += reading.read(con, {**group[0], "id": reply_id}, setup) == "not read"
         con.commit()
     if refused and (late := sorted({r["collection_id"] for r in rows if r["late"]})):
         give_up(con, "not looked up: no route could be used, and the next collection has started", late)
@@ -164,9 +164,9 @@ def give_up(con, why, collection_ids=None, last=False):
     replies = con.execute("SELECT DISTINCT r.id, r.engine, c.provider FROM reply_redirects x "
                           "JOIN replies r ON r.id = x.reply_id JOIN collections c ON c.id = r.collection_id "
                           f"WHERE {where} ORDER BY r.id", args).fetchall() if collection_ids != [] else []
-    brands = load_brands(con) if replies else None
+    setup = light.load(con) if replies else None
     for r in replies:
         con.execute("UPDATE reply_redirects SET status = 'given_up', error = ?, checked_at = ? "
                     "WHERE reply_id = ? AND status = 'pending'", (why, _now(), r["id"]))
-        reading.read(con, r, brands, last)
+        reading.read(con, r, setup, last)
     return len(replies)

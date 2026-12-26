@@ -47,7 +47,7 @@ import sys
 
 import config
 import jobqueue
-from storage import config_tables, db, logs, retries, spend
+from storage import config_tables, db, false_matches, logs, retries, spend
 import tasks  # noqa: F401  (registers the queue tasks)
 from connectors import azure_openai
 from llm import definitions
@@ -165,7 +165,7 @@ def one_item(con, d, item):
     try:
         data = llm.parse_reply(completion, req, lambda x: analyse.check(con, None, x, req))
         print(json.dumps(data, ensure_ascii=False, indent=1))
-        print(f"Status if stored: {analyse.status(con, d, item_type, item_id, req['context']['brands_found_list'])}")
+        print(f"Status if stored: {false_matches.status(con, item_type, item_id, d['config'])}")
     except llm.Rejected as e:
         print(f"Rejected: {e}\n{e.reply}")
     except llm.Filtered as e:

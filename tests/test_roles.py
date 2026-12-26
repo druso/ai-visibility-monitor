@@ -6,14 +6,13 @@ from collections import namedtuple
 import builders
 import pytest
 
-import analysis
 import config
 from conftest import DATABASES, database
 from dashboard.queries import actions, analyses, configuration, evidence, ops, seo
 from dashboard.queries import metrics as m
 from dashboard.queries import sources as qs
 from mcpserver import tools
-from storage import db
+from storage import config_tables, db
 from tasks import analyse, fetch_page
 
 F = m.Filters("oxylabs", "2026-11-08", 4)
@@ -29,8 +28,10 @@ def seed(con):
     db.seed(con)
     analyse.sync_definitions(con)
     con.execute("UPDATE prompt_analyses SET since = '2026-01-01'")
-    prompt = con.execute("SELECT p.number FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
-                         "WHERE p.branded = 0 AND pa.analysis = 'orchard_hall' ORDER BY p.number").fetchone()[0]
+    naming = config_tables.prompts_naming(con)
+    prompt = next(number for i, number in con.execute(
+        "SELECT p.id, p.number FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
+        "WHERE pa.analysis = 'orchard_hall' ORDER BY p.number") if i not in naming)
     run = builders.collection(con)
     pages, versions = {}, {}
     for domain in (CITED, LISTED, UNKNOWN, PLAIN):
@@ -52,7 +53,6 @@ def seed(con):
     for vid in versions.values():
         builders.result(con, "orchard_hall", job, text_id=vid)
     con.commit()
-    analysis.apply_config(con)
     return Seeded(con, answers, pages, versions)
 
 
@@ -127,7 +127,6 @@ def test_the_mcp_server_counts_the_types_asked_for(db_):
 def test_the_worklists_hold_cited_sites(db_):
     con = db_.con
     assert dict(configuration.unlabelled(con)[["domain", "answers"]].values) == {CITED: 1, PLAIN: 1}
-    assert {r["domain"]: r["answers"] for r in analysis.domains.unclassified(con)} == {CITED: 1, PLAIN: 1}
 
 
 def test_labels_and_thin_pages_count_the_answers_citing_them(db_, monkeypatch):

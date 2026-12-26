@@ -161,7 +161,7 @@ def field(f):
     if item_type == "page":
         n = c.q(qa.analysed, f, analysis, "page")
         st.metric(f"Cited pages with {label}", f"{df['item_id'].nunique()} of {n}", border=True,
-                  help="Analysed pages (current version) cited or linked by the window's answers.")
+                  help="Analysed page texts cited or linked by the window's answers.")
         st.caption("A page has no date of its own (it is fetched once; refetched only by hand), so there is no "
                    "trend: the answers citing a page are on the Citations tab.")
     if item_type == "answer":

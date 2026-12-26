@@ -1,6 +1,6 @@
-"""Load an export made by an earlier release (tables `runs` and `responses`) into the app's empty database: its prompts,
-collections, raw replies and resolved redirects, with their ids, then everything read from the replies with today's
-parsers. Pages, their texts and the LLM results stay behind. Calls nothing outside the database.
+"""Load an export made by an earlier release into the app's empty database: its prompts, collections, raw replies and
+resolved redirects, with their ids, then everything read from the replies with today's parsers. Pages, their texts and
+the LLM results stay behind. Calls nothing outside the database.
 
     python scripts/load_export.py geo_export.zip
 
@@ -17,13 +17,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import analysis  # noqa: E402
 from collection import reading, replies  # noqa: E402
 from extraction import store  # noqa: E402
 from storage import db  # noqa: E402
 
-# A reply that came back is read again; one that didn't has failed.
-CAME = "raw_json IS NOT NULL AND (status IN ('done', 'no_answer') OR error LIKE 'parse:%')"
+# A reply that came back is read again; one that didn't has failed. By the table a release kept its replies in.
+CAME = {"responses": "raw_json IS NOT NULL AND (status IN ('done', 'no_answer') OR error LIKE 'parse:%')",
+        "replies": "raw_json IS NOT NULL AND status IN ('received', 'read', 'unreadable')"}
 RENAMED = {"run_id": "collection_id", "response_id": "reply_id"}
 
 
@@ -33,22 +33,26 @@ def _view(src, name, table, changed):
     cols = [c[0] for c in src.execute(f"SELECT * FROM {table} LIMIT 0").description]
     same = [f"{c} AS {RENAMED.get(c, c)}" for c in cols if c not in changed]
     same += [f"{sql} AS {c}" for c, sql in changed.items()]
-    src.execute(f"CREATE TEMP VIEW {name} AS SELECT {', '.join(same)} FROM {table}")
+    src.execute(f"CREATE TEMP VIEW {name} AS SELECT {', '.join(same)} FROM main.{table}")
 
 
 def _as_today(src):
     """Today's tables as views of the old ones (db.copy() takes the columns both sides have). Returns their names."""
-    _view(src, "collections", "runs", {"kind": "'scheduled'", "due_at": "started_at", "ended_at": "finished_at"})
-    _view(src, "replies", "responses", {
-        "received_at": "CASE WHEN raw_json IS NOT NULL THEN completed_at END",
-        "status": f"CASE WHEN {CAME} THEN 'received' ELSE 'failed' END",
-        "error": f"CASE WHEN {CAME} THEN NULL WHEN status IN ('queued', 'pending') THEN 'unfinished in the export' "
-                 "ELSE COALESCE(error, 'no reply in the export') END"})
-    names = ["prompts", "collections", "replies"]
-    if src.execute("SELECT 1 FROM main.sqlite_master WHERE name = 'source_redirects'").fetchone():
-        _view(src, "reply_redirects", "source_redirects", {})
-        names.append("reply_redirects")
-    return names
+    has = {r[0] for r in src.execute("SELECT name FROM main.sqlite_master WHERE type = 'table'")}
+    table = "replies" if "replies" in has else "responses"
+    changed = {"status": f"CASE WHEN {CAME[table]} THEN 'received' ELSE 'failed' END",
+               "error": f"CASE WHEN {CAME[table]} THEN NULL WHEN status IN ('queued', 'pending') "
+                        "THEN 'unfinished in the export' ELSE COALESCE(error, 'no reply in the export') END"}
+    if table == "replies":
+        _view(src, "replies", "replies", {**changed, "answer_id": "NULL"})   # its answers stay behind
+    else:
+        _view(src, "collections", "runs", {"kind": "'scheduled'", "due_at": "started_at", "ended_at": "finished_at"})
+        _view(src, "replies", "responses",
+              {**changed, "received_at": "CASE WHEN raw_json IS NOT NULL THEN completed_at END"})
+        if "source_redirects" in has:
+            _view(src, "reply_redirects", "source_redirects", {})
+    return ["prompts", "collections", "replies"] + ["reply_redirects"] * bool({"reply_redirects",
+                                                                               "source_redirects"} & has)
 
 
 def _gzipped(raw):
@@ -75,7 +79,6 @@ def load(zip_path):
     counts.update(reading.read_received(con))
     replies.end(con)   # those the export left unfinished
     con.commit()
-    analysis.rebuild(con)
     con.close()
     return counts
 

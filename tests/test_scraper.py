@@ -1,6 +1,5 @@
 """The page scraper without the network: SSRF guard, routes and escalation, robots.txt, extraction, what is
 stored. Run with:  .venv/bin/pytest"""
-import re
 import socket
 from pathlib import Path
 
@@ -13,7 +12,7 @@ from conftest import DATABASES, database
 from scraping import extract, fetch
 from storage import db, retries
 from tasks import fetch_page
-from analysis import quotes
+from analysis import light, quotes
 from connectors import oxylabs, retry, web
 from common import urls
 
@@ -136,7 +135,6 @@ ahead in summer. <a href="https://www.orchardhall.com/day-visit">Book the Orchar
 
 THIN = b"<html><head><title>App</title></head><body><div id='root'>Loading...</div></body></html>"
 
-BRANDS = [(1, "Orchard Hall", [re.compile(r"orchard hall", re.I)]), (2, "Rosewood Gardens", [re.compile(r"rosewood gardens", re.I)])]
 
 
 class FakeDirect:
@@ -163,7 +161,6 @@ class FakeOxylabs(fetch.OxylabsRoute):
 def ctx(direct_, oxylabs=None):
     c = fetch.Context(None, direct=direct_)
     c.oxylabs = oxylabs or fetch.OxylabsRoute(None, 0)
-    c.brands = BRANDS
     return c
 
 
@@ -390,7 +387,7 @@ def test_a_start_that_cannot_be_used_is_the_first_route_there_is(oxy, route):
 # ---- Extraction --------------------------------------------------------------------------------------------------
 
 def test_extracts_listicle_with_table():
-    ex = extract.extract(LISTICLE, "https://guide.example/gardens?x=1", BRANDS)
+    ex = extract.extract(LISTICLE, "https://guide.example/gardens?x=1")
     text = ex["text_md"]
     assert "Rosewood Gardens" in text and "linden blossom" in text
     assert "EUR 26" in text and "|" in text          # the table survives, as Markdown
@@ -399,7 +396,6 @@ def test_extracts_listicle_with_table():
     assert ex["canonical"] == "https://guide.example/best-gardens"   # resolved against the page URL
     assert {"url": "https://guide.example/tours", "text": "Tours"} in ex["links"]
     assert {"url": "https://www.orchardhall.com/day-visit", "text": "Book the Orchard Hall"} in ex["links"]
-    assert [m["brand"] for m in ex["mentions"]] == ["Rosewood Gardens", "Orchard Hall"]
     assert ex["word_count"] >= 50 and len(ex["content_hash"]) == 64
 
 
@@ -586,8 +582,9 @@ def alias(scon):
 
 
 def read_as(con, page):
-    """The version a page's facts are of, and those its quotes were checked on."""
-    version = con.execute("SELECT text_id FROM page_facts WHERE page_id = ?", (page["id"],)).fetchone()[0]
+    """The text a page's citation was read with, and those its quotes were checked on."""
+    version = con.execute("SELECT l.text_id FROM source_light l JOIN sources s ON s.id = l.source_id "
+                          "WHERE s.page_id = ?", (page["id"],)).fetchone()[0]
     return version, [r[0] for r in con.execute(
         "SELECT k.text_id FROM quote_checks k JOIN quotes q ON q.id = k.quote_id JOIN sources s "
         "ON s.id = q.source_id WHERE s.page_id = ?", (page["id"],))]
@@ -685,8 +682,8 @@ def test_a_bad_page_fails_only_its_own_job(scon, monkeypatch):
             raise ValueError("a page the fetcher can't handle")
         return fetch.fetch_page(dict(page), ctx(FakeDirect()))
     store = fetch_page.store
-    def fake_store(con, page, out):
-        store(con, page, out)
+    def fake_store(con, page, out, setup=None):
+        store(con, page, out, setup)
         if page["id"] == unstorable["id"]:
             raise TypeError("a value store() can't handle")   # after writing: those writes must go
     monkeypatch.setattr(fetch_page, "fetch_page", fake_fetch)
@@ -733,7 +730,7 @@ SHOP_URL = "https://shop.orchardhall.com/products/rose-walk-day-pass"
 def test_a_shop_page_keeps_its_product_text_not_one_review():
     """A product page whose copy sits in accordions, with one customer review in an <article>: recall mode alone
     returns only the review; the page's text is the product copy."""
-    ex = extract.extract(SHOP, SHOP_URL, BRANDS)
+    ex = extract.extract(SHOP, SHOP_URL)
     assert "guided walk at eleven" in ex["text_md"] and "step-free paths" in ex["text_md"]
     assert ex["word_count"] > 300
 
@@ -756,10 +753,7 @@ def stored_with_old_reading(con):
     old = "We came for the roses and stayed for the cakes at Rosewood Gardens."
     con.execute("UPDATE page_texts SET text_md = ?, word_count = ?, content_hash = ?, extractor_version = NULL "
                 "WHERE id = ?", (old, len(old.split()), extract.content_hash(old), p["current_text_id"]))
-    from analysis import mentions, light
-    mentions.page_mentions(con, [p["current_text_id"]])
-    con.execute("UPDATE quote_checks SET found = 0 WHERE text_id = ?", (p["current_text_id"],))
-    light.page(con, page["id"])
+    light.text_changed(con, p["current_text_id"], light.load(con))
     con.commit()
     return p["current_text_id"]
 
@@ -769,7 +763,7 @@ def version_state(con, vid):
     brands = sorted(r[0] for r in con.execute("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id "
                                               "WHERE m.text_id = ?", (vid,)))
     found = con.execute("SELECT found FROM quote_checks WHERE text_id = ?", (vid,)).fetchone()[0]
-    words = con.execute("SELECT words FROM page_facts WHERE text_id = ?", (vid,)).fetchone()[0]
+    words = con.execute("SELECT words FROM text_light WHERE text_id = ?", (vid,)).fetchone()[0]
     return v["word_count"], v["extractor_version"], brands, found, words
 
 
@@ -777,23 +771,22 @@ def test_stored_pages_are_read_again_in_place(scon):
     vid = stored_with_old_reading(scon)
     before = version_state(scon, vid)
     assert before[0] < 20 and before[1] is None and before[2] == ["Rosewood Gardens"] and before[3] == 0
-    assert fetch_page.reextract_due(scon)
     assert fetch_page.reextract(scon, dry_run=True) == {"read": 1, "changed": 1, "no longer thin": 1}
-    assert version_state(scon, vid) == before and fetch_page.reextract_due(scon)   # a dry run writes nothing
+    assert version_state(scon, vid) == before   # a dry run writes nothing
     counts = fetch_page.reextract(scon)
     assert counts == {"read": 1, "changed": 1, "no longer thin": 1}
     words, version, brands, found, fact_words = version_state(scon, vid)
     assert words > 300 and version == extract.VERSION and brands == ["Orchard Hall"] and found == 1
     assert fact_words == words
     assert scon.execute("SELECT COUNT(*) FROM page_texts").fetchone()[0] == 1   # the same version, read again
-    assert not fetch_page.reextract_due(scon) and fetch_page.reextract(scon) == {}
+    assert fetch_page.reextract(scon) == {}
     assert fetch_page.reextract(scon, everything=True) == {"read": 1}   # read again: nothing changes
 
 
 def test_a_new_reading_equal_to_an_older_version_keeps_the_text(scon):
     vid = stored_with_old_reading(scon)
     page_id = scon.execute("SELECT page_id FROM page_texts WHERE id = ?", (vid,)).fetchone()[0]
-    new_hash = extract.extract(SHOP, SHOP_URL, BRANDS)["content_hash"]
+    new_hash = extract.extract(SHOP, SHOP_URL)["content_hash"]
     builders.version(scon, page_id, "The same.", fetched_at="2026-11-01", content_hash=new_hash)
     scon.execute("UPDATE pages SET current_text_id = ? WHERE id = ?", (vid, page_id))
     scon.commit()
@@ -808,18 +801,3 @@ def test_thin_pages_are_listed_for_the_pipeline_page(scon):
     assert list(thin["url"]) == [SHOP_URL] and thin["words"][0] == 13 and thin["answers"][0] == 1
     fetch_page.reextract(scon)
     assert ops.thin_pages(scon).empty
-
-
-def test_reading_again_stops_at_its_time_budget_and_the_next_call_carries_on(scon, monkeypatch):
-    stored_with_old_reading(scon)
-    second = cited_page(scon, "https://guide.example/best-gardens")
-    fetched(scon, second, LISTICLE)
-    scon.execute("UPDATE page_texts SET extractor_version = NULL")
-    scon.commit()
-    counts = fetch_page.reextract(scon, seconds=-1, batch=1)   # the budget is up after the first batch
-    assert counts["read"] == 1 and counts["left"] == 1
-    assert scon.execute("SELECT COUNT(*) FROM page_texts WHERE extractor_version IS NULL").fetchone()[0] == 1
-    scon.rollback()   # what was read is committed already
-    assert scon.execute("SELECT COUNT(*) FROM page_texts WHERE extractor_version IS NULL").fetchone()[0] == 1
-    counts = fetch_page.reextract(scon, seconds=-1, batch=1)
-    assert counts["read"] == 1 and "left" not in counts and not fetch_page.reextract_due(scon)

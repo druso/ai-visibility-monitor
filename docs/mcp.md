@@ -77,6 +77,11 @@ in), null when there is none; `collections_by_provider` and the default window c
 that one is in the figures. `get_answer` still gives the earlier one, with `replaced_by`: the id of the answer that
 counts.
 
+**Brands and sites are those of the day.** Which brands an answer or a page names, whose a site was and what type it had
+are kept as they were when it was read: after a brand or a label changes, a window over the change holds both readings
+([database.md](database.md#light-analysis)). The links a page has to our sites, and
+which prompts `list_prompts` calls branded, go by today's settings.
+
 **Engines that lost their sources.** `get_overview` gives `source_health`
 ([deployment.md](deployment.md#the-tick), "Source health"), so that Claude says it before giving that engine's
 citation figures:

@@ -13,11 +13,10 @@ from pathlib import Path
 import builders
 import pytest
 
-import analysis
 import config
 import labels
 import worlds
-from analysis import domains, pages
+from analysis import domains, light, pages
 from conftest import DATABASES, database
 from dashboard.queries import actions as qa
 from dashboard.queries import metrics as m
@@ -64,7 +63,7 @@ def cited(con, answers=2):
         for r in ids:
             builders.source(con, r, page)
     con.commit()
-    analysis.apply_config(con)
+    light.rebuild(con)
     return ids
 
 
@@ -90,7 +89,7 @@ def test_the_figures_follow_the_declared_groups_and_roles(con):
     mix = sources.mix(con, F)
     assert set(mix["group"]) == {"ours", "competitor", "untracked brand site", "reseller", "commerce", "press",
                                  "community", "reference", "institution", "other"}
-    assert m.our_sites(con, F, [r[0] for r in con.execute("SELECT domain FROM domains")]) == {"pedalwick.example"}
+    assert m.our_sites(con, F, SITES) == {"pedalwick.example"}
 
 
 def test_the_view_and_the_code_have_the_same_owner_rule(con):
@@ -148,17 +147,16 @@ def test_page_types_read_the_declared_words(bicycles, url, version, expected):
     assert pages.page_type(url, None, version) == expected
 
 
-def test_a_changed_declaration_is_applied_by_the_next_tick(con, monkeypatch, tmp_path):
+def test_a_changed_declaration_is_a_new_version_and_a_redo_applies_it(con, monkeypatch, tmp_path):
     cited(con)
-    assert not analysis.config_changed(con)
+    before = light.version(con)
     declare(monkeypatch, tmp_path, BICYCLES.replace("dealer: {group: commerce}", "dealer: {group: shops, role: social}")
             .replace("[bikes, frame-sets]", "[bikes, x]"))
     db.seed(con)                          # every start
-    assert analysis.config_changed(con)
-    analysis.apply_config(con)
+    assert light.version(con) != before
+    light.rebuild(con)
     got = {r["domain"]: (r["type_group"], r["page_type"]) for r in con.execute("SELECT * FROM source_details")}
     assert got["wheels.example"] == ("shops", "social_post") and got["spokes.example"] == ("press", "product")
-    assert not analysis.config_changed(con)
 
 
 # ---- A type that isn't declared -------------------------------------------------------------------------------------
@@ -170,7 +168,7 @@ def test_stored_labels_of_an_undeclared_type_stay_and_are_named(con, monkeypatch
     capsys.readouterr()
     db.seed(con)
     assert "doesn't declare" in (out := capsys.readouterr().out) and "dealer (1)" in out
-    analysis.apply_config(con)
+    light.rebuild(con)
     assert ct.labels(con) == before and ct.undeclared_types(con) == {"dealer": 1}
     assert con.execute("SELECT DISTINCT domain_type, type_group, domain_role, owner FROM source_details "
                        "WHERE domain = 'wheels.example'").fetchone()[:] == ("dealer", "other", None, "third_party")

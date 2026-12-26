@@ -270,7 +270,6 @@ def test_a_crashing_task_does_not_stop_the_others_and_the_run_ends_as_an_error(c
     config_tables.set_scheduler(con, "Tester", True)
     monkeypatch.setattr(sys, "argv", ["tick.py"])
     no_key(monkeypatch)
-    monkeypatch.setattr(tick.analysis, "config_changed", lambda c: False)
     worked, slices = [], {}
 
     def work(c, name, deadline=None, sync_s=None):

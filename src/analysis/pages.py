@@ -1,5 +1,5 @@
 """Page type and URL facts of a page: pure rules, no database (analysis/light.py feeds them). The rules and their
-order are in docs/database.md ("Light analyses"); the first that matches wins. The words here hold for any industry; an
+order are in docs/database.md ("Light analysis"); the first that matches wins. The words here hold for any industry; an
 instance adds those of its own (config.PAGE_WORDS)."""
 import re
 from functools import lru_cache

@@ -10,7 +10,6 @@ import pytest
 import streamlit as st
 from test_mcp import call, error
 
-from analysis import apply_config
 from dashboard.queries import analyses as qa
 from dashboard.queries import metrics as m
 from storage import config_tables as ct
@@ -63,7 +62,6 @@ def path(tmp_path_factory):
            [("objections", "objection", "price", "but dear"), ("strengths", "strength", "tea_room", "lovely")])
     result(builders.answer(c, collection, 8, "gemini", "Orchard Hall costs 20 crowns."), "mixed")
     c.commit()
-    apply_config(c)   # the new answers' brand mentions
     c.close()
     return p
 

@@ -7,9 +7,8 @@ from pathlib import Path
 import builders
 import pytest
 
-import analysis
 import config
-from storage import db
+from storage import config_tables, db
 from tasks import analyse
 
 
@@ -89,7 +88,7 @@ def build(c, w):
     """The database above in the empty, connected `c`, of a world living_in() is on."""
     db.seed(c)
     analyse.sync_definitions(c, w.folder / "analyses")
-    assert not c.execute("SELECT SUM(branded) FROM prompts WHERE number IN (1, 2, 3)").fetchone()[0]
+    assert not config_tables.prompts_naming(c) & {r[0] for r in c.execute("SELECT id FROM prompts WHERE number <= 3")}
     run = builders.collection(c)
     gone, about, visit = f"{w.our_site}/gone", f"{w.our_site}/about", f"{w.rival_site}/visit"
     pages = {u: builders.page(c, u, t, status=s) for u, t, s in (
@@ -136,4 +135,3 @@ def build(c, w):
     result([("", 0, field, good), *w.stances], text_id=builders.current(c, pages[about]))
     result([("", 0, field, good), *w.risks, *w.stances], answer_id=a["2c1"])
     c.commit()
-    analysis.apply_config(c)

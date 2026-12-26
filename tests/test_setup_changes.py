@@ -8,7 +8,7 @@ import pytest
 import streamlit as st
 from conftest import DATABASES, database
 
-from analysis import mentions
+from analysis import light
 from dashboard import definitions
 from dashboard.queries import metrics as m
 from mcpserver import tools
@@ -249,7 +249,7 @@ def test_the_overview_says_it_under_the_tiles_and_the_table(con, tmp_path, monke
     last = collect(con, DATES[3])
     answer = con.execute("SELECT MIN(answer_id) FROM replies WHERE collection_id = ?", (last,)).fetchone()[0]
     con.execute("UPDATE answers SET answer_md = ? WHERE id = ?", (HALL, answer))
-    mentions.mentions(con, [answer])   # the table needs a brand
+    light.answers(con, [answer], light.load(con))   # the table needs a brand
     con.commit()
     assert lines(tmp_path, monkeypatch) == []
 

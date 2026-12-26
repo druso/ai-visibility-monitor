@@ -1,5 +1,5 @@
 """Page facts: page type rules (analysis/pages.py), what the scraper records about a page's type
-(scraping/extract.meta_types) and page_facts in the database (analysis/light.py).
+(scraping/extract.meta_types) and what a citation keeps of its page (analysis/light.py).
 Run with:  .venv/bin/pytest"""
 import json
 
@@ -91,7 +91,7 @@ def test_meta_types_empty():
     assert meta_types(load_html("<html><body><p>x</p></body></html>")) == []
 
 
-# ---- page_facts ---------------------------------------------------------------------------------------------------
+# ---- Kept with a citation ------------------------------------------------------------------------------------------
 
 @pytest.fixture
 def con(tmp_path):
@@ -101,54 +101,30 @@ def con(tmp_path):
     c.close()
 
 
-def add_page(con, url, domain, version=None, alias_of=None):
-    pid = builders.page(con, url, domain=domain, alias_of=alias_of, status="ok" if version else None)
-    if version:
-        builders.version(con, pid, version["text_md"], title=version.get("title"), published=version.get("published"),
-                         meta_types=json.dumps(version.get("meta_types", [])))
-    return pid
+def kept(con, page_id):
+    """What an answer citing the page keeps of it."""
+    source = builders.source(con, builders.answer(con, builders.collection(con)), page_id)
+    return tuple(con.execute("SELECT text_id, page_type FROM source_light WHERE source_id = ?", (source,)).fetchone())
 
 
-def facts(con, pid):
-    r = con.execute("SELECT * FROM page_facts WHERE page_id = ?", (pid,)).fetchone()
-    return dict(zip(r.keys(), r))
-
-
-def test_page_facts_of_a_fetched_listing(con):
+def test_a_fetched_listing(con):
     text = ("# The 5 best gardens in Valdoria 2026\n\n## Rosewood Gardens\nFrom EUR 28.\n## Orchard Hall\n"
             "## Hidden Garden\n## Why the Timber Maze?\n- a\n- b\n")
-    pid = add_page(con, "https://a.eu/gardens", "a.eu",
-                   {"title": "Valdoria's gardens", "text_md": text})
-    light.page(con, pid)
-    f = facts(con, pid)
-    assert f == {"page_id": pid, "text_id": builders.current(con, pid), "page_type": "listing",   # by its headings
-                 "words": 22, "question_headings": 1}
-    assert con.execute("SELECT type FROM domains WHERE domain = 'a.eu'").fetchone()[0] == "unclassified"
+    page = builders.page(con, "https://a.eu/gardens")
+    text_id = builders.version(con, page, text, title="Valdoria's gardens")
+    assert kept(con, page) == (text_id, "listing")   # by its headings
+    assert tuple(con.execute("SELECT text_id, light_version, words, question_headings, site_type FROM text_light")
+                 .fetchone()) == (text_id, light.version(con), 22, 1, "unclassified")
 
 
-def test_page_facts_without_a_version_use_the_url_only(con):
-    pid = add_page(con, "https://valdoriabus.example/tours/orchard-hall", "valdoriabus.example")
-    light.page(con, pid)
-    f = facts(con, pid)
-    assert f == {"page_id": pid, "text_id": None, "page_type": "product", "words": None, "question_headings": None}
+def test_without_a_text_the_address_alone_tells_the_type(con):
+    assert kept(con, builders.page(con, "https://valdoriabus.example/tours/orchard-hall")) == (None, "product")
 
 
-def test_an_alias_page_gets_its_targets_facts(con):
-    target = add_page(con, "https://orchardhall.com/", "orchardhall.com",
-                      {"title": "Orchard Hall", "text_md": "Orchard Hall and Rosewood Gardens"})
-    alias = add_page(con, "https://orchardhall.eu/x", "orchardhall.eu", alias_of=target)
-    light.page(con, target)
-    fa, ft = facts(con, alias), facts(con, target)
-    assert fa["text_id"] == ft["text_id"] and fa["words"] == ft["words"] == 5
-    assert (fa["page_type"], ft["page_type"]) == ("other", "home")   # each from its own URL
-
-
-def test_page_facts_rebuild_is_idempotent(con):
-    pid = add_page(con, "https://a.eu/x", "a.eu", {"title": "x", "text_md": "Orchard Hall"})
-    light.page_facts(con)
-    before = facts(con, pid)
-    light.page_facts(con)
-    assert facts(con, pid) == before
+def test_a_page_cited_by_another_address_is_its_main_one(con):
+    target = builders.page(con, "https://orchardhall.com/", "Orchard Hall and Rosewood Gardens")
+    alias = builders.page(con, "https://orchardhall.eu/x", alias_of=target, status="alias")
+    assert kept(con, alias) == kept(con, target) == (builders.current(con, target), "home")
 
 
 # ---- Whole pages (tests/fixtures/pages: synthetic text_md and metadata, as the scraper stores them) ---------------------------

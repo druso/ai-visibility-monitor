@@ -1,11 +1,10 @@
-"""Domain types and owners (analysis/domains.py): the CSV, its matching, the rules, the sync.
+"""Domain types and owners (analysis/domains.py): the CSV, its matching, the rules.
 Run with:  .venv/bin/pytest"""
-import builders
 import pytest
 
 from analysis import domains
 from common.urls import in_domains, most_specific
-from storage import config_tables, db
+from storage import config_tables
 
 BRANDS = list(config_tables.read_brands_file())
 
@@ -127,51 +126,3 @@ def test_fold():
 ])
 def test_owner(type_, kind, owner):
     assert domains.owner(type_, kind) == owner
-
-
-# ---- Sync into the database ---------------------------------------------------------------------------------------
-
-@pytest.fixture
-def con(tmp_path):
-    c = db.connect(tmp_path / "t.db")
-    db.seed(c)
-    for d in ("orchardhall.com", "support.orchardhall.com", "rosewoodgardensfromellerton.com", "travelblog.example"):
-        builders.page(c, d)
-    c.execute("INSERT INTO domains (domain, route, blocked_count) VALUES ('travelblog.example', 'oxylabs', 2)")
-    c.commit()
-    yield c
-    c.close()
-
-
-def rows(con):
-    return {r["domain"]: (r["type"], r["brand"]) for r in con.execute(
-        "SELECT d.domain, d.type, b.name AS brand FROM domains d LEFT JOIN brands b ON b.id = d.brand_id")}
-
-
-def test_sync_classifies_every_known_domain_and_keeps_the_scrapers_columns(con):
-    assert domains.sync(con) == 4
-    assert rows(con) == {
-        "orchardhall.com": ("official", "Orchard Hall"),
-        "support.orchardhall.com": ("official", "Orchard Hall"),
-        "rosewoodgardensfromellerton.com": ("reseller", "Rosewood Gardens"),
-        "travelblog.example": ("unclassified", None),
-    }
-    assert tuple(con.execute("SELECT route, blocked_count FROM domains WHERE domain = 'travelblog.example'")
-                 .fetchone()) == ("oxylabs", 2)
-    before = rows(con)
-    domains.sync(con)
-    assert rows(con) == before
-
-
-def test_sync_of_some_domains_only(con):
-    assert domains.sync(con, ["orchardhall.com", ""]) == 1
-    assert set(rows(con)) == {"orchardhall.com", "travelblog.example"}
-
-
-def test_unclassified_worklist_ranks_by_answers(con):
-    run = builders.collection(con)
-    page = con.execute("SELECT id FROM pages WHERE domain = 'travelblog.example'").fetchone()[0]
-    for _ in range(2):
-        builders.source(con, builders.answer(con, run), page)
-    domains.sync(con)
-    assert [tuple(r) for r in domains.unclassified(con)] == [("travelblog.example", 2, 1)]

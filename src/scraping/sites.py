@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
 import config
-from common.brands import brand_mentions
 from common.urls import in_domains
 from connectors import oxylabs
 from scraping.extract import content_hash, safe_join
@@ -52,7 +51,7 @@ def find(url, methods):
     return None
 
 
-def fetch(hit, oxy, brands):
+def fetch(hit, oxy):
     """Read one video or thread, all its requests or none (oxy: fetch.OxylabsRoute). Returns the part of fetch_page()'s
     outcome a method decides; `deferred`: not asked, for want of allowance, so still to be read."""
     m, price = hit.method, config.PROVIDER_PRICES["oxylabs"]["page"]
@@ -73,7 +72,7 @@ def fetch(hit, oxy, brands):
         return reply
     try:
         body = json.dumps(m.fetch(hit.item, ask), ensure_ascii=False).encode()
-        found = {"status": "ok", "extracted": read(m, body, brands), "body": body}
+        found = {"status": "ok", "extracted": read(m, body), "body": body}
     except Unread as e:
         found = {"status": e.status, "error": str(e)}
     except Exception as e:   # an untrusted reply must not stop the run: this page fails, the others go on
@@ -87,13 +86,13 @@ def by_route(route):
     return next((m for m in METHODS.values() if m.route == route), None)
 
 
-def read(method, body, brands=()):
+def read(method, body):
     """A stored reply read into what extract.extract() returns for an HTML page."""
     fields = method.read(json.loads(body))
     text = fields.pop("text")
     return {"title": None, "description": None, "lang": None, "published": None, "modified": None, "canonical": None,
             "meta_types": [], **fields, "text_md": text, "word_count": len(text.split()),
-            "content_hash": content_hash(text), "mentions": brand_mentions(text, brands) if brands else []}
+            "content_hash": content_hash(text)}
 
 
 def http_code(reply):

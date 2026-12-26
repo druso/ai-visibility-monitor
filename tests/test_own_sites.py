@@ -6,13 +6,13 @@ import pytest
 from conftest import DATABASES, database
 from test_perspective import F, HALL, RIVER, build, by
 
-import analysis
+from analysis import light
 from dashboard.queries import actions as qact
 from dashboard.queries import evidence as ev
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
 from dashboard.queries import sources as qs
-from storage import config_tables, db
+from storage import config_tables, db, false_matches
 
 CABINS, SHOP, OPEN = "cabins.orchardhall.com", "shop.orchardhall.com", "open.orchardhall.com"
 
@@ -32,7 +32,8 @@ def fresh(request, tmp_path):
 
 
 def label(con, domain, type_, brand):
-    con.execute("INSERT INTO domain_labels (domain, type, brand) VALUES (?, ?, ?)", (domain, type_, brand))
+    con.execute("INSERT INTO domain_labels (domain, type, brand_id) VALUES (?, ?, (SELECT id FROM brands "
+                "WHERE name = ?))", (domain, type_, brand))
 
 
 def add_page(con, url, text=None, main=None, links=()):
@@ -49,7 +50,7 @@ def test_a_subdomain_with_a_label_of_its_own_is_not_its_parents(fresh, cited):
     if cited:
         for d in linked:
             builders.source(con, 3, add_page(con, f"{d}/z"))
-    analysis.apply_config(con)
+    light.rebuild(con)
 
     def links(brand):
         return {x["url"].split("/")[2] for x in qs.page(con, by(con, brand), page)["context"]["links_to_us"]}
@@ -61,34 +62,40 @@ def test_a_subdomain_with_a_label_of_its_own_is_not_its_parents(fresh, cited):
             assert {d for d in linked if owners[d] == "ours"} == links(brand)
 
 
-def test_a_domain_has_one_owner_while_its_label_moves(fresh):
-    """Until the next tick classifies it again, a domain is what the owner of its sources says."""
-    fresh.execute("UPDATE domain_labels SET brand = ? WHERE domain = 'rivercabins.example'", (HALL,))
-    site = ["rivercabins.example"]
-    assert m.our_sites(fresh, by(fresh, RIVER), site) == set(site) and not m.our_sites(fresh, by(fresh, HALL), site)
-    analysis.apply_config(fresh)
-    assert m.our_sites(fresh, by(fresh, HALL), site) == set(site) and not m.our_sites(fresh, by(fresh, RIVER), site)
+def test_a_moved_label_is_read_at_once_for_a_link_and_by_new_answers(fresh):
+    """A page's link to a site is of today; the sites of past answers are what they were."""
+    site = "rivercabins.example"
+    before = {b: qs.top_domains(fresh, by(fresh, b)).set_index("domain")["owner"][site] for b in (HALL, RIVER)}
+    config_tables.save_label(fresh, "test", site, "official", HALL)
+    assert m.our_sites(fresh, by(fresh, HALL), [site]) == {site} and not m.our_sites(fresh, by(fresh, RIVER), [site])
+    after = {b: qs.top_domains(fresh, by(fresh, b)).set_index("domain")["owner"][site] for b in (HALL, RIVER)}
+    assert after == before == {HALL: m.OUR_OTHER_BRANDS, RIVER: "ours"}
+    light.rebuild(fresh)
+    assert qs.top_domains(fresh, by(fresh, HALL)).set_index("domain")["owner"][site] == "ours"
 
 
 @pytest.mark.parametrize("brand", [None, HALL, RIVER])
 def test_a_page_has_the_site_the_view_gives_it(fresh, brand):
-    """metrics.page_sites() states them for pages no answer cites: the same as the view's for those cited."""
+    """metrics.page_sites() states them for a page's main address: the same as the view's for those cited there."""
     con = fresh
     label(con, "nobrand.example", "official", None)
     for url in ("nobrand.example/a", "rosewoodgardens.com/a", "odd.example/a", "town.gov/a"):
         builders.source(con, 3, add_page(con, url))
-    analysis.apply_config(con)
-    con.execute("UPDATE domains SET type = 'bygone' WHERE domain = 'odd.example'")   # a type nobody declares
-    con.execute("DELETE FROM domains WHERE domain = 'town.gov'")                     # not classified yet
-    f, cols = by(con, brand), ["domain", "domain_role", "domain_brand", "owner", "group", "page_type"]
-    view = frame(con, "SELECT DISTINCT page_id, domain, domain_role, domain_brand, owner, type_group, page_type "
-                      "FROM source_details").rename(columns={"type_group": "group"})
+    light.rebuild(con)
+    con.execute("UPDATE answer_sites SET site_type = 'bygone', site_role = NULL WHERE domain = 'odd.example'")
+    f = by(con, brand)
+    cols = ["domain", "domain_role", "domain_brand", "brand_kind", "owner", "type_group", "page_type", "text_id"]
+    sql, params = m.base_sql(f, 0)
+    view = frame(con, "SELECT DISTINCT d.page_id, d.domain, d.domain_role, d.domain_brand, d.brand_kind, d.owner, "
+                      "d.type_group, d.page_type, d.text_id FROM source_details d JOIN pages p ON p.id = d.page_id "
+                      "WHERE p.alias_of IS NULL AND d.role = 'cited' "
+                      f"AND d.answer_id IN (SELECT answer_id FROM ({sql}) b)", params)
     view["owner"] = m.site_owner(f, view["owner"], view["domain_brand"])
 
     def by_page(df):
         return df.astype(object).where(df.notna(), None).set_index("page_id")[cols].to_dict("index")
-    sites = by_page(m.page_sites(con, f, view["page_id"]))
-    assert sites == by_page(view)
+    sites = by_page(m.page_sites(con, f))
+    assert by_page(view).items() <= sites.items() and len(view) >= 6
     got = {s["domain"]: (s["owner"], s["domain_role"]) for s in sites.values()}
     assert got["rosewoodgardens.com"] == ("competitor", "official")
     assert got["nobrand.example"] == ("third_party", "official")
@@ -111,7 +118,7 @@ def test_a_page_action_goes_by_the_main_address(fresh):
     for r in (3, 4, 7):
         builders.source(con, r, short)
         builders.source(con, r, moved)
-    analysis.apply_config(con)
+    light.rebuild(con)
 
     def fired(brand, page):
         df = qact.actions(con, by(con, brand))
@@ -140,7 +147,7 @@ def test_the_source_to_own_goes_by_the_site_as_cited(fresh):
     builders.source(con, 8, short)
     builders.source(con, 9, short)
     config_tables.set_setting(con, "Tester", "actions", {"min_answers": 1})
-    analysis.apply_config(con)
+    light.rebuild(con)
     f = by(con, HALL)
     df = qact.actions(con, f)
     own = df[(df["rule"] == "own_the_source") & (df["number"] == 4)].set_index("engine")
@@ -153,8 +160,7 @@ def test_the_text_of_a_named_brand_is_the_one_counted(fresh):
     """R1 names Orchard Hall, then River Cabins; its Orchard Hall is confirmed a false match."""
     con = fresh
     con.execute("UPDATE mentions SET snippet = 'of ' || (SELECT name FROM brands b WHERE b.id = brand_id)")
-    con.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) "
-                "VALUES ('answer', 1, 'Orchard Hall', 'test', '2026-11-14')")
+    false_matches.confirm(con, "test", "answer", 1, "Orchard Hall")
 
     def said(f, brand, condition="named"):
         return ev.brand_answers(con, f, brand, condition).set_index("answer_id")["snippet"].to_dict()

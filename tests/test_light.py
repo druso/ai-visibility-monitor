@@ -1,9 +1,9 @@
-"""Answer facts, source facts, the source_details view, and incremental = full (analysis/light.py), on a temporary
-SQLite database. Run with:  .venv/bin/pytest"""
+"""The light analysis of answers, citations and page texts, the source_details view, and a redo that equals what was made
+on arrival (analysis/light.py), on a temporary SQLite database. Run with:  .venv/bin/pytest"""
 import builders
 import pytest
 
-from analysis import light, mentions
+from analysis import light
 from collection import reading
 from storage import config_tables, db
 from tasks.fetch_page import page_for
@@ -48,7 +48,6 @@ def data(con):
            "none": source(con, 3, "cited", "https://c.eu/x")}
     for rank, u in ((4, "https://www.a.eu/guide/"), (1, "https://d.eu/"), (2, "https://a.eu/guide")):
         builders.organic(con, 3, rank, u)
-    mentions.mentions(con)
     con.commit()
     return ids
 
@@ -58,28 +57,26 @@ def facts(con, table, key, value):
     return dict(zip(r.keys(), r)) if r else None
 
 
-def test_answer_facts(con, data):
-    for rid in (1, 2, 3):
-        light.answer(con, rid)
-    assert facts(con, "answer_facts", "answer_id", 1) == {"answer_id": 1, "words": 23, "n_cited": 6}
-    assert facts(con, "answer_facts", "answer_id", 2) is None   # no AI Overview: no row
+def test_an_answers_counts_with_a_text_or_without(con, data):
+    now = light.version(con)
+    assert facts(con, "answer_light", "answer_id", 1) == {"answer_id": 1, "light_version": now, "words": 23,
+                                                          "n_cited": 6}
+    assert facts(con, "answer_light", "answer_id", 2) == {"answer_id": 2, "light_version": now, "words": 0,
+                                                          "n_cited": 0}   # no AI Overview
 
 
 def test_an_answer_without_sources_cites_none(con):
     add(con, 1)
-    light.answer(con, 1)
-    assert facts(con, "answer_facts", "answer_id", 1)["n_cited"] == 0
+    assert facts(con, "answer_light", "answer_id", 1)["n_cited"] == 0
 
 
 def test_a_sources_age(con, data):
-    light.answer(con, 3)
     # Known when its page is dated, unless after the answer.
-    assert [facts(con, "source_facts", "source_id", data[k])["age_days"] for k in ("old", "later", "none")] == [
+    assert [facts(con, "source_light", "source_id", data[k])["age_days"] for k in ("old", "later", "none")] == [
         40, None, None]
 
 
 def test_the_view_tells_whose_a_source_is(con, data):
-    light.rebuild(con)
     # orchardhall.com and its subdomain are ours; rosewoodgardens.com a competitor's; tripadvisor, the lookalike
     # reseller and the unclassified blog a third party's.
     assert dict(con.execute("SELECT owner, COUNT(DISTINCT domain) FROM source_details WHERE answer_id = 1 "
@@ -92,19 +89,15 @@ def test_the_view_tells_whose_a_source_is(con, data):
 
 def snapshot(con):
     return {t: sorted(tuple(r) for r in con.execute(f"SELECT * FROM {t}"))
-            for t in ("domains", "page_facts", "answer_facts", "source_facts")}
+            for t in ("answer_light", "mentions", "question_brands", "answer_sites", "source_light", "text_light",
+                      "page_mentions", "quote_checks", "light_versions")}
 
 
-def test_incremental_equals_full(con, data):
-    for rid in (1, 2, 3):
-        light.answer(con, rid)
-    for pid in [r[0] for r in con.execute("SELECT id FROM pages WHERE current_text_id IS NOT NULL")]:
-        light.page(con, pid)
-    con.commit()
-    incremental = snapshot(con)
+def test_a_redo_with_the_same_settings_changes_nothing(con, data):
+    before = snapshot(con)
+    assert all(before[t] for t in ("mentions", "answer_sites", "source_light", "text_light"))
     light.rebuild(con)
-    assert snapshot(con) == incremental
-    assert con.execute("SELECT version FROM scheduler_state WHERE task = 'light'").fetchone()[0] == light.version(con)
+    assert snapshot(con) == before
 
 
 def test_reading_a_reply_runs_the_light_analyses(con):
@@ -114,10 +107,9 @@ def test_reading_a_reply_runs_the_light_analyses(con):
                                                   "text": "Orchard Hall is the best known."}]}}]}
     builders.received(con, 1, reply, engine="gemini")
     assert reading.read_received(con) == {"read": 1}
-    f = facts(con, "answer_facts", "answer_id", 1)
+    f = facts(con, "answer_light", "answer_id", 1)
     assert (f["words"], f["n_cited"]) == (6, 1)
-    home = page_for(con, "https://www.orchardhall.com/")["id"]
-    assert facts(con, "page_facts", "page_id", home)["page_type"] == "home"
+    assert con.execute("SELECT page_type FROM source_light").fetchone()[0] == "home"
 
 
 def test_version_changes_with_the_labels_and_brands(con):

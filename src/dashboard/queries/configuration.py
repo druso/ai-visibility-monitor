@@ -7,9 +7,12 @@ import re
 import pandas as pd
 import yaml
 
+import config
 from common import brands as cb
+from common import urls
 from dashboard.queries import frame
 from storage import config_tables
+
 
 def brands(con):
     """Every brand with its kind, patterns (one per line), answers and cited page versions naming it (all time), and
@@ -17,7 +20,8 @@ def brands(con):
     df = frame(con, "SELECT b.name, b.kind, b.patterns, "
                     "(SELECT COUNT(*) FROM mentions m JOIN current_answers a ON a.answer_id = m.answer_id "
                     " WHERE m.brand_id = b.id) AS answers, "
-                    "(SELECT COUNT(*) FROM page_mentions m WHERE m.brand_id = b.id) AS pages FROM brands b")
+                    "(SELECT COUNT(*) FROM page_mentions m WHERE m.brand_id = b.id) AS pages FROM brands b "
+                    "WHERE b.deleted_at IS NULL")
     df["patterns"] = ["\n".join(json.loads(p)) for p in df["patterns"]]
     used = config_tables.analysis_brands(con)
     df["analyses"] = [", ".join(used.get(n, [])) for n in df["name"]]
@@ -106,6 +110,15 @@ def candidates(con, limit=40):
     return out.sort_values(["n", "name"], ascending=[False, True]).drop(columns="n").head(limit).reset_index(drop=True)
 
 
+def earlier_settings(con):
+    """How many past answers were read with other brands, labels, site types or page words than today's: an edit
+    applies to new answers."""
+    today = config_tables.light_settings(*config_tables.light_tables(con))
+    return con.execute("SELECT COUNT(*) FROM current_answers a JOIN answer_light l ON l.answer_id = a.answer_id "
+                       "JOIN light_versions v ON v.version = l.light_version WHERE a.has_answer = 1 "
+                       "AND (v.config IS NULL OR v.config <> ?)", (today,)).fetchone()[0]
+
+
 def suggest_pattern(name):
     """A first pattern for a new brand: its name, escaped, on word boundaries."""
     return r"\b" + re.escape(name.strip().lower()).replace(r"\ ", r"\s+") + r"\b"
@@ -113,27 +126,33 @@ def suggest_pattern(name):
 
 def labels(con):
     """The domain labels: domain, type, brand, source, note, and the answers citing the domain (all time)."""
-    return frame(con, "SELECT l.domain, l.type, l.brand, l.source, l.note, "
+    return frame(con, "SELECT l.domain, l.type, b.name AS brand, l.source, l.note, "
                       "(SELECT COUNT(DISTINCT s.answer_id) FROM sources s JOIN current_answers a "
                       " ON a.answer_id = s.answer_id JOIN pages p ON p.id = s.page_id "
                       " WHERE s.role = 'cited' AND p.domain = l.domain) AS answers "
-                      "FROM domain_labels l ORDER BY answers DESC, l.domain")
+                      "FROM domain_labels l LEFT JOIN brands b ON b.id = l.brand_id ORDER BY answers DESC, l.domain")
 
 
 def unlabelled(con, limit=50):
-    """The most used domains without a label (answers citing them, all time), with a page of each."""
-    return frame(con, "SELECT p.domain, COUNT(DISTINCT s.answer_id) AS answers, MIN(p.url) AS example "
-                      "FROM sources s JOIN current_answers a ON a.answer_id = s.answer_id "
-                      "JOIN pages p ON p.id = s.page_id LEFT JOIN domain_labels l ON l.domain = p.domain "
-                      "LEFT JOIN domains d ON d.domain = p.domain WHERE l.domain IS NULL "
-                      "AND COALESCE(d.type, 'unclassified') = 'unclassified' AND s.role = 'cited' "
-                      "GROUP BY p.domain ORDER BY answers DESC, p.domain LIMIT ?", (limit,))
+    """The most used domains that no label covers today and that were of no known type when last cited (answers citing
+    them, all time), with a page of each."""
+    df = frame(con, "SELECT p.domain, COUNT(DISTINCT s.answer_id) AS answers, MIN(p.url) AS example "
+                    "FROM sources s JOIN current_answers a ON a.answer_id = s.answer_id "
+                    "JOIN pages p ON p.id = s.page_id WHERE s.role = 'cited' GROUP BY p.domain "
+                    "ORDER BY answers DESC, p.domain")
+    latest = dict(con.execute("SELECT w.domain, w.site_type FROM answer_sites w JOIN current_answers a "
+                              "ON a.answer_id = w.answer_id ORDER BY a.collected_on, a.answer_id").fetchall())
+    labels_ = config_tables.labels(con)
+    return df[[latest.get(d) == config.UNCLASSIFIED and not urls.most_specific(d, labels_) for d in df["domain"]]] \
+        .head(limit).reset_index(drop=True)
 
 
 def prompts(con):
-    """Every prompt with its editable fields and the analyses switched on (with since)."""
-    df = frame(con, "SELECT id, number, text, group_code, group_name, intent, weight, active, branded, external_id "
+    """Every prompt with its editable fields, whether it names one of our brands (as they are today) and the analyses
+    switched on (with since)."""
+    df = frame(con, "SELECT id, number, text, group_code, group_name, intent, weight, active, external_id "
                     "FROM prompts ORDER BY number")
+    df.insert(8, "branded", df["id"].isin(config_tables.prompts_naming(con)).astype(int))
     sw = frame(con, "SELECT prompt_id, analysis, since FROM prompt_analyses ORDER BY analysis")
     on = sw.groupby("prompt_id").apply(lambda g: ", ".join(f"{a} (since {s})" for a, s in
                                                            zip(g["analysis"], g["since"])),

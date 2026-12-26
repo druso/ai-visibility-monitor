@@ -21,7 +21,7 @@ import config
 import jobqueue
 from llm import checks, definitions, flatten, templates, triggers
 from scraping import sites
-from storage import config_tables, db, retries
+from storage import config_tables, db, false_matches, retries
 from storage.retries import ANSWER_HASH, ITEM_TASKS
 from tasks import llm
 
@@ -235,14 +235,14 @@ def context(con, item_type, item_id):
         ctx = {"content": r["answer_md"] or "", "question": r["text"], "engine": r["engine"],
                "provider": r["provider"], "run_date": r["collected_on"]}
     else:
-        r = con.execute("SELECT v.text_md, v.title, v.published, p.url, p.domain, d.type FROM page_texts v "
-                        "JOIN pages p ON p.id = v.page_id LEFT JOIN domains d ON d.domain = p.domain WHERE v.id = ?",
+        r = con.execute("SELECT v.text_md, v.title, v.published, p.url, p.domain, l.site_type FROM page_texts v "
+                        "JOIN pages p ON p.id = v.page_id JOIN text_light l ON l.text_id = v.id WHERE v.id = ?",
                         (item_id,)).fetchone()
         if not r:
             raise ValueError(f"page text {item_id} not found")
         ctx = {"content": cut(r["text_md"] or ""), "url": r["url"], "title": r["title"] or "",
                "published": r["published"] or "no date", "domain": r["domain"],
-               "domain_type": r["type"] or "unclassified"}
+               "domain_type": r["site_type"]}
     return {**ctx, "brands_found": ", ".join(found) or "none", "brands_found_list": found}
 
 
@@ -261,14 +261,6 @@ def check(con, job, data, req):
     checks.check_quotes(data, req["analysis"]["config"].get("quote_fields") or [], req["context"]["content"])
 
 
-def status(con, d, item_type, item_id, found):
-    """`false_match` when the analysis's trigger brands found in the item are all confirmed false matches (by hand, on
-    Data quality: config_tables.confirm_false_match()); else `ok`. The analysis's own false_match_field is only an
-    alert: it changes nothing by itself."""
-    return config_tables.result_status(config_tables.trigger_brands(d["config"]), found,
-                                       config_tables.confirmed_false_matches(con, item_type, item_id))
-
-
 def store(con, job, data, req, model):
     d, item_type, item_id = req["analysis"], req["item_type"], req["item_id"]
     col = "answer_id" if item_type == "answer" else "text_id"
@@ -277,7 +269,7 @@ def store(con, job, data, req, model):
         f"INSERT INTO analysis_results (analysis, version, item_type, {col}, job_id, model, status, output) "
         "VALUES (?,?,?,?,?,?,?,?) RETURNING id",
         (d["name"], d["version"], item_type, item_id, job["id"], model,
-         status(con, d, item_type, item_id, req["context"]["brands_found_list"]),
+         false_matches.status(con, item_type, item_id, d["config"]),
          json.dumps(data, ensure_ascii=False))).fetchone()[0]
     con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) "
                     "VALUES (?,?,?,?,?,?)", [(result_id, *row) for row in flatten.flatten(data)])

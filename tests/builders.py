@@ -1,6 +1,9 @@
 """The rows tests put into a database by hand, one function per row: it takes the connection and what the test cares
 about, fills in the rest and returns the row's id. Any other column goes by its name (`error="boom"`). None commits.
 
+Rows of answers, citations and page texts get their light analysis as they would when they arrive (analysis/light.py);
+a test that edits brands, labels or rows afterwards and wants past records read again calls light.rebuild().
+
 A row that a real reply or fetch would make goes through the code that stores it instead (extraction/store.py,
 collection/reading.py, tasks/fetch_page.py). `FakeAzure` stands for the OpenAI client."""
 import gzip
@@ -10,7 +13,7 @@ from types import SimpleNamespace
 
 from conftest import external
 
-from analysis import mentions
+from analysis import light
 from common import urls
 
 DATE = "2026-11-02"      # a Monday: the collection's day, when a test names none
@@ -43,7 +46,7 @@ def reply(con, collection_id, prompt=1, engine="chatgpt", status="queued", **mor
 
 
 def answer(con, collection_id, prompt=1, engine="chatgpt", text=None, has_answer=1, model=None, not_told=None, **more):
-    """The answer read from one reply (reply(), read()), with the brands it names. more: the reply's columns."""
+    """The answer read from one reply (reply(), read()), with its light analysis. more: the reply's columns."""
     return read(con, reply(con, collection_id, prompt, engine, **more), text, has_answer=has_answer, model=model,
                 not_told=not_told)
 
@@ -59,8 +62,7 @@ def read(con, reply_id, text=None, **more):
     answer_id = _insert(con, "answers", {"reply_id": reply_id, "parser_version": "v", "has_answer": 1,
                                          "extracted_at": f"{DATE}T00:30:00+00:00", "answer_md": text, **more})
     con.execute("UPDATE replies SET status = 'read', answer_id = ? WHERE id = ?", (answer_id, reply_id))
-    if text:
-        mentions.mentions(con, [answer_id])
+    light.answers(con, [answer_id], light.load(con))
     return answer_id
 
 
@@ -75,13 +77,14 @@ def page(con, url, text=None, links=(), **more):
 
 
 def version(con, page_id, text, links=(), **more):
-    """A text of a page, its current one from now on, with the brands it names and its links (addresses)."""
+    """A text of a page, its current one from now on, with its light analysis and its links (addresses): the
+    citations of the page that have no text yet take it."""
     text_id = _insert(con, "page_texts", {
         "page_id": page_id, "fetched_at": FETCHED, "content_hash": hashlib.sha256(text.encode()).hexdigest(),
         "word_count": len(text.split()), "text_md": text, "links": json.dumps([{"url": u, "text": ""} for u in links]),
         "route": "direct", **more})
     con.execute("UPDATE pages SET current_text_id = ? WHERE id = ?", (text_id, page_id))
-    mentions.page_mentions(con, [text_id])
+    light.page(con, page_id, light.load(con))
     return text_id
 
 
@@ -96,15 +99,19 @@ def source(con, answer_id, page_id, role="cited", url=None, **more):
     rank = con.execute(f"SELECT COUNT(*) + 1 FROM sources WHERE answer_id = ? AND {same}",
                        [answer_id] if role is None else [answer_id, role]).fetchone()[0]
     url = url or con.execute("SELECT url FROM pages WHERE id = ?", (page_id,)).fetchone()[0]
-    return _insert(con, "sources", {"answer_id": answer_id, "page_id": page_id, "url": url, "role": role,
-                                    "rank": rank, **more})
+    source_id = _insert(con, "sources", {"answer_id": answer_id, "page_id": page_id, "url": url, "role": role,
+                                         "rank": rank, **more})
+    light.answers(con, [answer_id], light.load(con))
+    return source_id
 
 
 def organic(con, answer_id, rank, url, **more):
     """One of Google's results around an answer."""
     url = url if "://" in url else f"https://{url}"
-    return _insert(con, "organic_results", {"answer_id": answer_id, "rank": rank, "url": url,
-                                            "url_key": urls.url_key(url), "domain": urls.domain(url), **more})
+    result_id = _insert(con, "organic_results", {"answer_id": answer_id, "rank": rank, "url": url,
+                                                 "url_key": urls.url_key(url), "domain": urls.domain(url), **more})
+    light.answers(con, [answer_id], light.load(con))
+    return result_id
 
 
 def job(con, task="analyse_answer", key=None, version="v", status="queued", **more):

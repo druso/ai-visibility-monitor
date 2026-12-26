@@ -30,7 +30,7 @@ referral data, and engines no scraping service offers ([providers.md](providers.
 | Step | Code |
 |---|---|
 | 1. Collect | `collection/` through `connectors/`, started by `src/tick.py` (by hand: `src/collect.py`) |
-| 2. Parse | `extraction/` (raw reply -> answer, sources, organic, products, ads, places), `analysis/` (brand matches, light analyses) |
+| 2. Parse | `extraction/` (raw reply -> answer, sources, organic, products, ads, places), `analysis/` (light analysis: brands, sites, page types, counts) |
 | 3. LLM analysis of answers | `tasks/analyse.py` (`analyse_answer`) on the job queue (`src/jobqueue.py`, `tasks/llm.py`, `llm/`), definitions in the configuration folder's `analyses/` |
 | 4. Scrape cited pages | `tasks/fetch_page.py` on the job queue, `scraping/` |
 | 5. LLM analysis of pages | `tasks/analyse.py` (`analyse_page`), the same analyses |
@@ -54,13 +54,14 @@ only then does it count in the figures ([database.md](database.md#reply)).
 text (with full-text search), the **sources** of each answer, for Google searches the **organic results**, and the
 **products** with their offers, **ads**, **places** and search queries the reply gives. Every source and quote is a row
 with its own id, so analyses can point at them, and never changes. After a parser fix the stored replies can be read
-again, by hand: each gives a new answer, which counts from then on, and the earlier one stays. Then `analysis/` matches
-the **brand mentions** in order of appearance (your own brands and your competitors, as name patterns in the `brands`
-table, which `brands.json` only seeds), and runs the **light analyses** (`analysis/light.py`, no LLM): each source's
-domain type and owner (yours, a competitor's, a third party's; from the `domain_labels` table, seeded from
-`domain_types.csv`, plus rules), each page's type (home, product, listing, article, …), and a few counts per answer and
-page (words, question headings, pages cited, page age). Fetched pages get theirs after each fetch. All of it can be
-rebuilt at any time, e.g. after adding a brand or labelling domains ([database.md](database.md#light-analyses)).
+again, by hand: each gives a new answer, which counts from then on, and the earlier one stays. Then `analysis/` runs
+the **light analysis** (`analysis/light.py`, no LLM): the **brand mentions** in order of appearance (your own brands and
+your competitors, as name patterns in the `brands` table, which `brands.json` only seeds), each source's domain type and
+owner (yours, a competitor's, a third party's; from the `domain_labels` table, seeded from `domain_types.csv`, plus
+rules), each page's type (home, product, listing, article, …), and a few counts per answer and page (words, question
+headings, pages cited, page age). A page that is fetched gets its own then. Each record keeps the light analysis it got:
+after adding a brand or labelling a domain, new answers are read with the change and past ones stay as they are, unless
+you ask for all of it to be made again ([database.md](database.md#light-analysis)).
 
 Sources are kept per page, not per URL: the variants of one URL share a `url_key` and are one page (`pages`, only ever
 added to; [database.md](database.md#tables)). Each answer × page row (`sources`) says how the answer used the page,
@@ -157,10 +158,9 @@ dashboard, does one pass and exits, so nothing has to stay on. A tick opens a co
 interval is set in Configuration › Schedule, weekly by default); sends the questions waiting, for the first time or
 again; stores and reads the replies that are ready; works the **job queue** (`src/jobqueue.py`, table `jobs`: page
 fetches and LLM analyses, with retries; Azure can have a monthly limit); and, while LLM batches are out at Azure or sync
-LLM jobs are queued, stays up to about 50 minutes to collect them and send the next ones. After a deploy that changes an
-analysis rule, the next tick applies it to past data. The pipeline is started and paused on the dashboard's **Pipeline**
-page. Details: [deployment.md](deployment.md#the-tick); costs and the Azure limit:
-[deployment.md](deployment.md#spending); setup and commands: the [README](../README.md).
+LLM jobs are queued, stays up to about 50 minutes to collect them and send the next ones. The pipeline is started and
+paused on the dashboard's **Pipeline** page. Details: [deployment.md](deployment.md#the-tick); costs and the Azure
+limit: [deployment.md](deployment.md#spending); setup and commands: the [README](../README.md).
 
 **Failures** stay with the item that caused them and are visible on its row (`replies.error`, `jobs.last_error`) and in
 the tick's log. A reply the parser can't read is kept, and read after the fix, never bought again. A reply, job or page

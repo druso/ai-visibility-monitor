@@ -9,7 +9,6 @@ import pandas as pd
 
 import config
 from dashboard.queries import frame
-from dashboard.queries import metrics as m
 from llm import definitions
 from storage import alerts, config_tables, db, health, spend
 
@@ -27,7 +26,7 @@ def database(con):
                else "SQLite " + con.execute("SELECT sqlite_version()").fetchone()[0])
     one = lambda sql: con.execute(sql).fetchone()[0]   # noqa: E731
     return {"postgres": db.is_postgres(), "location": db.location(), "version": version, "ms": round(ms, 1),
-            "brands": one("SELECT COUNT(*) FROM brands"),
+            "brands": one("SELECT COUNT(*) FROM brands WHERE deleted_at IS NULL"),
             "prompts": one("SELECT COUNT(*) FROM prompts WHERE active = 1"),
             "labels": one("SELECT COUNT(*) FROM domain_labels"),
             "analyses": one("SELECT COUNT(*) FROM analyses WHERE is_current = 1"),
@@ -283,7 +282,7 @@ def project(con, f=None):
     (active, non-branded), our brands (ours: us; our_other_brands: the rest, under a brand) and the
     competitors, engines and providers with answers, ended collections and their answers, pages fetched, LLM results."""
     one = lambda sql: con.execute(sql).fetchone()[0]   # noqa: E731
-    names_us, ids = m.branded_sql(f) if f else ("p.branded", [])
+    naming = config_tables.prompts_naming(con, f and f.perspective)
     brands = config_tables.brands(con)
     own = [b["name"] for b in sorted(brands, key=lambda b: (b["kind"] != "own", b["name"]))   # main first
            if b["kind"] in config_tables.OWN_KINDS]
@@ -292,8 +291,7 @@ def project(con, f=None):
                                  "WHERE ended_at IS NOT NULL").fetchone()
     return {
         "prompts": one("SELECT COUNT(*) FROM prompts WHERE active = 1"),
-        "non_branded": con.execute(f"SELECT COUNT(*) FROM prompts p WHERE p.active = 1 AND {names_us} = 0",
-                                   ids).fetchone()[0],
+        "non_branded": sum(r[0] not in naming for r in con.execute("SELECT id FROM prompts WHERE active = 1")),
         "ours": ours,
         "our_other_brands": [b for b in own if b not in ours],
         "competitors": sum(b["kind"] == "competitor" for b in brands),
