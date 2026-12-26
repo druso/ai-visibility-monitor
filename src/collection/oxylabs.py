@@ -1,8 +1,7 @@
-"""Collection through Oxylabs: one async job per answer (connectors/oxylabs.py)."""
+"""Collection through Oxylabs: one async job per reply (connectors/oxylabs.py)."""
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-import config
 from connectors import oxylabs, retry
 from extraction.parsers import oxylabs as parser
 
@@ -10,7 +9,7 @@ GIVE_UP_AFTER = 8   # submits refused in a row, each after its own retries: the 
 
 
 def submit(rows):
-    """Start one job per row ({id, engine, text, location}). Returns [(response id, request id, error)], the error
+    """Start one job per row ({id, engine, text, location}). Returns [(reply id, request id, error)], the error
     being the exception. The first row goes alone: if the key is rejected or the quota used up, the others aren't sent
     (they get the same KeyRejected or QuotaExceeded). Nor are the rest once GIVE_UP_AFTER in a row found the provider
     unreachable or failing (retry.transient()): they get the last one's error."""
@@ -42,14 +41,10 @@ def submit(rows):
 
 
 def fetch(request_id, rows):
-    """None while the job runs, else [(response id, raw reply, error)] for its one row. Raises on failure. A reply to
-    collect again (an AI Overview Google hadn't loaded, or showed only part of) comes back with an error (delivered, so
-    paid), so --retry-failed requeues it; a truncated one is stored as it is on its last attempt."""
+    """None while the job runs, else [(reply id, raw reply, error)] for its one row. Raises on failure. A reply to
+    collect again (an AI Overview Google hadn't loaded, or showed only part of) comes back with an error: it was
+    delivered, so paid."""
     data = oxylabs.fetch(request_id)
     if data is None:
         return None
-    row = rows[0]
-    why = parser.incomplete(row["engine"], data)
-    if why == parser.TRUNCATED and (row["attempts"] or 0) >= config.MAX_ATTEMPTS:
-        why = None
-    return [(row["id"], data, why)]
+    return [(rows[0]["id"], data, parser.incomplete(rows[0]["engine"], data))]

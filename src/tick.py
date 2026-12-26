@@ -1,28 +1,26 @@
-"""One "tick" of the pipeline: collection, retries, then the job queue. It starts, works and exits.
+"""One "tick" of the pipeline: collection, then the job queue. It starts, works and exits.
 
 On Railway it runs as its own cron service, every 15 minutes (`python src/tick.py`); Railway skips a scheduled run while the
 previous one is still going, so a tick must exit. Every tick first records a heartbeat (scheduler_state
 `tick_heartbeat`: time, core version, commit, database, which keys it sees), which the dashboard's Pipeline page shows;
 while the pipeline is paused (setting `scheduler`, started and paused on that page) it then only loads the analyses'
 definitions. A running tick:
-1. starts a collection (collection/runs.py, for every provider with a key) when its slot is due: the interval
+1. reads the replies stored and not read yet (a tick killed in between: collection/reading.py);
+2. opens a collection (collection/replies.py, for every provider with a key) when its slot is due: the interval
    (setting `schedule`, Configuration › Schedule; default config.SCHEDULE) after the current slot, give or take
    SLACK, or at once if there has been none. The slot is kept in scheduler_state and moves forward by whole
-   intervals (next_slot()), so late ticks and manual runs don't shift the schedule; it is used only once a run
-   exists for the day (a missing or refused key leaves the collection due for the next tick);
-2. otherwise re-submits the failed collection jobs of each provider's latest run, while they have attempts left;
-3. polls every pending collection job for up to TICK["collect_poll_s"] and stores the answers that are ready;
-   later ticks fetch the rest; then names, in its summary, each engine whose latest finished run lost its sources
-   (storage/health.py);
-4. re-derives past data when a deploy changed a parser or rule (collection/derived.py: re-extraction, mentions,
-   light analyses), else rebuilds mentions, page mentions and the light analyses when the configuration (brands,
-   domain labels, declared types and words, active prompts: storage/config_tables.py) changed; reads stored pages
-   again when the
-   page-extraction rules changed (tasks/fetch_page.reextract(), for up to TICK["pages_reextract_s"], later ticks
-   carry on); queues the backfills requested in the app.
-   The re-derivation runs while the pipeline is paused too (it calls nothing outside the database);
-5. looks up Google's redirects among the answers' sources for up to TICK["redirects_s"] and extracts those answers
-   again with the pages they lead to (collection/redirects.py);
+   intervals (next_slot()), so late ticks and collections by hand don't shift the schedule; without a key none is
+   opened, and the slot stays due for the next tick;
+3. sends what is queued, for the first time or again, polls every reply under way for up to TICK["collect_poll_s"],
+   and stores and reads those that are ready; later ticks get the rest;
+4. looks up Google's redirects among the replies' sources for up to TICK["redirects_s"]; a reply is read once its own
+   are done (collection/redirects.py). Then ends the collections with nothing left to wait for, and names, in its
+   summary, each engine whose latest ended collection lost its sources or can't be read (storage/health.py);
+5. rebuilds what is derived from the answers when a deploy changed a rule (collection/derived.py: mentions, light
+   analyses), or when the configuration (brands, domain labels, declared types and words, active prompts:
+   storage/config_tables.py) changed; reads stored pages again when the page-extraction rules changed
+   (tasks/fetch_page.reextract(), for up to TICK["pages_reextract_s"], later ticks carry on); queues the backfills
+   requested in the app. The rebuild runs while the pipeline is paused too (it calls nothing outside the database);
 6. queues each task's new items and works the queue until TICK["time_budget_s"] is up (jobqueue.py); the LLM
    tasks come first, and their sync work (a pool of parallel calls) gets at most TICK["llm_sync_s"] each, so
    fetch_page keeps its share of the time;
@@ -50,7 +48,8 @@ from datetime import datetime, timedelta, timezone
 import analysis
 import config
 import connectors
-from collection import derived, redirects, runs
+from collection import derived, reading, redirects, replies
+from extraction.store import write_coverage
 from storage import alerts, config_tables, db, health, logs, spend
 from storage.lock import tick_lock
 import jobqueue
@@ -73,7 +72,7 @@ def is_due(slot, every, now):
 
 
 def next_slot(slot, every, now):
-    """The slot a collection started at `now` uses: the first one at once, then the original slot moved forward by
+    """The slot a collection opened at `now` stands for: the first one at once, then the original slot moved forward by
     whole intervals (the latest not after now + SLACK). A late tick doesn't move the weekday or hour; slots missed
     while paused are skipped, not caught up."""
     if slot is None:
@@ -82,15 +81,11 @@ def next_slot(slot, every, now):
 
 
 def mark_collection(con, when):
+    """Commits, with the collections opened for the slot."""
     con.execute("INSERT INTO scheduler_state (task, last_started) VALUES ('collect', ?) "
                 "ON CONFLICT(task) DO UPDATE SET last_started = excluded.last_started",
                 (when.isoformat(timespec="seconds"),))
     con.commit()
-
-
-def collect_args(**kw):
-    return argparse.Namespace(**{"provider": None, "prompts": None, "dry_run": False, "force": False,
-                                 "retry_failed": False, **kw})
 
 
 def load_definitions(con):
@@ -119,50 +114,31 @@ def tick(con, dry_run):
     if not dry_run and (n := spend.fill(con)):
         summary.append(f"costs added to {n} rows")
 
+    if not dry_run and (read := reading.read_received(con)):
+        summary.append("stored replies read (" + ", ".join(f"{k} {v}" for k, v in read.items()) + ")")
+
     slot = last_collection(con)
     every = timedelta(days=config_tables.collect_every_days(con))
     if is_due(slot, every, now):
         print(f"{now:%Y-%m-%d %H:%M} UTC: a collection is due.")
-        touched = runs.start(con, collect_args(dry_run=dry_run))
-        summary.append(f"collection started ({', '.join(f'{p} run {r}' for r, p in touched.items()) or 'nothing to run'})")
-        # The slot is used only once a run exists for today (started now, or by hand earlier today). Nothing ran
-        # (no key, key rejected): the next tick tries again.
-        today = now.date().isoformat()
-        if not dry_run and (touched or con.execute("SELECT 1 FROM runs WHERE run_date = ?", (today,)).fetchone()):
-            mark_collection(con, next_slot(slot, every, now))
-        elif not dry_run:
-            print("No run started: the collection stays due; the next tick tries again.")
+        slot = next_slot(slot, every, now)
+        opened = replies.open_collections(con, config.PROVIDERS, "scheduled", slot.isoformat(timespec="seconds"),
+                                          dry_run=dry_run)
+        summary.append(f"collection opened ({', '.join(f'{p} {i}' for i, p in opened.items()) or 'none'})")
+        if opened:
+            mark_collection(con, slot)
+        elif not dry_run:   # no key: the slot is used only once a collection stands for it
+            print("No collection opened: it stays due; the next tick tries again.")
     else:
         print(f"Next collection: {slot + every:%Y-%m-%d %H:%M} UTC.")
-        touched = runs.start(con, collect_args(dry_run=dry_run, retry_failed=True))
-        if touched:
-            summary.append(f"retrying failed jobs of {', '.join(f'{p} run {r}' for r, p in touched.items())}")
 
     if not dry_run:
-        pending = runs.pending_runs(con, config.PROVIDERS)
-        if pending:
-            stored, left = runs.poll_pending(con, pending, config.TICK["collect_poll_s"])
-            summary.append(f"{stored} answers stored, {left} pending")
-        for run_id, provider in {**touched, **pending}.items():   # a run whose every submit failed is finished too
-            runs.finish_run(con, run_id, provider)
-        if undeclared := config_tables.undeclared_types(con):   # seed() printed the line that explains it
-            summary.append("labels of undeclared types: " + ", ".join(f"{t} {n}" for t, n in undeclared.items()))
-        for row in health.alerts(con):   # an engine whose answers lost their sources (storage/health.py)
-            print(f"Source health: {health.describe(row)}.")
-            summary.append(f"source health: {row['engine']} {row['state']} ({row['provider']} run {row['run_id']})")
-
-    if not dry_run and derived.due(con):
-        counts = derived.rebuild(con)   # a parser or rule changed in a deploy: re-derive past data (configuration too)
-        summary.append("rebuilt (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
-    elif not dry_run and analysis.config_changed(con):
-        counts = analysis.apply_config(con)   # brands, labels or prompts edited in the app
-        summary.append("configuration applied (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
-    if not dry_run and fetch_page.reextract_due(con):
-        # the page-extraction rules changed in a deploy: read stored pages again; later ticks do the rest
-        counts = fetch_page.reextract(con, seconds=config.TICK["pages_reextract_s"])
-        summary.append("pages re-extracted (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
-
-    if not dry_run:
+        providers = [p for p in config.PROVIDERS if replies.authorize(p)]
+        for provider in providers:
+            replies.submit_queued(con, provider)
+        stored, left = replies.poll_pending(con, providers, config.TICK["collect_poll_s"])
+        if stored or left:
+            summary.append(f"{stored} replies finished, {left} pending")
         try:
             looked_up = redirects.resolve(con, config.TICK["redirects_s"])
             if looked_up:
@@ -172,6 +148,25 @@ def tick(con, dry_run):
             traceback.print_exc()
             FAILED.append("redirects")
             summary.append(f"redirects: ERROR {type(e).__name__}: {str(e)[:200]}")
+        replies.end(con)
+        con.commit()
+        if undeclared := config_tables.undeclared_types(con):   # seed() printed the line that explains it
+            summary.append("labels of undeclared types: " + ", ".join(f"{t} {n}" for t, n in undeclared.items()))
+        for row in health.alerts(con):   # an engine whose answers lost their sources (storage/health.py)
+            print(f"Source health: {health.describe(row)}.")
+            summary.append(f"source health: {row['engine']} {row['state']} ({row['provider']} collection "
+                           f"{row['collection_id']})")
+
+    if not dry_run and derived.due(con):
+        counts = derived.rebuild(con)   # a rule changed in a deploy: past data follows it (configuration too)
+        summary.append("rebuilt (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
+    elif not dry_run and analysis.config_changed(con):
+        counts = analysis.apply_config(con)   # brands, labels or prompts edited in the app
+        summary.append("configuration applied (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
+    if not dry_run and fetch_page.reextract_due(con):
+        # the page-extraction rules changed in a deploy: read stored pages again; later ticks do the rest
+        counts = fetch_page.reextract(con, seconds=config.TICK["pages_reextract_s"])
+        summary.append("pages re-extracted (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
 
     if not dry_run:
         load_definitions(con)
@@ -312,6 +307,7 @@ def main():
         db.seed(con)
     except config_tables.ConfigError as e:
         raise SystemExit(f"Nothing loaded, the configuration folder has problems:\n{e}")
+    write_coverage(con)
     enabled = config_tables.scheduler_enabled(con)
     if not args.dry_run:
         heartbeat(con, enabled)
@@ -326,7 +322,7 @@ def main():
         if paused and not (derived.due(con) or spend.due(con) or fetch_page.reextract_due(con)):
             con.close()
             return
-        if paused:   # a deploy changed a parser, a rule or a price: past data brought up to date, which spends nothing
+        if paused:   # a deploy changed a rule or a price: past data brought up to date, which spends nothing
             with logs.capture("rebuild"):
                 print("Paused: bringing past data up to date after a code change.")
                 print(f"Costs added to {spend.fill(con)} rows.")

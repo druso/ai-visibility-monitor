@@ -116,7 +116,9 @@ def test_a_process_applies_the_schema_while_a_provider_blocks(world, monkeypatch
     with postgres() as url:
         con = db.connect()
         db.seed(con)
-        t = threading.Thread(target=tick.runs.start, args=(con, tick.collect_args()))
+        tick.replies.open_collections(con, ["oxylabs"], "manual", tick.replies.now(), {1})
+        con.commit()
+        t = threading.Thread(target=tick.replies.submit_queued, args=(con, "oxylabs"))
         t.start()
         try:
             assert blocked.wait(30)
