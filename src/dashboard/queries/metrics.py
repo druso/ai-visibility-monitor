@@ -390,9 +390,10 @@ def share_of_voice(con, f, by=(), brands=None):
         h = units
         brands = None if brands is None else [b for b in brands if b not in _our_other_brands(con, f)]
     named = h.groupby(["brand", *by]).size().rename("k").reset_index()
-    if brands is not None:   # every brand asked for, 0 where not named
+    if brands is not None or by and len(named):   # those asked for, or named at all, in every group: 0 if not named
         groups = ans[by].drop_duplicates() if by else pd.DataFrame(index=[0])
-        full = pd.DataFrame({"brand": list(brands)}).merge(groups, how="cross")
+        full = pd.DataFrame({"brand": list(named["brand"].unique() if brands is None else brands)})
+        full = full.merge(groups, how="cross")
         named = full.merge(named, on=["brand", *by], how="left").fillna({"k": 0})
         named["k"] = named["k"].astype(int)
     if by:
@@ -602,8 +603,8 @@ def trend(fn, con, f, since=None, **kw):
         weeks.append((stats.week_start(weeks[-1]) + timedelta(days=7)).isoformat())
     out = []
     for key, g in (weekly.groupby(keys) if keys else [((), weekly)]):
-        g = g.set_index("week").reindex(weeks, fill_value=0)
-        rolled = g[["k", "n"]].astype(int).rolling(f.weeks, min_periods=1).sum().astype(int)
+        g = g.set_index("week")[["k", "n"]].reindex(weeks, fill_value=0)   # not the text columns: they hold no 0
+        rolled = g.astype(int).rolling(f.weeks, min_periods=1).sum().astype(int)
         rolled = rolled.reset_index().rename(columns={"index": "week"})
         for c, v in zip(keys, key if isinstance(key, tuple) else (key,)):
             rolled[c] = v

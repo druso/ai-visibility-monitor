@@ -140,6 +140,15 @@ def test_compare_and_trend(con):
     assert t[["week", "k", "n"]].values.tolist() == [["2026-11-02", 2, 4], ["2026-11-09", 3, 5]]
 
 
+def test_the_trend_of_a_share_has_a_zero_for_a_brand_not_named_in_a_week(con):
+    """Nor in a week without answers: Rosewood Gardens is named in the second of these three only. In the third it is 0
+    of the brands named then."""
+    weeks = ["2026-10-26", "2026-11-02", "2026-11-09"]
+    t = m.trend(m.share_of_voice, con, m.Filters("oxylabs", "2026-11-15", 1), since=weeks[0])
+    for brand, counts in (("Rosewood Gardens", [(0, 0), (2, 5), (0, 1)]), (m.US, [(0, 0), (2, 5), (1, 1)])):
+        assert t[t["brand"] == brand][["week", "k", "n"]].values.tolist() == [[w, *c] for w, c in zip(weeks, counts)]
+
+
 def test_annotations_include_analysis_versions(con):
     con.execute("INSERT INTO annotations (date, engine, text) VALUES ('2026-11-04', 'chatgpt', 'model change')")
     a = m.annotations(con)
