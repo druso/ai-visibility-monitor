@@ -1,8 +1,7 @@
 """Whose a site and a page are, where labels and addresses disagree: a subdomain labelled apart from its parent, a label
 that moves, a page cited through an address on another's site. On the data of test_perspective.py, built anew for each
 test. Run with: DATABASE_URL= .venv/bin/pytest"""
-import json
-
+import builders
 import pytest
 from conftest import DATABASES, database
 from test_perspective import F, HALL, RIVER, build, by
@@ -37,20 +36,7 @@ def label(con, domain, type_, brand):
 
 
 def add_page(con, url, text=None, main=None, links=()):
-    page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen, status, alias_of) VALUES (?, ?, ?, "
-                       "'2026-11-02', ?, ?) RETURNING id", (url, f"https://{url}", url.split("/")[0],
-                                                            "alias" if main else "ok", main)).fetchone()[0]
-    if text:
-        con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (con.execute(
-            "INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route, links) "
-            "VALUES (?, '2026-11-03', ?, 9, ?, 'direct', ?) RETURNING id",
-            (page, url, text, json.dumps([{"url": u} for u in links]))).fetchone()[0], page))
-    return page
-
-
-def cite(con, response_id, page, rank):
-    con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
-                (response_id, page, rank))
+    return builders.page(con, url, text, links, alias_of=main, status="alias" if main else "ok")
 
 
 @pytest.mark.parametrize("cited", [False, True])   # the subdomains only linked to, or classified too
@@ -61,8 +47,8 @@ def test_a_subdomain_with_a_label_of_its_own_is_not_its_parents(fresh, cited):
     linked = [CABINS, SHOP, OPEN, "orchardhall.com"]
     page = add_page(con, "new.example/a", "# New", links=[f"https://{d}/z" for d in linked])
     if cited:
-        for rank, d in enumerate(linked, 1):
-            cite(con, 3, add_page(con, f"{d}/z"), rank)
+        for d in linked:
+            builders.source(con, 3, add_page(con, f"{d}/z"))
     analysis.apply_config(con)
 
     def links(brand):
@@ -89,8 +75,8 @@ def test_a_page_has_the_site_the_view_gives_it(fresh, brand):
     """metrics.page_sites() states them for pages no answer cites: the same as the view's for those cited."""
     con = fresh
     label(con, "nobrand.example", "official", None)
-    for rank, url in enumerate(("nobrand.example/a", "rosewoodgardens.com/a", "odd.example/a", "town.gov/a"), 1):
-        cite(con, 3, add_page(con, url), rank)
+    for url in ("nobrand.example/a", "rosewoodgardens.com/a", "odd.example/a", "town.gov/a"):
+        builders.source(con, 3, add_page(con, url))
     analysis.apply_config(con)
     con.execute("UPDATE domains SET type = 'bygone' WHERE domain = 'odd.example'")   # a type nobody declares
     con.execute("DELETE FROM domains WHERE domain = 'town.gov'")                     # not classified yet
@@ -119,12 +105,12 @@ def test_a_page_action_goes_by_the_main_address(fresh):
     moved = add_page(con, "orchardhall.eu/mill", main=other)
     rival = add_page(con, "rosewoodgardens.com/a", "# Roses\n\nRosewood Gardens.")
     for r in (3, 4):   # they name Rosewood Gardens first
-        cite(con, r, add_page(con, f"short.example/r{r}", main=rival), 4)
+        builders.source(con, r, add_page(con, f"short.example/r{r}", main=rival))
     for r in (3, 7):
-        cite(con, r, old, 1)
+        builders.source(con, r, old)
     for r in (3, 4, 7):
-        cite(con, r, short, 2)
-        cite(con, r, moved, 3)
+        builders.source(con, r, short)
+        builders.source(con, r, moved)
     analysis.apply_config(con)
 
     def fired(brand, page):
@@ -151,8 +137,8 @@ def test_the_source_to_own_goes_by_the_site_as_cited(fresh):
     short = add_page(con, "short.example/1", main=main)
     con.execute("UPDATE responses SET engine = 'gemini' WHERE id = 9")
     con.execute("DELETE FROM sources WHERE response_id IN (8, 9)")
-    cite(con, 8, short, 1)
-    cite(con, 9, short, 1)
+    builders.source(con, 8, short)
+    builders.source(con, 9, short)
     config_tables.set_setting(con, "Tester", "actions", {"min_answers": 1})
     analysis.apply_config(con)
     f = by(con, HALL)

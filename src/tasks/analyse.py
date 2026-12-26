@@ -17,7 +17,6 @@ cited pages, one job per analysis × item. docs/llm_analysis.md has the whole pi
 """
 import json
 from collections import defaultdict
-from datetime import datetime, timezone
 
 import config
 import jobqueue
@@ -29,7 +28,6 @@ from tasks import llm
 
 PAGE_MAX_CHARS = 40_000
 BACKFILL_KINDS = ("new", "failed", "older")
-KEYS_STATE = "answer_job_keys"   # scheduler_state row: answer job keys moved from extracted_hash to ANSWER_HASH
 
 
 def answer_hash(answer_md):
@@ -136,37 +134,8 @@ SWITCHED_ON = ("EXISTS (SELECT 1 FROM prompt_analyses pa WHERE pa.prompt_id = r.
                "AND u.run_date >= pa.since)")
 
 
-def migrate_answer_keys(con):
-    """Once per database: rewrite the answer jobs keyed on the answer's current extracted_hash (the old key) to
-    ANSWER_HASH, so the change of key queues nothing again. Jobs of an older extraction keep their key (history).
-    Returns the number of keys rewritten."""
-    if con.execute("SELECT 1 FROM scheduler_state WHERE task = ?", (KEYS_STATE,)).fetchone():
-        return 0
-    task = ITEM_TASKS["answer"]
-    n = 0
-    for j in con.execute("SELECT id, item_key, version FROM jobs WHERE task = ?", (task,)).fetchall():
-        name, rid, h = j["item_key"].split(":", 2)
-        r = con.execute("SELECT extracted_hash, answer_md FROM responses WHERE id = ?", (int(rid),)).fetchone()
-        if not r or h != r["extracted_hash"]:
-            continue
-        new = f"{name}:{rid}:{answer_hash(r['answer_md'])}"
-        if con.execute("SELECT 1 FROM jobs WHERE task = ? AND item_key = ? AND version = ?",
-                       (task, new, j["version"])).fetchone():
-            continue
-        con.execute("UPDATE jobs SET item_key = ? WHERE id = ?", (new, j["id"]))
-        n += 1
-    con.execute("INSERT INTO scheduler_state (task, last_started, version) VALUES (?, ?, ?) ON CONFLICT (task) DO NOTHING",
-                (KEYS_STATE, datetime.now(timezone.utc).isoformat(timespec="seconds"), "answer_md"))
-    con.commit()
-    if n:
-        print(f"[analyse_answer] {n} answer job keys moved from the extraction hash to the answer-text hash.")
-    return n
-
-
 def items(con, item_type, d, reanalyse):
     """The (key, version) pairs the sweep queues for one analysis."""
-    if item_type == "answer":
-        migrate_answer_keys(con)
     build = _answer_sql if item_type == "answer" else _page_sql
     sql, params = build(d, SWITCHED_ON, [d["name"]], jobqueue.not_queued)
     rows = con.execute(sql, (*params, ITEM_TASKS[item_type], d["version"], reanalyse)).fetchall()
@@ -178,8 +147,6 @@ def backfill_items(con, item_type, d, date_from=None, date_to=None, prompt_ids=N
     (inclusive; None = open), of the given prompts (default: those that have the analysis switched on, whatever the
     date), with no job of the current version that is queued, running, waiting or done. Their job keys by kind:
     {"new": [...], "failed": [...] (the job failed), "older": [...] (only results of an older version)}."""
-    if item_type == "answer":
-        migrate_answer_keys(con)
     if prompt_ids is None:
         scope = "EXISTS (SELECT 1 FROM prompt_analyses pa WHERE pa.prompt_id = r.prompt_id AND pa.analysis = ?)"
         params = [d["name"]]
@@ -314,8 +281,8 @@ def store(con, job, data, req, model):
         (d["name"], d["version"], item_type, item_id, job["id"], model,
          status(con, d, item_type, item_id, req["context"]["brands_found_list"]),
          json.dumps(data, ensure_ascii=False))).fetchone()[0]
-    con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value, number) "
-                    "VALUES (?,?,?,?,?,?,?)", [(result_id, *row) for row in flatten.flatten(data)])
+    con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) "
+                    "VALUES (?,?,?,?,?,?)", [(result_id, *row) for row in flatten.flatten(data)])
     return result_id
 
 

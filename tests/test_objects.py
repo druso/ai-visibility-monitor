@@ -6,6 +6,7 @@ import gzip
 import json
 import sqlite3
 
+import builders
 import pytest
 
 import analysis
@@ -206,12 +207,9 @@ def con(request, tmp_path, monkeypatch):
 def collect(c):
     """A run with the three replies, stored as an answer that arrives is."""
     db.seed(c)
-    run = c.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES "
-                    "('2026-12-22', 'oxylabs', '2026-12-22', 'done') RETURNING id").fetchone()[0]
-    prompt = c.execute("SELECT id FROM prompts ORDER BY id LIMIT 1").fetchone()[0]
-    for i, engine in enumerate(REPLIES, 1):
-        c.execute("INSERT INTO responses (id, run_id, prompt_id, engine, location, status) "
-                  "VALUES (?, ?, ?, ?, 'US', 'pending')", (i, run, prompt, engine))
+    run = builders.run(c, "2026-12-22")
+    for engine in REPLIES:
+        builders.answer(c, run, engine=engine, status="pending")
     c.commit()
     for i, (engine, raw) in enumerate(REPLIES.items(), 1):
         runs.store_result(c, i, engine, "oxylabs", raw, load_brands(c))
@@ -276,7 +274,7 @@ def test_products_ads_and_places_are_no_mention_and_no_source(con):
     assert rows(con, "SELECT url_key FROM pages") == [(GUIDE,)]   # nothing of theirs is ever fetched
     analysis.rebuild(con)
     assert rows(con, "SELECT COUNT(*) FROM mentions") == [(0,)]
-    assert rows(con, "SELECT DISTINCT n_brands, n_cited_domains, cited_ours FROM answer_facts") == [(0, 1, 0)]
+    assert rows(con, "SELECT DISTINCT n_cited FROM answer_facts") == [(1,)]
 
 
 @pytest.mark.parametrize("kind", ["shopping_products", "ads", "places"])

@@ -74,7 +74,6 @@ erDiagram
     runs ||--o{ responses : "collects"
     responses ||--o{ sources : "uses"
     pages ||--o{ sources : "is used in"
-    sources ||--|{ source_urls : "given as"
     sources ||--o{ quotes : "has"
     quotes ||--o{ quote_checks : "checked in"
     page_versions ||--o{ quote_checks : "checks"
@@ -128,10 +127,6 @@ erDiagram
         int response_id FK
         int page_id FK
         text role
-    }
-    source_urls {
-        int id PK
-        int source_id FK
     }
     quotes {
         int id PK
@@ -247,24 +242,21 @@ erDiagram
     scheduler_state {
         text task PK
     }
-    ticks {
-        int id PK
-    }
 ```
 
 Soft links (not enforced): `pages.current_version_id`, `pages.alias_of`, the `url_key` of `organic_results`, `offers`,
 `ads` and `places` ↔ `pages.url_key`, `domains.domain` ↔ the `domain` of `pages` and of those four, `jobs.item_key` ↔
 its item, `prompt_analyses.analysis` and `analysis_results.analysis` / `version` ↔ `analyses`. SQLite also has
 `answers_fts` (search index, keyed by `response_id`). One view, `source_details` (see [Light
-analyses](#light-analyses)). Foreign keys to `runs`, `pages` and `jobs`, and `responses.prompt_id`, don't cascade; the
-brand columns of `domains` and the facts tables, and `page_facts.version_id`, are set NULL; every other foreign key
-(`prompt_analyses.prompt_id` included) cascades on delete.
+analyses](#light-analyses)). Foreign keys to `runs`, `pages` and `jobs`, and `responses.prompt_id`, don't cascade;
+`domains.brand_id` and `page_facts.version_id` are set NULL; every other foreign key (`prompt_analyses.prompt_id`
+included) cascades on delete.
 
 Two kinds of derived data:
-- **Extracted** (`extraction.store.extract()`): what a raw reply contains: answer text, sources, URL variants, quotes,
-  organic results, products, offers, ads, places, search queries. Written once when the answer arrives; rewritten only
-  by a new extractor version, **in place on each row's natural key**, so ids survive and analyses can point at them. A
-  row the fixed parser no longer produces is deleted, with what hangs off it.
+- **Extracted** (`extraction.store.extract()`): what a raw reply contains: answer text, sources, quotes, organic
+  results, products, offers, ads, places, search queries. Written once when the answer arrives; rewritten only by a new
+  extractor version, **in place on each row's natural key**, so ids survive and analyses can point at them. A row the
+  fixed parser no longer produces is deleted, with what hangs off it.
 - **Analysis**: brand mentions, the brands of products, ads and places, quote checks, light analyses, LLM analyses.
   Reads extracted data, writes only its own tables; can be rebuilt at any time.
 
@@ -304,9 +296,9 @@ A brand rename updates `domain_labels.brand`. Past LLM results keep the old name
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `runs` | provider per collection day | `run_date`, `provider` (`oxylabs`, `brightdata`), `started_at`, `finished_at`, `status` (`running`, `done`, `partial`), `n_jobs`, `n_failed` |
-| `responses` | prompt × engine × location × sample in a run | `run_id`, `prompt_id`, `engine` (`chatgpt`, `gemini`, `google_ai_overview`, `google_ai_mode`), `location` (country code), `sample_no`, `status`, `attempts`, `request_id` (provider job id), `submitted_at`, `completed_at`, `error`, `model`, `answer_md`, `answer_text`, `raw_json`, `extractor_version` (parser version that extracted it, `extraction.extractor_version()`), `extracted_hash` (hash of the extraction output: unchanged = nothing rewritten), `not_told` (JSON list, see [Concepts](#concepts); NULL = not extracted since the column exists), `cost` and `cost_unit` (`USD`, `credits`: every finished attempt, at the price of its day; empty until one finishes; [deployment.md](deployment.md#spending)) |
-| `scheduler_state` | recurring task or one-off step | `task`, `last_started` (when it last ran), `version` (text or JSON); the rows are below |
+| `runs` | provider per collection day | `run_date`, `provider` (`oxylabs`, `brightdata`), `started_at`, `finished_at`, `status` (`running`, `done`, `partial`) |
+| `responses` | prompt × engine × location × sample in a run | `run_id`, `prompt_id`, `engine` (`chatgpt`, `gemini`, `google_ai_overview`, `google_ai_mode`), `location` (country code), `sample_no`, `status`, `attempts`, `request_id` (provider job id), `submitted_at`, `completed_at`, `error`, `model`, `answer_md`, `raw_json`, `extractor_version` (parser version that extracted it, `extraction.extractor_version()`), `extracted_hash` (hash of the extraction output: unchanged = nothing rewritten), `not_told` (JSON list, see [Concepts](#concepts); NULL = not extracted since the column exists), `cost` and `cost_unit` (`USD`, `credits`: every finished attempt, at the price of its day; empty until one finishes; [deployment.md](deployment.md#spending)) |
+| `scheduler_state` | recurring task, or state the pipeline keeps | `task`, `last_started` (when it last ran), `version` (text or JSON); the rows are below |
 
 The `scheduler_state` rows:
 
@@ -318,8 +310,6 @@ The `scheduler_state` rows:
 | `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of every parser's extractor version and `COVERS`, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick re-extracts, writes `coverage` and rebuilds brand matches, light analyses and quote checks |
 | `config` | `version`: `config_tables.config_version()` the last `analysis.apply_config()` applied |
 | `light` | when the light analyses were last rebuilt in full, and `analysis.light.version()` of that rebuild |
-| `answer_job_keys` | one-time migration: present = the answer jobs' keys are on the hash of `answer_md` (`tasks/analyse.py`) |
-| `page_refetch_off` | one-time migration: present = no fetched page carries a scheduled refetch date (`tasks/fetch_page.py`) |
 
 The `responses.status` values (collection sets them; extraction only switches an answer between `done` and
 `no_answer`, when a new parser finds an answer where there was none or the reverse) are:
@@ -336,10 +326,9 @@ The `responses.status` values (collection sets them; extraction only switches an
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `sources` | page an AI answer uses | `id`, `response_id`, `page_id` (→ `pages`), `role`, `marked`, `linked`, `rank` ([Concepts](#concepts)), `title` (of a page only linked: the link's text), `source_name` (the engine's label for the site), `description` (the summary the engine showed). Unique: `response_id`, `page_id` |
-| `source_urls` | distinct URL the engine gave for a source's page | `id`, `source_id`, `url` (raw: tracking tags and `#:~:text=` fragments kept), `position` (1 = first seen) |
+| `sources` | page an AI answer uses | `id`, `response_id`, `page_id` (→ `pages`), `url` (the first address the engine gave for the page, raw: tracking tags and `#:~:text=` fragments kept; any other is only in the reply), `role`, `marked`, `linked`, `rank` ([Concepts](#concepts)), `title` (of a page only linked: the link's text), `source_name` (the engine's label for the site), `description` (the summary the engine showed). Unique: `response_id`, `page_id` |
 | `quotes` | quote attached to a source | `id`, `source_id`, `kind` (`page`, `answer`), `text`, `position` |
-| `organic_results` | Google organic result of an AI Overview search | `id`, `response_id`, `rank` (Google's position, unique per answer), `url`, `url_key` (to compare with `pages.url_key`; no `pages` row), `domain`, `title` |
+| `organic_results` | Google organic result of an AI Overview search | `id`, `response_id`, `rank` (the order among the results kept, 1 = first, unique per answer; not Google's own position number, which counts what isn't kept), `url`, `url_key` (to compare with `pages.url_key`; no `pages` row), `domain`, `title` |
 | `products` | product card of an answer or results page | `id`, `response_id`, `placement`, `position` (the reply's order within the placement; carousels follow one another), `name`, `description`, `rating`, `reviews` (how many), `badge` (the engine's label, "Gardener's choice"). Unique: `response_id`, `placement`, `position` |
 | `offers` | merchant's price for a product | `id`, `product_id`, `position`, `merchant`, `price`, `price_before` (the price struck through), `currency` (see [Prices](#prices)), `url`, `url_key`, `domain`. Unique: `product_id`, `position` |
 | `ads` | ad of an answer or results page | `id`, `response_id`, `placement`, `position`, `kind`, `advertiser`, `title`, `description`, `price`, `price_before`, `currency`, `url`, `url_key`, `domain`. Unique: `response_id`, `placement`, `position` |
@@ -361,21 +350,21 @@ SQLite the FTS5 query syntax as typed, so the same query can behave differently 
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `mentions` | tracked brand named in an answer | `response_id`, `brand_id`, `first_pos` (1 = first tracked brand named), `first_char`, `mention_count`, `snippet` (text around the first match) |
+| `mentions` | tracked brand named in an answer | `response_id`, `brand_id`, `first_pos` (1 = first tracked brand named), `mention_count`, `snippet` (text around the first match) |
 | `product_brands`, `ad_brands`, `place_brands` | tracked brand in a product, an ad or a place | `product_id` / `ad_id` / `place_id`, `brand_id`. Same patterns as `mentions` (`analysis.mentions.object_brands()`); an ad's advertiser and title are matched each on its own |
 | `quote_checks` | page quote × version of its page | `quote_id`, `version_id`, `found` (0/1): whether the passage is on that version (`analysis.quotes.check_quotes()`, against the source's page or the page it is an alias of) |
-| `domains` | domain of a page, organic result, offer, ad, place or fetch | `type` (see [Domain types](#domain-types)), `brand_id` (role `official`: its owner; `reseller`: the brand it resells), `type_source` (`csv`, `rule:institution`, `rule:lookalike`, NULL = unclassified). Also the scraper's `route` (learned start route: Oxylabs after direct was blocked twice), `blocked_count`, `last_ok` |
+| `domains` | domain of a page, organic result, offer, ad, place or fetch | `type` (see [Domain types](#domain-types)), `brand_id` (role `official`: its owner; `reseller`: the brand it resells). Also the scraper's `route` (learned start route: Oxylabs after direct was blocked twice) and `blocked_count` |
 | `domain_types` | domain type the instance declares | `type`, `type_group`, `role`: a copy of `settings.yaml`'s declaration, made equal to it at every start, so that `source_details` can join it. Not copied between databases |
 | `page_facts` | page | see [Light analyses](#light-analyses) |
 | `answer_facts` | answer with status `done` | see [Light analyses](#light-analyses) |
-| `source_facts` | source | `age_days`, `organic_rank`: see [Light analyses](#light-analyses) |
+| `source_facts` | source | `age_days`: see [Light analyses](#light-analyses) |
 
 **Durable.** Only added to, by extraction and the scraper: never deleted, so whatever hangs off a page (sources,
 the scraper's content) survives.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `pages` | page that is a source of an answer (organic results, offers, ads and places don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`, `first_seen` (run date of the first answer using it). The scraper's state: `status` (NULL = never fetched, also when put off for want of Oxylabs requests, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`; `oxylabs_youtube`, `oxylabs_reddit`: a [site method](development.md#site-methods)), `http_status` (the site's own; NULL when an Oxylabs reply names none), `last_fetched`, `next_fetch` (due again: a failed fetch's retry, a page put off by a run without Oxylabs requests left, whatever its status, or made due by hand; no scheduled refetch), `attempts` (failed fetches in a row), `last_error`, `current_version_id`, `alias_of` (the page a redirect or canonical link points to, or the one with the clean address of the same video or thread) |
+| `pages` | page that is a source of an answer (organic results, offers, ads and places don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`. The scraper's state: `status` (NULL = never fetched, also when put off for want of Oxylabs requests, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`; `oxylabs_youtube`, `oxylabs_reddit`: a [site method](development.md#site-methods)), `http_status` (the site's own; NULL when an Oxylabs reply names none), `last_fetched`, `next_fetch` (due again: a failed fetch's retry, a page put off by a run without Oxylabs requests left, whatever its status, or made due by hand; no scheduled refetch), `attempts` (failed fetches in a row), `last_error`, `current_version_id`, `alias_of` (the page a redirect or canonical link points to, or the one with the clean address of the same video or thread) |
 
 `url_key` (`common.urls.url_key()`) is the URL with `https`, a lower-case host without `www.` or a default port, no
 fragment, tracking tags or shop state (`common.urls.TRACKING`: `utm_*`, `gclid`, `fbclid`, `srsltid`, `mc_*`, `ref`,
@@ -388,13 +377,12 @@ a pure function of the URL given and re-extraction is deterministic. It identifi
 pinned by `tests/test_urls.py`, and re-extraction finds a source's page by it.
 
 **When the rules change**, `common.urls.VERSION` is bumped. The rebuild (the tick's, after a deploy, or
-`python src/rebuild.py`) then runs `extraction.store.remap_pages()` before re-extracting: each page's key is
-recomputed from its old key. A page whose new key is free takes it in place. If another page already has it, the two are
-one page: the one with a fetched version, or the one the other already redirects to, keeps (or takes, by swapping keys)
-the new key, the other becomes its alias (`status` `alias`, `alias_of`), as a redirect would; its aliases follow, and
-the earlier `first_seen` is kept. Ids never change, so versions, analyses and sources stay attached; nothing is fetched
-again. `pages.url` and the `url_key` of `organic_results`, `offers`, `ads` and `places` follow the new rules too. A
-second run changes nothing.
+`python src/rebuild.py`) then runs `extraction.store.remap_pages()` before re-extracting: each page's key is recomputed from its
+old key. A page whose new key is free takes it in place. If another page already has it, the two are one page: the one
+with a fetched version, or the one the other already redirects to, keeps (or takes, by swapping keys) the new key, the
+other becomes its alias (`status` `alias`, `alias_of`), as a redirect would; its aliases follow. Ids never change, so
+versions, analyses and sources stay attached; nothing is fetched again. `pages.url` and the `url_key` of
+`organic_results`, `offers`, `ads` and `places` follow the new rules too. A second run changes nothing.
 
 ### Tracing a page back to its answers
 
@@ -530,15 +518,14 @@ from the full markdown. An answer without images is stored as it is.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `page_versions` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown; of a video its title, description and transcript, of a thread its post and comments), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (current version only: gzip HTML, or on a [site method](development.md#site-methods)'s route its JSON reply, a Reddit one without its users), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs, and for YouTube), `cost` (Oxylabs routes: estimated USD), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; NULL = before versions: read again by `rebuild.py pages`) |
-| `page_mentions` | tracked brand named in a page version | `version_id`, `brand_id`, `first_pos`, `first_char`, `mention_count`, `snippet` |
+| `page_versions` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown; of a video its title, description and transcript, of a thread its post and comments), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (current version only: gzip HTML, or on a [site method](development.md#site-methods)'s route its JSON reply, a Reddit one without its users), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs, and for YouTube), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; another than the current one: read again by `rebuild.py pages`) |
+| `page_mentions` | tracked brand named in a page version | `version_id`, `brand_id`, `first_pos`, `mention_count`, `snippet` |
 
 **Job queue.** Written by `jobqueue.py` and the tasks, worked by `tick.py`.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: `<analysis>:<response id>:<md5 of answer_md, 16 hex>`, `<analysis>:<page id>:<version id>`, `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue since its version was no longer current), `priority`, `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `output` (validated JSON), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at`, `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
-| `ticks` | run of `tick.py` | `started_at`, `finished_at` (NULL = killed), `summary` |
+| `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: `<analysis>:<response id>:<md5 of answer_md, 16 hex>`, `<analysis>:<page id>:<version id>`, `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue since its version was no longer current), `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `output` (validated JSON), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at`, `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
 | `logs` | run of the tick or a CLI script | `source` (`tick`, `collect`, `scraper`, `llm_analysis`, `rebuild`), `started_at`, `finished_at` (NULL = running or killed), `status` (`running`, `ok`, `error`), `summary`, `text` (all its output; `storage/logs.py`) |
 | `llm_batches` | Azure OpenAI batch | `batch_id`, `task`, `model`, `n_jobs`, `submitted_at`, `status` (Azure's, as last polled; `gone` = Azure answered 404, its jobs queued again), `polled_at`, `finished_at`, `request_counts` (JSON), `errors`, `input_gz` / `output_gz` (the request and result lines, gzip) |
 
@@ -562,9 +549,9 @@ tasks `analyse_answer` and `analyse_page` (`tasks/analyse.py`); [llm_analysis.md
 | `prompt_analyses` | prompt × analysis switched on | `prompt_id`, `analysis`, `since` (UTC date switched on: answers from runs on or after it are analysed) |
 | `analysis_results` | analysis × item | `id`, `analysis`, `version`, `item_type` (`answer`, `page`), `response_id` (answer) or `version_id` (page version), `job_id`, `model`, `status` (`ok`; `false_match`: every trigger brand found is a false match confirmed by hand, left out of figures), `output` (the validated JSON), `created_at` |
 | `confirmed_false_matches` | brand × item confirmed by hand as a false match on Data quality (what a confirmation does: [llm_analysis.md](llm_analysis.md#results)) | `item_type` (`answer`, `page`), `item_id` (response id or page version id), `brand`, `editor`, `at` |
-| `analysis_fields` | value in a result | `result_id`, `record` (top-level list or object; `''` for a top-level scalar), `position` (1… in a list of objects, else 0), `field` (path inside, dots between levels), `n` (1… in a list of scalars, else 0), `value` (text), `number` (numbers and booleans) |
+| `analysis_fields` | value in a result | `result_id`, `record` (top-level list or object; `''` for a top-level scalar), `position` (1… in a list of objects, else 0), `field` (path inside, dots between levels), `n` (1… in a list of scalars, else 0), `value` (text; booleans `true` / `false`) |
 
-Deleting a `responses` row deletes its sources (with their URLs, quotes and checks), organic results, products (with
+Deleting a `responses` row deletes its sources (with their quotes and checks), organic results, products (with
 their offers), ads, places, search queries, mentions and analysis results (not its pages). Deleting a brand (in the app)
 deletes its mentions and its rows in `product_brands`, `ad_brands` and `place_brands`; its domain labels lose it. A
 brand named by a current analysis can be neither renamed nor deleted.
@@ -574,26 +561,17 @@ brand named by a current analysis can be neither renamed nor deleted.
 Cheap, deterministic facts (no LLM, no fetch) in `analysis/light.py`, written where the data arrives and rebuilt in full
 when brands, labels or a rule change (where they run, the `VERSION` bump: [development.md](development.md#light-analyses)).
 
-**Text facts** (`analysis/text.py`), the same columns for answers (`answer_facts`, from `answer_md`) and pages
-(`page_facts`, from the current version's `text_md`): `words` (plain text, Markdown and URLs removed), `headings`,
-`question_headings` (ending in `?`), `list_items`, `tables`, `md_links`, `prices` (amounts with USD, $,
-EUR, €, GBP, £, ISK or kr), `max_year` (latest year 2000–2099 named, outside URLs).
-
-**Brand order**, on both, from `mentions` / `page_mentions`: `n_brands`, `first_brand_id`, `names_ours`, `ours_first`
-(NULL when no tracked brand is named).
-
-`page_facts`, one row per page (an alias page gets its target's content; a page never fetched gets only the URL
-rules): `version_id`, `page_type`, `type_rule` (the rule that set it), `is_home` (path `/` or a language root:
-`/en`, `/en-us/`, `/index.html`), `path_depth`, text facts, brand order, `links_to_ours` (outbound links to our own
-sites).
+`page_facts`, one row per page (an alias page gets its target's content; a page never fetched gets only its type, from
+the URL rules): `version_id`, `page_type`, and of the version's text (`analysis/text.py`) `words` (plain text, Markdown
+and URLs removed) and `question_headings` (headings ending in `?`).
 
 `page_type` (`analysis/pages.py`), the first rule that matches. The instance's words are those of its `page_words`
 ([configuration.md](configuration.md#page-type-words)):
 
 1. On a domain whose type has the role `social`: `video` (YouTube, TikTok, Instagram reels, Facebook videos, Vimeo
    URLs), else `social_post`.
-2. On one whose type has the role `forum`, unless `is_home`: `thread`.
-3. `is_home`: `home`.
+2. On one whose type has the role `forum`, unless it is a home page: `thread`.
+3. `home`: a home page, i.e. the path `/` or a language root (`/en`, `/en-us/`, `/index.html`).
 4. `product`: a path segment is, or starts with followed by `-`, `product`, `products` or one of the instance's
    `product_paths` (so `products-from-the-north`); or the page's types (`meta_types`) include Product, Offer,
    AggregateOffer or one of the instance's `product_schemas`, and no article type (a Product nested in a blog post's
@@ -606,22 +584,16 @@ sites).
 7. `article`: types Article, NewsArticle, BlogPosting or `og:type` article; or dated (`published`) with 300+ words.
 8. Otherwise `other`.
 
-`answer_facts`, one row per `done` answer: text facts, brand order, `n_cited`, `n_listed` (sources by role),
-`n_linked` (cited sources linked in the text, counted in `n_cited` too), `n_cited_domains` (cited sites), `cited_ours`
-/ `cited_competitor` / `cited_third_party` (cited sites by owner: **a site counts once per answer**, however many of
-its pages the answer cites; they add up to `n_cited_domains`), `cited_unclassified` (of the third-party ones, not
-classified yet), `cites_ours`, `links_ours` (one of our sites is cited; is linked in the text: 0/1). Site shares are
-measured this way: e.g. our share = `SUM(cited_ours) / SUM(n_cited_domains)`. The dashboard's citation metrics count
-the same way from `source_details`, so that a perspective narrows "ours" to one brand's sites. In the facts of answers
-and pages "ours" is all our brands, whatever the perspective.
+`answer_facts`, one row per `done` answer: `words` (as above, of `answer_md`) and `n_cited` (the pages it cites).
 
 `source_facts`, one row per source: `age_days` (the answer's run date minus the page's `published` date, from its
 current version; NULL if unknown or later than the answer; approximate, as the current version may be later than
-the one the engine saw; known only for fetched, dated pages), `organic_rank` (AI Overview sources: the page's rank in
-the same search's organic results, matched on `url_key`).
+the one the engine saw; known only for fetched, dated pages).
 
 The view **`source_details`** joins every source with its answer (engine, provider, run date), page, domain
-(`domain_type`, `type_group`, `domain_role`, `domain_brand`, `owner`), `page_type` and source facts.
+(`domain_type`, `type_group`, `domain_role`, `domain_brand`, `owner`), `page_type` and `age_days`. Shares of cited sites
+are counted from it: **a site counts once per answer**, however many of its pages the answer cites
+([example](#example-share-of-cited-sites-by-owner-and-domain-type-per-engine)).
 
 ### Domain types
 
@@ -647,7 +619,7 @@ or the lookalike rule calls it a reseller of itself (so do other businesses name
 place). Check a lookalike hit's homepage before trusting it: other businesses share brand names (a restaurant abroad, a
 place with a similar name); a wrong hit becomes a label (`official`, no brand).
 
-**Owner** (in `source_details` and `answer_facts`, never stored): `ours` = a type with the role `official` and
+**Owner** (in `source_details`, never stored): `ours` = a type with the role `official` and
 a brand of kind `own` or `own_property`; `competitor` = the same with a competitor brand; `third_party` = everything
 else, resellers of our brands included. This owner doesn't depend on the perspective chosen in the dashboard: under one
 brand, the dashboard and the MCP server show the `ours` sites of your other brands as `our_other_brands`
@@ -739,7 +711,7 @@ ORDER BY answers DESC;
 
 ## Example: share of cited sites by owner and domain type, per engine
 
-A site counts once per answer (as in `answer_facts`).
+A site counts once per answer, however many of its pages it cites.
 
 ```sql
 WITH sites AS (
@@ -754,6 +726,8 @@ ORDER BY engine, answer_sites DESC;
 ```
 
 ## Example: Google organic results that are also AI Overview sources
+
+`url_key` matches the two, whatever the address each gave.
 
 ```sql
 SELECT o.response_id, o.rank AS organic_rank, o.url, s.rank AS aio_source_rank

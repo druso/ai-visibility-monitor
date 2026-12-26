@@ -89,7 +89,6 @@ class Answer:
     """One reply. Every list is in the reply's own order, `sources` by first appearance; `not_told`: the OBJECTS this
     reply couldn't tell, so that "none" and "not told" stay apart."""
     answer_md: str
-    answer_text: str
     model: str | None = None
     sources: list[Source] = field(default_factory=list)
     organic: list[Organic] = field(default_factory=list)

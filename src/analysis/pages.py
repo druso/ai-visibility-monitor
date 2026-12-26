@@ -46,10 +46,6 @@ def is_home(url):
     return p == "/" or bool(LANG_ROOT.match(p))
 
 
-def path_depth(url):
-    return len([s for s in path(url).split("/") if s])
-
-
 def page_type(url, domain_type, version=None):
     """(page_type, rule). `version`: None when the page has no content, else a dict with title, meta_types (list),
     published, words and heading_brands (tracked brands named in its headings)."""

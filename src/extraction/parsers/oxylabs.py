@@ -220,7 +220,7 @@ def _chatgpt(j):
             chatgpt.mark_quotes(stream.marks, marked, md)
         used = marked + links + sources(found or [], common.IN_LIST)
         not_told = [LISTED] if found is None else []
-    return Answer(md, j.get("response_text") or "", j.get("llm_model"), common.usable(used), not_told=not_told,
+    return Answer(md, j.get("llm_model"), common.usable(used), not_told=not_told,
                   products=_chatgpt_products(j), ads=_chatgpt_ads(j), places=_places(j),
                   search_queries=common.texts(j.get("search_queries")))
 
@@ -264,7 +264,7 @@ def _gemini(j):
     used = common.cits(j.get("citations"), common.MARKED, quote_field="text") \
         + _md_links(j.get("markdown_text") or "") \
         + common.cits((j.get("additional_results") or {}).get("sources_results"), common.IN_LIST)
-    return Answer(gemini_md_clean(raw), j.get("response_text") or "", j.get("model"), common.usable(used))
+    return Answer(gemini_md_clean(raw), j.get("model"), common.usable(used))
 
 
 def _ai_mode(j, page):
@@ -283,7 +283,7 @@ def _ai_mode(j, page):
                         offers=common.offer(p.get("merchant"), p.get("url"), (p.get("price"), p.get("price_str")),
                                             (p.get("price_old"), p.get("price_old_str")), p.get("currency")))
                 for p in common.cards(j.get("products")) if (name := common.text(p.get("title")))]
-    return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used), products=products,
+    return Answer(md or text, sources=common.usable(used), products=products,
                   ads=_sponsored(j), places=_places(j))
 
 
@@ -323,7 +323,7 @@ def _ai_overview(j, page):
         used = common.collect_links(aio, common.MARKED)
     md = google.answer_md(page)
     serp = j.get("results") if isinstance(j.get("results"), dict) else {}
-    return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used),
+    return Answer(md or text, sources=common.usable(used),
                   organic=common.organic(serp.get("organic")), products=_popular_products(serp), ads=_paid(serp))
 
 

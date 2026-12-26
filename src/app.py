@@ -54,6 +54,10 @@ except config_tables.ConfigError as e:
              icon=":material/error:")
     st.code(str(e), language=None)
     st.stop()
+except db.OldDatabase as e:   # a SystemExit, which Streamlit would swallow and leave the page loading for ever
+    st.title("The database can't be used")
+    st.error(str(e), icon=":material/error:")
+    st.stop()
 filters = common.sidebar_filters()
 
 

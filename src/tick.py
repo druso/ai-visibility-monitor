@@ -37,8 +37,8 @@ definitions. A running tick:
     python src/tick.py --dry-run  # what is due and what would be queued; calls no API, writes only the schema and seeds
 
 Only one tick runs at a time (storage/lock.py: a Postgres advisory lock, or a file lock next to the SQLite file); a
-second one, or collect.py, exits at once. Output goes to stdout (Railway's logs) and, whole, to the `logs` table (storage/logs.py); each tick is also
-recorded in the `ticks` table with a summary line.
+second one, or collect.py, exits at once. Output goes to stdout (Railway's logs) and, whole and with
+a summary line, to the `logs` table (storage/logs.py).
 """
 import argparse
 import json
@@ -342,14 +342,9 @@ def main():
             print(f"Tick done: {tick(con, True)}")
             return
         with logs.capture("tick") as log:
-            tick_id = con.execute("INSERT INTO ticks (started_at) VALUES (?) RETURNING id",
-                                  (jobqueue.now(),)).fetchone()["id"]
-            con.commit()
             summary = tick(con, False)
             log.summary = summary
             print(f"Tick done: {summary}")
-            con.execute("UPDATE ticks SET finished_at = ?, summary = ? WHERE id = ?", (jobqueue.now(), summary, tick_id))
-            con.commit()
             if FAILED:
                 raise SystemExit(f"Tasks that crashed: {', '.join(FAILED)} (tracebacks above).")
         con.close()

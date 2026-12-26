@@ -4,6 +4,7 @@ analysis. Each must show an empty state, never an exception.
 Run with: .venv/bin/pytest"""
 import asyncio
 
+import builders
 import pytest
 import streamlit as st
 from mcp.client.client import Client
@@ -28,11 +29,9 @@ def path(tmp_path_factory, request):
     db.seed(con)
     if request.param == "analysis":
         analyse.sync_definitions(con)
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at, status) "
-                      "VALUES ('2026-11-02', 'oxylabs', '2026-11-02', 'partial') RETURNING id").fetchone()[0]
-    for (pid,) in con.execute("SELECT id FROM prompts").fetchall():
-        con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no) "
-                    "VALUES (?, ?, 'chatgpt', 'US', 1)", (run, pid))
+    run = builders.run(con, status="partial")
+    for (number,) in con.execute("SELECT number FROM prompts").fetchall():
+        builders.answer(con, run, number, status="queued")
     con.commit()
     assert bool(con.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]) == (request.param == "analysis")
     con.close()

@@ -1,4 +1,4 @@
-"""Extraction: a raw reply -> the answer text, its sources (one per page), their URL variants and quotes, Google organic
+"""Extraction: a raw reply -> the answer text, its sources (one per page) and their quotes, Google organic
 results, products with their offers, ads, places and search queries, stored: what extraction/model.py holds, whoever the
 provider. Runs once when an answer arrives, and again only when a parser changes (extractor versions,
 extraction/__init__.py): rows are then updated in place on their natural key, so their ids, which the analyses point at,
@@ -29,7 +29,7 @@ def _any(values):
 
 
 def by_page(sources):
-    """The sources merged per page (url_key): its strongest role, marked and linked if any of them is, every distinct
+    """The sources merged per page (url_key): its strongest role, marked and linked if any of them is, the first
     URL as given, the first non-empty title, name and description; every distinct page and answer quote. Ranked within
     each role in order of first appearance, pages that are only linked after the others."""
     pages = {}
@@ -40,7 +40,7 @@ def by_page(sources):
         role = next(r for r in STRONGEST if any(x.role == r for x in uses))
         p = {"url_key": key, "role": role,
              "marked": _any(x.marked for x in uses), "linked": _any(x.linked for x in uses),
-             "urls": list(dict.fromkeys(x.url for x in uses))}
+             "url": uses[0].url}
         for f in ("title", "source_name", "description"):
             p[f] = next((v for x in uses if (v := getattr(x, f))), "")
         for f in ("page_quotes", "answer_quotes"):
@@ -127,7 +127,7 @@ def _follow_redirects(con, response_id, answer):
 
 
 def extract(con, response_id, engine, provider, raw):
-    """Extract one answer from its raw reply and store it: answer text, sources (one per page), their URLs and
+    """Extract one answer from its raw reply and store it: answer text, sources (one per page) and their
     quotes, organic results, products and offers, ads, places, search queries, what the reply couldn't tell, and any new
     page. Rows are updated in place on their natural key, so their ids survive a re-extraction; only rows the parser no
     longer produces are deleted (with what hangs off them). If the output's hash is unchanged nothing is rewritten. The
@@ -143,10 +143,9 @@ def extract(con, response_id, engine, provider, raw):
         con.execute(f"UPDATE responses SET extractor_version = ?, {set_status} WHERE id = ?",
                     (version, status, response_id))
         return {"result": "unchanged", "new_text": False, "added": 0, "removed": 0}
-    con.execute(f"UPDATE responses SET answer_md = ?, answer_text = ?, model = ?, not_told = ?, "
+    con.execute(f"UPDATE responses SET answer_md = ?, model = ?, not_told = ?, "
                 f"extracted_hash = ?, extractor_version = ?, {set_status} WHERE id = ?",
-                (ext["answer_md"], ext["answer_text"], ext["model"], json.dumps(ext["not_told"]), h, version, status,
-                 response_id))
+                (ext["answer_md"], ext["model"], json.dumps(ext["not_told"]), h, version, status, response_id))
     if not isinstance(con, db.PgConnection):   # On Postgres the search index follows responses.answer_md.
         con.execute("DELETE FROM answers_fts WHERE response_id = ?", (response_id,))
         if ext["answer_md"]:
@@ -155,25 +154,18 @@ def extract(con, response_id, engine, provider, raw):
     used = ext["sources"]
     page_ids = {}
     if used:
-        # pages are durable (the scraper's state hangs off them): only new ones are added, and first_seen can only
-        # move earlier.
-        run_date = con.execute("SELECT u.run_date FROM responses r JOIN runs u ON u.id = r.run_id WHERE r.id = ?",
-                               (response_id,)).fetchone()[0]
-        con.executemany(
-            "INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?,?,?,?) ON CONFLICT (url_key) DO UPDATE "
-            "SET first_seen = excluded.first_seen WHERE excluded.first_seen < pages.first_seen",
-            [(p["url_key"], clean_url(p["urls"][0]), domain(p["urls"][0]), run_date) for p in used])
+        # pages are durable (the scraper's state hangs off them): only new ones are added.
+        con.executemany("INSERT INTO pages (url_key, url, domain) VALUES (?,?,?) ON CONFLICT (url_key) DO NOTHING",
+                        [(p["url_key"], clean_url(p["url"]), domain(p["url"])) for p in used])
         keys = list({p["url_key"] for p in used})
         page_ids = dict(con.execute(f"SELECT url_key, id FROM pages WHERE url_key IN ({_in(keys)})", keys).fetchall())
     source_ids, added, removed = _sync(
         con, "sources", "response_id", response_id, ["page_id"],
-        [{"page_id": page_ids[p["url_key"]], "role": p["role"], "marked": p["marked"], "linked": p["linked"],
-          "rank": p["rank"], "title": p["title"], "source_name": p["source_name"] or None,
+        [{"page_id": page_ids[p["url_key"]], "url": p["url"], "role": p["role"], "marked": p["marked"],
+          "linked": p["linked"], "rank": p["rank"], "title": p["title"], "source_name": p["source_name"] or None,
           "description": p["description"] or None} for p in used],
-        ["role", "marked", "linked", "rank", "title", "source_name", "description"])
+        ["url", "role", "marked", "linked", "rank", "title", "source_name", "description"])
     for sid, p in zip(source_ids, used):
-        _sync(con, "source_urls", "source_id", sid, ["url"],
-              [{"url": u, "position": i} for i, u in enumerate(p["urls"], 1)], ["position"])
         _sync(con, "quotes", "source_id", sid, ["kind", "text"],
               [{"kind": kind, "text": q, "position": i} for kind, field in (("page", "page_quotes"),
                                                                            ("answer", "answer_quotes"))
@@ -247,7 +239,7 @@ def remap_pages(con):
     would). Ids stay, so versions, analyses and sources keep pointing at them; nothing is fetched again. Idempotent.
     docs/database.md, "Tables", after `pages`. Returns counts."""
     pages = {r["id"]: dict(r) for r in con.execute(
-        "SELECT id, url_key, url, first_seen, current_version_id, alias_of FROM pages ORDER BY id")}
+        "SELECT id, url_key, url, current_version_id, alias_of FROM pages ORDER BY id")}
     by_key = {p["url_key"]: p for p in pages.values()}
     counts = Counter()
     for page in list(pages.values()):
@@ -283,8 +275,6 @@ def remap_pages(con):
         con.execute("UPDATE pages SET status = 'alias', alias_of = ?, next_fetch = NULL WHERE id = ?",
                     (target, drop["id"]))
         con.execute("UPDATE pages SET alias_of = ? WHERE alias_of = ?", (target, drop["id"]))
-        con.execute("UPDATE pages SET first_seen = ? WHERE id = ? AND first_seen > ?",
-                    (drop["first_seen"], keep["id"], drop["first_seen"]))
         for p in pages.values():
             if p["alias_of"] == drop["id"]:
                 p["alias_of"] = target

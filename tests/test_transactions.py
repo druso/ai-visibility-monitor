@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import pytest
 import requests
+from builders import FakeAzure
 
 import config
 import scraper
@@ -22,7 +23,7 @@ from conftest import DATABASES, database, external, needs_postgres, postgres
 from llm import definitions
 from storage import db
 from tasks import analyse
-from test_analyse import REPLY, TEXT, FakeAzure
+from test_analyse import REPLY, TEXT
 
 GOTO = "https://www.google.com/goto?url="
 PAGE = "<html><head><title>Gardens</title></head><body><article>" + f"<p>{TEXT}</p>" * 8 + "</article></body></html>"

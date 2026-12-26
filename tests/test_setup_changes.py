@@ -3,10 +3,12 @@ runs count, which prompts and engines are reported, the sentence, the Overview p
 Run with: .venv/bin/pytest"""
 import json
 
+import builders
 import pytest
 import streamlit as st
 from conftest import DATABASES, database
 
+from analysis import mentions
 from dashboard import definitions
 from dashboard.queries import metrics as m
 from mcpserver import tools
@@ -34,13 +36,11 @@ def con(request, tmp_path):
 def add_run(con, date, prompts=STEADY, status="done", answers=None):
     """A run asking these prompts (numbers) on both engines, each answer `done` unless `answers` says otherwise:
     {(number, engine) or engine: status}."""
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES (?, 'oxylabs', ?, ?) "
-                      "RETURNING id", (date, date, status)).fetchone()[0]
+    run = builders.run(con, date, status=status)
     for number in prompts:
         for engine in ENGINES:
             came = (answers or {}).get((number, engine)) or (answers or {}).get(engine) or "done"
-            con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status) "
-                        "SELECT ?, id, ?, 'US', 1, ? FROM prompts WHERE number = ?", (run, engine, came, number))
+            builders.answer(con, run, number, engine, status=came)
     con.commit()
     return run
 
@@ -258,15 +258,14 @@ def test_the_overview_says_it_under_the_tiles_and_the_table(con, tmp_path, monke
     for date in DATES[:3]:
         add_run(con, date)
     last = add_run(con, DATES[3])
-    hall = con.execute("SELECT id FROM brands WHERE name = ?", (HALL,)).fetchone()[0]
-    con.execute("INSERT INTO mentions (response_id, brand_id, first_pos, first_char, mention_count) "
-                "SELECT MIN(id), ?, 1, 0, 1 FROM responses WHERE run_id = ?", (hall, last))   # the table needs a brand
+    answer = con.execute("SELECT MIN(id) FROM responses WHERE run_id = ?", (last,)).fetchone()[0]
+    con.execute("UPDATE responses SET answer_md = ? WHERE id = ?", (HALL, answer))
+    mentions.mentions(con, [answer])   # the table needs a brand
     con.commit()
     assert lines(tmp_path, monkeypatch) == []
 
     def ask(number):
-        con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status) "
-                    "SELECT ?, id, 'chatgpt', 'US', 1, 'done' FROM prompts WHERE number = ?", (last, number))
+        builders.answer(con, last, number)
         con.commit()
     ask(3)
     everywhere = definitions.setup_text(changes(con), "visibility")

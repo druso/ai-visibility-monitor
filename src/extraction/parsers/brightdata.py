@@ -49,8 +49,8 @@ def _chatgpt(rec):
     links = [x for x in _links(rec) if chatgpt.own_link(x.url)]
     found = [rec.get(k) for k in ("search_sources", "search_sources_more")]
     listed = [x for items in found for x in common.cits(items, common.IN_LIST)]
-    return Answer(clean_md(raw_md), rec.get("answer_text") or "", rec.get("model"),
-                  common.usable(marked + links + listed), not_told=[LISTED] if found == [None, None] else [])
+    return Answer(clean_md(raw_md), rec.get("model"), common.usable(marked + links + listed),
+                  not_told=[LISTED] if found == [None, None] else [])
 
 
 def _gemini(rec):
@@ -73,16 +73,14 @@ def _links(rec):
 
 
 def _text_answer(rec, used, not_told=()):
-    text = rec.get("answer_text") or ""
-    return Answer(clean_md(rec.get("answer_text_markdown") or text), text, rec.get("model"), common.usable(used),
-                  not_told=list(not_told))
+    return Answer(clean_md(rec.get("answer_text_markdown") or rec.get("answer_text") or ""), rec.get("model"),
+                  common.usable(used), not_told=list(not_told))
 
 
 def parse(engine, rec):
     """One Bright Data Scraper API record as an extraction.model.Answer."""
     if engine == "google_ai_overview":
-        text = clean_md(rec.get("aio_markdown") or rec.get("aio_text") or "")
-        return Answer(text, rec.get("aio_text") or text, organic=_organic(rec),
+        return Answer(clean_md(rec.get("aio_markdown") or rec.get("aio_text") or ""), organic=_organic(rec),
                       sources=common.usable(common.collect_links(rec.get("aio_citations"), common.MARKED)))
     if engine == "chatgpt":
         return _chatgpt(rec)

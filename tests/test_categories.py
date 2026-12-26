@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import builders
 import pytest
 
 import analysis
@@ -56,20 +57,12 @@ SITES = ["pedalwick.example", "cogsworthy.example", "sprocket.example", "pedalwi
 
 def cited(con, answers=2):
     """`answers` answers, each citing a fetched page of every one of SITES."""
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at) VALUES ('2026-11-02', 'oxylabs', '2026-11-02') "
-                      "RETURNING id").fetchone()[0]
-    prompt = con.execute("SELECT id FROM prompts").fetchone()[0]
-    ids = [con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status, answer_md, "
-                       "extracted_hash) VALUES (?,?,'chatgpt','US',?,'done','A bicycle.','h') RETURNING id",
-                       (run, prompt, i)).fetchone()[0] for i in range(1, answers + 1)]
-    for rank, site in enumerate(SITES, 1):
-        pid = con.execute("INSERT INTO pages (url_key, url, domain, first_seen, status) VALUES (?,?,?,'2026-11-02','ok') "
-                          "RETURNING id", (site, f"https://{site}/x", site)).fetchone()[0]
-        vid = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                          "VALUES (?, '2026-11-03', 'h', 9, 'About bicycles.', 'direct') RETURNING id", (pid,)).fetchone()[0]
-        con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, pid))
+    run = builders.run(con)
+    ids = [builders.answer(con, run, text="A bicycle.") for _ in range(answers)]
+    for site in SITES:
+        page = builders.page(con, f"{site}/x", "About bicycles.")
         for r in ids:
-            con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)", (r, pid, rank))
+            builders.source(con, r, page)
     con.commit()
     analysis.apply_config(con)
     return ids
@@ -98,8 +91,6 @@ def test_the_figures_follow_the_declared_groups_and_roles(con):
     assert set(mix["group"]) == {"ours", "competitor", "untracked brand site", "reseller", "commerce", "press",
                                  "community", "reference", "institution", "other"}
     assert m.our_sites(con, F, [r[0] for r in con.execute("SELECT domain FROM domains")]) == {"pedalwick.example"}
-    assert con.execute("SELECT cited_ours, cited_competitor, cited_third_party, cited_unclassified FROM answer_facts") \
-        .fetchone()[:] == (1, 1, 9, 1)
 
 
 def test_the_view_and_the_code_have_the_same_owner_rule(con):
@@ -121,8 +112,7 @@ def test_the_actions_ask_for_roles(con):
 def test_our_rank_in_the_organic_results_is_found_by_role(con):
     rid = cited(con)[0]
     con.execute("UPDATE responses SET engine = 'google_ai_overview' WHERE id = ?", (rid,))
-    con.execute("INSERT INTO organic_results (response_id, rank, url, url_key, domain, title) VALUES "
-                "(?, 3, 'https://pedalwick.example/x', 'pedalwick.example/x', 'pedalwick.example', 'x')", (rid,))
+    builders.organic(con, rid, 3, "pedalwick.example/x")
     con.commit()
     assert seo.searches(con, F)["best_rank"].tolist() == [3]
 

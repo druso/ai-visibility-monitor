@@ -101,6 +101,10 @@ only the structure the parser reads (for an Oxylabs Google reply, the markdown a
 AI Overview fragments). No fixture comes from an instance's collected data: when a new reply shape needs a test, write
 a small reply of that shape.
 
+**Rows put into a database by hand** come from `tests/builders.py`, one function per row (`run`, `answer`, `page`,
+`version`, `source`, `organic`, `job`, `result`): the test names what it is about and the builder fills in the rest, so
+a change to a table is one change there. What a reply or a fetch would make goes through the code that stores it.
+
 **A new instance's first screens** are tested by `tests/test_empty_states.py`: every dashboard page (with and
 without a perspective) and every MCP tool on a database with the test configuration and a run whose jobs are all
 still queued, but no answers, pages or analysis results, with and without an analysis loaded. Each shows an empty
@@ -143,12 +147,12 @@ PYTHONPATH=<core>/src GEO_CONFIG_DIR=$PWD/config DATABASE_URL= <core>/.venv/bin/
 
 Some tests read files rather than run code, or hold every module of a kind to one rule:
 
-- `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns and
-  views, and neither changed without a new `db.SCHEMA_VERSION`.
+- `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns (order,
+  type, `NOT NULL`, default), keys, checks, indexes and views, but for the search index; neither changes without a new
+  `db.SCHEMA_VERSION`; the schema can be applied again, and a database of an earlier release is refused.
 - `tests/test_categories.py`: no list of site types and no word of one industry in the code, the schemas and the analysis
   template; the core works with nothing declared, and with a second made-up industry's types and words.
 - `tests/test_contract.py`: what every parser guarantees, over a reply per provider and engine; a new one adds its reply.
-- `tests/test_migrations.py`: a database of an earlier release, with or without a schema version, brought to this one.
 - `tests/test_layout.py`: imports go one way between packages ([development.md](development.md#code-layout)).
 - `tests/test_docs.py`: every relative link and anchor in the tracked Markdown resolves, and no tracked file points
   at local, untracked notes (everything needed is in these docs and the README).

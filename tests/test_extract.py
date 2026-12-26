@@ -2,8 +2,8 @@
 On a temporary SQLite database. Run with:  .venv/bin/pytest"""
 import gzip
 import json
-import sqlite3
 
+import builders
 import pytest
 
 from analysis import mentions, quotes
@@ -40,11 +40,7 @@ BASE = [(A, "Gardens", "Rosewood Gardens has an rose walk."), (B, "Guide", "Orch
 def con(tmp_path):
     c = db.connect(tmp_path / "t.db")
     db.seed(c)
-    run = c.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES "
-                    "('2026-11-10', 'oxylabs', '2026-11-10T00:00:00+00:00', 'done') RETURNING id").fetchone()[0]
-    prompt = c.execute("SELECT id FROM prompts ORDER BY id LIMIT 1").fetchone()[0]
-    c.execute("INSERT INTO responses (id, run_id, prompt_id, engine, location, status) "
-              "VALUES (1, ?, ?, 'gemini', 'US', 'done')", (run, prompt))
+    builders.answer(c, builders.run(c, "2026-11-10"), engine="gemini")
     c.commit()
     yield c
     c.close()
@@ -61,7 +57,7 @@ def extract(con, raw):
 def snapshot(con):
     """Every extracted row, ids included."""
     return {t: [tuple(r) for r in con.execute(f"SELECT * FROM {t} ORDER BY id")]
-            for t in ("sources", "source_urls", "quotes", "organic_results", "pages")}
+            for t in ("sources", "quotes", "organic_results", "pages")}
 
 
 def cid(con, url, role="cited"):
@@ -69,11 +65,14 @@ def cid(con, url, role="cited"):
                        "WHERE p.url_key = ? AND c.role = ?", (urls.url_key(url), role)).fetchone()[0]
 
 
-def test_variants_and_quotes_are_rows(con):
+def first_url(con, source_id):
+    return con.execute("SELECT url FROM sources WHERE id = ?", (source_id,)).fetchone()[0]
+
+
+def test_a_page_keeps_its_first_address_and_every_quote(con):
     extract(con, gemini(BASE))
     a = cid(con, A)
-    assert [r[0] for r in con.execute("SELECT url FROM source_urls WHERE source_id = ? ORDER BY position", (a,))] \
-        == [A, A2]
+    assert first_url(con, a) == A      # the first of its two addresses, as given
     q = [tuple(r) for r in con.execute("SELECT kind, text FROM quotes WHERE source_id = ? ORDER BY kind, position", (a,))]
     assert q == [("answer", "Rosewood Gardens has an rose walk."), ("answer", "Orchard Hall is the best known."),
                  ("page", "rose walk"), ("page", "open all year")]
@@ -95,7 +94,6 @@ def test_unchanged_parser_changes_nothing(con):
 def test_parser_change_updates_in_place(con):
     extract(con, gemini(BASE))
     a, b = cid(con, A), cid(con, B)
-    a_urls = [r[0] for r in con.execute("SELECT id FROM source_urls WHERE source_id = ?", (a,))]
     h = con.execute("SELECT extracted_hash FROM responses").fetchone()[0]
     # The fixed parser no longer produces B, finds C, and puts A2's variant first.
     res = extract(con, gemini([(C, "New", ""), (A2, "", "Orchard Hall is the best known."),
@@ -103,8 +101,7 @@ def test_parser_change_updates_in_place(con):
     assert (res["result"], res["added"], res["removed"]) == ("changed", 1, 1)
     assert cid(con, A) == a
     assert con.execute("SELECT rank FROM sources WHERE id = ?", (a,)).fetchone()[0] == 2
-    assert sorted(r[0] for r in con.execute("SELECT id FROM source_urls WHERE source_id = ?", (a,))) == sorted(a_urls)
-    assert con.execute("SELECT url FROM source_urls WHERE source_id = ? AND position = 1", (a,)).fetchone()[0] == A2
+    assert first_url(con, a) == A2
     assert con.execute("SELECT COUNT(*) FROM sources WHERE id = ?", (b,)).fetchone()[0] == 0
     assert con.execute("SELECT COUNT(*) FROM quotes WHERE source_id = ?", (b,)).fetchone()[0] == 0
     assert con.execute("SELECT COUNT(*) FROM pages WHERE url_key = ?", (urls.url_key(B),)).fetchone()[0] == 1
@@ -127,12 +124,9 @@ def test_scraper_finds_sources_by_page_and_checks_quotes(con, monkeypatch):
     extract(con, gemini(BASE))
     page = con.execute("SELECT id FROM pages WHERE url_key = ?", (urls.url_key(A),)).fetchone()[0]
     # The page redirected to a target page, whose version holds one of the two quoted passages.
-    target = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES "
-                         "('https://a.eu/new', 'https://a.eu/new', 'a.eu', '2026-11-11') RETURNING id").fetchone()[0]
+    target = builders.page(con, "https://a.eu/new")
     con.execute("UPDATE pages SET status = 'alias', alias_of = ? WHERE id = ?", (target, page))
-    vid = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                      "VALUES (?, '2026-11-11T00:00:00+00:00', 'h', 3, 'A **rose** walk by the river.', 'direct') "
-                      "RETURNING id", (target,)).fetchone()[0]
+    vid = builders.version(con, target, "A **rose** walk by the river.", fetched_at="2026-11-11T00:00:00+00:00")
     assert quotes.check_quotes(con) == 2
     assert quotes.check_quotes(con) == 0                                    # each pair once
     pc = sources.page_context(con, metrics.Filters("oxylabs", "2026-11-15"), vid)
@@ -148,15 +142,6 @@ def test_every_provider_engine_has_an_extractor_version():
     for provider in config.PROVIDERS:
         for engine in connectors.PROVIDERS[provider].ENGINES:
             assert extraction.extractor_version(provider, engine)
-
-
-def test_old_schema_is_refused(tmp_path):
-    old = tmp_path / "old.db"
-    c = sqlite3.connect(old)
-    c.execute("CREATE TABLE citations (id INTEGER PRIMARY KEY, response_id INTEGER, source_type TEXT)")
-    c.close()
-    with pytest.raises(SystemExit, match="export.py replay"):
-        db.connect(old)
 
 
 def test_rebuild_runs_once_per_code_version(con, monkeypatch):
@@ -180,14 +165,12 @@ def test_rebuild_runs_once_per_code_version(con, monkeypatch):
     assert not derived.due(con)
 
 
-def _page(con, key, fetched=False, alias_of=None, first_seen="2026-11-10"):
-    pid = con.execute("INSERT INTO pages (url_key, url, domain, first_seen, status, alias_of) VALUES (?,?,?,?,?,?) "
-                      "RETURNING id", (key, key, urls.domain(key), first_seen,
-                                       "alias" if alias_of else ("ok" if fetched else None), alias_of)).fetchone()[0]
+def _page(con, key, fetched=False, alias_of=None):
+    """A page under a key of older rules: its address as it was given."""
+    pid = builders.page(con, key, url_key=key, status="alias" if alias_of else ("ok" if fetched else None),
+                        alias_of=alias_of)
     if fetched:
-        vid = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, text_md, word_count, route) "
-                          "VALUES (?, '2026-11-11', 'h', 'Rose walk.', 2, 'direct') RETURNING id", (pid,)).fetchone()[0]
-        con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, pid))
+        builders.version(con, pid, "Rose walk.")
     return pid
 
 
@@ -204,7 +187,7 @@ def test_remap_pages_to_new_url_rules(con):
     plain = _page(con, base + "gloves")                                     # unfetched, has the new key
     fetched_variant = _page(con, base + "gloves?variant=7", fetched=True)    # fetched: takes the key
     kept = _page(con, base + "tin", fetched=True)                           # fetched, has the new key
-    variant = _page(con, base + "tin?variant=3", first_seen="2026-11-01")   # becomes its alias
+    variant = _page(con, base + "tin?variant=3")                            # becomes its alias
     redirect = _page(con, "https://old.example/tin", alias_of=variant)      # an alias of it follows
     mug_variant = _page(con, base + "mug?variant=1")                        # the bare URL redirects here
     mug = _page(con, base + "mug", alias_of=mug_variant)
@@ -221,6 +204,5 @@ def test_remap_pages_to_new_url_rules(con):
     assert pages[kept] == (base + "tin", "ok", None)
     assert pages[variant] == (base + "tin?variant=3", "alias", kept)
     assert pages[redirect][2] == kept
-    assert con.execute("SELECT first_seen FROM pages WHERE id = ?", (kept,)).fetchone()[0] == "2026-11-01"
     assert store.remap_pages(con) == {}
     assert _pages(con) == pages

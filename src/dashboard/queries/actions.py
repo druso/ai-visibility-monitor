@@ -478,9 +478,8 @@ def evidence(con, response_ids, page_id=None, domain=None):
     if page_id is None and domain is None:
         return df
     where = ("COALESCE(pg.alias_of, pg.id) = ?", page_id) if page_id is not None else ("pg.domain = ?", domain)
-    src = frame(con, "SELECT s.response_id, COALESCE(su.url, pg.url) AS url, q.text FROM sources s "
+    src = frame(con, "SELECT s.response_id, s.url, q.text FROM sources s "
                      "JOIN pages pg ON pg.id = s.page_id "
-                     "LEFT JOIN source_urls su ON su.source_id = s.id AND su.position = 1 "
                      "LEFT JOIN quotes q ON q.source_id = s.id AND q.kind = 'answer' "
                      f"WHERE {where[0]} AND s.role = 'cited' AND s.response_id IN ({_in(ids)})",
                 [where[1], *ids])

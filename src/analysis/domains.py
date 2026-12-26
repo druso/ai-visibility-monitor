@@ -37,8 +37,8 @@ def _institution(domain):
 
 
 def classify(domain, labels, brand_names):
-    """(type, brand or None, type_source) for a domain: the most specific label, else a rule, else unclassified.
-    type_source is 'csv' (a label, from the file or the app), 'rule:<name>' or None."""
+    """(type, brand or None, rule) for a domain: the most specific label, else a rule, else unclassified.
+    rule: 'csv' (a label, from the file or the app), 'rule:<name>' or None."""
     domain = domain.lower()
     match = most_specific(domain, labels)
     if match:
@@ -76,12 +76,11 @@ def sync(con, domains=None):
     labels = load_labels(con)
     rows = []
     for d in domains:
-        t, b, source = classify(d, labels, brands)
-        rows.append((d, t, brands.get(b), source))
+        t, b, _ = classify(d, labels, brands)
+        rows.append((d, t, brands.get(b)))
     con.executemany(
-        "INSERT INTO domains (domain, type, brand_id, type_source) VALUES (?,?,?,?) "
-        "ON CONFLICT (domain) DO UPDATE SET type = excluded.type, brand_id = excluded.brand_id, "
-        "type_source = excluded.type_source", rows)
+        "INSERT INTO domains (domain, type, brand_id) VALUES (?,?,?) "
+        "ON CONFLICT (domain) DO UPDATE SET type = excluded.type, brand_id = excluded.brand_id", rows)
     return len(rows)
 
 

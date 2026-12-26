@@ -4,6 +4,7 @@ answers-only analysis with two lists (objections, strengths), and more answers t
 Run with: .venv/bin/pytest"""
 import json
 
+import builders
 import metrics_db
 import pytest
 import streamlit as st
@@ -48,29 +49,19 @@ def path(tmp_path_factory):
     ct.set_setting(c, "test", f"report.{NAME}", REPORT)
     run, a1 = c.execute("SELECT run_id, id FROM responses WHERE answer_md LIKE 'Visit the Orchard%'").fetchone()
     b1 = c.execute("SELECT id FROM responses WHERE answer_md LIKE 'The Orchard Hall is in%'").fetchone()[0]
-    prompt = dict(c.execute("SELECT number, id FROM prompts").fetchall())
     job = c.execute("SELECT id FROM jobs").fetchone()[0]
 
-    def answer(number, sample, text):
-        return c.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status, answer_md, "
-                         "extracted_hash) VALUES (?, ?, 'gemini', 'US', ?, 'done', ?, 'h') RETURNING id",
-                         (run, prompt[number], sample, text)).fetchone()[0]
-
     def result(resp, verdict, entries=(), theme="visits"):
-        rid = c.execute("INSERT INTO analysis_results (analysis, version, item_type, response_id, job_id, model, "
-                        "status, output) VALUES (?, 'v', 'answer', ?, ?, 'm', 'ok', '{}') RETURNING id",
-                        (NAME, resp, job)).fetchone()[0]
-        rows = [("", 0, "verdict", 0, verdict), ("themes", 0, "", 1, theme)]
+        fields = [("", 0, "verdict", 0, verdict), ("themes", 0, "", 1, theme)]
         for record, enum, value, quote in entries:
-            rows += [(record, 1, enum, 0, value), (record, 1, "quote", 0, quote)]
-        c.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) "
-                      "VALUES (?, ?, ?, ?, ?, ?)", [(rid, *r) for r in rows])
+            fields += [(record, 1, enum, 0, value), (record, 1, "quote", 0, quote)]
+        builders.result(c, NAME, job, fields, answer_id=resp)
 
     result(a1, "recommended")
     result(b1, "recommended", [("strengths", "strength", "roses", "the roses are a joy")], theme="families")
-    result(answer(7, 50, "Orchard Hall is lovely but dear."), "mixed",
+    result(builders.answer(c, run, 7, "gemini", "Orchard Hall is lovely but dear."), "mixed",
            [("objections", "objection", "price", "but dear"), ("strengths", "strength", "tea_room", "lovely")])
-    result(answer(8, 51, "Orchard Hall costs 20 crowns."), "mixed")
+    result(builders.answer(c, run, 8, "gemini", "Orchard Hall costs 20 crowns."), "mixed")
     c.commit()
     apply_config(c)   # the new answers' brand mentions
     c.close()

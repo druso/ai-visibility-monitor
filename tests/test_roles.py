@@ -3,6 +3,7 @@ without telling its role, read by every query, worklist and trigger that counts 
 the three apart."""
 from collections import namedtuple
 
+import builders
 import pytest
 
 import analysis
@@ -28,41 +29,28 @@ def seed(con):
     db.seed(con)
     analyse.sync_definitions(con)
     con.execute("UPDATE prompt_analyses SET since = '2026-01-01'")
-    prompt = con.execute("SELECT prompt_id FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
+    prompt = con.execute("SELECT p.number FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
                          "WHERE p.branded = 0 AND pa.analysis = 'orchard_hall' ORDER BY p.number").fetchone()[0]
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at, status) "
-                      "VALUES ('2026-11-02', 'oxylabs', '2026-11-02', 'done') RETURNING id").fetchone()[0]
+    run = builders.run(con)
     pages, versions = {}, {}
     for domain in (CITED, LISTED, UNKNOWN, PLAIN):
-        url = f"https://{domain}/gardens"
-        pages[domain] = con.execute(
-            "INSERT INTO pages (url_key, url, domain, first_seen, status) VALUES (?, ?, ?, '2026-11-02', 'ok') "
-            "RETURNING id", (url, url, domain)).fetchone()[0]
+        pages[domain] = builders.page(con, f"{domain}/gardens", status="ok")
         if domain != PLAIN:
-            versions[domain] = con.execute(
-                "INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                "VALUES (?, '2026-11-03', ?, ?, 'Orchard Hall has a walled garden.', 'direct') RETURNING id",
-                (pages[domain], domain, config.SCRAPER["min_words"])).fetchone()[0]
-            con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (versions[domain], pages[domain]))
+            versions[domain] = builders.version(con, pages[domain], "Orchard Hall has a walled garden.",
+                                                word_count=config.SCRAPER["min_words"])
     uses = {"a": [(CITED, "cited"), (LISTED, "listed")], "b": [(LISTED, "listed")], "c": [(UNKNOWN, None)],
             "d": [(PLAIN, "cited"), (LISTED, "listed")]}
     answers = {}
-    for i, (name, sources) in enumerate(uses.items(), 1):
-        answers[name] = rid = con.execute(
-            "INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status, answer_md, extracted_hash, "
-            "not_told) VALUES (?, ?, ?, 'US', ?, 'done', 'Orchard Hall is old.', 'h', ?) RETURNING id",
-            (run, prompt, ENGINE, i, '["cited", "listed"]' if name == "c" else "[]")).fetchone()[0]
-        for rank, (domain, role) in enumerate(sources, 1):
+    for name, sources in uses.items():
+        answers[name] = rid = builders.answer(con, run, prompt, ENGINE, "Orchard Hall is old.",
+                                              not_told='["cited", "listed"]' if name == "c" else "[]")
+        for domain, role in sources:
             cited = None if role is None else int(role == "cited")
-            con.execute("INSERT INTO sources (response_id, page_id, role, marked, linked, rank) VALUES (?,?,?,?,?,?)",
-                        (rid, pages[domain], role, cited, cited, rank))
-        con.execute("INSERT INTO organic_results (response_id, rank, url_key, url, domain) "
-                    "VALUES (?, 1, 'https://organic.example/', 'https://organic.example/', 'organic.example')", (rid,))
-    job = con.execute("INSERT INTO jobs (task, item_key, version, status) VALUES ('other', 'k', 'v', 'done') "
-                      "RETURNING id").fetchone()[0]
+            builders.source(con, rid, pages[domain], role, marked=cited, linked=cited)
+        builders.organic(con, rid, 1, "organic.example")
+    job = builders.job(con, "other", status="done")
     for vid in versions.values():
-        con.execute("INSERT INTO analysis_results (analysis, version, item_type, version_id, job_id, model, status, "
-                    "output) VALUES ('orchard_hall', 'v', 'page', ?, ?, 'm', 'ok', '{}')", (vid, job))
+        builders.result(con, "orchard_hall", job, version_id=vid)
     con.commit()
     analysis.apply_config(con)
     return Seeded(con, answers, pages, versions)

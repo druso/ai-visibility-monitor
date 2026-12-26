@@ -51,29 +51,11 @@ def now(offset_days=0):
     return (datetime.now(timezone.utc) + timedelta(days=offset_days)).isoformat(timespec="seconds")
 
 
-REFETCH_OFF = "page_refetch_off"   # scheduler_state row: the scheduled refetch dates were cleared
-
-
-def clear_refetch_dates(con):
-    """Once per database: drop the refetch dates the former scheduled refetch set on fetched pages.
-    Returns the number of pages."""
-    if con.execute("SELECT 1 FROM scheduler_state WHERE task = ?", (REFETCH_OFF,)).fetchone():
-        return 0
-    n = con.execute("UPDATE pages SET next_fetch = NULL WHERE status = 'ok' AND next_fetch IS NOT NULL").rowcount
-    con.execute("INSERT INTO scheduler_state (task, last_started) VALUES (?, ?) ON CONFLICT (task) DO NOTHING",
-                (REFETCH_OFF, now()))
-    con.commit()
-    if n:
-        print(f"[{TASK}] Scheduled refetch is off: {n} fetched pages no longer due again.")
-    return n
-
-
 def refetch(con, page_ids=None):
     """Make fetched pages due now, by hand: the given ids, or every fetched page. An alias is asked for at its own
     address (leave_target()); an address of a video or thread counts as the page that holds its text. A new version, if
     the text changed, becomes the current one and is analysed like any new version. The caller commits. Returns the
     number of pages made due."""
-    clear_refetch_dates(con)
     if page_ids is None:
         return con.execute("UPDATE pages SET next_fetch = ? WHERE status = 'ok'", (now(),)).rowcount
     pages = con.execute(f"SELECT * FROM pages WHERE id IN ({','.join('?' * len(page_ids)) or 'NULL'})",
@@ -111,8 +93,8 @@ def page_for(con, url):
     row = con.execute("SELECT * FROM pages WHERE url_key = ?", (key,)).fetchone()
     if row:
         return row
-    return con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?,?,?,?) RETURNING *",
-                       (key, urls.clean_url(url), urls.domain(url), now()[:10])).fetchone()
+    return con.execute("INSERT INTO pages (url_key, url, domain) VALUES (?,?,?) RETURNING *",
+                       (key, urls.clean_url(url), urls.domain(url))).fetchone()
 
 
 LANG_SEGMENT = re.compile(r"^/([a-z]{2}(?:[-_][a-z]{2})?)(?:/|$)", re.I)
@@ -170,12 +152,11 @@ def store(con, page, out):
             version_id = con.execute(
                 "INSERT INTO page_versions (page_id, fetched_at, content_hash, final_url, title, description, "
                 "site_name, lang, published, modified, word_count, text_md, links, meta_types, html_gz, route, "
-                "location, cost, extractor_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+                "location, extractor_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
                 (target["id"], ts, ex["content_hash"], out["final_url"], ex["title"], ex["description"],
                  ex["site_name"], ex["lang"], ex["published"], ex["modified"], ex["word_count"], ex["text_md"],
                  json.dumps(ex["links"], ensure_ascii=False), json.dumps(ex.get("meta_types") or []),
-                 gzip.compress(out["body"]), out["route"], out["location"], out["cost"],
-                 extract.VERSION)).fetchone()[0]
+                 gzip.compress(out["body"]), out["route"], out["location"], extract.VERSION)).fetchone()[0]
             add_mentions(con, version_id, ex["mentions"])
         # The raw page is kept for the current version only.
         con.execute("UPDATE page_versions SET html_gz = NULL WHERE page_id = ? AND id != ? AND html_gz IS NOT NULL",
@@ -187,8 +168,6 @@ def store(con, page, out):
         light.page(con, target["id"])   # its facts, and those of pages that are aliases of it (this one included)
         if out["tried"][:1] == ["direct"] and out["route"] != "direct":
             learn_route(con, domain, out["route"])
-        con.execute("INSERT INTO domains (domain, last_ok) VALUES (?, ?) "
-                    "ON CONFLICT (domain) DO UPDATE SET last_ok = excluded.last_ok", (domain, ts))
     elif status in ("blocked", "failed"):
         attempts = page["attempts"] + 1
         delays = cfg()["retry_after_days"]
@@ -211,9 +190,8 @@ def store(con, page, out):
 def add_mentions(con, version_id, found):
     """A page version's brand mentions (common.brands.brand_mentions() of its text)."""
     con.executemany(
-        "INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count, snippet) "
-        "VALUES (?,?,?,?,?,?)",
-        [(version_id, h["brand_id"], h["first_pos"], h["first_char"], h["count"], h["snippet"]) for h in found])
+        "INSERT INTO page_mentions (version_id, brand_id, first_pos, mention_count, snippet) VALUES (?,?,?,?,?)",
+        [(version_id, h["brand_id"], h["first_pos"], h["count"], h["snippet"]) for h in found])
 
 
 STALE = "html_gz IS NOT NULL AND (extractor_version IS NULL OR extractor_version != ?)"
@@ -227,7 +205,7 @@ def reextract_due(con):
 def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
     """Read the stored page of the versions that older extraction rules read (all of them with everything) again, a
     site method's reply with that method, on or off, and any other as HTML, in place: the page didn't change, only the
-    reading of it, so the version keeps its id, date, route and cost, and gets the new text, word count, hash, metadata,
+    reading of it, so the version keeps its id, date and route, and gets the new text, word count, hash, metadata,
     links, brand mentions, quote checks and page facts. Only versions with their stored page (each page's current one)
     can be read again; older versions keep their text. A new text equal to another version of the same page (its hash
     taken) keeps the old text, stamped as read. Makes no request. Commits after every `batch` versions, so the
@@ -347,7 +325,6 @@ def scatter(rows):
 def sweep(con, version, reanalyse):
     """Due pages without a job of this scraper version. Only this version's jobs count, so a job failed by a bug
     is queued again once VERSION is bumped with the fix."""
-    clear_refetch_dates(con)
     queued = {r["item_key"] for r in con.execute(
         "SELECT item_key FROM jobs WHERE task = ? AND version = ? AND status != 'skipped'", (TASK, version))}
     return [r["key"] for r in scatter(scrape_list(con)) if r["key"] not in queued]

@@ -12,6 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import builders
 import metrics_db
 import numpy as np
 import pandas as pd
@@ -20,9 +21,10 @@ from mcp.client.client import Client
 from mcp.client.stdio import StdioServerParameters
 
 import mcp_server
+from conftest import mcp_reader, needs_postgres, postgres
 from dashboard.queries import metrics as m
 from mcpserver import GRANTED, descriptions, jsonify, role_sql, server, tools
-from storage import db
+from storage import db, export
 
 ROOT = Path(__file__).parent.parent
 
@@ -202,21 +204,15 @@ def cut_path(tmp_path_factory):
     con = metrics_db.build(p)
     ids = {text: con.execute("SELECT id FROM responses WHERE answer_md LIKE ?", (text + "%",)).fetchone()[0]
            for text in ("Visit the Orchard", "The Hidden Garden")}
-    for host, text, cited_by in (("b.example", "The Orchard Hall, then Rosewood Gardens.", ids.values()),
-                                 ("h.example", "Rosewood Gardens in spring.", [ids["Visit the Orchard"]])):
-        page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?, ?, ?, '2026-11-02') "
-                           "RETURNING id", (host + "/", f"https://{host}/", host)).fetchone()[0]
-        version = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, "
-                              "route) VALUES (?, '2026-11-03', ?, 9, ?, 'direct') RETURNING id",
-                              (page, host, text)).fetchone()[0]
-        con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (version, page))
-        con.executemany("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
-                        [(r, page, 5 + page) for r in cited_by])
+    for url, text, cited_by in (("b.example/", "The Orchard Hall, then Rosewood Gardens.", ids.values()),
+                                 ("h.example/", "Rosewood Gardens in spring.", [ids["Visit the Orchard"]])):
+        page = builders.page(con, url, text)
+        for r in cited_by:
+            builders.source(con, r, page)
     result = con.execute("SELECT id FROM analysis_results WHERE response_id = ?",
                          (ids["Visit the Orchard"],)).fetchone()[0]
-    con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) "
-                    "VALUES (?, 'missed_brands', 0, '', ?, ?)",
-                    [(result, i, b) for i, b in enumerate(("Bramble Hollow", "Garden Zeta", "Oak Pavilion"), 1)])
+    builders.result_fields(con, result, [("missed_brands", 0, "", i, b) for i, b in enumerate(
+        ("Bramble Hollow", "Garden Zeta", "Oak Pavilion"), 1)])
     con.commit()
     metrics_db.analysis.apply_config(con)
     con.close()
@@ -262,6 +258,25 @@ def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
     monkeypatch.setattr(tools.config, "PERSPECTIVE", "River Cabins")          # the instance opens on that brand
     assert error(path, tool, **args) == said
     assert call(path, tool, perspective=m.US, **args)["filters"]["us"] == m.US
+
+
+@needs_postgres
+def test_the_mcp_role_reads_every_tool(path, monkeypatch):
+    with postgres() as url:
+        export.to_postgres(path)
+        with mcp_reader(url) as (login_url, _), monkeypatch.context() as mp:
+            mp.setattr(db.config, "DATABASE_URL", login_url)
+            results = run(None, [(t, {**a, "end": "2026-11-08"} if t not in NO_WINDOW else a) for t, a in EVERY_CALL])
+            assert [(c, text) for c, (err, text) in zip(EVERY_CALL, results) if err] == []
+
+
+def test_a_pages_facts_are_named(path):
+    con = db.connect(path)
+    fetched = con.execute("SELECT id FROM pages WHERE current_version_id IS NOT NULL").fetchone()[0]
+    con.close()
+    facts = call(path, "get_page", page_id=fetched)["facts"]
+    assert set(facts) == {"version_id", "page_type", "words", "question_headings",
+                          "tracked_brands", "names_us", "us_first"}
 
 
 def test_answer_text_is_cut(path):
