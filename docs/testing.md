@@ -147,8 +147,8 @@ PYTHONPATH=<core>/src GEO_CONFIG_DIR=$PWD/config DATABASE_URL= <core>/.venv/bin/
 
 Some tests read files rather than run code, or hold every module of a kind to one rule:
 
-- `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns and
-  views, and neither changed without a new `db.SCHEMA_VERSION`.
+- `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns (order,
+  type, `NOT NULL`, default), keys, checks, indexes and views, but for the search index; and neither changed without a new `db.SCHEMA_VERSION`.
 - `tests/test_categories.py`: no list of site types and no word of one industry in the code, the schemas and the analysis
   template; the core works with nothing declared, and with a second made-up industry's types and words.
 - `tests/test_contract.py`: what every parser guarantees, over a reply per provider and engine; a new one adds its reply.
