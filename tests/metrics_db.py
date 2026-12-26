@@ -1,8 +1,7 @@
 """The hand-made database of test_metrics.py (every numerator and denominator counted there), shared with
 test_mcp.py."""
-import analysis
 import builders
-from storage import db
+from storage import config_tables, db, false_matches
 from tasks import analyse
 
 # Window: 4 weeks to 2026-11-08 (2026-10-12 .. 2026-11-08). Non-branded prompt 1, branded prompt B.
@@ -23,8 +22,10 @@ def build(path):
     db.seed(c)
     analyse.sync_definitions(c)
     c.execute("UPDATE prompt_analyses SET since = '2026-01-01'")
-    branded = c.execute("SELECT MIN(number) FROM prompts WHERE branded = 1").fetchone()[0]
-    assert not c.execute("SELECT branded FROM prompts WHERE number = 1").fetchone()[0]
+    naming = config_tables.prompts_naming(c)
+    numbers = dict(c.execute("SELECT number, id FROM prompts ORDER BY number").fetchall())
+    branded = next(n for n, i in numbers.items() if i in naming)
+    assert numbers[1] not in naming
 
     def answer(collection, prompt, engine, status, text=None):
         if status == "failed":
@@ -58,11 +59,9 @@ def build(path):
     result(ids["A1"], "ok", "key")
     result(ids["A2"], "ok", "passing")
     result(ids["A6"], "false_match", "passing", ["Orchard Hall"])
-    c.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) "
-              "VALUES ('answer', ?, 'Orchard Hall', 'test', '2026-11-14')", (ids["A6"],))   # confirmed by hand
+    false_matches.confirm(c, "test", "answer", ids["A6"], "Orchard Hall")
     # The SQLite search index (extraction fills it in the app); Postgres derives answer_tsv itself.
     c.execute("INSERT INTO answers_fts (answer_md, answer_id) SELECT answer_md, id FROM answers "
               "WHERE answer_md != ''")
     c.commit()
-    analysis.apply_config(c)
     return c

@@ -1,5 +1,5 @@
 """The configuration tables (storage/config_tables.py): seeding, the downloads round trip, edits and their log,
-rebuild on change (analysis.apply_config()), backfill requests. On a temporary SQLite database."""
+rebuild on change (light.rebuild()), backfill requests. On a temporary SQLite database."""
 import csv
 import io
 import json
@@ -11,7 +11,7 @@ from datetime import date
 import builders
 import pytest
 
-import analysis
+from analysis import light
 import config
 from conftest import DATABASES, database
 from llm import definitions, flatten, triggers
@@ -133,7 +133,7 @@ def test_a_database_in_use_does_not_read_the_files_it_has_the_rows_of(empty, fol
 
 
 @pytest.mark.parametrize("name, clear", [
-    ("brands.json", "DELETE FROM brands"), ("prompts.csv", "DELETE FROM prompts"),
+    ("brands.json", "UPDATE domain_labels SET brand_id = NULL; DELETE FROM brands"), ("prompts.csv", "DELETE FROM prompts"),
     ("domain_types.csv", "DELETE FROM domain_labels"),
     ("analyses/orchard_hall/report.yaml", "DELETE FROM settings WHERE key = 'report.orchard_hall'"),
     ("analyses/orchard_hall/explain.yaml", "DELETE FROM settings WHERE key = 'explain.orchard_hall'")])
@@ -141,7 +141,8 @@ def test_a_database_in_use_goes_on_without_a_bad_file(empty, folder, capsys, nam
     db.seed(empty)
     if name == "prompts.csv":
         empty.execute("DELETE FROM prompt_analyses")
-    empty.execute(clear)
+    for sql in clear.split("; "):
+        empty.execute(sql)
     empty.commit()
     before, (text, message) = rows(empty), BAD_FILES[name]
     (folder / name).write_text(text, encoding="utf-8")
@@ -286,38 +287,11 @@ def test_the_default_perspective_cant_be_deleted_or_made_a_competitor(con, monke
 
 def test_a_new_prompt_is_branded_from_our_brands_and_switched_on(con):
     pid = ct.add_prompt(con, ED, "Is Linden Hotel worth it?", "Z", "New", weight=1.5, analyses=["orchard_hall"])
-    row = con.execute("SELECT number, branded, weight FROM prompts WHERE id = ?", (pid,)).fetchone()
-    assert tuple(row) == (21, 1, 1.5)
+    row = con.execute("SELECT number, weight FROM prompts WHERE id = ?", (pid,)).fetchone()
+    assert tuple(row) == (21, 1.5) and pid in ct.prompts_naming(con)
     assert con.execute("SELECT since FROM prompt_analyses WHERE prompt_id = ?", (pid,)).fetchone()[0] == ct.today()
     with pytest.raises(ct.ConfigError, match="exists already"):
         ct.add_prompt(con, ED, "Is Linden Hotel worth it?", "Z", "New")
-
-
-# ---- Rebuild on change ---------------------------------------------------------------------------------------------
-
-def test_a_brand_edit_rebuilds_mentions_pages_and_branded(con):
-    analysis.apply_config(con)
-    rid = add_answer(con, "Try Foo Garden, then the Orchard Hall.")
-    builders.page(con, "a.eu/x", "Foo Garden is lovely")
-    con.commit()
-    analysis.apply_config(con)
-    assert brands_of(con, rid) == {"Orchard Hall"} and not analysis.config_changed(con)
-
-    ct.save_brand(con, ED, "Foo Garden", "own_property", ["foo garden"])
-    con.execute("UPDATE prompts SET text = 'Is Foo Garden good?' WHERE number = 1")   # a test shortcut: never in the app
-    con.commit()
-    assert analysis.config_changed(con)
-    counts = analysis.apply_config(con)
-    assert brands_of(con, rid) == {"Foo Garden", "Orchard Hall"}
-    assert con.execute("SELECT COUNT(*) FROM page_mentions").fetchone()[0] == 1
-    assert counts["branded_changed"] == 1
-    assert not analysis.config_changed(con)
-
-
-def test_a_label_edit_changes_the_config_version(con):
-    v = ct.config_version(con)
-    ct.save_label(con, ED, "example.eu", "review")
-    assert ct.config_version(con) != v
 
 
 # ---- Analyses ------------------------------------------------------------------------------------------------------
@@ -340,9 +314,9 @@ def test_a_definition_is_checked_against_the_brands_table(con):
 
 
 def test_a_backfill_request_is_queued_by_the_tick(con):
-    analysis.apply_config(con)
+    light.rebuild(con)
     rid = add_answer(con, "The Orchard Hall is lovely.")
-    analysis.apply_config(con)
+    light.rebuild(con)
     req = ct.request_backfill(con, ED, "orchard_hall", prompt_ids=[1], date_from="2026-11-01")
     assert analyse.run_backfills(con) == {req: {"new": 1, "failed": 0, "older": 0}}
     assert con.execute("SELECT item_key FROM jobs").fetchone()[0] == f"orchard_hall:{rid}:{analyse.answer_hash('The Orchard Hall is lovely.')}"

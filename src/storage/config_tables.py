@@ -1,15 +1,13 @@
 """The configuration tables: brands, prompts, domain labels, settings, annotations, backfill requests, and the log of
 every change (config_changes). The database is the source of truth. The files (brands.json, prompts.csv,
-domain_types.csv, analyses/<name>/report.yaml and explain.yaml) only seed empty tables (seed()), and the app downloads the tables back
-in the same formats to commit as the new seed.
+domain_types.csv, analyses/<name>/report.yaml and explain.yaml) only seed empty tables (seed()), and the app downloads
+the tables back in the same formats to commit as the new seed.
 
 Writes come from the dashboard's Configuration page: each one is validated, logged with the editor's name and
-committed. They change only configuration: what is derived from it (mentions, page mentions, prompts.branded, the
-light analyses) is rebuilt by the tick (or `rebuild.py`) when config_version() changes
-(analysis.apply_config()). No Streamlit here.
+committed. They change only configuration: the light analysis (analysis/light.py) reads it for what is collected from
+then on, and past records keep what they were read with (light_settings()). No Streamlit here.
 """
 import csv
-import hashlib
 import io
 import json
 import math
@@ -162,12 +160,10 @@ def analysis_folders(root=None, problems=None):
     return names
 
 
-def read_prompts_file(path=None, own_patterns=None, analyses=None, problems=None):
+def read_prompts_file(path=None, analyses=None, problems=None):
     """Rows of prompts.csv: number, group_code, group_name, text, external_id, analyses (`;`-joined), and optionally
-    intent and weight. `branded` is computed from our brands' patterns (default: those of brands.json). analyses: the
-    names that can be switched on (None = not checked). A row with a problem is left out."""
-    if own_patterns is None:
-        own_patterns = own_brand_patterns(read_brands_file() or {})
+    intent and weight. analyses: the names that can be switched on (None = not checked). A row with a problem is left
+    out."""
     path = path or config.PROMPTS_FILE
     rows, found, numbers, texts = [], [], {}, {}   # numbers, texts: the line each was first on
     columns = ("number", "group_code", "group_name", "text")
@@ -189,8 +185,7 @@ def read_prompts_file(path=None, own_patterns=None, analyses=None, problems=None
             found += [f"{path.name}, line {line}: {w}" for w in wrong]
             continue
         rows.append({**r, "number": int(number), "text": text, "external_id": r.get("external_id") or None,
-                     "analyses": names, "intent": (r.get("intent") or "").strip() or None, "weight": float(weight),
-                     "branded": int(names_own_brand(text, own_patterns))})
+                     "analyses": names, "intent": (r.get("intent") or "").strip() or None, "weight": float(weight)})
     _give(found, problems)
     return rows
 
@@ -405,8 +400,7 @@ def seed(con):
 
     brands_ = usable(read_brands_file) if "brands" in empty else {}
     names = None if fresh and brands_ is None else {*brand_names(con), *(brands_ or {})}
-    prompts = usable(read_prompts_file, own_patterns=[*own_patterns(con), *own_brand_patterns(brands_ or {})],
-                     analyses=None if unread else folders) if "prompts" in empty else []
+    prompts = usable(read_prompts_file, analyses=None if unread else folders) if "prompts" in empty else []
     labels_ = usable(_label_rows, brand_names=names) if "domain_labels" in empty else {}
     settings, reports, bad_report = {"scheduler": {"enabled": False}}, [], False
     for kind, file in FOLDER_SETTINGS.items():
@@ -434,19 +428,20 @@ def seed(con):
     n_new = 0
     for p in prompts:
         row = con.execute(
-            "INSERT INTO prompts (number, group_code, group_name, text, external_id, branded, intent, weight) "
-            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id",
-            (p["number"], p["group_code"], p["group_name"], p["text"], p["external_id"], p["branded"],
-             p["intent"], p["weight"])).fetchone()
+            "INSERT INTO prompts (number, group_code, group_name, text, external_id, intent, weight) "
+            "VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id",
+            (p["number"], p["group_code"], p["group_name"], p["text"], p["external_id"], p["intent"],
+             p["weight"])).fetchone()
         if not row:      # seeded at the same moment by another process (dashboard start and first tick)
             continue
         pid = row[0]
         con.executemany("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?) "
                         "ON CONFLICT DO NOTHING", [(pid, a, today()) for a in p["analyses"]])
         n_new += 1
-    con.executemany("INSERT INTO domain_labels (domain, type, brand, source, note) VALUES (?,?,?,?,?) "
+    ids = {b["name"]: b["id"] for b in brands(con)}
+    con.executemany("INSERT INTO domain_labels (domain, type, brand_id, source, note) VALUES (?,?,?,?,?) "
                     "ON CONFLICT (domain) DO NOTHING",
-                    [(d, r["type"], r["brand"], r["source"], r["note"]) for d, r in labels_.items()])
+                    [(d, r["type"], ids.get(r["brand"]), r["source"], r["note"]) for d, r in labels_.items()])
     # The main analysis: the first folder with a report; not while one is left out, since it stays once stored.
     if reports and not bad_report and not unread:
         settings["main_analysis"] = min(reports)
@@ -503,13 +498,18 @@ def undeclared_note(con):
 # ---- Readers --------------------------------------------------------------------------------------------------------
 
 def brands(con):
-    """Every brand: [{id, name, kind, patterns}], by name."""
+    """The tracked brands: [{id, name, kind, patterns}], by name. A deleted one isn't: brand_kinds()."""
     return [{"id": r["id"], "name": r["name"], "kind": r["kind"], "patterns": json.loads(r["patterns"])}
-            for r in con.execute("SELECT id, name, kind, patterns FROM brands ORDER BY name")]
+            for r in con.execute("SELECT id, name, kind, patterns FROM brands WHERE deleted_at IS NULL ORDER BY name")]
 
 
 def brand_names(con):
-    return [r[0] for r in con.execute("SELECT name FROM brands ORDER BY name")]
+    return [b["name"] for b in brands(con)]
+
+
+def brand_kinds(con):
+    """{name: kind today} of every brand past records can name: the tracked ones and the deleted."""
+    return {r["name"]: r["kind"] for r in con.execute("SELECT name, kind FROM brands")}
 
 
 def own_brand_patterns(brands_):
@@ -517,18 +517,26 @@ def own_brand_patterns(brands_):
     return [p for kind, patterns in brands_.values() if kind in OWN_KINDS for p in patterns]
 
 
-def own_patterns(con):
-    return own_brand_patterns({b["name"]: (b["kind"], b["patterns"]) for b in brands(con)})
-
-
 def names_own_brand(text, patterns):
     text = re.sub(r"\s+", " ", text)   # as common.brands.squeeze(): patterns are written with plain spaces
     return any(re.search(p, text, re.I) for p in patterns)
 
 
+def prompts_naming(con, brand=None):
+    """{prompt id} of the prompts whose text names one of our brands (or this one), by today's brands: for a prompt
+    shown without an answer. What an answer's question named is kept with it (question_brands)."""
+    patterns = own_brand_patterns({b["name"]: (b["kind"], b["patterns"]) for b in brands(con)
+                                   if brand in (None, b["name"])})
+    return {r[0] for r in con.execute("SELECT id, text FROM prompts") if names_own_brand(r[1], patterns)}
+
+
+LABELS = "SELECT l.domain, l.type, b.name AS brand, l.source, l.note FROM domain_labels l " \
+         "LEFT JOIN brands b ON b.id = l.brand_id"
+
+
 def labels(con):
     """{domain: (type, brand or None)} from domain_labels."""
-    return {r["domain"]: (r["type"], r["brand"]) for r in con.execute("SELECT domain, type, brand FROM domain_labels")}
+    return {r["domain"]: (r["type"], r["brand"]) for r in con.execute(LABELS)}
 
 
 def setting(con, key, default=None):
@@ -564,23 +572,14 @@ def actions_settings(con):
             "levers": {k: levers.get(k, v) for k, v in ACTION_DEFAULTS["levers"].items()}}
 
 
-def _hash(obj):
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
-
-
-def matching_hash(con):
-    """Hash of what brand matching, domain classification and the page-type rules read: brands, domain labels, and the
-    domain types and words settings.yaml declares (the light analyses' version includes it)."""
-    return _hash({"brands": [(b["name"], b["kind"], b["patterns"]) for b in brands(con)],
-                  "labels": sorted((d, t, b) for d, (t, b) in labels(con).items()),
-                  "types": config.DOMAIN_TYPES, "words": config.PAGE_WORDS})
-
-
-def config_version(con):
-    """Hash of brands, domain labels, declared types and words, and active prompts: when it changes, the tick
-    and rebuild.py rebuild what is derived from them (analysis.apply_config())."""
-    prompts = [tuple(r) for r in con.execute("SELECT id, text FROM prompts WHERE active = 1 ORDER BY id")]
-    return _hash({"matching": matching_hash(con), "prompts": prompts})
+def light_settings(con):
+    """Today's configuration that the light analysis reads, as JSON: the tracked brands, the domain labels, and the
+    domain types (with their roles) and page words settings.yaml declares. Part of its version (analysis/light.py), and
+    kept with it (light_versions.config)."""
+    return _json({"brands": sorted((b["id"], b["name"], b["kind"], b["patterns"]) for b in brands(con)),
+                  "labels": [tuple(r) for r in con.execute("SELECT domain, type, brand_id FROM domain_labels "
+                                                           "ORDER BY domain")],
+                  "types": {t: d["role"] for t, d in config.DOMAIN_TYPES.items()}, "words": config.PAGE_WORDS})
 
 
 def analysis_brands(con):
@@ -669,19 +668,20 @@ def check_brand(name, kind, patterns):
 
 
 def save_brand(con, editor, name, kind, patterns, old_name=None):
-    """Add a brand (old_name None) or change one (kind, patterns, or its name: a rename is refused while a current
-    analysis names the brand, and carries over to the domain labels; making the default perspective's brand a
-    competitor is refused). Logged and committed."""
+    """Add a brand (old_name None; one with a deleted brand's name brings that brand back) or change one (kind,
+    patterns, or its name: a rename is refused while a current analysis names the brand; making the default
+    perspective's brand a competitor is refused). Logged and committed."""
     name = (name or "").strip()
     check_brand(name, kind, patterns)
     before = None
     if old_name is not None:
-        row = con.execute("SELECT name, kind, patterns FROM brands WHERE name = ?", (old_name,)).fetchone()
-        if not row:
-            raise ConfigError(f"no brand named {old_name!r}")
-        before = {"name": row["name"], "kind": row["kind"], "patterns": json.loads(row["patterns"])}
-    if name != old_name and con.execute("SELECT 1 FROM brands WHERE name = ?", (name,)).fetchone():
+        before = _brand(con, old_name)
+    taken = con.execute("SELECT deleted_at FROM brands WHERE name = ?", (name,)).fetchone() if name != old_name else None
+    if taken and not taken[0]:
         raise ConfigError(f"a brand named {name!r} exists already")
+    if taken and before:
+        raise ConfigError(f"a deleted brand was named {name!r} and past answers still name it: add {name!r} instead, "
+                          "which brings it back")
     if old_name is not None and name != old_name and (used := analysis_brands(con).get(old_name)):
         raise ConfigError(f"{old_name!r} is named by the analysis {', '.join(used)}: change the analysis first")
     if old_name is not None and kind not in OWN_KINDS:
@@ -690,36 +690,39 @@ def save_brand(con, editor, name, kind, patterns, old_name=None):
     if before == after:
         return
     if before is None:
-        con.execute("INSERT INTO brands (name, kind, patterns) VALUES (?,?,?)",
+        con.execute("INSERT INTO brands (name, kind, patterns) VALUES (?,?,?) ON CONFLICT (name) DO UPDATE SET "
+                    "kind = excluded.kind, patterns = excluded.patterns, deleted_at = NULL",
                     (name, kind, json.dumps(patterns, ensure_ascii=False)))
     else:
         con.execute("UPDATE brands SET name = ?, kind = ?, patterns = ? WHERE name = ?",
                     (name, kind, json.dumps(patterns, ensure_ascii=False), old_name))
-        if name != old_name:
-            for d, t, n in con.execute("SELECT domain, type, note FROM domain_labels WHERE brand = ?",
-                                       (old_name,)).fetchall():
-                con.execute("UPDATE domain_labels SET brand = ? WHERE domain = ?", (name, d))
-                log(con, editor, "domain_labels", d, {"type": t, "brand": old_name, "note": n},
-                    {"type": t, "brand": name, "note": n})
     log(con, editor, "brands", name, before, after)
     con.commit()
 
 
-def delete_brand(con, editor, name):
-    """Delete a brand: refused while a current analysis names it, or while it is the default perspective. Domain labels lose it (an official site stays
-    official, with no tracked owner). Its mentions go with it (ON DELETE CASCADE)."""
-    row = con.execute("SELECT name, kind, patterns FROM brands WHERE name = ?", (name,)).fetchone()
+def _brand(con, name):
+    """A tracked brand as the change log keeps it. Raises ConfigError."""
+    row = con.execute("SELECT name, kind, patterns FROM brands WHERE name = ? AND deleted_at IS NULL",
+                      (name,)).fetchone()
     if not row:
         raise ConfigError(f"no brand named {name!r}")
+    return {"name": row["name"], "kind": row["kind"], "patterns": json.loads(row["patterns"])}
+
+
+def delete_brand(con, editor, name):
+    """Stop tracking a brand: refused while a current analysis names it, or while it is the default perspective. New
+    answers aren't searched for it and no filter offers it; what past records found stays. Domain labels lose it (an
+    official site stays official, with no tracked owner). Adding it again by its name brings it back."""
+    before = _brand(con, name)
     if used := analysis_brands(con).get(name):
         raise ConfigError(f"{name!r} is named by the analysis {', '.join(used)}: change the analysis first")
     _default_perspective_guard(con, name, "deleting it")
-    for d, t, n in con.execute("SELECT domain, type, note FROM domain_labels WHERE brand = ?", (name,)).fetchall():
-        con.execute("UPDATE domain_labels SET brand = NULL WHERE domain = ?", (d,))
-        log(con, editor, "domain_labels", d, {"type": t, "brand": name, "note": n}, {"type": t, "brand": None, "note": n})
-    con.execute("DELETE FROM brands WHERE name = ?", (name,))
-    log(con, editor, "brands", name, {"name": row["name"], "kind": row["kind"], "patterns": json.loads(row["patterns"])},
-        None)
+    for r in con.execute(f"{LABELS} WHERE b.name = ?", (name,)).fetchall():
+        con.execute("UPDATE domain_labels SET brand_id = NULL WHERE domain = ?", (r["domain"],))
+        log(con, editor, "domain_labels", r["domain"], {"type": r["type"], "brand": name, "note": r["note"]},
+            {"type": r["type"], "brand": None, "note": r["note"]})
+    con.execute("UPDATE brands SET deleted_at = ? WHERE name = ?", (now(), name))
+    log(con, editor, "brands", name, before, None)
     con.commit()
 
 
@@ -740,19 +743,25 @@ def label_problems(domain, type_, brand, brand_names, check_types=True):
     return out
 
 
+def _label(con, domain):
+    """A domain's label as the change log keeps it, or None."""
+    row = con.execute(f"{LABELS} WHERE l.domain = ?", (domain,)).fetchone()
+    return {k: row[k] for k in ("type", "brand", "note")} if row else None
+
+
 def save_label(con, editor, domain, type_, brand=None, note=None, source="app"):
     """Add or change a label. Logged and committed. Returns True if something changed."""
     domain, brand, note = domain.strip().lower(), (brand or None), (note or None)
     if problems := label_problems(domain, type_, brand, brand_names(con)):
         raise ConfigError("; ".join(problems))
-    row = con.execute("SELECT type, brand, note FROM domain_labels WHERE domain = ?", (domain,)).fetchone()
-    before = dict(zip(("type", "brand", "note"), row)) if row else None
+    before = _label(con, domain)
     after = {"type": type_, "brand": brand, "note": note}
     if before == after:
         return False
-    con.execute("INSERT INTO domain_labels (domain, type, brand, source, note) VALUES (?,?,?,?,?) "
-                "ON CONFLICT (domain) DO UPDATE SET type = excluded.type, brand = excluded.brand, "
-                "source = excluded.source, note = excluded.note", (domain, type_, brand, source, note))
+    brand_id = next((b["id"] for b in brands(con) if b["name"] == brand), None)
+    con.execute("INSERT INTO domain_labels (domain, type, brand_id, source, note) VALUES (?,?,?,?,?) "
+                "ON CONFLICT (domain) DO UPDATE SET type = excluded.type, brand_id = excluded.brand_id, "
+                "source = excluded.source, note = excluded.note", (domain, type_, brand_id, source, note))
     log(con, editor, "domain_labels", domain, before, after)
     con.commit()
     return True
@@ -763,8 +772,7 @@ def label_changes(con, path=None):
     {domain, type, brand, note, source, before}, before the table's {type, brand, note} or None; only_here: the domains
     labelled in the table alone, which an import leaves. A bad file raises ConfigError."""
     labels = _label_rows(path, brand_names(con))
-    here = {r["domain"]: {"type": r["type"], "brand": r["brand"], "note": r["note"]}
-            for r in con.execute("SELECT domain, type, brand, note FROM domain_labels")}
+    here = {r["domain"]: {"type": r["type"], "brand": r["brand"], "note": r["note"]} for r in con.execute(LABELS)}
     new, changed = [], []
     for d, r in labels.items():
         if here.get(d) != {k: r[k] for k in ("type", "brand", "note")}:
@@ -773,11 +781,11 @@ def label_changes(con, path=None):
 
 
 def delete_label(con, editor, domain):
-    row = con.execute("SELECT type, brand, note FROM domain_labels WHERE domain = ?", (domain,)).fetchone()
-    if not row:
+    before = _label(con, domain)
+    if not before:
         raise ConfigError(f"no label for {domain!r}")
     con.execute("DELETE FROM domain_labels WHERE domain = ?", (domain,))
-    log(con, editor, "domain_labels", domain, dict(zip(("type", "brand", "note"), row)), None)
+    log(con, editor, "domain_labels", domain, before, None)
     con.commit()
 
 
@@ -819,10 +827,9 @@ def add_prompt(con, editor, text, group_code, group_name, intent=None, weight=1.
     if con.execute("SELECT 1 FROM prompts WHERE text = ?", (text,)).fetchone():
         raise ConfigError("this prompt exists already (reactivate it instead)")
     number = (con.execute("SELECT MAX(number) FROM prompts").fetchone()[0] or 0) + 1
-    branded = int(names_own_brand(text, own_patterns(con)))
-    pid = con.execute("INSERT INTO prompts (number, group_code, group_name, text, branded, intent, weight) "
-                      "VALUES (?,?,?,?,?,?,?) RETURNING id",
-                      (number, group_code, group_name, text, branded, intent or None, float(weight))).fetchone()[0]
+    pid = con.execute("INSERT INTO prompts (number, group_code, group_name, text, intent, weight) "
+                      "VALUES (?,?,?,?,?,?) RETURNING id",
+                      (number, group_code, group_name, text, intent or None, float(weight))).fetchone()[0]
     for a in analyses:
         con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?)", (pid, a, today()))
     log(con, editor, "prompts", pid, None, {**_prompt(con, pid), "analyses": list(analyses)})
@@ -844,17 +851,6 @@ def update_prompt(con, editor, prompt_id, **fields):
                 (*changed.values(), prompt_id))
     log(con, editor, "prompts", prompt_id, {k: before[k] for k in changed}, changed)
     con.commit()
-
-
-def recompute_branded(con):
-    """prompts.branded from our brands' current patterns. The caller commits. Returns the prompts changed."""
-    pats, n = own_patterns(con), 0
-    for pid, text, branded in con.execute("SELECT id, text, branded FROM prompts").fetchall():
-        b = int(names_own_brand(text, pats))
-        if b != branded:
-            con.execute("UPDATE prompts SET branded = ? WHERE id = ?", (b, pid))
-            n += 1
-    return n
 
 
 def switch_analysis(con, editor, analysis, prompt_ids, on):
@@ -920,65 +916,6 @@ def save_analysis(con, editor, name, version, cfg, prompt, schema):
     log(con, editor, "analyses", name, {"version": before[0]} if before else None, {"version": version})
     con.commit()
     return not known
-
-
-# ---- False matches confirmed by hand --------------------------------------------------------------------------------
-# An analysis with a false_match_field only flags brands it thinks the text search mistook (an alert, Data quality).
-# A person confirms a flag here; only confirmed ones change the figures.
-
-ITEM_TABLES = {"answer": ("mentions", "answer_id"), "page": ("page_mentions", "text_id")}
-
-
-def trigger_brands(cfg):
-    """The tracked brands an analysis config's trigger names (`trigger: always` names none)."""
-    trigger = cfg.get("trigger")
-    return list(trigger.get("brands") or []) if isinstance(trigger, dict) else []
-
-
-def result_status(trigger, found, confirmed):
-    """`false_match` when the analysis's trigger brands found in the item are all confirmed false matches (nothing
-    real triggered it); else `ok`."""
-    hit = [b for b in trigger if b in found]
-    return "false_match" if hit and all(b in confirmed for b in hit) else "ok"
-
-
-def confirmed_false_matches(con, item_type, item_id):
-    return {r[0] for r in con.execute("SELECT brand FROM confirmed_false_matches WHERE item_type = ? AND item_id = ?",
-                                      (item_type, item_id))}
-
-
-def confirm_false_match(con, editor, item_type, item_id, brand, confirmed=True):
-    """Confirm (or withdraw) that `brand`, found by the text search in this answer or page text, is not that brand.
-    Logged; the item's analysis results get their status again. Returns True if something changed."""
-    if item_type not in ITEM_TABLES:
-        raise ConfigError(f"unknown item type {item_type!r}")
-    item_id, have = int(item_id), brand in confirmed_false_matches(con, item_type, int(item_id))
-    if have == confirmed:
-        return False
-    key = f"{item_type}:{item_id}:{brand}"
-    if confirmed:
-        con.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) VALUES (?,?,?,?,?)",
-                    (item_type, item_id, brand, editor, now()))
-        log(con, editor, "confirmed_false_matches", key, None, {"confirmed": True})
-    else:
-        con.execute("DELETE FROM confirmed_false_matches WHERE item_type = ? AND item_id = ? AND brand = ?",
-                    (item_type, item_id, brand))
-        log(con, editor, "confirmed_false_matches", key, {"confirmed": True}, None)
-    _restatus(con, item_type, item_id)
-    con.commit()
-    return True
-
-
-def _restatus(con, item_type, item_id):
-    table, col = ITEM_TABLES[item_type]
-    found = {r[0] for r in con.execute(f"SELECT b.name FROM {table} m JOIN brands b ON b.id = m.brand_id "
-                                       f"WHERE m.{col} = ?", (item_id,))}
-    confirmed = confirmed_false_matches(con, item_type, item_id)
-    for rid, cfg in con.execute(f"SELECT r.id, a.config FROM analysis_results r JOIN analyses a "
-                                f"ON a.name = r.analysis AND a.version = r.version WHERE r.{col} = ?",
-                                (item_id,)).fetchall():
-        con.execute("UPDATE analysis_results SET status = ? WHERE id = ?",
-                    (result_status(trigger_brands(json.loads(cfg)), found, confirmed), rid))
 
 
 # ---- The scheduler switch ---------------------------------------------------------------------------------------------
@@ -1077,7 +1014,7 @@ def prompts_csv(con):
 
 
 def domain_types_csv(con):
-    rows = con.execute("SELECT domain, type, brand, source, note FROM domain_labels ORDER BY domain").fetchall()
+    rows = con.execute(f"{LABELS} ORDER BY l.domain").fetchall()
     return _csv(["domain", "type", "brand", "source", "note"], [tuple(v or "" for v in r) for r in rows])
 
 

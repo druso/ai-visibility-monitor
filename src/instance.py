@@ -39,8 +39,7 @@ def check(folder):
             problems += _perspective(settings["PERSPECTIVE"], brands)
         analyses = config_tables.analysis_folders(folder / "analyses", unread := [])
         problems += unread
-        config_tables.read_prompts_file(prompts_file, own_patterns=[], analyses=None if unread else analyses,
-                                        problems=problems)
+        config_tables.read_prompts_file(prompts_file, None if unread else analyses, problems)
         config_tables.read_labels_file(labels_file, brands, problems, check_types=not bad.keys() & {"", "domain_types"})
         for name in analyses:
             _check_analysis(folder / "analyses" / name, brands, problems, warnings)
@@ -147,7 +146,7 @@ def branded_prompts(brand=None):
     if brand is not None and brand not in brands:
         raise ValueError(f"no brand named {brand!r} in {config.BRANDS_FILE.name}")
     patterns = config_tables.own_brand_patterns(brands) if brand is None else brands[brand][1]
-    return {p["number"] for p in config_tables.read_prompts_file(own_patterns=patterns) if p["branded"]}
+    return {p["number"] for p in config_tables.read_prompts_file() if config_tables.names_own_brand(p["text"], patterns)}
 
 
 def site(domain):

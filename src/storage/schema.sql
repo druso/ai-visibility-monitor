@@ -10,7 +10,6 @@ CREATE TABLE IF NOT EXISTS prompts (
     group_name  TEXT,
     text        TEXT NOT NULL UNIQUE,    -- never edit in place: a reworded prompt is a new row
     external_id TEXT,                    -- the same prompt's id in another tracking tool, for comparison
-    branded     INTEGER NOT NULL,        -- 1 if the prompt names one of our brands
     active      INTEGER NOT NULL DEFAULT 1,
     intent      TEXT,                    -- free label (informational, commercial, …), edited in the app
     weight      REAL NOT NULL DEFAULT 1, -- importance in the actions' score
@@ -21,7 +20,8 @@ CREATE TABLE IF NOT EXISTS brands (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE,
     kind        TEXT NOT NULL CHECK (kind IN ('own', 'own_property', 'competitor')),
-    patterns    TEXT NOT NULL            -- JSON list of case-insensitive regexes
+    patterns    TEXT NOT NULL, -- JSON list of case-insensitive regexes
+    deleted_at  TEXT -- UTC ISO 8601; NULL = tracked. A deleted brand's past mentions stay
 );
 
 -- Configuration (storage/config_tables.py). The database is the source of truth: prompts.csv, domain_types.csv,
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS brands (
 CREATE TABLE IF NOT EXISTS domain_labels (
     domain      TEXT PRIMARY KEY,
     type        TEXT NOT NULL,         -- one of config.DOMAIN_TYPES
-    brand       TEXT,                  -- brands.name: official = its owner, reseller = the brand resold
+    brand_id    INTEGER REFERENCES brands(id),   -- official = its owner, reseller = the brand resold
     source      TEXT,                  -- where the label came from: domain_types.csv's own value, hand or app
     note        TEXT
 );
@@ -146,7 +146,7 @@ CREATE INDEX IF NOT EXISTS ix_answers_reply ON answers(reply_id);
 CREATE TABLE IF NOT EXISTS scheduler_state (
     task          TEXT PRIMARY KEY,
     last_started  TEXT NOT NULL,         -- UTC, ISO 8601
-    version       TEXT                   -- light: light.version() of the last full rebuild
+    version       TEXT                   -- urls: common.urls.VERSION the pages' keys were last made with
 );
 
 -- Durable (only added to by extraction and the scraper, never deleted) ------------
@@ -193,16 +193,6 @@ CREATE TABLE IF NOT EXISTS page_texts (
     location      TEXT,                  -- Oxylabs routes: the country asked for (SCRAPER["location"]); NULL on the direct route
     extractor_version TEXT,              -- scraping/extract.py VERSION that read the text; another = read again
     UNIQUE (page_id, content_hash)
-);
-
--- Tracked brands named in a page text (common.brands.brand_mentions on text_md).
-CREATE TABLE IF NOT EXISTS page_mentions (
-    text_id        INTEGER NOT NULL REFERENCES page_texts(id) ON DELETE CASCADE,
-    brand_id       INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
-    first_pos      INTEGER NOT NULL,
-    mention_count  INTEGER NOT NULL,
-    snippet        TEXT,
-    PRIMARY KEY (text_id, brand_id)
 );
 
 -- The parts of an answer (extraction.store.extract()): written with it, once, so analyses can point at them. ------
@@ -333,11 +323,38 @@ CREATE TABLE IF NOT EXISTS coverage (
     PRIMARY KEY (provider, engine, object)
 );
 
--- Analysis (rebuildable: never touches the extracted tables) -----------------------
+-- Light analysis (analysis/light.py): what the code itself finds, kept with each record as it was found, with the version
+-- of the rules and the configuration it was made with. docs/database.md, "Light analysis".
 
+-- One row per version of the light analysis: what light.version() is a hash of.
+CREATE TABLE IF NOT EXISTS light_versions (
+    version     TEXT PRIMARY KEY,
+    rules       TEXT,                  -- the rules' own versions (analysis/light.py, analysis/mentions.py)
+    config      TEXT,                  -- JSON: the brands, labels, domain types and page words they read
+    first_used  TEXT NOT NULL          -- UTC ISO 8601
+);
+
+-- One row per answer, with a text or without.
+CREATE TABLE IF NOT EXISTS answer_light (
+    answer_id      INTEGER PRIMARY KEY REFERENCES answers(id) ON DELETE CASCADE,
+    light_version  TEXT NOT NULL REFERENCES light_versions(version),
+    words          INTEGER NOT NULL,   -- of answer_md (analysis/text.py); 0 without a text
+    n_cited        INTEGER NOT NULL    -- pages it cites (sources)
+);
+
+-- The tracked brands an answer's question names. kind, here and below: the brand's when the record was analysed.
+CREATE TABLE IF NOT EXISTS question_brands (
+    answer_id      INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
+    brand_id       INTEGER NOT NULL REFERENCES brands(id),
+    kind           TEXT NOT NULL,
+    PRIMARY KEY (answer_id, brand_id)
+);
+
+-- The tracked brands an answer's text names, less the confirmed false matches.
 CREATE TABLE IF NOT EXISTS mentions (
     answer_id      INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
-    brand_id       INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    brand_id       INTEGER NOT NULL REFERENCES brands(id),
+    kind           TEXT NOT NULL,
     first_pos      INTEGER NOT NULL,     -- 1 = first tracked brand named in the answer
     mention_count  INTEGER NOT NULL,
     snippet        TEXT,                 -- text around the first match, to spot false positives
@@ -348,24 +365,83 @@ CREATE TABLE IF NOT EXISTS mentions (
 -- Never mentions: those are the answer's text.
 CREATE TABLE IF NOT EXISTS product_brands (
     product_id  INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id),
+    kind        TEXT NOT NULL,
     PRIMARY KEY (product_id, brand_id)
 );
 
 CREATE TABLE IF NOT EXISTS ad_brands (
     ad_id       INTEGER NOT NULL REFERENCES ads(id) ON DELETE CASCADE,
-    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id),
+    kind        TEXT NOT NULL,
     PRIMARY KEY (ad_id, brand_id)
 );
 
 CREATE TABLE IF NOT EXISTS place_brands (
     place_id    INTEGER NOT NULL REFERENCES places(id) ON DELETE CASCADE,
-    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id),
+    kind        TEXT NOT NULL,
     PRIMARY KEY (place_id, brand_id)
 );
 
--- Whether a page quote is on a page text (scraper.check_quotes): every text of the source's page, or of
--- the page it is an alias of.
+-- Every domain an answer has (its sources, organic results, ads, places and offers, and the main address of a page
+-- cited through another one): what the site was when the answer was analysed.
+CREATE TABLE IF NOT EXISTS answer_sites (
+    answer_id   INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
+    domain      TEXT NOT NULL,
+    site_type   TEXT NOT NULL,           -- one of domain_types, or a label's that isn't: docs/database.md
+    site_role   TEXT,                    -- what the code does with the type: config.ROLES; NULL = nothing of its own
+    brand_id    INTEGER REFERENCES brands(id),   -- official: its owner; reseller: the brand resold
+    brand_kind  TEXT,
+    PRIMARY KEY (answer_id, domain)
+);
+
+-- One row per source: the page as it was for this citation.
+CREATE TABLE IF NOT EXISTS source_light (
+    source_id      INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+    light_version  TEXT NOT NULL REFERENCES light_versions(version),
+    text_id        INTEGER REFERENCES page_texts(id),   -- the text it was read with; NULL = none fetched yet
+    page_type      TEXT NOT NULL,        -- video | social_post | thread | home | product | listing | article | other | unknown
+    age_days       INTEGER               -- collected_on - the text's published date; NULL if unknown or later
+);
+CREATE INDEX IF NOT EXISTS ix_source_light_text ON source_light(text_id);
+
+-- One row per page text analysed.
+CREATE TABLE IF NOT EXISTS text_light (
+    text_id            INTEGER PRIMARY KEY REFERENCES page_texts(id) ON DELETE CASCADE,
+    light_version      TEXT NOT NULL REFERENCES light_versions(version),
+    words              INTEGER NOT NULL,   -- of text_md (analysis/text.py), as question_headings
+    question_headings  INTEGER NOT NULL,   -- headings ending in "?"
+    site_type          TEXT NOT NULL       -- of its page's domain
+);
+
+-- The tracked brands a page text names, less the confirmed false matches.
+CREATE TABLE IF NOT EXISTS page_mentions (
+    text_id        INTEGER NOT NULL REFERENCES page_texts(id) ON DELETE CASCADE,
+    brand_id       INTEGER NOT NULL REFERENCES brands(id),
+    kind           TEXT NOT NULL,
+    first_pos      INTEGER NOT NULL,
+    mention_count  INTEGER NOT NULL,
+    snippet        TEXT,
+    PRIMARY KEY (text_id, brand_id)
+);
+
+-- False matches confirmed by hand (Data quality): in this reply or page text, the brand our text search found is
+-- something else. The light analysis leaves it out; the LLM analyses only flag one (their false_match_field).
+CREATE TABLE IF NOT EXISTS false_matches (
+    id          INTEGER PRIMARY KEY,
+    reply_id    INTEGER REFERENCES replies(id) ON DELETE CASCADE,      -- one of the two
+    text_id     INTEGER REFERENCES page_texts(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id),
+    editor      TEXT NOT NULL,
+    at          TEXT NOT NULL,         -- UTC ISO 8601
+    removed     TEXT,                  -- JSON: the mention left out, to put back; NULL = the brand isn't found
+    UNIQUE (reply_id, brand_id),
+    UNIQUE (text_id, brand_id),
+    CHECK ((reply_id IS NULL) <> (text_id IS NULL))
+);
+
+-- Whether a page quote is on the page text its citation was read with.
 CREATE TABLE IF NOT EXISTS quote_checks (
     quote_id      INTEGER NOT NULL REFERENCES quotes(id) ON DELETE CASCADE,
     text_id       INTEGER NOT NULL REFERENCES page_texts(id) ON DELETE CASCADE,
@@ -381,38 +457,11 @@ CREATE TABLE IF NOT EXISTS domain_types (
     role        TEXT                   -- what the code does with it: config.ROLES; NULL = nothing of its own
 );
 
--- Per domain: its type and owner brand (analysis/domains.py, from domain_types.csv and rules; rebuildable), and
--- the route the scraper starts with (pre-set in config or learned) and how it has gone.
+-- Per domain: the route the scraper starts with (pre-set in config or learned) and how it has gone.
 CREATE TABLE IF NOT EXISTS domains (
     domain         TEXT PRIMARY KEY,
-    type           TEXT,                 -- one of domain_types, or a label's that isn't: docs/database.md
-    brand_id       INTEGER REFERENCES brands(id) ON DELETE SET NULL,   -- official: its owner; reseller: the brand resold
     route          TEXT,                 -- learned: oxylabs after direct was blocked twice
     blocked_count  INTEGER NOT NULL DEFAULT 0
-);
-
--- Light analyses (analysis/light.py): facts per page, answer and source; rebuildable (`rebuild.py light`).
-
--- One row per page, from its current text (an alias page: its target's), or from its URL alone if not fetched.
-CREATE TABLE IF NOT EXISTS page_facts (
-    page_id            INTEGER PRIMARY KEY REFERENCES pages(id),
-    text_id            INTEGER REFERENCES page_texts(id) ON DELETE SET NULL,   -- NULL = no content
-    page_type          TEXT NOT NULL,     -- video | social_post | thread | home | product | listing | article | other | unknown
-    words              INTEGER,           -- of text_md (analysis/text.py), as question_headings; NULL without a text
-    question_headings  INTEGER            -- headings ending in "?"
-);
-
--- One row per answer with a text.
-CREATE TABLE IF NOT EXISTS answer_facts (
-    answer_id          INTEGER PRIMARY KEY REFERENCES answers(id) ON DELETE CASCADE,
-    words              INTEGER NOT NULL,   -- of answer_md (analysis/text.py)
-    n_cited            INTEGER NOT NULL    -- pages it cites (sources)
-);
-
--- One row per source: what isn't a plain join.
-CREATE TABLE IF NOT EXISTS source_facts (
-    source_id     INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
-    age_days      INTEGER    -- collected_on - the page's published date (current text); NULL if unknown or later
 );
 
 -- Full-text search over answers
@@ -526,19 +575,6 @@ CREATE TABLE IF NOT EXISTS analysis_fields (
     PRIMARY KEY (result_id, record, position, field, n)
 );
 
--- False matches confirmed by hand (Data quality): in this item, the brand our text search found is something
--- else. The analyses only flag them (their false_match_field); a confirmation drops the brand from the item's mentions
--- in the figures, and an analysis result whose trigger brands found are all confirmed gets status `false_match`.
--- Keyed by the item, so it survives a re-analysis. item_id: an answer id or a page text id.
-CREATE TABLE IF NOT EXISTS confirmed_false_matches (
-    item_type   TEXT NOT NULL,         -- answer | page
-    item_id     INTEGER NOT NULL,
-    brand       TEXT NOT NULL,
-    editor      TEXT NOT NULL,
-    at          TEXT NOT NULL,         -- UTC ISO 8601
-    PRIMARY KEY (item_type, item_id, brand)
-);
-
 -- Indexes for the dashboard's queries (dashboard/queries/)
 CREATE INDEX IF NOT EXISTS ix_analysis_results_lookup ON analysis_results(analysis, item_type, status);
 CREATE INDEX IF NOT EXISTS ix_mentions_brand ON mentions(brand_id);
@@ -561,22 +597,22 @@ FROM replies r
 JOIN collections c ON c.id = r.collection_id
 JOIN answers a ON a.id = r.answer_id;
 
--- Every source with its answer, page, domain type, owner, page type and source facts: the light analyses joined.
--- The owner rule is the one in analysis/domains.owner(). A type that isn't declared has no role, and the group `other`.
+-- Every source with its answer, page and light analysis: the site and the page as they were for that answer. Live: the
+-- brand's name and the type's group. The owner rule is the one in analysis/domains.owner(). A type that isn't declared
+-- has the group `other`.
 CREATE VIEW source_details AS
 SELECT s.id AS source_id, s.answer_id, a.engine, a.provider, a.collected_on,
        s.role, s.marked, s.linked, s.rank, s.page_id,
-       p.url, p.domain, COALESCE(d.type, 'unclassified') AS domain_type, b.name AS domain_brand,
-       COALESCE(t.type_group, 'other') AS type_group, t.role AS domain_role,
-       CASE WHEN t.role = 'official' AND b.kind IN ('own', 'own_property') THEN 'ours'
-            WHEN t.role = 'official' AND b.kind = 'competitor' THEN 'competitor'
+       p.url, p.domain, w.site_type AS domain_type, b.name AS domain_brand, w.brand_kind,
+       COALESCE(t.type_group, 'other') AS type_group, w.site_role AS domain_role,
+       CASE WHEN w.site_role = 'official' AND w.brand_kind IN ('own', 'own_property') THEN 'ours'
+            WHEN w.site_role = 'official' AND w.brand_kind = 'competitor' THEN 'competitor'
             ELSE 'third_party' END AS owner,
-       f.page_type, sf.age_days
+       l.page_type, l.age_days, l.text_id
 FROM sources s
 JOIN current_answers a ON a.answer_id = s.answer_id
 JOIN pages p ON p.id = s.page_id
-LEFT JOIN domains d ON d.domain = p.domain
-LEFT JOIN domain_types t ON t.type = COALESCE(d.type, 'unclassified')
-LEFT JOIN brands b ON b.id = d.brand_id
-LEFT JOIN page_facts f ON f.page_id = p.id
-LEFT JOIN source_facts sf ON sf.source_id = s.id;
+LEFT JOIN answer_sites w ON w.answer_id = s.answer_id AND w.domain = p.domain
+LEFT JOIN domain_types t ON t.type = w.site_type
+LEFT JOIN brands b ON b.id = w.brand_id
+LEFT JOIN source_light l ON l.source_id = s.id;

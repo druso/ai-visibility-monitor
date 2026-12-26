@@ -99,7 +99,7 @@ def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", s) for s in (LITE, PG))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (6, "0957b6c79c86")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (7, "fe7b465f7c73")
 
 
 def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():
@@ -145,11 +145,11 @@ def test_an_older_image_leaves_a_newer_database_alone(con, capsys):
     assert not db._has_table(con, "source_details")
 
 
-@pytest.mark.parametrize("column", ["answer_text", "answer_md"])
-@pytest.mark.parametrize("version", [None, 4, 5])
-def test_a_database_of_an_earlier_release_is_refused_with_the_way_out(con, version, column):
-    """Known by a table every earlier release had, whatever its columns were and whatever its version says."""
-    con.execute(f"CREATE TABLE responses (id INTEGER PRIMARY KEY, {column} TEXT)")
+@pytest.mark.parametrize("version, table", [(None, "responses"), (4, "responses"), (5, "responses"),
+                                            (6, "confirmed_false_matches")])
+def test_a_database_of_an_earlier_release_is_refused_with_the_way_out(con, version, table):
+    """Known by a table that every earlier release had, whatever its version says."""
+    con.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
     con.execute("DROP VIEW source_details")
     con.execute("DELETE FROM schema_version" if version is None else f"UPDATE schema_version SET version = {version}")
     con.commit()
