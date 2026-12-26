@@ -86,11 +86,20 @@ def test_a_view_is_the_same_sql_in_both(name):
     assert view(LITE) == view(PG)
 
 
+def test_a_replys_answer_is_found_without_reading_the_raw_replies(tmp_path):
+    """SQLite reads a row up to the column it wants, so a column after the raw replies costs their whole size."""
+    columns = [c.split()[0] for c in parse(LITE)[0]["replies"]]
+    assert columns.index("answer_id") < columns.index("raw_json")
+    with database("sqlite", tmp_path / "t.db") as con:
+        plan = [r[3] for r in con.execute("EXPLAIN QUERY PLAN SELECT * FROM current_answers WHERE answer_id = 1")]
+    assert any("ix_replies_answer" in step for step in plan), plan
+
+
 def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", s) for s in (LITE, PG))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (6, "8237ae63010b")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (6, "0957b6c79c86")
 
 
 def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():

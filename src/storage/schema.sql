@@ -102,13 +102,14 @@ CREATE TABLE IF NOT EXISTS replies (
     request_id    TEXT,                  -- Oxylabs async job id, or Bright Data snapshot id (shared by a batch)
     submitted_at  TEXT,
     received_at   TEXT,
+    answer_id     INTEGER,               -- the answer that counts (answers.id); NULL = none read from it
     raw_json      BLOB,                  -- gzip of the full Oxylabs response, or the Bright Data record minus its HTML
     cost          REAL,                  -- of every attempt, at the price of the day (storage/spend.py); NULL = never sent
     cost_unit     TEXT,                  -- USD | credits
-    answer_id     INTEGER,               -- the answer that counts (answers.id); NULL = none read from it
     UNIQUE (collection_id, prompt_id, engine, location, sample_no)
 );
 CREATE INDEX IF NOT EXISTS ix_replies_status ON replies(status);
+CREATE INDEX IF NOT EXISTS ix_replies_answer ON replies(answer_id);
 
 -- Google's redirects (google.com/goto) among a reply's sources, and the page each leads to: extraction adds them,
 -- collection/redirects.py looks them up. The raw reply holds only the redirect.

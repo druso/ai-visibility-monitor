@@ -104,13 +104,14 @@ CREATE TABLE IF NOT EXISTS replies (
     request_id    text,
     submitted_at  text,
     received_at   text,
+    answer_id     integer,
     raw_json      bytea,
     cost          double precision,
     cost_unit     text,
-    answer_id     integer,
     UNIQUE (collection_id, prompt_id, engine, location, sample_no)
 );
 CREATE INDEX IF NOT EXISTS ix_replies_status ON replies(status);
+CREATE INDEX IF NOT EXISTS ix_replies_answer ON replies(answer_id);
 
 -- Google's redirects (google.com/goto) among a reply's sources, and the page each leads to: extraction adds them,
 -- collection/redirects.py looks them up. The raw reply holds only the redirect.
