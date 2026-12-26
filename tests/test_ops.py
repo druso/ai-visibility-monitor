@@ -410,7 +410,7 @@ def test_a_run_whose_submits_all_failed_is_finished(con, monkeypatch):
     monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
     monkeypatch.setattr(tick.jobqueue, "TASKS", {})
     tick.tick(con, False)
-    assert con.execute("SELECT status, n_failed FROM runs WHERE id = ?", (run,)).fetchone()[:] == ("partial", 1)
+    assert con.execute("SELECT status FROM runs WHERE id = ?", (run,)).fetchone()[0] == "partial"
 
 
 def test_collect_waits_for_a_running_tick(con, monkeypatch, capsys):

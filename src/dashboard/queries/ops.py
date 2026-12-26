@@ -145,8 +145,11 @@ def status(con):
 
 
 def runs(con, limit=10):
-    return frame(con, "SELECT id, run_date, provider, status, started_at, finished_at, n_jobs, n_failed FROM runs "
-                      "ORDER BY id DESC LIMIT ?", (limit,))
+    """The latest runs, with how many answers each asked for and how many of them stand as failed now."""
+    return frame(con, "SELECT u.id, u.run_date, u.provider, u.status, u.started_at, u.finished_at, "
+                      "COUNT(r.id) AS n_jobs, COUNT(CASE WHEN r.status = 'failed' THEN 1 END) AS n_failed "
+                      "FROM runs u LEFT JOIN responses r ON r.run_id = u.id "
+                      "GROUP BY u.id ORDER BY u.id DESC LIMIT ?", (limit,))
 
 
 def source_health_alerts(con):

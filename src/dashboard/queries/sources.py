@@ -198,9 +198,7 @@ def page_context(con, f, version_id):
             "sources": sources}
 
 
-# page_facts' columns that don't depend on whose figures "us" are.
-FACTS = ("version_id", "page_type", "type_rule", "is_home", "path_depth", "words", "headings", "question_headings",
-         "list_items", "tables", "md_links", "prices", "max_year")
+FACTS = ("version_id", "page_type", "words", "question_headings")   # page_facts' columns that page() gives
 
 
 def page(con, f, page_id):

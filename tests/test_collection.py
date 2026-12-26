@@ -8,6 +8,7 @@ import requests
 
 from collection import runs
 from connectors import brightdata, oxylabs, retry
+from dashboard.queries import ops
 from extraction import store
 from storage import alerts, db
 from conftest import DATABASES, database
@@ -28,6 +29,12 @@ def args(provider):
 def statuses(con, run_id):
     return {r["engine"]: (r["status"], r["error"]) for r in con.execute(
         "SELECT engine, status, error FROM responses WHERE run_id = ?", (run_id,))}
+
+
+def run_row(con):
+    """The latest run as the Pipeline page shows it: its status, how many answers it asked for, how many failed."""
+    row = ops.runs(con, 1).iloc[0]
+    return row["status"], row["n_jobs"], row["n_failed"]
 
 
 def test_oxylabs_run(con, monkeypatch):
@@ -122,7 +129,7 @@ def test_brightdata_run(con, monkeypatch):
     raw = store.raw_reply(con, sent["chatgpt"][0])
     assert "page_html" not in raw                                 # slimmed before storing
     runs.finish_run(con, run_id, "brightdata")
-    assert tuple(con.execute("SELECT status, n_failed FROM runs WHERE id = ?", (run_id,)).fetchone()) == ("partial", 2)
+    assert run_row(con) == ("partial", 4, 2)
 
 
 def test_parser_crash_fails_only_that_answer(con, monkeypatch):
@@ -223,6 +230,29 @@ def test_poll_outage_keeps_jobs_pending_then_fails_them_late(con, oxy):
     assert status == "failed" and error.startswith("unanswered:")
     assert runs.start(con, retry_args()) == {run_id: "oxylabs"}
     assert con.execute("SELECT status, attempts FROM responses WHERE engine = 'chatgpt'").fetchone()[:] == ("pending", 2)
+
+
+def test_a_runs_counts_follow_its_retry(con, oxy):
+    broken = {"req-gemini"}
+    def fetch(request_id):
+        if request_id in broken:
+            raise RuntimeError("job faulted")
+        return {"results": [{"json": {}}]} if "google" in request_id else gemini(BASE)
+    oxy.setattr(oxylabs, "submit", lambda engine, prompt, location: f"req-{engine}")
+    oxy.setattr(oxylabs, "fetch", fetch)
+    started = runs.start(con, args("oxylabs"))
+    (run_id, _), = started.items()
+    assert run_row(con) == ("running", 4, 0)
+    runs.poll_pending(con, started)
+    runs.finish_run(con, run_id, "oxylabs")
+    assert run_row(con) == ("partial", 4, 1)
+
+    broken.clear()
+    assert runs.start(con, retry_args()) == started
+    assert run_row(con)[1:] == (4, 0)                         # sent again: no longer failed
+    runs.poll_pending(con, started)
+    runs.finish_run(con, run_id, "oxylabs")
+    assert run_row(con) == ("done", 4, 0)
 
 
 def test_submit_outage_leaves_jobs_queued_without_an_attempt(con, oxy):

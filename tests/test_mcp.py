@@ -259,6 +259,15 @@ def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
     assert call(path, tool, perspective=m.US, **args)["filters"]["us"] == m.US
 
 
+def test_a_pages_facts_are_named(path):
+    con = db.connect(path)
+    fetched = con.execute("SELECT id FROM pages WHERE current_version_id IS NOT NULL").fetchone()[0]
+    con.close()
+    facts = call(path, "get_page", page_id=fetched)["facts"]
+    assert set(facts) == {"version_id", "page_type", "words", "question_headings",
+                          "tracked_brands", "names_us", "us_first"}
+
+
 def test_answer_text_is_cut(path):
     out = call(path, "get_answer", response_id=1, max_chars=100)
     assert out["answer"]["answer_length"] == len("Visit the Orchard Hall, then Rosewood Gardens.")

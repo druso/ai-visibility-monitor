@@ -73,7 +73,7 @@ def print_list(con, csv_path=None):
 def print_status(con):
     for r in con.execute("SELECT COALESCE(status, 'not fetched') s, COUNT(*) n FROM pages GROUP BY 1 ORDER BY 2 DESC"):
         print(f"  {r['s']}: {r['n']}")
-    v = con.execute("SELECT COUNT(*) n, COUNT(DISTINCT page_id) p, SUM(cost) c, "
+    v = con.execute("SELECT COUNT(*) n, COUNT(DISTINCT page_id) p, "
                     "SUM(CASE WHEN word_count >= ? THEN 1 ELSE 0 END) usable FROM page_versions",
                     (cfg()["min_words"],)).fetchone()
     print(f"  {v['n']} versions of {v['p']} pages, {v['usable'] or 0} with ≥{cfg()['min_words']} words; "

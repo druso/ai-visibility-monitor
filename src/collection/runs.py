@@ -217,9 +217,8 @@ def store_result(con, response_id, engine, provider, data, brands):
 
 def finish_run(con, run_id, provider):
     counts = dict(con.execute("SELECT status, COUNT(*) FROM responses WHERE run_id = ? GROUP BY status", (run_id,)).fetchall())
-    n_failed = counts.get("failed", 0)
-    status = "partial" if n_failed or counts.get("pending") or counts.get("queued") else "done"
-    con.execute("UPDATE runs SET status = ?, finished_at = ?, n_failed = ? WHERE id = ?", (status, now(), n_failed, run_id))
+    status = "partial" if any(counts.get(s) for s in ("failed", "pending", "queued")) else "done"
+    con.execute("UPDATE runs SET status = ?, finished_at = ? WHERE id = ?", (status, now(), run_id))
     con.commit()
     print(f"[{provider}] Run {run_id}: {status}. " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     cost = con.execute("SELECT COALESCE(SUM(cost), 0) FROM responses WHERE run_id = ?", (run_id,)).fetchone()[0]
@@ -267,8 +266,7 @@ def prepare(con, provider, args, today):
                   f"({', '.join(sorted({j[2] for j in missing}))}), est. {estimate(provider, missing)}.")
             if not args.dry_run:
                 add_jobs(con, existing["id"], missing)
-                con.execute("UPDATE runs SET n_jobs = n_jobs + ?, status = 'running', finished_at = NULL WHERE id = ?",
-                            (len(missing), existing["id"]))
+                con.execute("UPDATE runs SET status = 'running', finished_at = NULL WHERE id = ?", (existing["id"],))
                 con.commit()
         if existing["status"] == "running" or con.execute(
                 "SELECT 1 FROM responses WHERE run_id = ? AND status IN ('queued','pending')", (existing["id"],)).fetchone():
@@ -285,8 +283,8 @@ def prepare(con, provider, args, today):
     if args.dry_run or not jobs:
         return None
 
-    run_id = con.execute("INSERT INTO runs (run_date, provider, started_at, n_jobs) VALUES (?,?,?,?) RETURNING id",
-                         (today, provider, now(), len(jobs))).fetchone()["id"]
+    run_id = con.execute("INSERT INTO runs (run_date, provider, started_at) VALUES (?,?,?) RETURNING id",
+                         (today, provider, now())).fetchone()["id"]
     add_jobs(con, run_id, jobs)
     con.commit()
     return run_id
