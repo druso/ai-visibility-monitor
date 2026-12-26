@@ -154,13 +154,13 @@ subdomains apart; a page counts once, under its main address, when several addre
 ## Running it
 
 The pipeline runs in **ticks**: `src/tick.py`, started every 15 minutes by a cron service from the same image as the
-dashboard, does one pass and exits, so nothing has to stay on. A tick opens a collection when its slot comes round (the
-interval is set in Configuration › Schedule, weekly by default); sends the questions waiting, for the first time or
-again; stores and reads the replies that are ready; works the **job queue** (`src/jobqueue.py`, table `jobs`: page
-fetches and LLM analyses, with retries; Azure can have a monthly limit); and, while LLM batches are out at Azure or sync
-LLM jobs are queued, stays up to about 50 minutes to collect them and send the next ones. The pipeline is started and
-paused on the dashboard's **Pipeline** page. Details: [deployment.md](deployment.md#the-tick); costs and the Azure
-limit: [deployment.md](deployment.md#spending); setup and commands: the [README](../README.md).
+dashboard, does one pass and exits, so nothing has to stay on. A tick opens a collection when its slot comes round
+(any number of hours or days, set in Configuration › Schedule, weekly by default); sends the questions waiting, for
+the first time or again; stores and reads the replies that are ready; works the **job queue** (`src/jobqueue.py`,
+table `jobs`: page fetches and LLM analyses, with retries; Azure can have a monthly limit); and, while LLM batches are
+out at Azure or sync LLM jobs are queued, stays up to about 50 minutes to collect them and send the next ones. The
+pipeline is started and paused on the dashboard's **Pipeline** page. Details: [deployment.md](deployment.md#the-tick);
+costs and the Azure limit: [deployment.md](deployment.md#spending); setup and commands: the [README](../README.md).
 
 **Failures** stay with the item that caused them and are visible on its row (`replies.error`, `jobs.last_error`) and in
 the tick's log. A reply the parser can't read is kept, and read after the fix, never bought again. A reply, job or page

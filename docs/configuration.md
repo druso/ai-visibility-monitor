@@ -98,8 +98,7 @@ means is in the comments of `src/config.py`.
 
 - **`locations`** takes one country, as a list: `[GB]`. The engines answer as users there. More than one is refused: no
   figure tells countries apart, so they would be added up. Changing it later mixes both countries in one trend.
-- **`schedule.collect_every_s`**, the seconds between collections until an interval is set in the app (Configuration ›
-  Schedule), must be whole days, 1 to 60 (86400 to 5184000), as there.
+- **`schedule`** is when collections open ([Schedule](#schedule)).
 - **`tasks.<task>.backoff_s`**: the seconds a job waits after its first failed try, doubled after each further one (1800
   for the LLM tasks: [llm_analysis.md](llm_analysis.md#on-the-queue)); **`max_attempts`**: its tries, the first included.
 
@@ -121,6 +120,27 @@ scraper:
   domain_routes:                  # sites known to refuse a direct request: the route to start with
     hard-to-read.example: oxylabs_js    # direct, oxylabs or oxylabs_js (with JavaScript); direct without Oxylabs
 ```
+
+### Schedule
+
+```yaml
+schedule:
+  every: 7 days                       # <n> hours or <n> days, at least 1 hour; default: 7 days
+  start: 2027-01-04T17:45:00+00:00    # the time the intervals count from; default: the first collection's
+```
+
+- **`every`** is a whole number with its unit. Minutes are refused (a tick can last most of an hour, so collections would
+  be skipped), and so is a month, which isn't an interval: write 28 or 30 days.
+- **`start`** is a date and time, UTC unless it says otherwise. Without it, the first tick of a running pipeline collects
+  at once, and its time is stored as the start. In the future, nothing opens before it; in the past, it gives the hour
+  (and, for whole weeks, the weekday) of every collection.
+- **The app wins.** Configuration › Schedule sets both, and what is saved there (the stored start included) is used
+  instead of this file: afterwards change it there. Before saving, the page says when the next collection would open.
+- **Changing `every`** counts on from each provider's last scheduled collection; **changing `start`** moves the rhythm.
+  A collection by hand never does. The exact rule: [deployment.md](deployment.md#the-tick).
+- **What it costs:** every collection asks every active prompt on every engine, and its answers go through the LLM
+  analyses, so a shorter interval multiplies the spending ([Spending](deployment.md#spending)).
+- **Under a day**, lists of answers show the time next to the date. Figures are read per ISO week whatever the rhythm.
 
 ### Site types
 

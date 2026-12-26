@@ -20,7 +20,7 @@ from connectors import brightdata, oxylabs, retry
 from conftest import DATABASES, database
 from dashboard.queries import metrics, ops
 from extraction import parsers, store
-from storage import alerts, config_tables, db, retries
+from storage import alerts, config_tables, db, retries, schedule
 from test_extract import BASE, gemini
 
 GOTO = "https://www.google.com/goto?url="
@@ -488,7 +488,7 @@ def test_a_failure_halfway_leaves_nothing_of_the_answer_and_the_others_are_read(
 def test_the_tick_ends_as_an_error_until_the_reply_is_read(con, oxy, light_fails, monkeypatch):
     monkeypatch.setattr(tick.jobqueue, "TASKS", {})
     monkeypatch.setattr(tick, "FAILED", [])
-    tick.mark_collection(con, datetime.now(timezone.utc))   # none is due
+    schedule.save(con, "tester", "7 days", "9000-01-01 00:00")   # none is due
     stored(con, "gemini")
     assert "reading replies: ERROR, 1 wait for the next tick" in tick.tick(con, False)
     assert tick.FAILED == ["reading replies"]

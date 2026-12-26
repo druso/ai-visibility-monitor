@@ -25,7 +25,7 @@ export](#loading-an-older-export)).
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`), configuration tables, failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), export / restore. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables, when the next collection opens (`schedule.py`), failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), export / restore. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -172,9 +172,10 @@ What each state of a reply means: [database.md](database.md#reply).
   question of an older one, queued by hand while the next collection opened, isn't sent: every poll fails such ones
   (`fail_unsent()`).
 - **Polling** (`poll_pending()`): every reply under way, whatever its collection, every `POLL_EVERY_S`; the tick for
-  `TICK["collect_poll_s"]`, `collect.py` for up to `POLL_TIMEOUT_S` (4 h). Two limits: polls that keep failing (network,
-  429/5xx) for `config.POLL_ERROR_GRACE_S` (2 h) after it was sent, and `config.REPLY_WAIT_S` (24 h) for any reply, also
-  when its provider can't be polled (`expire()`). Past either, the attempt has failed.
+  `TICK["collect_poll_s"]`, `collect.py` for up to `POLL_TIMEOUT_S` (4 h) or until the next slot. Two limits: polls
+  that keep failing (network, 429/5xx) for `config.POLL_ERROR_GRACE_S` (2 h) after it was sent, and
+  `config.REPLY_WAIT_S` (24 h) for any reply, also when its provider can't be polled (`expire()`). Past either, the
+  attempt has failed.
 - **Trying again** needs no command: a failed attempt puts the reply back to `queued` while `attempts <
   config.MAX_ATTEMPTS` and its collection is the provider's latest. `collect.py` sends it again itself, else the next
   tick does; `collect.py --resume` works on what is under way without opening a collection.

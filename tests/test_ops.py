@@ -14,7 +14,6 @@ import builders
 import pytest
 
 import config
-from connectors import oxylabs
 from dashboard.queries import ops
 from storage import config_tables, db, export, logs
 
@@ -355,62 +354,6 @@ def test_the_drain_runs_sync_work_while_jobs_are_queued_and_stops_at_its_deadlin
     line = tick.drain_llm(con, time.time() + 3600, sleep=slept.append)
     assert "1 rounds" in line and "1 sync queued" in line and not slept   # nothing could run: no spinning
     con.close()
-
-
-def taking_every_question(monkeypatch):
-    """Oxylabs takes every question and answers none yet; Bright Data has no key. Returns the engines asked, in order."""
-    sent = []
-    monkeypatch.setattr(tick.replies, "authorize", lambda provider: provider == "oxylabs")
-    monkeypatch.setattr(oxylabs, "submit", lambda engine, text, location: sent.append(engine) or f"job-{len(sent)}")
-    monkeypatch.setattr(oxylabs, "fetch", lambda request_id: None)
-    monkeypatch.setitem(config.TICK, "collect_poll_s", -1)   # polls nothing
-    return sent
-
-
-def test_the_tick_collects_on_the_interval_set_in_the_app(con, monkeypatch):
-    from datetime import datetime, timedelta, timezone
-    sent = taking_every_question(monkeypatch)
-    monkeypatch.setattr(tick.jobqueue, "TASKS", {})
-    slot = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=4)
-    tick.mark_collection(con, slot)
-    tick.tick(con, False)
-    assert not sent                              # weekly default: not due after 4 days
-    config_tables.set_collect_every_days(con, "tester", 3)
-    tick.tick(con, False)                        # every 3 days: due
-    (made,) = con.execute("SELECT provider, kind, due_at FROM collections").fetchall()
-    assert tuple(made) == ("oxylabs", "scheduled", (slot + timedelta(days=3)).isoformat())
-    n = len(sent)
-    assert n == con.execute("SELECT COUNT(*) FROM replies WHERE status = 'pending'").fetchone()[0] > 0
-    tick.tick(con, False)
-    assert len(sent) == n                        # the next tick only polls
-    assert ops.status(con)["collect_every_days"] == 3
-
-
-def test_the_schedule_keeps_its_slot():
-    """P8: due SLACK before the slot; the slot moves by whole intervals, whatever time the tick starts."""
-    from datetime import datetime, timedelta, timezone
-    slot, week = datetime(2026, 11, 11, 17, 49, tzinfo=timezone.utc), timedelta(days=7)
-    assert tick.is_due(None, week, slot)
-    assert tick.is_due(slot, week, slot + week - timedelta(minutes=9))
-    assert not tick.is_due(slot, week, slot + week - timedelta(minutes=11))
-    assert tick.next_slot(None, week, slot) == slot
-    assert tick.next_slot(slot, week, slot + week - timedelta(minutes=9)) == slot + week     # a tick a bit early
-    assert tick.next_slot(slot, week, slot + week + timedelta(hours=5)) == slot + week      # a late one
-    assert tick.next_slot(slot, week, slot + 3 * week + timedelta(hours=2)) == slot + 3 * week   # paused 3 weeks
-
-
-def test_a_collection_that_did_not_start_keeps_the_slot_due(con, monkeypatch):
-    """The slot is used only once a collection stands for it."""
-    from datetime import datetime, timedelta, timezone
-    monkeypatch.setattr(tick.jobqueue, "TASKS", {})
-    slot = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=7, hours=1)
-    tick.mark_collection(con, slot)
-    no_key(monkeypatch)
-    tick.tick(con, False)
-    assert tick.last_collection(con) == slot
-    taking_every_question(monkeypatch)
-    tick.tick(con, False)
-    assert tick.last_collection(con) == slot + timedelta(days=7)
 
 
 def test_a_tick_reads_what_was_stored_and_ends_the_collection_even_without_a_key(con, monkeypatch):

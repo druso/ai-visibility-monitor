@@ -208,7 +208,7 @@ and writes nothing else.
 1. **Reads** the replies that are stored and not read yet, because the last tick was killed or met an error. While such
    an error lasts (a deadlock, not a reply the parser can't read), each tick ends as an error naming "reading replies"
    ([development.md](development.md#collection)).
-2. **Opens a collection** when its slot is due (below), for every provider with a key. From then on the provider's
+2. **Opens a collection** for every provider with a key whose slot is due (below). From then on the provider's
    earlier one sends nothing more ([database.md](database.md#reply)).
 3. **Sends** what is queued, for the first time or again, **polls** every reply under way for up to
    `TICK["collect_poll_s"]`, and stores and reads those that are ready; later ticks get the rest.
@@ -236,20 +236,28 @@ and writes nothing else.
    wait too, or ends the drain when no batch is out. The drain is longer than the cron interval on purpose: Azure's
    enqueued-token limit lets only about one batch out at a time ([llm_analysis.md](llm_analysis.md#on-the-queue)), so
    without the drain a collection's batches would go out one per tick; and a week of sync analysis at ~500 prompts takes
-   one or two drains. The cron's runs are skipped meanwhile.
+   one or two drains. The cron's runs are skipped meanwhile, so the drain ends 10 minutes before the next slot.
 
-**The collection slot.** The interval is set in the app (Configuration › Schedule, setting `schedule`; default
-`config.SCHEDULE`, weekly). The current slot is `scheduler_state` row `collect`.
+**The collection slot** (`storage/schedule.py`). The rhythm, `every` and `start`, is set in the app or in `settings.yaml`
+([configuration.md](configuration.md#schedule); weekly by default). Each provider's slot follows from its own
+collections, and nothing else is stored:
 
-- A collection is due at slot + interval − 10 minutes (`is_due()`); with no slot yet, at once, and that start becomes
-  the slot.
-- When one starts, the slot moves forward by whole intervals (`next_slot()`): to the latest slot + k × interval not
-  after now + 10 minutes. It never moves to the actual start time, so the weekday and hour hold, a late tick only
-  shortens the next interval, and slots missed while paused are skipped, not caught up.
-- The slot is used only once a collection stands for it. One that couldn't open (no key) leaves the slot due, and the
-  next tick tries again. With a rejected key or a used-up quota it opens, and its questions wait until the key works or
-  the next collection starts.
-- A collection by hand (`collect.py`) doesn't use the slot: on a scheduled day both are made, and both count.
+- It counts from the later of `start` and the time of its last scheduled collection (`due_at`). The slot is the latest
+  whole interval after that, not later than now + 10 minutes, and it is due while the provider has no scheduled
+  collection for it.
+- The collection is dated with the slot, not with the tick that opened it. So the hour holds, a late tick only shortens
+  the next interval, and slots missed while paused are skipped, not caught up: one collection opens.
+- A provider without a key opens none and keeps its slot due, without holding up the others; given a key, it joins the
+  current slot at the next tick. With a rejected key or a used-up quota the collection opens, and its questions wait
+  until the key works or the next collection starts.
+- With no `start`, a collection is due at once, and the tick that opens it stores its time as `start`, in the same
+  transaction.
+- A collection by hand (`collect.py`) uses no slot: on a scheduled day both are made, and both count. It holds the ticks'
+  lock, so while the pipeline runs it stops polling 10 minutes before the next slot, and the ticks go on with the rest.
+- **Several under way.** When replies take longer than the interval, older collections go on receiving what was sent
+  while the new one opens; what they hadn't sent is given up ([database.md](database.md#reply)). Each ends by itself.
+- A tick still fetching or analysing when a slot comes delays its collection, by about 10 minutes plus the task under
+  way.
 - A failure stays with the item that caused it; an unreachable provider, a rejected key or a used-up quota leaves the work for a
   later tick ([development.md](development.md#collection), [development.md](development.md#job-queue)).
 
@@ -306,7 +314,7 @@ Costs are recorded, not managed: nothing stops collection for what it costs. A u
 wait until a new key is set (Alerts, above). Azure alone can have a limit.
 
 **What is recorded**, as each reply arrives, and shown on the Pipeline page per month and per collection
-(`storage/spend.py`):
+(`storage/spend.py`; page fetches, lookups and LLM work count under the latest collection started by then):
 
 | What | Where | How |
 |---|---|---|
@@ -351,7 +359,9 @@ SELECT status, split_part(error, ':', 1) AS kind, COUNT(*) FROM replies GROUP BY
 SELECT task, split_part(last_error, ':', 1) AS kind, COUNT(*) FROM jobs WHERE status = 'failed' GROUP BY 1, 2;
 -- Azure batches gone (their jobs were released)
 SELECT batch_id, task, n_jobs, submitted_at FROM llm_batches WHERE status = 'gone';
--- the slot, rejected keys, the heartbeat, the version of the pages' keys
+-- the last slot of each provider
+SELECT provider, MAX(due_at) FROM collections WHERE kind = 'scheduled' GROUP BY provider;
+-- rejected keys, the heartbeat, the version of the pages' keys
 SELECT task, last_started, version FROM scheduler_state;
 ```
 

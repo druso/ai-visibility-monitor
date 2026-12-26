@@ -16,7 +16,7 @@ import config
 from conftest import DATABASES, database
 from llm import definitions, flatten, triggers
 from storage import config_tables as ct
-from storage import db
+from storage import db, schedule
 from tasks import analyse
 
 ED = "Tester"
@@ -326,14 +326,18 @@ def test_a_backfill_request_is_queued_by_the_tick(con):
 
 # ---- Settings ------------------------------------------------------------------------------------------------------
 
-def test_the_collection_interval_is_a_logged_setting_with_a_default(con):
-    assert ct.collect_every_days(con) == config.SCHEDULE["collect_every_s"] // 86400   # no setting: the default
-    ct.set_collect_every_days(con, "tester", 3)
-    assert ct.collect_every_days(con) == 3
+def test_the_rhythm_is_a_logged_setting_with_a_default(con, monkeypatch):
+    assert schedule.collect_every(con) == "7 days" and schedule.rhythm(con).start is None   # no setting: the default
+    schedule.save(con, "tester", "3 days", "2026-11-02 17:45")
+    assert ct.setting(con, "schedule") == {"every": "3 days", "start": "2026-11-02T17:45:00+00:00"}
     assert con.execute("SELECT editor FROM config_changes WHERE key = 'schedule'").fetchone()[0] == "tester"
-    for bad in (0, 61, "often"):
-        with pytest.raises(ct.ConfigError):
-            ct.set_collect_every_days(con, "tester", bad)
+    monkeypatch.setattr(config, "SCHEDULE", {"every": "1 day", "start": None})
+    assert schedule.collect_every(con) == "3 days"   # the app's wins
+    for every, start, name in (("0 days", None, "every"), ("often", None, "every"), ("1 day", "monday", "start")):
+        with pytest.raises(ct.ConfigError, match=f"^{name} must be"):
+            schedule.save(con, "tester", every, start)
+    schedule.save(con, "tester", "1 hour")
+    assert schedule.phrase(con) == "every hour" and schedule.rhythm(con).start is None
 
 
 def test_report_and_explain_settings_are_checked(con):
