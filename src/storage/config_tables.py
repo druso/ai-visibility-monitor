@@ -770,7 +770,8 @@ def set_collect_every_days(con, editor, days):
 
 
 def heartbeat(con):
-    """The tick service's last heartbeat (tick.py): {at, commit, service, database, keys, enabled}, or None."""
+    """The tick service's last heartbeat (tick.py): {at, core_version, commit, service, database, keys, enabled}, or
+    None."""
     row = con.execute("SELECT version FROM scheduler_state WHERE task = 'tick_heartbeat'").fetchone()
     return json.loads(row[0]) if row and row[0] else None
 

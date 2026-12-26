@@ -218,7 +218,7 @@ def get_overview(con):
     out = {"project": project, "runs_by_provider": runs, "engines": config.ENGINES,
            "last_collection": status["last_collection"], "next_collection": status["next_collection"],
            "collect_every_days": status["collect_every_days"], "main_analysis": config_tables.main_analysis(con),
-           "default_perspective": _default_perspective(con)}
+           "default_perspective": _default_perspective(con), "core_version": config.core_version()}
     if runs:
         out["default_scope"] = scope(filters(con))
         out["source_health"] = _source_health(con)
@@ -278,7 +278,11 @@ def get_metric(con, metric: Annotated[str, Field(description="Metric key (see th
     else:
         df = fn(con, f, by=tuple(by), **kw)
     d = definitions.METRICS[metric]
-    return {**scope(f), "metric": metric, "mode": mode,
+    extra = {}
+    if mode == "compare":
+        changes = m.setup_changes(con, f, metric, kw.get("analysis"))
+        extra["setup_changes"] = changes and {**changes, "text": definitions.setup_text(changes, metric)}
+    return {**scope(f), "metric": metric, "mode": mode, **extra,
             "definition": {"name": d.name, "short": d.short, "numerator": d.numerator, "denominator": d.denominator,
                            "prompts": d.prompts},
             **table(df, _limit(limit))}

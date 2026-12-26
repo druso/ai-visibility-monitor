@@ -34,7 +34,12 @@ UNKNOWN = "roles unknown"
 FLAGGED = (UNKNOWN, "no sources", "sources fell")
 PENDING = "sources pending"
 
-_RUNS = """
+# SQL: a run (alias u) is finished: closed, with no answer still to come. The runs judged here, and those counted by the
+# set-up line (dashboard/queries/metrics.py, setup_changes()).
+FINISHED = ("u.status <> 'running' AND NOT EXISTS (SELECT 1 FROM responses p WHERE p.run_id = u.id "
+            "AND p.status IN ('pending', 'queued'))")
+
+_RUNS = f"""
 SELECT u.id AS run_id, u.run_date, u.finished_at, u.provider, r.engine,
        SUM(CASE WHEN r.status = 'done' THEN 1 ELSE 0 END) AS answers,
        SUM(CASE WHEN r.status = 'no_answer' THEN 1 ELSE 0 END) AS no_answer,
@@ -51,8 +56,7 @@ LEFT JOIN (SELECT response_id, COUNT(*) AS n FROM sources WHERE role = 'cited' G
 LEFT JOIN (SELECT response_id, SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
                   SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
            FROM source_redirects GROUP BY response_id) sr ON sr.response_id = r.id
-WHERE u.status <> 'running'
-  AND NOT EXISTS (SELECT 1 FROM responses p WHERE p.run_id = u.id AND p.status IN ('pending', 'queued'))
+WHERE {FINISHED}
 GROUP BY u.id, u.run_date, u.finished_at, u.provider, r.engine
 ORDER BY u.provider, r.engine, u.run_date, u.id
 """

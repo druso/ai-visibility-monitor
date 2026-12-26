@@ -1,7 +1,8 @@
 """What every figure means: the one source of the dashboard's tooltips and of its Methodology page. Plain
 data, no Streamlit; the numbers a rule uses come from its module. Each entry has a `name`, a `short` text (a tooltip:
 one or two sentences) and a `full` text (Markdown, for the Methodology page); metrics also say what they count
-(numerator, denominator, prompts).
+(numerator, denominator, prompts). setup_text() is the sentence saying that our own set-up changed, for the page and
+the MCP server.
 
 Keys of METRICS match dashboard.queries.metrics.METRICS; keys of RULES match the action rules (step 5). A test checks
 that every metric and rule has an entry, so a new figure can't ship without its definition.
@@ -122,7 +123,11 @@ TERMS = {
         "test treats answers as independent (they are clustered by prompt and engine), so it calls some changes "
         f"significant that are not. And at p < {stats.ALPHA}, one test in {round(1 / stats.ALPHA)} shows an arrow by "
         "chance: the all-brands table therefore shows the arrow for us only. Share of voice and citation share get "
-        "no arrow."),
+        "no arrow. When a prompt or an engine was in some of the two windows' finished runs but not in all, a line "
+        "under the Overview's tiles says so: part of a change can come from that. The line changes neither the figure "
+        "nor the arrow, and doesn't say how much of a change comes from it. It covers prompts, engines and, for the "
+        "headline rate, the prompts its analysis was on for; not a changed country, another number of answers per "
+        "prompt, an edited prompt text or a new version of an analysis."),
     "small_n": Definition(
         "Small sample",
         f"Fewer than {stats.MIN_N} answers: greyed out, no arrow.",
@@ -286,3 +291,35 @@ def tooltip(key):
     if d is None:
         raise KeyError(f"no definition for {key!r}: add it to dashboard/definitions.py")
     return d.short
+
+
+MAX_PROMPT_GROUPS = 5   # setup_text(): prompts are grouped by the number of runs they were in
+
+
+def setup_text(changes, key):
+    """metrics.setup_changes() of metric `key` as a sentence (Markdown), or None when there is nothing to say."""
+    if not changes:
+        return None
+    runs, groups = changes["runs"], {}
+    for p in changes["prompts"]:
+        groups.setdefault(p["runs"], []).append(p["number"])
+    verb = "analysed" if key == "headline_rate" else "asked"
+    parts = [f"{_prompts(numbers)} {verb} in {k} of {runs} runs" for k, numbers in groups.items()]
+    if more := sum(len(numbers) for numbers in list(groups.values())[MAX_PROMPT_GROUPS:]):
+        parts = [*parts[:MAX_PROMPT_GROUPS], f"and {more} more"]
+    parts += [f"{ENGINE_NAMES.get(e['engine'], e['engine'])} answered in {e['runs']} of {runs} runs"
+              for e in changes["engines"]]
+    return (f"**Our own set-up changed between these two windows:** {'; '.join(parts)}. "
+            "Part of a change can come from that.")
+
+
+def _prompts(numbers):
+    """'prompt #3 was', 'prompts #3, #14 to #18 were': neighbours as a range."""
+    ranges = []
+    for n in sorted(numbers):
+        if ranges and n == ranges[-1][1] + 1:
+            ranges[-1][1] = n
+        else:
+            ranges.append([n, n])
+    text = ", ".join(f"#{a}" if a == b else f"#{a} to #{b}" for a, b in ranges)
+    return f"prompt {text} was" if len(numbers) == 1 else f"prompts {text} were"

@@ -44,6 +44,23 @@ def _age(iso):
         return None
 
 
+def tick_version(beat):
+    """The core version the tick service runs, from its last heartbeat: "unknown" when that one doesn't say (an older
+    core wrote it), None without a heartbeat."""
+    return (beat.get("core_version") or "unknown") if beat else None
+
+
+def core_versions(beat):
+    """(a line with the dashboard's core version and the tick service's, whether the two are known to differ)."""
+    ours, ticks = config.core_version(), tick_version(beat)
+    if ticks is None:
+        return f"Core version: {ours} (the dashboard's; no tick yet)", False
+    if ticks == ours:
+        return f"Core version: {ours}", False
+    line = f"Core version: {ours} on the dashboard, {ticks} on the tick service"
+    return (line, False) if ticks == "unknown" else (f"{line}: the two services run different versions", True)
+
+
 def checks(con):
     """The readiness checklist: [{check, ok, detail, required}]. Start is allowed when every required one is ok."""
     d = database(con)
@@ -68,7 +85,8 @@ def checks(con):
         {"check": "Tick service is running (heartbeat in the last 2 hours)", "required": True,
          "ok": bool(beat) and age is not None and age < HEARTBEAT_MAX_AGE,
          "detail": (f"last heartbeat {beat['at']} ({int(age.total_seconds() // 60)} min ago), service "
-                    f"{beat.get('service') or '?'}, commit {(beat.get('commit') or '?')[:7]}") if beat
+                    f"{beat.get('service') or '?'}, core {tick_version(beat)}, instance commit "
+                    f"{(beat.get('commit') or '?')[:7]}") if beat
                    else "no heartbeat yet: the cron service hasn't run against this database"},
         {"check": "Tick service uses this same database", "required": True,
          "ok": bool(beat) and beat.get("database") == d["location"],

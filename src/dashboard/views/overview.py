@@ -57,6 +57,13 @@ def explain_kpis(analysis, head):
                 c.examples_button(f"Examples: {d.name.lower()}", KPI_EXAMPLES[key], key=f"kpi_ex_{key}")
 
 
+def setup_note(changes, key, tile=None):
+    """The line saying that our own set-up changed between the two windows (metrics.setup_changes() of metric `key`), if
+    it did; `tile`: the one tile it is about."""
+    if text := definitions.setup_text(changes, key):
+        st.caption(":material/tune: " + (f"{tile}: " if tile else "") + text)
+
+
 def render(f):
     st.title("Overview")
     st.caption(f"{f.window.label} · {f.provider} · non-branded prompts unless noted · perspective: "
@@ -87,6 +94,12 @@ def render(f):
     c.kpi(tiles[4], "brand_supporting_citation_rate", _one(c.q_compare("brand_supporting_citation_rate", f)),
           label="Brand-supporting citations", note=f"pages fetched {fetched['fetched']} of {fetched['pages']}")
     c.kpi(tiles[5], "ai_answer_rate", _one(c.q_compare("ai_answer_rate", f)), note="all prompts")
+    setup = c.q(m.setup_changes, f, "visibility")   # the same for every non-branded metric but the headline
+    setup_note(setup, "visibility")
+    if analysis and not off and (own := c.q(m.setup_changes, f, "headline_rate", analysis)) != setup:
+        setup_note(own, "headline_rate", head.get("label", "Headline rate"))
+    if (own := c.q(m.setup_changes, f, "ai_answer_rate")) != setup:
+        setup_note(own, "ai_answer_rate", definitions.METRICS["ai_answer_rate"].name)
     if analysis and not off:
         c.not_evaluated(c.q(qa.evaluated, analysis, head["field"]) is not None)
     explain_kpis(analysis, head if analysis else None)
@@ -149,6 +162,7 @@ def render(f):
                 "share of voice": st.column_config.TextColumn(help=definitions.tooltip("share_of_voice"))})
         st.caption("Change: the arrow is shown for us only (testing every brand would give chance arrows); compare "
                    "with the previous window's rate.", help=definitions.tooltip("change"))
+        setup_note(setup, "visibility")
     if analysis and not off:
         st.caption(f"* {head.get('label')}: from the LLM analysis `{analysis}`; "
                    + definitions.METRICS["headline_rate"].short)

@@ -19,6 +19,15 @@ image and publishes it to GitHub Container Registry as `ghcr.io/<owner>/<repo>:v
 Work is merged into `develop`; `main` holds only released code: a release merges `develop` into `main`, then
 tags it. Instances pin a released tag, never a branch. When to release and what to check: [Releasing](#releasing).
 
+**The version it runs.** The release workflow passes the tag to the build (`CORE_VERSION`), and the image keeps it as
+`GEO_CORE_VERSION`. An instance's image inherits it: its own `ARG CORE_VERSION` only picks the base image.
+`config.core_version()` reads it; without it, in a checkout, it is `git describe --tags --always`, else "unreleased" (an
+image built by hand, unless with `--build-arg CORE_VERSION=…`). It shows on the Pipeline page (the dashboard's, and the
+tick service's from its heartbeat, with a warning when the two services run different versions), in that page's tick
+check, in the MCP server's `get_overview` (`core_version`) and in that server's start-up line. A heartbeat written by a
+core that didn't record it reads "unknown". The commit shown next to it, "instance commit", is the one the platform
+built: the instance repository's, not the core's.
+
 **Version numbers** say what raising the pin asks of an instance: a **patch** (`v0.5.1`) has only fixes, nothing new to
 use and nothing to change; a **minor** (`v0.6.0`) has new features, or, below 1.0, something an instance must adapt to,
 which the tag's message then names; `v1.0.0` promises stability, and after it only a breaking change raises the major.
@@ -149,8 +158,9 @@ paused: Start needs Postgres ([The tick](#the-tick)), so run a tick with `--forc
 ## Variables
 
 Every variable the code reads is in [`.env.example`](../.env.example), which says what each one is for, except
-`PORT` (set on the MCP service) and the names the platform sets itself (on Railway, `RAILWAY_*`). Locally they go in
-the instance folder's `.env`, then the checkout's for what the instance doesn't set (never committed;
+`PORT` (set on the MCP service), `GEO_CORE_VERSION` (set by the image) and the names the platform sets itself (on
+Railway, `RAILWAY_*`). Locally they go in the instance folder's `.env`, then the checkout's for what the instance
+doesn't set (never committed;
 [configuration.md](configuration.md#secrets)); deployed, in each service's variables.
 
 | Service | Needs | Optional |
@@ -185,12 +195,12 @@ engine's latest run lost its sources (source health, below), and Bright Data is 
 can't be started on SQLite (a local database): a local
 tick runs only with `tick.py --force`.
 
-**Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, commit, service, database,
-which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then exits, unless
-a deploy changed a parser or rule, or rows lack a cost: then it re-derives past data (below) and fills the costs
-([Spending](#spending)), which calls no API. `tick.py --force` runs a
-full tick while paused (and spends money); `tick.py --dry-run` shows what is due and what would be queued: like any
-start it creates the schema and seeds empty configuration tables, but it calls no API and writes nothing else.
+**Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, core version, commit, service,
+database, which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then exits,
+unless a deploy changed a parser or rule, or rows lack a cost: then it re-derives past data (below) and fills the costs
+([Spending](#spending)), which calls no API. `tick.py --force` runs a full tick while paused (and spends money);
+`tick.py --dry-run` shows what is due and what would be queued: like any start it creates the schema and seeds empty
+configuration tables, but it calls no API and writes nothing else.
 
 **A running tick**, in order:
 
@@ -246,10 +256,10 @@ start it creates the schema and seeds empty configuration tables, but it calls n
 **One tick at a time.** The tick holds `storage/lock.py` `tick_lock()` (a Postgres advisory lock; a file lock next to
 the SQLite file locally); a second tick, or `collect.py` (which takes the same lock), exits at once.
 
-**Records.** Each tick is a row in `ticks` (start, end, a summary line) and its whole output a row in `logs`
-([Logs and backups](#logs-and-backups)). The Pipeline page shows the checks, the next collection, runs, source health
-per engine, costs, the queue, the thin pages, the failed work (with a retry for each, behind the admin password like
-start and pause), Azure batches and the logs.
+**Records.** Each tick is a row in `ticks` (start, end, a summary line) and its whole output a row in `logs` ([Logs and
+backups](#logs-and-backups)). The Pipeline page shows the core's version, the checks, the next collection, runs, source
+health per engine, costs, the queue, the thin pages, the failed work (with a retry for each, behind the admin password
+like start and pause), Azure batches and the logs.
 
 **Alerts.** Above them, the Pipeline page shows an alert per provider whose calls don't work. Red when it refuses the
 account (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"

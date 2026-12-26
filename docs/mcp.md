@@ -50,6 +50,21 @@ analysis's figures are refused under a perspective it isn't about (an analysis o
 second brand's perspective: ask with `perspective: "Our brands"` or that brand); the analysis tools read the main analysis unless asked for another by name
 (`get_overview` names it). Ask Claude for the window and the `n` of any figure you plan to repeat.
 
+**When our own set-up changed.** `get_metric` in mode `compare` gives `setup_changes`, null or:
+
+- `runs`: how many finished runs the two windows have together for that metric;
+- `prompts` (`number`, `runs`) and `engines` (`engine`, `runs`): those in only some of these runs, with how many.
+  Prompts are those of the metric: all for `ai_answer_rate`, those the analysis was on for with `headline_rate`,
+  else the non-branded ones;
+- `text`: the sentence the dashboard's Overview shows, which Claude is told to say with the change.
+
+Null means that every prompt and engine was in every run, or that one window has no finished run to compare. It says
+that the set-up changed, not how much of a change comes from it. What counts:
+[development.md](development.md#dashboard).
+
+**The version.** `get_overview` gives `core_version`, the version of the core this server runs
+([deployment.md](deployment.md#the-image)).
+
 **Engines that lost their sources.** `get_overview` gives `source_health`
 ([deployment.md](deployment.md#the-tick), "Source health"), so that Claude says it before giving that engine's
 citation figures:
@@ -120,8 +135,9 @@ is no instance folder: [configuration.md](configuration.md#several-instances-on-
 (the developer's own role `geo_mcp_<name>`, through the database's public proxy) or, without it, the local database.
 `mcp_database_url=` (set but empty in the environment) forces the local database, as `DATABASE_URL=` does for the
 app. Calls are logged to stderr (stdout is the protocol) and to `mcp_calls.jsonl` in the data folder, with `who` =
-`local`. The first stderr line says which database it reads (`db.location()`, never a password) and the commit; a
-warning follows when the checkout is behind `origin/main` (`git pull`, then restart Claude Code's server).
+`local`. The first stderr line says which database it reads (`db.location()`, never a password), the core's
+version and, when hosted, the instance repository's commit; a warning follows when the checkout is behind `origin/main`
+(`git pull`, then restart Claude Code's server).
 `python src/mcp_server.py --check` runs these start-up checks and exits. To try the hosted version locally:
 `mcp_public_host=127.0.0.1 python src/mcp_server.py --http` (port 8000).
 
