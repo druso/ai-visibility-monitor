@@ -65,7 +65,8 @@ def render(f=None):
         st.success(f"**Running.** Each tick (every 15 min) collects when due (every {state['collect_every_days']} days), "
                    "retries failures and works the queue (page fetches, LLM analyses).", icon=":material/play_circle:")
     else:
-        st.warning("**Paused.** Ticks only record their heartbeat: no collection, no queue work, no spend.",
+        st.warning("**Paused.** Ticks only record their heartbeat and load the analyses' definitions: no collection, "
+                   "no queue work, no spend.",
                    icon=":material/pause_circle:")
     for provider, v in state["rejected_keys"].items():
         if v.get("reason") == "quota used up":

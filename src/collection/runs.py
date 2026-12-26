@@ -114,7 +114,7 @@ def poll_pending(con, run_ids, timeout_s=POLL_TIMEOUT_S):
         if not active:
             return total, len(pending)
         if time.time() - start > timeout_s:
-            print(f"{len(pending)} jobs still pending after {timeout_s // 60} min; the next run polls them again.")
+            print(f"{len(pending)} jobs still pending after {timeout_s / 60:.0f} min; the next run polls them again.")
             return total, len(pending)
         # One poll per Oxylabs job, one per Bright Data snapshot.
         groups = defaultdict(list)

@@ -3,13 +3,17 @@ rebuild on change (analysis.apply_config()), backfill requests. On a temporary S
 import csv
 import io
 import json
+import re
+import shutil
 import zipfile
+from datetime import date
 
 import pytest
 
 import analysis
 import config
-from llm import definitions, triggers
+from conftest import DATABASES, database
+from llm import definitions, flatten, triggers
 from storage import config_tables as ct
 from storage import db
 from tasks import analyse
@@ -44,7 +48,7 @@ def brands_of(con, response_id):
 # ---- Seeding and downloads -----------------------------------------------------------------------------------------
 
 def test_seed_fills_empty_tables_from_the_files(con):
-    assert {b["name"]: (b["kind"], b["patterns"]) for b in ct.brands(con)} == config.BRANDS
+    assert {b["name"]: (b["kind"], b["patterns"]) for b in ct.brands(con)} == ct.read_brands_file()
     assert con.execute("SELECT COUNT(*) FROM prompts").fetchone()[0] == 20
     assert ct.labels(con) == ct.read_labels_file()
     assert ct.actions_settings(con) == ct.ACTION_DEFAULTS
@@ -73,6 +77,117 @@ def test_seed_leaves_tables_with_rows_alone(con):
     assert db.seed(con) == 0
     assert "rosewoodgardens.com" not in ct.labels(con)
     assert [b["patterns"] for b in ct.brands(con) if b["name"] == "Rosewood Gardens"] == [["rose"]]
+
+
+BAD_FILES = {   # a file's name: (its content, what the message says)
+    "brands.json": ('{"Foo Garden": {"kind": "own", "patterns": ["foo("]}}', "not a valid regular expression"),
+    "prompts.csv": ("number,group_code,group_name,text,external_id,analyses\n1,A,G,,,\n", "prompts.csv, line 2: "),
+    "domain_types.csv": ("domain,type,brand,source,note\na.example,shop,,hand,\n", "unknown type 'shop'"),
+    "analyses/orchard_hall/report.yaml": ("", "orchard_hall/report.yaml: "),
+    "analyses/orchard_hall/explain.yaml": ("- a list", "orchard_hall/explain.yaml: "),
+}
+SEEDED = ("brands", "prompts", "prompt_analyses", "domain_labels", "settings")
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    """A copy of the test configuration as the one the seed reads, to spoil."""
+    copy = shutil.copytree(config.CONFIG_DIR, tmp_path / "config")
+    for name in ("BRANDS_FILE", "PROMPTS_FILE", "DOMAIN_TYPES_FILE", "ANALYSES_DIR"):
+        monkeypatch.setattr(config, name, copy / getattr(config, name).name)
+    return copy
+
+
+def rows(con):
+    return {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in SEEDED}
+
+
+@pytest.fixture(params=DATABASES)
+def empty(request, tmp_path):
+    with database(request.param, tmp_path / "empty.db") as c:
+        yield c
+
+
+@pytest.mark.parametrize("name", BAD_FILES)
+def test_a_fresh_database_takes_nothing_from_a_bad_folder(empty, folder, name):
+    text, message = BAD_FILES[name]
+    (folder / name).write_text(text, encoding="utf-8")
+    before = rows(empty)
+    with pytest.raises(ct.ConfigError, match=re.escape(message)):
+        db.seed(empty)
+    assert rows(empty) == before and not any(before.values())
+
+
+def test_a_fresh_database_hears_every_problem_at_once(empty, folder):
+    for name, (text, _) in BAD_FILES.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    with pytest.raises(ct.ConfigError) as e:
+        db.seed(empty)
+    assert all(message in str(e.value) for _, message in BAD_FILES.values())
+
+
+def test_a_database_in_use_does_not_read_the_files_it_has_the_rows_of(empty, folder, capsys):
+    db.seed(empty)
+    before = rows(empty)
+    for name, (text, _) in BAD_FILES.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    assert db.seed(empty) == 0
+    assert rows(empty) == before and "Not loaded" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name, clear", [
+    ("brands.json", "DELETE FROM brands"), ("prompts.csv", "DELETE FROM prompts"),
+    ("domain_types.csv", "DELETE FROM domain_labels"),
+    ("analyses/orchard_hall/report.yaml", "DELETE FROM settings WHERE key = 'report.orchard_hall'"),
+    ("analyses/orchard_hall/explain.yaml", "DELETE FROM settings WHERE key = 'explain.orchard_hall'")])
+def test_a_database_in_use_goes_on_without_a_bad_file(empty, folder, capsys, name, clear):
+    db.seed(empty)
+    if name == "prompts.csv":
+        empty.execute("DELETE FROM prompt_analyses")
+    empty.execute(clear)
+    empty.commit()
+    before, (text, message) = rows(empty), BAD_FILES[name]
+    (folder / name).write_text(text, encoding="utf-8")
+    assert db.seed(empty) == 0
+    out = capsys.readouterr().out
+    assert out.count("Not loaded: ") == 1 and message in out and rows(empty) == before
+    shutil.copy(config.CONFIG_DIR / name, folder / name)      # corrected: loaded by the next seed
+    db.seed(empty)
+    assert rows(empty) != before
+
+
+def test_a_report_left_out_leaves_the_main_analysis_open(empty, folder, capsys):
+    """Else the first folder with a good report would be the main one for good."""
+    shutil.copytree(folder / "analyses" / "orchard_hall", folder / "analyses" / "zz_later")
+    db.seed(empty)
+    empty.execute("DELETE FROM settings WHERE key IN ('main_analysis', 'report.orchard_hall')")
+    empty.commit()
+    report = folder / "analyses" / "orchard_hall" / "report.yaml"
+    good = report.read_text(encoding="utf-8")
+    report.write_text("headline: x", encoding="utf-8")
+    db.seed(empty)
+    assert "Not loaded: " in capsys.readouterr().out and ct.setting(empty, "main_analysis") is None
+    report.write_text(good, encoding="utf-8")
+    db.seed(empty)
+    assert ct.setting(empty, "main_analysis") == "orchard_hall"
+
+
+def test_what_json_cannot_hold_is_refused_on_save_but_not_on_read(con):
+    for value, says in (({"values": {"values": {True: "good"}}}, "values.values: the key True must be a text"),
+                        ({"values": {"text": "a", "since": date(2026, 1, 1)}}, "values.since: 2026-01-01 can't be"),
+                        ({"values": {"n": float("nan")}}, "values.n: nan can't be stored")):
+        with pytest.raises(ct.ConfigError, match=re.escape(says)):
+            ct.set_setting(con, ED, "explain.orchard_hall", value)
+    con.execute("UPDATE settings SET value = '{\"values\": {\"n\": NaN}}' WHERE key = 'explain.orchard_hall'")
+    assert ct.checked_setting(con, "explain.orchard_hall")        # stored before the rule: read by its form alone
+
+
+def test_a_prompt_the_database_cannot_hold_is_refused(con):
+    for weight in (1e300, 1e-50, 0, "x"):
+        with pytest.raises(ct.ConfigError, match="weight must be a number"):
+            ct.add_prompt(con, ED, "A new garden?", "Z", "New", weight=weight)
+        with pytest.raises(ct.ConfigError, match="weight must be a number"):
+            ct.update_prompt(con, ED, 1, weight=weight)
 
 
 def test_downloads_round_trip_to_the_seed_files(con):
@@ -220,8 +335,7 @@ def test_triggers_check_brands_against_the_names_passed_in():
         triggers.check("trigger", {"brands": ["Orchard Hall"]}, allow_always=True, brand_names=["Foo Garden"])
 
 
-def test_a_definition_is_checked_against_the_brands_table(con, monkeypatch):
-    monkeypatch.setattr(config, "BRANDS", {})
+def test_a_definition_is_checked_against_the_brands_table(con):
     ct.save_brand(con, ED, "Foo Garden", "competitor", ["foo garden"])
     d = definitions.load(definitions.ROOT / "orchard_hall", brand_names=ct.brand_names(con))
     cfg = dict(d["config"], trigger={"brands": ["Foo Garden"]})
@@ -258,18 +372,21 @@ def test_the_collection_interval_is_a_logged_setting_with_a_default(con):
 
 def test_report_and_explain_settings_are_checked(con):
     """A bad report.<name> or explain.<name> is refused on save; one saved before the check reads as missing."""
-    for kind, value in ct.read_folder_settings("report").items():
-        assert ct.report_problems(value) == [], kind
-    for kind, value in ct.read_folder_settings("explain").items():
-        assert ct.explain_problems(value) == [], kind
+    folder = config.ANALYSES_DIR / "orchard_hall"
+    assert ct.read_folder_setting(folder, "report") == (ct.setting(con, "report.orchard_hall"), [])
+    assert ct.read_folder_setting(folder, "explain") == (ct.setting(con, "explain.orchard_hall"), [])
     with pytest.raises(ct.ConfigError, match="headline must be a mapping"):
         ct.set_setting(con, ED, "report.orchard_hall", {"headline": "prominence"})
     with pytest.raises(ct.ConfigError, match="headline needs value"):
         ct.set_setting(con, ED, "report.orchard_hall", {"headline": {"field": "prominence"}})
-    with pytest.raises(ct.ConfigError, match="unknown section"):
-        ct.set_setting(con, ED, "report.orchard_hall", {"headlines": {"field": "x", "value": "y"}})
+    ct.set_setting(con, ED, "report.orchard_hall", {"headlines": {"field": "x", "value": "y"}})   # another version's
+    stored = ct.checked_setting(con, "report.orchard_hall")
+    assert ct.report_warnings(stored) == ["unknown section 'headlines', ignored"]
     with pytest.raises(ct.ConfigError, match="values must be a mapping"):
         ct.set_setting(con, ED, "explain.orchard_hall", {"prominence": {"values": ["key"]}})
+    fields = flatten.fields(definitions.load(config.ANALYSES_DIR / "orchard_hall")["schema"])
+    with pytest.raises(ct.ConfigError, match="mood"):           # the app knows the schema
+        ct.set_setting(con, ED, "report.orchard_hall", {"tone": {"field": "mood"}}, fields)
     con.execute("UPDATE settings SET value = ? WHERE key = 'report.orchard_hall'", (json.dumps({"headline": "x"}),))
     assert ct.checked_setting(con, "report.orchard_hall") is None
     ct.set_setting(con, ED, "actions", {"min_answers": 2})        # other settings are not checked here

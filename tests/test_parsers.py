@@ -6,11 +6,11 @@ import re
 
 import pytest
 
-import config
 from chatgpt_reply import Cite, Name, reply
 from common.brands import brand_mentions
 from extraction import parsers, store
 from extraction.parsers import brightdata, chatgpt, common, oxylabs
+from storage import config_tables
 
 
 def test_by_page_merges_variants():
@@ -262,7 +262,8 @@ def test_oxylabs_gemini_drops_captions_videos_and_images():
         "### Getting there\n\nSource: the Ellerton bus timetable, line 4.\n\n"   # a "Source:" in the answer stays
         "The video below walks the garden.\n\nOpen all year.")
     assert types(n)["linked"] == ["https://www.orchardhall.com/roses"]
-    brands = [(i, name, [re.compile(p, re.I) for p in pats]) for i, (name, (_, pats)) in enumerate(config.BRANDS.items())]
+    brands = [(i, name, [re.compile(p, re.I) for p in pats])
+              for i, (name, (_, pats)) in enumerate(config_tables.read_brands_file().items())]
     assert [(h["brand"], h["count"]) for h in brand_mentions(n.answer_md, brands)] == [("Orchard Hall", 1)]
 
 

@@ -47,7 +47,7 @@ def declare(monkeypatch, tmp_path, text):
     path.write_text(text, encoding="utf-8")
     target = {**{n: getattr(config, n) for n in config.OVERRIDABLE}, "DOMAIN_TYPES": config.ROLE_TYPES,
               "PAGE_WORDS": {k: [] for k in config.PAGE_WORDS}}
-    config.apply_settings(path, target)
+    assert not config.apply_settings(path, target)
     for name in ("DOMAIN_TYPES", "PAGE_WORDS"):
         monkeypatch.setattr(config, name, target[name])
 
@@ -55,10 +55,11 @@ def declare(monkeypatch, tmp_path, text):
 @pytest.fixture
 def bicycles(monkeypatch, tmp_path):
     declare(monkeypatch, tmp_path, BICYCLES)
-    monkeypatch.setattr(config, "BRANDS", {"Pedalwick": ("own", ["pedalwick"]), "Cogsworthy": ("competitor", ["cogsworthy"])})
     seeds = tmp_path / "config"
     seeds.mkdir()
-    (seeds / "brands.json").write_text(json.dumps({n: {"kind": k, "patterns": p} for n, (k, p) in config.BRANDS.items()}))
+    (seeds / "brands.json").write_text(json.dumps({
+        "Pedalwick": {"kind": "own", "patterns": ["pedalwick"]},
+        "Cogsworthy": {"kind": "competitor", "patterns": ["cogsworthy"]}}))
     (seeds / "prompts.csv").write_text("number,group_code,group_name,text,external_id,analyses\n"
                                        "1,A,Buying,Which touring bicycle should I buy?,,\n")
     (seeds / "domain_types.csv").write_text(

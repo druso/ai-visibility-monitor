@@ -40,7 +40,12 @@ release and copies the folder in:
 ARG CORE_VERSION=v0.3.0
 FROM ghcr.io/<owner>/ai-visibility-monitor:${CORE_VERSION}
 COPY --chown=app:app config/ /app/config/
+RUN python src/check_config.py
 ```
+
+The last line fails the build when the folder has a problem, and lists every one
+([configuration.md](configuration.md#checking-the-folder)), so the running deployment stays as it is. A folder that is
+mounted instead isn't checked by a build: run the command on it first.
 
 Upgrading the code is raising `CORE_VERSION` (read the release's changes first; when it changes the database's schema:
 [Upgrading the schema](#upgrading-the-schema)); the instance's own checks can run
@@ -53,7 +58,7 @@ folder: the data folder otherwise follows the configuration folder
 ## Releasing
 
 **When.** A release is cut for a production deploy, not for each finished change: work waits on `develop`, where an
-instance's branch can already be tested against it (`GEO_CORE_DIR`, [testing.md](testing.md#test-data)). One release
+instance's branch can already be tested against it ([testing.md](testing.md#an-instances-own-tests)). One release
 takes everything that is ready. The exception is a fix for something broken in production, released alone as a patch;
 when `develop` holds unreleased work, that fix starts from `main` and is merged back into `develop`.
 
@@ -139,15 +144,10 @@ itself for a moment, so on Postgres:
 2. The dashboard and the ticker from the instance's image, with the settings above and their variables
    ([Variables](#variables)); their `DATABASE_URL` is that Postgres's private URL.
 3. Deploy them. The first start creates the schema and seeds the empty configuration tables from the configuration
-   folder; the ticker's first run records a heartbeat and exits (the pipeline is off).
-4. If the configuration has LLM analyses (its `analyses/` folder), load their definitions into the database: neither
-   the dashboard's seed nor a paused tick does, and until then the Pipeline page warns "LLM analyses". From a checkout
-   with the same configuration folder, with `RAILWAY_DB` loaded ([Database URLs](#services)):
-   `DATABASE_URL="${RAILWAY_DB:?}" .venv/bin/python src/rebuild.py analyses` (no API calls). Once the pipeline runs,
-   every tick loads them again. An instance with no analysis skips this step.
-5. Optionally, the MCP server: create its read-only roles on the database (they grant tables that must exist:
+   folder; the ticker's first run records a heartbeat, loads the analyses' definitions and exits (the pipeline is off).
+4. Optionally, the MCP server: create its read-only roles on the database (they grant tables that must exist:
    [mcp.md](mcp.md#the-database-roles)), set its variables, then deploy it.
-6. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
+5. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
 
 **Locally**, `docker compose up -d --build` runs the image as two containers: the dashboard and a tick every 15
 minutes (`docker-compose.yml`), on Postgres if `.env` sets `DATABASE_URL`, otherwise on SQLite in `./data`, shared by
@@ -167,15 +167,16 @@ doesn't set (never committed;
 | Service | Needs | Optional |
 |---|---|---|
 | dashboard | `DATABASE_URL` | `app_password`, `admin_password`, `GEO_CONFIG_DIR` |
-| ticker | `DATABASE_URL`, `oxylab_key`, `AZURE_OPENAI_ENDPOINT`, `AZURE_API_KEY` | `brightdata_key`, `GEO_CONFIG_DIR` |
+| ticker | `DATABASE_URL`; the key of at least one collecting provider: `oxylab_key`, `brightdata_key`; with an LLM analysis switched on, `AZURE_OPENAI_ENDPOINT` and `AZURE_API_KEY` | `GEO_CONFIG_DIR` |
 | MCP server | `mcp_database_url` (a read-only role), `mcp_tokens`, `mcp_public_host`, `PORT` ([mcp.md](mcp.md#running-the-service-admin)) | |
 
 - **Passwords.** Without `app_password` the dashboard is open to anyone with its address. Without `admin_password`
   anyone with the app password can edit the configuration and start or pause the pipeline.
 - **Keys live only on the ticker.** The dashboard never calls a provider: the Pipeline page learns which keys the tick
   sees from its heartbeat.
-- **Bright Data.** A ticker with `brightdata_key` collects with Bright Data too, every run (the Pipeline page warns).
-  Leave it unset unless you want both providers.
+- **Collecting providers.** A ticker collects with every provider whose key it has, every run: with both keys each prompt
+  is asked, and paid for, twice. The Pipeline page says which ("Collects with: …"). Oxylabs' key also serves the page
+  fetches and lookups that a direct request can't make.
 - **The MCP service** gets no provider, Azure or admin keys, and reads the database through a read-only role, never
   the admin URL ([mcp.md](mcp.md)).
 - **One ticker per set of keys.** Only one tick service (or `docker compose` tick) may run against a given set of
@@ -188,17 +189,19 @@ the last one is still going, so a long tick delays the next instead of overlappi
 
 **Start and pause.** The pipeline is off until started on the dashboard's **Pipeline** page (setting `scheduler`).
 Start is allowed once the required checks pass (`dashboard/queries/ops.py`, `checks()`): the dashboard reaches the
-database, it is Postgres, the configuration is seeded (brands, active prompts, domain labels), a tick heartbeat came in the last 2 hours from a service on the same database, that service has
-the Oxylabs key and the Azure settings. The other checks only warn: no LLM analysis is loaded and switched on
-for a prompt (an instance may run without one: collection and the text-search figures only), Azure has no monthly
+database, it is Postgres, there are brands and active prompts, a tick heartbeat came in the last 2 hours from a service
+on the same database, and that service has the key of at least one collecting provider and, if an LLM analysis is
+switched on for an active prompt, the Azure settings. The other checks only warn: no domain is labelled (no site counts
+as ours or a competitor's), no LLM analysis is loaded and switched on for a prompt (an instance may run without one:
+collection and the text-search figures only), Azure has no monthly
 limit or a model in use has no price ([Spending](#spending)), a provider rejected its key or used up its quota, an
-engine's latest run lost its sources (source health, below), and Bright Data is being collected. So the pipeline
-can't be started on SQLite (a local database): a local
+engine's latest run lost its sources (source health, below). So the pipeline can't be started on SQLite (a local database): a local
 tick runs only with `tick.py --force`.
 
 **Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, core version, commit, service,
-database, which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then exits,
-unless a deploy changed a parser or rule, or rows lack a cost: then it re-derives past data (below) and fills the costs
+database, which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then loads
+the analyses' definitions (step 5 below), queues nothing and exits, unless a deploy changed a parser or rule, or rows
+lack a cost: then it re-derives past data (below) and fills the costs
 ([Spending](#spending)), which calls no API. `tick.py --force` runs a full tick while paused (and spends money);
 `tick.py --dry-run` shows what is due and what would be queued: like any start it creates the schema and seeds empty
 configuration tables, but it calls no API and writes nothing else.
@@ -222,7 +225,8 @@ configuration tables, but it calls no API and writes nothing else.
 4. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s) and extracts those answers again with
    the pages they lead to ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
    ([configuration.md](configuration.md#proxy-and-robotstxt)).
-5. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version)
+5. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version;
+   a line names an analysis in use whose folder is gone or holds an earlier version, and nothing changes for it)
    and queues the backfills asked for in the app or with `--backfill --request`.
 6. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as
    batches until `TICK["time_budget_s"]`. The LLM tasks come first; their sync analyses (a pool of parallel requests)
@@ -392,11 +396,11 @@ new code on old data ([development.md](development.md#replaying-old-data)).
 
 - **One sample a week** by default. Each prompt is asked once per engine per run, so one answer changing flips that
   prompt; read trends over a window of weeks, with their intervals (the dashboard's Methodology page).
-- **One location** by default (the United States); more countries multiply the jobs
-  ([providers.md](providers.md#which-provider)).
+- **One country** per instance (default the United States): no figure, filter or trend tells countries apart, so
+  `locations` takes one ([configuration.md](configuration.md)).
 - **Scale.** Fine at tens of prompts × 4 engines weekly. Growing by orders of magnitude would need:
   - **Cost:** Oxylabs charges about $0.0015 per answer at list price, so cost grows linearly with prompts × engines
-    × samples × countries.
+    × samples.
   - **Storage:** raw replies average about 36 KB on json output (ChatGPT ~78 KB, Gemini ~24 KB, AI Overview ~5 KB);
     the markdown the Google engines also request adds to theirs. At thousands of prompts, raw replies belong in
     object storage or are kept for a set time only.

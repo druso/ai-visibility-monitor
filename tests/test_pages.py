@@ -8,7 +8,7 @@ from trafilatura.utils import load_html
 
 from analysis import light, pages
 from scraping.extract import meta_types
-from storage import db
+from storage import config_tables, db
 
 V = {"title": "", "meta_types": [], "published": None, "words": 100, "heading_brands": 0}
 
@@ -178,13 +178,13 @@ def stored_page(name):
 
 def test_a_listing_page():
     import re
-    import config
     from analysis.text import heading_text, text_facts
     from common.brands import brand_mentions
     md, meta = stored_page("listing_travelguide")
     f = text_facts(md)
     assert (f["headings"], f["question_headings"], f["list_items"], f["prices"], f["max_year"]) == (21, 6, 55, 0, 2026)
-    brands = [(i, n, [re.compile(p, re.I) for p in pats]) for i, (n, (_, pats)) in enumerate(config.BRANDS.items())]
+    brands = [(i, n, [re.compile(p, re.I) for p in pats])
+              for i, (n, (_, pats)) in enumerate(config_tables.read_brands_file().items())]
     in_headings = [h["brand"] for h in brand_mentions(heading_text(md), brands)]
     assert len(in_headings) == 12 and in_headings[0] == "Oak Pavilion" and in_headings[-1] == "Orchard Hall"   # #12 to #1
     assert pages.page_type(meta["url"], None, {**meta, "words": f["words"], "heading_brands": len(in_headings)}) == \

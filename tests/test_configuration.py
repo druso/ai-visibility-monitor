@@ -1,6 +1,10 @@
 """The configuration folder (config.CONFIG_DIR) and its settings.yaml: overrides merge into the settings, unknown
-names stop the start, and a folder without seeds or analyses gives empty tables (docs/configuration.md)."""
+names and values stop the start, and a folder without seeds or analyses gives empty tables (docs/configuration.md)."""
 import copy
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +13,8 @@ from llm import definitions
 from storage import config_tables as ct
 from storage import db
 from tasks import analyse
+
+SRC = Path(__file__).parent.parent / "src"
 
 
 def settings():
@@ -21,6 +27,12 @@ def write(tmp_path, text):
     return path
 
 
+def problems(tmp_path, text, target=None):
+    """What applying this settings.yaml says, setting by setting, as one list."""
+    found = config.apply_settings(write(tmp_path, text), settings() if target is None else target)
+    return [p for messages in found.values() for p in messages]
+
+
 def test_no_settings_file_changes_nothing(tmp_path):
     target = settings()
     assert config.apply_settings(tmp_path / "missing.yaml", target) == {}
@@ -29,16 +41,16 @@ def test_no_settings_file_changes_nothing(tmp_path):
 
 def test_mappings_merge_and_others_replace(tmp_path):
     target = settings()
-    config.apply_settings(write(tmp_path, "locations: [GB, DE]\n"
+    config.apply_settings(write(tmp_path, "locations: [GB]\n"
                                           "provider_prices:\n  oxylabs:\n    chatgpt: 0.002\n"
-                                          "tasks:\n  analyse_answer:\n    batch_models: [my-batch]\n"
-                                          "llm_prices:\n  my-batch: {input: 1, output: 2}\n"), target)
-    assert target["LOCATIONS"] == ["GB", "DE"]
+                                          "tasks:\n  analyse_answer:\n    batch_models: [gpt-4.1-ours]\n"
+                                          "llm_prices:\n  gpt-4.1-ours: {input: 1, output: 2}\n"), target)
+    assert target["LOCATIONS"] == ["GB"]
     assert target["PROVIDER_PRICES"] == {**config.PROVIDER_PRICES,
                                          "oxylabs": {**config.PROVIDER_PRICES["oxylabs"], "chatgpt": 0.002}}
-    assert target["TASKS"]["analyse_answer"]["batch_models"] == ["my-batch"]
+    assert target["TASKS"]["analyse_answer"]["batch_models"] == ["gpt-4.1-ours"]
     assert target["TASKS"]["analyse_answer"]["max_attempts"] == config.TASKS["analyse_answer"]["max_attempts"]
-    assert target["LLM_PRICES"]["my-batch"] == {"input": 1, "output": 2}
+    assert target["LLM_PRICES"]["gpt-4.1-ours"] == {"input": 1, "output": 2}
 
 
 @pytest.mark.parametrize("text, message", [
@@ -83,10 +95,59 @@ def test_mappings_merge_and_others_replace(tmp_path):
     *[(f"schedule:\n  collect_every_s: {v}\n", "schedule.collect_every_s must be whole days in seconds, 1 to 60 days")
       for v in (43_200, 129_600, 0, -86_400, 61 * 86_400, "weekly", "true")],   # half a day, a day and a half, ...
     ("scraper:\n  site_methods: {youtube: oxylab}\n", "scraper.site_methods.youtube must be one of oxylabs, off"),
+    ("locations: [GB, DE]\n", "locations takes one country: the figures would add up several"),
+    ("locations: US\n", "locations"),
+    ("locations: [usa]\n", "locations"),
+    ("locations: []\n", "locations"),
+    ("engines: [chatgpt, gemni]\n", "unknown engine 'gemni' (known: "),
+    ("engines: chatgpt\n", "engines"),
+    ("engines: []\n", "engines"),
+    ("scraper:\n  user_agent: x\n", "unknown scraper entry 'user_agent'"),
+    ("scraper:\n  timeout_s: 0\n", "scraper.timeout_s must be a number above 0"),
+    ("scraper:\n  max_bytes: 1.5\n", "scraper.max_bytes must be a whole number"),
+    ("tick:\n  llm_drain_s: -1\n", "tick.llm_drain_s must be a number, 0 or more"),
+    ("tasks:\n  analyse_page:\n    priority: 1.5\n", "tasks.analyse_page.priority must be a whole number"),
+    ("tasks:\n  analyse_page:\n    priority: 3000000000\n", "tasks.analyse_page.priority must be a whole number"),
+    ("scraper:\n  workers: many\n", "scraper.workers"),
+    ("schedule:\n  every: 3\n", "unknown schedule entry 'every'"),
+    ("scraper:\n  since: last week\n", "scraper.since"),
+    ("tasks:\n  analyse_page:\n    mode: slow\n", "tasks.analyse_page.mode"),
+    ("tasks:\n  analyse_page:\n    max_attempts: 0\n", "tasks.analyse_page.max_attempts"),
+    ("tasks:\n  analyse_answer:\n    batch_models: [unpriced]\n", "unpriced"),
 ])
-def test_unknown_names_stop_the_start(tmp_path, text, message):
-    with pytest.raises(config.SettingsError, match=message):
-        config.apply_settings(write(tmp_path, text), settings())
+def test_a_bad_setting_is_named_and_keeps_the_cores_value(tmp_path, text, message):
+    target = settings()
+    found = problems(tmp_path, text, target)
+    assert len(found) == 1 and message in found[0], found
+    assert target == settings()
+
+
+def test_fractions_of_a_second_and_a_priority_below_0(tmp_path):
+    target = settings()
+    assert not problems(tmp_path, "scraper: {timeout_s: 7.5, oxylabs_timeout_s: 0.5}\n"
+                                  "llm_sync: {rate_waits: [0.5, 2]}\ntick: {time_budget_s: 90.5}\n"
+                                  "tasks:\n  analyse_page: {backoff_s: 0.5, priority: -1}\n", target)
+    assert target["SCRAPER"]["timeout_s"] == 7.5 and target["LLM_SYNC"]["rate_waits"] == [0.5, 2]
+    assert target["TASKS"]["analyse_page"]["priority"] == -1
+
+
+def test_every_problem_is_returned_and_the_good_settings_applied(tmp_path):
+    target = settings()
+    found = problems(tmp_path, "location: [GB]\nengines: [gemni, chatgtp]\nllm_monthly_limit_usd: 7\n"
+                               "redirects: {robots: false, proxy: off}\n", target)
+    assert len(found) == 5, found
+    assert target == {**settings(), "LLM_MONTHLY_LIMIT_USD": 7}
+
+
+@pytest.mark.parametrize("script", ["tick.py", "app.py", "scraper.py"])
+def test_a_service_stops_at_its_start_naming_every_problem(tmp_path, script):
+    write(tmp_path, "location: [GB]\nengines: [gemni]\n")
+    run = subprocess.run([sys.executable, f"{SRC}/{script}"], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "GEO_CONFIG_DIR": str(tmp_path), "GEO_DATA_DIR": str(tmp_path / "data"),
+                              "DATABASE_URL": ""})
+    assert run.returncode == 1
+    error = run.stderr[run.stderr.rindex("SettingsError"):]
+    assert "unknown setting 'location'" in error and "unknown engine 'gemni'" in error
 
 
 @pytest.mark.parametrize("days", [1, 7, 60])
@@ -122,8 +183,7 @@ def test_the_default_perspective_is_a_name_or_null(tmp_path):
     assert target["PERSPECTIVE"] is None
     assert settings()["PERSPECTIVE"] is None                     # unset: our brands as one
     for text in ("perspective: [River Cabins]\n", "perspective: 3\n", "perspective: ''\n"):
-        with pytest.raises(config.SettingsError, match="perspective must be one of our brands"):
-            config.apply_settings(write(tmp_path, text), settings())
+        assert "perspective must be one of our brands" in problems(tmp_path, text)[0]
 
 
 def test_an_empty_config_folder_gives_empty_tables(tmp_path, monkeypatch):
@@ -133,7 +193,6 @@ def test_an_empty_config_folder_gives_empty_tables(tmp_path, monkeypatch):
                        ("DOMAIN_TYPES_FILE", "domain_types.csv")]:
         monkeypatch.setattr(config, name, empty / file)
     monkeypatch.setattr(config, "ANALYSES_DIR", empty / "analyses")
-    monkeypatch.setattr(config, "BRANDS", {})
     con = db.connect(tmp_path / "t.db")
     db.seed(con)
     assert analyse.sync_definitions(con, config.ANALYSES_DIR) == {}

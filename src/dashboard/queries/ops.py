@@ -32,6 +32,8 @@ def database(con):
             "labels": one("SELECT COUNT(*) FROM domain_labels"),
             "analyses": one("SELECT COUNT(*) FROM analyses WHERE is_current = 1"),
             "switches": one("SELECT COUNT(*) FROM prompt_analyses"),
+            "analysed": one("SELECT COUNT(*) FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
+                            "WHERE p.active = 1"),
             "running": one("SELECT COUNT(DISTINCT pa.analysis) FROM prompt_analyses pa JOIN analyses a "
                            "ON a.name = pa.analysis AND a.is_current = 1"),
             "responses": one("SELECT COUNT(*) FROM responses")}
@@ -67,6 +69,7 @@ def checks(con):
     beat = config_tables.heartbeat(con)
     age = _age(beat["at"]) if beat else None
     keys = (beat or {}).get("keys", {})
+    collects = [p for p in config.PROVIDERS if keys.get(p)]
     unpriced = unpriced_models(con)
     out = [
         {"check": "Dashboard reaches the database", "ok": True, "required": True,
@@ -74,8 +77,12 @@ def checks(con):
         {"check": "The database is Postgres", "ok": d["postgres"], "required": True,
          "detail": "Postgres" if d["postgres"] else "SQLite: a local database, not the hosted one"},
         {"check": "Configuration seeded", "required": True,
-         "ok": all(d[k] for k in ("brands", "prompts", "labels")),
-         "detail": f"{d['brands']} brands, {d['prompts']} active prompts, {d['labels']} domain labels"},
+         "ok": bool(d["brands"] and d["prompts"]),
+         "detail": f"{d['brands']} brands, {d['prompts']} active prompts"},
+        # Not required: without labels the built-in rules type the sites.
+        {"check": "Domains are labelled", "required": False, "ok": bool(d["labels"]),
+         "detail": f"{d['labels']} domain labels" if d["labels"] else
+                   "no domain label: no site counts as ours or a competitor's"},
         # Not required: an instance may run with no LLM analysis (docs/llm_analysis.md).
         {"check": "LLM analyses", "required": False, "ok": bool(d["running"]),
          "detail": f"{d['analyses']} analyses, {d['switches']} analysis switches, {d['running']} running"
@@ -91,14 +98,16 @@ def checks(con):
         {"check": "Tick service uses this same database", "required": True,
          "ok": bool(beat) and beat.get("database") == d["location"],
          "detail": f"tick: {beat.get('database')}" if beat else "unknown until the first heartbeat"},
-        {"check": "Tick service has the Oxylabs key", "required": True, "ok": bool(keys.get("oxylabs")),
-         "detail": UNKNOWN if not beat else
-                   "oxylab_key set" if keys.get("oxylabs") else "oxylab_key missing on the tick service"},
-        {"check": "Tick service has the Azure OpenAI settings", "required": True,
-         "ok": bool(keys.get("azure_endpoint") and keys.get("azure_key")),
-         "detail": UNKNOWN if not beat else ", ".join(
-             f"{env} {'set' if keys.get(k) else 'missing'}"
-             for k, env in (("azure_endpoint", "AZURE_OPENAI_ENDPOINT"), ("azure_key", "AZURE_API_KEY")))},
+        {"check": "Tick service has a collecting provider's key", "required": True, "ok": bool(collects),
+         "detail": UNKNOWN if not beat else f"Collects with: {', '.join(collects)}" if collects else
+                   f"no key of {' or '.join(config.PROVIDERS)} on the tick service"},
+        # Required once an analysis is switched on, loaded or not: its work would only wait.
+        {"check": "Tick service has the Azure OpenAI settings", "required": bool(d["analysed"]),
+         "ok": bool(keys.get("azure_endpoint") and keys.get("azure_key")) or not d["analysed"],
+         "detail": "not needed: no LLM analysis is switched on for an active prompt" if not d["analysed"] else
+                   UNKNOWN if not beat else ", ".join(
+                       f"{env} {'set' if keys.get(k) else 'missing'}"
+                       for k, env in (("azure_endpoint", "AZURE_OPENAI_ENDPOINT"), ("azure_key", "AZURE_API_KEY")))},
         # Not required: both are the owner's choice (docs/deployment.md, "Spending").
         {"check": "Azure has a monthly limit", "required": False, "ok": config.LLM_MONTHLY_LIMIT_USD is not None,
          "detail": "no limit is set (llm_monthly_limit_usd in settings.yaml)" if config.LLM_MONTHLY_LIMIT_USD is None
@@ -117,9 +126,6 @@ def checks(con):
          "ok": not (flagged := health.alerts(con)),
          "detail": "; ".join(health.describe(r) for r in flagged) or
                    "no engine's latest finished run lost its sources (Source health, below)"},
-        {"check": "Bright Data not collected", "required": False, "ok": not keys.get("brightdata"),
-         "detail": UNKNOWN if not beat else "brightdata_key not set on the tick service" if not keys.get("brightdata")
-                   else "brightdata_key is set: the tick collects Bright Data too"},
     ]
     return out
 

@@ -2,10 +2,10 @@
 labels live in the database (storage/config_tables.py): the files of the configuration folder only seed empty tables.
 An instance overrides the settings below in its configuration folder's settings.yaml (docs/configuration.md)."""
 
-import json
 import os
 import re
 import subprocess
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -46,6 +46,14 @@ DOMAIN_TYPES_FILE = CONFIG_DIR / "domain_types.csv"    # seed of domain_labels: 
 BRANDS_FILE = CONFIG_DIR / "brands.json"               # seed of brands
 ANALYSES_DIR = CONFIG_DIR / "analyses"                 # the LLM analyses, one folder each (docs/llm_analysis.md)
 SETTINGS_FILE = CONFIG_DIR / "settings.yaml"           # overrides of the settings in this file
+
+
+def present(path):
+    """Whether a folder has this file. One that can't be looked at counts: reading it says why."""
+    try:
+        return Path(path).exists()
+    except OSError:
+        return True
 
 
 def _from_file(path, name):
@@ -102,7 +110,7 @@ def core_version():
 # DATABASE_URL set but empty in the environment overrides the .env files and forces SQLite (tests, local copies).
 DATABASE_URL = (os.environ["DATABASE_URL"].strip() or None) if "DATABASE_URL" in os.environ else secret("DATABASE_URL")
 
-LOCATIONS = ["US"]  # country codes the engines answer from (one collection job per prompt, engine and location)
+LOCATIONS = ["US"]  # the country the engines answer from, one code: no figure tells two countries apart
 SAMPLES_PER_PROMPT = 1
 MAX_ATTEMPTS = 5    # per collection job, the first included: collect.py --retry-failed stops after this
 POLL_ERROR_GRACE_S = 2 * 3600   # a collection job whose polls keep failing (network, HTTP 5xx) this long after it was
@@ -129,12 +137,6 @@ PROVIDER_PRICES = {
                 "page": 0.001, "page_js": 0.002},                                              # per answer, per page
     "brightdata": {"chatgpt": 1, "gemini": 1, "google_ai_overview": 1, "google_ai_mode": 1},   # per record
 }
-
-# Brands to find in answers, as they seed an empty `brands` table: name -> (kind, regexes), matching case-insensitive.
-# After the seed the database is the source of truth (edited in the app); brands.json is its download format.
-BRANDS = ({name: (b["kind"], b["patterns"]) for name, b in json.loads(BRANDS_FILE.read_text(encoding="utf-8")).items()}
-          if BRANDS_FILE.exists() else {})
-
 
 # ---- What the instance declares: its site types and its industry's words ------------------------------------------
 # The core has no list of categories. A site's type (domain_labels.type) is one the instance declares in settings.yaml,
@@ -209,13 +211,16 @@ TICK = {
 }
 
 # ---- Queue tasks (src/jobqueue.py, src/tasks/) ----------------------------------------------------------------
-# Rules per task; the code is registered by the module named in the comment. Defaults in jobqueue.DEFAULTS:
+# Rules per task; the code is registered by the module named in the comment. A task without a rule has those of
+# TASK_DEFAULTS:
 #   mode          "sync" (a pool of parallel calls, jobqueue.work_pool) or "batch" (submit a group, poll it in later
 #                 ticks); an LLM analysis whose `models` has only `sync` runs sync whatever the task's mode
 #   max_attempts  attempts per job, the first included; backoff_s: seconds before the first retry, doubled for each
 #                 further one, whatever the failure (docs/llm_analysis.md, "On the queue")
 #   limit         jobs claimed per tick (None = no cap); batch_size: jobs per claim in batch mode
 #   reanalyse     True = a new task version (prompt or schema change) queues again the items an older one did
+TASK_DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000, "priority": 0,
+                 "reanalyse": False}
 TASKS = {
     # src/tasks/analyse.py: the LLM analyses (analyses/<name>/), one job per analysis x answer / page version, through
     # Azure OpenAI. Secrets in .env / the environment: AZURE_OPENAI_ENDPOINT (the
@@ -369,84 +374,176 @@ def llm_cost(model, input_tokens, output_tokens):
 
 # ---- The instance's overrides (CONFIG_DIR/settings.yaml) ---------------------------------------------------------
 # Each top-level key replaces or merges into the setting of the same name in capitals: a mapping merges key by key
-# (a nested mapping too), anything else replaces. An unknown top-level key, provider or task stops the start, so a
-# typo can't be ignored silently. docs/configuration.md, "settings.yaml".
+# (a nested mapping too), anything else replaces. A name the code doesn't have, or a value of another kind than the
+# core's own, stops the start, so a typo can't be ignored silently. docs/configuration.md, "settings.yaml".
 OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PERSPECTIVE", "PROVIDER_PRICES",
                "SCHEDULE", "TICK", "TASKS", "SCRAPER", "REDIRECTS", "LLM_MODELS", "LLM_BATCH", "LLM_SYNC",
                "LLM_PRICES", "LLM_MONTHLY_LIMIT_USD", "DOMAIN_TYPES", "PAGE_WORDS"]
-# Their keys are fixed by the code: an override can't add one.
-CLOSED = {"PROVIDER_PRICES", "TASKS", "REDIRECTS", "PAGE_WORDS"}
+CORE_SETTINGS = {name: globals()[name] for name in OVERRIDABLE}   # as set above, before any settings.yaml
 
 
 class SettingsError(ValueError):
-    """settings.yaml names a setting, provider or task that doesn't exist, isn't a mapping, or holds a value
-    the setting can't take."""
+    """settings.yaml names a setting that doesn't exist, or holds a value the setting can't take."""
 
 
 PROXY = ("never", "fallback", "first")
 ROUTES = ("direct", "oxylabs", "oxylabs_js")   # how a page is fetched (scraping/fetch.py)
 SITE_METHODS = {"youtube": ("oxylabs",), "reddit": ("oxylabs",)}   # the providers that can read each site
 
+FREE_NAMES = {"enqueued_tokens", "workers"}   # mappings of a number per deployment: the names are the instance's
+# Numbers that can't be 0 (the others can: no wait, no limit on words)
+ONE_OR_MORE = {"samples_per_prompt", "max_attempts", "batch_size", "limit", "workers", "default_workers", "grow_after",
+               "chars_per_token", "enqueued_tokens", "default_enqueued_tokens", "max_bytes"}
+ABOVE_ZERO = {"timeout_s", "oxylabs_timeout_s", "lease_s", "llm_poll_s"}   # seconds that can't be 0, but can be 0.5
+NOT_EMPTY = {"engines", "batch_models", "sync_models", "user_agents"}   # lists the code takes an entry from
+NOT_A_SETTING = {"budget": "use llm_monthly_limit_usd", "routes": "use scraper.proxy"}
 
-def _check_web(path, key, value):
-    """proxy, obey_robots, site_methods and domain_routes, of scraper and redirects: a typo must not switch robots.txt
-    off or spend money."""
+
+# The rules: each returns what is wrong with a value, as a list of messages; [] when the setting can take it.
+
+def _one_of(allowed):
+    return lambda where, value: [] if value in allowed else [f"{where} must be one of {', '.join(allowed)}"]
+
+
+def _check_since(where, value):
+    try:
+        ok = re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) and date.fromisoformat(value)
+    except (TypeError, ValueError):   # TypeError: YAML reads a date without quotes as a date, not as a text
+        ok = False
+    return [] if ok else [f"{where} must be a date in quotes (\"2026-01-15\")"]
+
+
+def _check_priority(where, value):   # a whole number of the database's kind; below 0: after the others
+    ok = type(value) is int and abs(value) < 2 ** 31
+    return [] if ok else [f"{where} must be a whole number"]
+
+
+def _check_interval(where, value):
+    low, high = COLLECT_EVERY_DAYS
+    if type(value) is not int or value % 86400 or not low <= value // 86400 <= high:
+        return [f"{where} must be whole days in seconds, {low} to {high} days ({low * 86400} to {high * 86400})"]
+    return []
+
+
+def _check_site_methods(where, value):
     if not isinstance(value, dict):
-        raise SettingsError(f"{path}: {key} must be a mapping")
-    if "proxy" in value and value["proxy"] not in PROXY:
-        raise SettingsError(f"{path}: {key}.proxy must be one of {', '.join(PROXY)}")
-    if "obey_robots" in value and not isinstance(value["obey_robots"], bool):
-        raise SettingsError(f"{path}: {key}.obey_robots must be true or false")
-    if "routes" in value:
-        raise SettingsError(f"{path}: {key}.routes is not a setting: use {key}.proxy")
-    methods = value.get("site_methods", {})
-    if not isinstance(methods, dict):
-        raise SettingsError(f"{path}: {key}.site_methods must be a mapping")
-    for site, provider in methods.items():
+        return [f"{where} must be a mapping"]
+    out = []
+    for site, provider in value.items():
         if site not in SITE_METHODS:
-            raise SettingsError(f"{path}: unknown {key}.site_methods entry {site!r} (known: {', '.join(SITE_METHODS)})")
-        if provider not in (*SITE_METHODS[site], OFF, False):   # YAML reads a bare off as false
-            raise SettingsError(f"{path}: {key}.site_methods.{site} must be one of "
-                                f"{', '.join((*SITE_METHODS[site], OFF))}")
-    presets = value.get("domain_routes", {})
-    if not isinstance(presets, dict) or not all(r in ROUTES for r in presets.values()):
-        raise SettingsError(f"{path}: {key}.domain_routes must map each domain to one of {', '.join(ROUTES)}")
+            out.append(f"unknown {where} entry {site!r} (known: {', '.join(SITE_METHODS)})")
+        elif provider not in (*SITE_METHODS[site], OFF, False):   # YAML reads a bare off as false
+            out.append(f"{where}.{site} must be one of {', '.join((*SITE_METHODS[site], OFF))}")
+    return out
 
 
-def _check_schedule(path, key, value):
-    if not isinstance(value, dict):
-        raise SettingsError(f"{path}: {key} must be a mapping")
-    if "collect_every_s" not in value:
-        return
-    every, (low, high) = value["collect_every_s"], COLLECT_EVERY_DAYS
-    if type(every) is not int or every % 86400 or not low <= every // 86400 <= high:
-        raise SettingsError(f"{path}: {key}.collect_every_s must be whole days in seconds, {low} to {high} days "
-                            f"({low * 86400} to {high * 86400})")
+def _check_routes(where, value):
+    if not isinstance(value, dict) or not all(isinstance(d, str) and r in ROUTES for d, r in value.items()):
+        return [f"{where} must map each domain to one of {', '.join(ROUTES)}"]
+    return []
+
+
+# A typo here must not switch robots.txt off or spend money. By the setting's name, wherever it is.
+RULES = {"proxy": _one_of(PROXY), "mode": _one_of(("sync", "batch")), "since": _check_since,
+         "priority": _check_priority, "collect_every_s": _check_interval,
+         "site_methods": _check_site_methods, "domain_routes": _check_routes}
+
+
+def _check_value(where, name, value, core):
+    """A value against the core's own: of the same kind and, in a mapping, with the same names."""
+    if name in RULES:
+        return RULES[name](where, value)
+    if isinstance(core, dict):
+        if not isinstance(value, dict):
+            return [f"{where} must be a mapping"]
+        out = []
+        for k, v in value.items():
+            if name in FREE_NAMES:
+                out += _check_value(f"{where}.{k}", name, v, 1)
+            elif k in core:
+                out += _check_value(f"{where}.{k}", k, v, core[k])
+            elif k in NOT_A_SETTING:
+                out.append(f"{where}.{k} is not a setting: {NOT_A_SETTING[k]}")
+            else:
+                out.append(f"unknown {where} entry {k!r} (known: {', '.join(core)})")
+        return out
+    if isinstance(core, list):
+        if not isinstance(value, list):
+            return [f"{where} must be a list"]
+        if name in NOT_EMPTY and not value:
+            return [f"{where} must have at least one entry"]
+        return [p for v in value for p in _check_value(f"{where}, entry {v!r},", name, v, core[0])]
+    if isinstance(core, bool):
+        return [] if isinstance(value, bool) else [f"{where} must be true or false"]
+    if isinstance(core, str):
+        return [] if isinstance(value, str) and value.strip() else [f"{where} must be a text"]
+    if name == "limit" and value is None:   # no cap
+        return []
+    if name in ABOVE_ZERO:
+        return [] if _amount(value) and value > 0 else [f"{where} must be a number above 0"]
+    seconds = name.endswith("_s") or name == "rate_waits"   # a wait or a time limit: a fraction will do
+    least, whole = (1 if name in ONE_OR_MORE else 0), not seconds and (core is None or isinstance(core, int))
+    if _amount(value) and value >= least and (isinstance(value, int) or not whole):
+        return []
+    return [f"{where} must be a {'whole ' if whole else ''}number, {least} or more"]
 
 
 def _amount(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
 
 
-def _check_costs(path, key, value, known):
-    """The prices and the Azure limit: a typo must not make work look free or leave the limit out."""
-    if key == "llm_monthly_limit_usd":
-        if value is not None and not _amount(value):
-            raise SettingsError(f"{path}: {key} must be an amount in USD, or null for no limit")
-        return
-    if key == "tasks":
-        for task, rules in value.items():
-            if isinstance(rules, dict) and "budget" in rules:
-                raise SettingsError(f"{path}: tasks.{task}.budget is not a setting: use llm_monthly_limit_usd")
-        return
+def _check_locations(value):
+    if not isinstance(value, list) or not value or not all(isinstance(v, str) and re.fullmatch("[A-Z]{2}", v)
+                                                           for v in value):
+        return ["locations must be a list of one country code, two capital letters, e.g. [GB]"]   # a bare NO is false
+    if len(value) > 1:
+        return ["locations takes one country: the figures would add up several"]
+    return []
+
+
+def _check_engines(value):
+    return _check_value("engines", "engines", value, CORE_SETTINGS["ENGINES"]) or [
+        f"unknown engine {e!r} (known: {', '.join(CORE_SETTINGS['ENGINES'])})" for e in value
+        if e not in CORE_SETTINGS["ENGINES"]]
+
+
+def _check_perspective(value):   # whose brand it is: instance.check() and config_tables.default_perspective()
+    ok = value is None or isinstance(value, str) and value.strip()
+    return [] if ok else ["perspective must be one of our brands' names, or null"]
+
+
+def _check_limit(value):
+    ok = value is None or _amount(value)
+    return [] if ok else ["llm_monthly_limit_usd must be an amount in USD, or null for no limit"]
+
+
+def _check_prices(key, value):
+    """A typo must not make work look free."""
     if not isinstance(value, dict):
-        raise SettingsError(f"{path}: {key} must be a mapping")
+        return [f"{key} must be a mapping"]
+    out, core = [], CORE_SETTINGS[key.upper()]
     for name, prices in value.items():
-        allowed = ("input", "output") if key == "llm_prices" else tuple(known[name])
+        if key == "provider_prices" and name not in core:
+            out.append(f"unknown {key} entry {name!r} (known: {', '.join(core)})")
+            continue
+        allowed = ("input", "output") if key == "llm_prices" else tuple(core[name])
         if not isinstance(prices, dict) or not all(k in allowed and _amount(v) for k, v in prices.items()):
-            raise SettingsError(f"{path}: {key}.{name} must give prices for {', '.join(allowed)}")
-        if key == "llm_prices" and set(prices) | set(known.get(name, {})) != set(allowed):
-            raise SettingsError(f"{path}: {key}.{name} needs both input and output")
+            out.append(f"{key}.{name} must give prices for {', '.join(allowed)}")
+        elif key == "llm_prices" and set(prices) | set(core.get(name, {})) != set(allowed):
+            out.append(f"{key}.{name} needs both input and output")
+    return out
+
+
+def _check_models(value):
+    if not isinstance(value, dict):
+        return ["llm_models must be a mapping"]
+    return [f"llm_models.{k} must be a mapping of request parameters" for k, v in value.items()
+            if not isinstance(k, str) or not isinstance(v, dict)]
+
+
+def _check_tasks(value):
+    return _check_value("tasks", "tasks", value,
+                        {t: {**TASK_DEFAULTS, **rules} for t, rules in CORE_SETTINGS["TASKS"].items()})
 
 
 # Names the figures give to sites shown by owner (and the dashboard's label of the last one): a group of the same name
@@ -461,42 +558,67 @@ WORDS = {   # what an entry of each `page_words` list looks like
 }
 
 
-def _domain_types(path, value):
+def _check_type(name, d):
+    """What is wrong with one declared domain type, or None."""
+    where = f"domain_types.{name}"
+    if not isinstance(name, str) or not TYPE_NAME.fullmatch(name):
+        return f"{where}: a type is a lower-case word (letters, digits, _)"
+    if name == UNCLASSIFIED:
+        return f"{where} is the core's: what has no type yet"
+    if not isinstance(d, dict) or set(d) - {"group", "role"}:
+        return f"{where} must be a mapping of group and, where it has one, role"
+    declared = _declared(name, d)
+    if name in ROLES and declared["role"] != name:
+        return f"{where}: the role of this type is its name"
+    if declared["role"] is not None and declared["role"] not in ROLES[:-1]:   # the last is unclassified
+        return f"{where}.role must be one of {', '.join(ROLES[:-1])}"
+    if not isinstance(declared["group"], str) or not declared["group"]:
+        return f"{where} needs a group, a text"
+    if declared["group"] in OWNER_GROUPS:
+        return f"{where}: {declared['group']!r} is no group: figures use it for sites shown by owner"
+    return None
+
+
+def _declared(name, d):
+    """A declared type's group and role; those of a type named after a role default to its name."""
+    own = name if name in ROLES else None
+    group = d.get("group", own)
+    return {"group": group.strip() if isinstance(group, str) else group, "role": d.get("role", own)}
+
+
+def _check_types(value):
+    if not isinstance(value, dict):
+        return ["domain_types must be a mapping of types"]
+    return [p for name, d in value.items() if (p := _check_type(name, d))]
+
+
+def _domain_types(value):
     """DOMAIN_TYPES from `domain_types`: the declared types in their order (the figures' order of groups), then the
     roles' own types that are not among them."""
+    return {**{t: _declared(t, d) for t, d in value.items()}, **{t: d for t, d in ROLE_TYPES.items() if t not in value}}
+
+
+def _check_words(value):
     if not isinstance(value, dict):
-        raise SettingsError(f"{path}: domain_types must be a mapping of types")
-    out = {}
-    for name, d in value.items():
-        where = f"{path}: domain_types.{name}"
-        if not isinstance(name, str) or not TYPE_NAME.fullmatch(name):
-            raise SettingsError(f"{where}: a type is a lower-case word (letters, digits, _)")
-        if name == UNCLASSIFIED:
-            raise SettingsError(f"{where} is the core's: what has no type yet")
-        if not isinstance(d, dict) or set(d) - {"group", "role"}:
-            raise SettingsError(f"{where} must be a mapping of group and, where it has one, role")
-        role_ = d.get("role", name if name in ROLES else None)
-        if name in ROLES and role_ != name:
-            raise SettingsError(f"{where}: the role of this type is its name")
-        if role_ is not None and (role_ not in ROLES or role_ == UNCLASSIFIED):
-            raise SettingsError(f"{where}.role must be one of {', '.join(r for r in ROLES if r != UNCLASSIFIED)}")
-        group = d.get("group", name if name in ROLES else None)
-        if not isinstance(group, str) or not group.strip():
-            raise SettingsError(f"{where} needs a group, a text")
-        if group.strip() in OWNER_GROUPS:
-            raise SettingsError(f"{where}: {group.strip()!r} is no group: figures use it for sites shown by owner")
-        out[name] = {"group": group.strip(), "role": role_}
-    return {**out, **{t: d for t, d in ROLE_TYPES.items() if t not in out}}
-
-
-def _check_words(path, value):
+        return ["page_words must be a mapping"]
+    out = []
     for name, words in value.items():
-        pattern, what = WORDS[name]
-        if not isinstance(words, list):
-            raise SettingsError(f"{path}: page_words.{name} must be a list")
-        for w in words:
-            if not isinstance(w, str) or not pattern.fullmatch(w):   # YAML reads a bare yes, no, on, off as true/false
-                raise SettingsError(f"{path}: page_words.{name}: {w!r} is not {what}")
+        if name not in WORDS:
+            out.append(f"unknown page_words entry {name!r} (known: {', '.join(WORDS)})")
+        elif not isinstance(words, list):
+            out.append(f"page_words.{name} must be a list")
+        else:   # YAML reads a bare yes, no, on, off as true/false
+            pattern, what = WORDS[name]
+            out += [f"page_words.{name}: {w!r} is not {what}" for w in words
+                    if not isinstance(w, str) or not pattern.fullmatch(w)]
+    return out
+
+
+CHECKS = {"locations": _check_locations, "engines": _check_engines, "perspective": _check_perspective,
+          "llm_monthly_limit_usd": _check_limit, "tasks": _check_tasks, "llm_models": _check_models,
+          "domain_types": _check_types, "page_words": _check_words,
+          "provider_prices": lambda v: _check_prices("provider_prices", v),
+          "llm_prices": lambda v: _check_prices("llm_prices", v)}   # the others: _check_value()
 
 
 def _merge(base, over):
@@ -506,41 +628,41 @@ def _merge(base, over):
 
 
 def apply_settings(path=SETTINGS_FILE, target=None):
-    """Apply settings.yaml to this module's settings (or to `target`, a dict of them: tests). Returns what it set."""
+    """Apply settings.yaml to this module's settings (or to `target`, a dict of them). Returns what is wrong with it, as
+    {setting: [messages]}, '' for the file as a whole: a setting with a problem keeps the value it had."""
     target = globals() if target is None else target
-    if not Path(path).exists():
+    if not present(path):
         return {}
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        return {"": [f"can't be read: {' '.join(str(e).split())}"]}
     if not isinstance(data, dict):
-        raise SettingsError(f"{path}: expected a mapping of settings")
+        return {"": ["expected a mapping of settings"]}
+    before, problems = dict(target), {}
     for key, value in data.items():
-        name = str(key).upper()
+        key = str(key).lower()
+        name = key.upper()
         if name not in OVERRIDABLE:
-            raise SettingsError(f"{path}: unknown setting {key!r} (known: {', '.join(n.lower() for n in OVERRIDABLE)})")
-        if name in CLOSED:
-            if not isinstance(value, dict):
-                raise SettingsError(f"{path}: {key} must be a mapping")
-            unknown = [k for k in value if k not in target[name]]
-            if unknown:
-                raise SettingsError(f"{path}: unknown {key} entry {unknown[0]!r} (known: {', '.join(target[name])})")
-        if name == "PERSPECTIVE" and value is not None and not (isinstance(value, str) and value.strip()):
-            raise SettingsError(f"{path}: perspective must be one of our brands' names, or null")
-        if name == "SCHEDULE":
-            _check_schedule(path, key, value)
-        if name in ("SCRAPER", "REDIRECTS"):
-            _check_web(path, key, value)
-        if name in ("PROVIDER_PRICES", "LLM_PRICES", "LLM_MONTHLY_LIMIT_USD", "TASKS"):
-            _check_costs(path, name.lower(), value, target[name])
-        if name == "DOMAIN_TYPES":
-            target[name] = _domain_types(path, value)
-            continue
-        if name == "PAGE_WORDS":
-            _check_words(path, value)
-        target[name] = _merge(target[name], value)
-    return data
+            found = [f"unknown setting {key!r} (known: {', '.join(n.lower() for n in OVERRIDABLE)})"]
+        else:
+            found = CHECKS[key](value) if key in CHECKS else _check_value(key, key, value, CORE_SETTINGS[name])
+        if found:
+            problems[key] = found
+        else:
+            target[name] = _domain_types(value) if name == "DOMAIN_TYPES" else _merge(target[name], value)
+    if "llm_models" not in problems:
+        families = tuple(target["LLM_MODELS"])
+        if unknown := [f"tasks.{task}.{kind}: {m} matches no key of llm_models ({', '.join(families)})"
+                       for task, rules in target["TASKS"].items() for kind in ("batch_models", "sync_models")
+                       for m in rules.get(kind, []) if not m.startswith(families)]:
+            problems.setdefault("tasks", []).extend(unknown)
+            target["TASKS"] = before["TASKS"]
+    return problems
 
 
-apply_settings()
+if _problems := apply_settings():
+    raise SettingsError("\n  ".join([f"{SETTINGS_FILE} can't be used:", *(p for ps in _problems.values() for p in ps)]))
 
 
 def where():

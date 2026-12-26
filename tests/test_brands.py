@@ -1,9 +1,10 @@
 import re
 
-import config
 from common.brands import brand_mentions
+from storage import config_tables
 
-BRANDS = [(i, name, [re.compile(p, re.I) for p in pats]) for i, (name, (_, pats)) in enumerate(config.BRANDS.items())]
+BRANDS = [(i, name, [re.compile(p, re.I) for p in pats])
+          for i, (name, (_, pats)) in enumerate(config_tables.read_brands_file().items())]
 
 
 def found(text):
@@ -37,5 +38,5 @@ def test_offsets_and_snippet_are_the_original_text():
 
 
 def test_names_own_brand_ignores_odd_whitespace():
-    from storage.config_tables import names_own_brand
-    assert names_own_brand("Is the Orchard Hall worth it?", config.BRANDS["Orchard Hall"][1])
+    patterns = config_tables.read_brands_file()["Orchard Hall"][1]
+    assert config_tables.names_own_brand("Is the Orchard Hall worth it?", patterns)

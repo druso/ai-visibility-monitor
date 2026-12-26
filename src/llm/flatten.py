@@ -63,12 +63,17 @@ def _enum(node):
 
 
 def _quote_field(props):
-    return next((k for k, v in props.items() if v.get("type") == "string" and not _enum(v) and "quote" in k),
-                next((k for k, v in props.items() if v.get("type") == "string" and not _enum(v)), None))
+    texts = _texts(props)
+    return next((k for k in texts if "quote" in k), next(iter(texts), None))
+
+
+def _texts(props):
+    return [k for k, v in props.items() if v.get("type") == "string" and not _enum(v)]
 
 
 def fields(schema_):
-    """The schema's fields as [{name, kind, record, field, enum, values, quote, keys}] (see the module docstring)."""
+    """The schema's fields as [{name, kind, record, field, enum, values, quote, texts, keys}] (see the module
+    docstring); texts: the text fields a list's object has."""
     out = []
     for name, node in (schema_ or {}).get("properties", {}).items():
         t = node.get("type")
@@ -77,7 +82,7 @@ def fields(schema_):
             for k, v in props.items():
                 if _enum(v):
                     out.append({"name": name, "kind": "occurrence", "record": name, "enum": k, "values": v["enum"],
-                                "quote": _quote_field(props)})
+                                "quote": _quote_field(props), "texts": _texts(props)})
         elif t == "array":
             out.append({"name": name, "kind": "strings", "record": name, "field": ""})
         elif t == "object":

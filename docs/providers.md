@@ -14,8 +14,8 @@ in `src/config.py`; costs and the Azure limit: [deployment.md](deployment.md#spe
   shorter, and it is slow. It can still be switched on (a key in the environment).
 - **Perplexity isn't collected:** every job failed on both providers.
 - **Not offered by any provider:** Copilot, Claude, Grok, Meta AI, DeepSeek.
-- **Location:** every answer is asked from the countries in `config.LOCATIONS` (country codes only; default the
-  United States), one job per prompt, engine and location. Whether answers differ by country is unchecked.
+- **Location:** every answer is asked from the one country in `config.LOCATIONS` (a country code; default the
+  United States), one job per prompt and engine. Whether answers differ by country is unchecked.
 
 ## Retries
 

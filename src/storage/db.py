@@ -6,6 +6,7 @@ translates it, so every module runs unchanged on both. Rows support both row["na
 """
 import hashlib
 import itertools
+import re
 import sqlite3
 import time
 from contextlib import contextmanager, nullcontext
@@ -293,11 +294,17 @@ def connect_postgres(url):
 
 
 def script(con, sql):
-    """Run several SQL statements (e.g. an analysis's views.sql)."""
+    """Run several SQL statements (e.g. an analysis's views.sql) in the caller's transaction."""
     if isinstance(con, PgConnection):
         con.raw.execute(sql)
-    else:
-        con.executescript(sql)
+        return
+    statement = ""   # one by one: executescript() would commit what the caller has written so far
+    for part in re.split("(?<=;)", sql):
+        statement += part
+        if sqlite3.complete_statement(statement):
+            con.execute(statement)
+            statement = ""
+    con.execute(statement)   # the last one may lack its `;`
 
 
 def pipeline(con):

@@ -15,6 +15,7 @@ from dashboard.queries import configuration as qc
 from dashboard.queries import ops
 from dashboard.views import common as c
 from llm import definitions as llm_definitions
+from llm import flatten
 from storage import config_tables, db
 
 SECTIONS = ["Brands", "Prompts", "Analyses", "Domain labels", "Actions", "Schedule", "Annotations", "Downloads",
@@ -76,7 +77,8 @@ def _default_perspective_note():
                "settings.yaml names it.")
     if current != config.PERSPECTIVE:
         st.warning(f"settings.yaml names the default perspective {config.PERSPECTIVE!r}, renamed {current!r} since: "
-                   "update settings.yaml at the next deploy.")
+                   "in one commit, update it there and replace brands.json and domain_types.csv with those of "
+                   "Configuration › Downloads. The three must agree, or the next build fails.")
 
 
 def brands(editor):
@@ -88,7 +90,8 @@ def brands(editor):
                                 "answers": st.column_config.NumberColumn(help="Answers naming it, all time"),
                                 "pages": st.column_config.NumberColumn(help="Cited page versions naming it"),
                                 "analyses": st.column_config.TextColumn(
-                                    help="Analyses naming it: rename or delete it there first")})
+                                    help="Analyses naming it: rename or delete it there first, then commit "
+                                         "the analysis's download with the new brands.json")})
     _default_perspective_note()
     if not editor:
         return
@@ -293,13 +296,16 @@ def analyses(editor):
         current = _fresh(config_tables.setting, f"{kind}.{name}") or {}
         text = st.text_area(f"{kind}.yaml", yaml.safe_dump(current, sort_keys=False, allow_unicode=True, width=110),
                             height=220 if kind == "report" else 360, key=f"cfg_{kind}_{name}", disabled=not editor)
+        for w in config_tables.report_warnings(current) if kind == "report" else ():
+            st.warning(w, icon=":material/warning:")
         if editor and st.button(f"Save {kind}", key=f"cfg_save_{kind}"):
             try:
                 value = yaml.safe_load(text) or {}
-            except yaml.YAMLError as e:
+            except (yaml.YAMLError, ValueError) as e:   # ValueError: an impossible date
                 st.error(f"Not valid YAML: {e}")
             else:
-                _write(config_tables.set_setting, f"{kind}.{name}", value)   # checked: report/explain_problems
+                _write(config_tables.set_setting, f"{kind}.{name}", value,   # checked: report/explain_problems()
+                       flatten.fields(json.loads(parts["schema"])))
 
     st.subheader("Definition")
     st.caption("Editing the analysis's configuration, prompt or schema makes a new version: new items are analysed "
@@ -318,7 +324,7 @@ def analyses(editor):
         if st.form_submit_button("Validate and save as a new version", type="primary"):
             try:
                 cfg, schema = yaml.safe_load(cfg_text), json.loads(schema_text)
-            except (yaml.YAMLError, json.JSONDecodeError) as e:
+            except (yaml.YAMLError, ValueError) as e:
                 st.error(f"Not valid: {e}")
             else:
                 brands_ = _fresh(config_tables.brand_names)
