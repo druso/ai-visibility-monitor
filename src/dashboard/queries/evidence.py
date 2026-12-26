@@ -5,16 +5,15 @@
 - field:     answers or cited pages whose LLM analysis gave a field a value (prominence = key; risk = crowds; value
              `origin` with stance negative; a missed brand …), with the quote. Its figure: the share of analysed
              items with that value.
-- citation:  answers citing our sites, a competitor's, a given domain or page, or a page naming us; one row per
-             answer × page, with the answer text the page backs. Its figure: the share of answers with a source in
-             that role that cite it.
+- citation:  answers citing our sites, a competitor's, a given domain (without its subdomains) or page (whichever of
+             its addresses is cited), or a page naming us; one row per answer × address cited, with the answer text it
+             backs. Its figure: the share of answers with a source in that role that cite it.
 
 Every list follows the filters (provider, engines, groups, window); the weekly functions take `by=("week",)` so
 metrics.trend() can roll them. No Streamlit.
 """
 import pandas as pd
 
-from dashboard import stats
 from dashboard.queries import analyses as qa
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
@@ -49,7 +48,7 @@ def brand_answers(con, f, brand, condition="named", branded=0):
                       f"JOIN brands b ON b.id = m.brand_id WHERE m.response_id IN ({','.join('?' * len(ids))}) "
                       "ORDER BY m.response_id, m.first_pos", ids)
     order = ment.groupby("response_id")["name"].agg(" → ".join)
-    mine = ment[ment["kind"] != "competitor"] if brand == m.US else ment[ment["name"] == brand]
+    mine = ment[m.is_ours(f, ment["name"], ment["kind"])] if brand == m.US else ment[ment["name"] == brand]
     snippet = mine.groupby("response_id")["snippet"].first()
     out["position"] = out["response_id"].map(pos)
     out["brands"] = out["response_id"].map(order).fillna("")
@@ -106,32 +105,32 @@ CITATION_SCOPES = {"ours": "our sites", "competitor": "competitors' sites", "dom
                    "page": "a page", "supporting": "pages naming us (any owner)"}
 
 
-def _scope_sql(con, f, scope, value):
-    """(condition on source_details d / page_facts pf, params). ours and supporting follow the perspective (as
-    metrics.domain_citation_rate and brand_supporting_citation_rate do)."""
-    if scope == "ours" and f.perspective:
-        return "d.owner = 'ours' AND d.domain_brand = ?", [f.perspective]
+def _sources(con, f, scope, value, role):
+    """The sources in this role and scope of the window's answered non-branded answers, with the page each resolves to
+    (`page_id`: an alias's target; url and domain stay as cited) and its owner (metrics.site_owner())."""
+    sql, params = m.base_sql(f, 0)
+    src = frame(con, "SELECT d.source_id, d.response_id, COALESCE(p.alias_of, p.id) AS page_id, d.url, d.domain, "
+                     "d.owner, d.domain_brand, d.type_group, d.role, d.linked, d.rank, pf.version_id "
+                     "FROM source_details d JOIN pages p ON p.id = d.page_id "
+                     "LEFT JOIN page_facts pf ON pf.page_id = d.page_id "
+                     f"WHERE d.role = ? AND d.response_id IN (SELECT response_id FROM ({sql}) b)", [role, *params])
+    src["owner"] = m.site_owner(f, src["owner"], src["domain_brand"])
     if scope in ("ours", "competitor"):
-        return "d.owner = ?", [scope]
+        return src[src["owner"] == scope]
     if scope == "domain":
-        return "(d.domain = ? OR d.domain LIKE ?)", [value, f"%.{value}"]
+        return src[src["domain"] == value]
     if scope == "page":
-        return "d.page_id = ?", [int(value)]
+        main = con.execute("SELECT COALESCE(alias_of, id) FROM pages WHERE id = ?", (int(value),)).fetchone()
+        return src[src["page_id"] == (main[0] if main else None)]
     if scope == "supporting":
-        vids = sorted(m.versions_naming_us(con, f))
-        return (f"pf.version_id IN ({','.join('?' * len(vids))})", vids) if vids else ("1 = 0", [])
+        return src[src["version_id"].isin(m.versions_naming_us(con, f, src["version_id"].dropna()))]
     raise ValueError(f"unknown citation scope {scope!r}")
 
 
 def citations(con, f, scope, value=None, role="cited"):
-    """One row per answer × page in scope used by an answered non-branded answer of the window: the answer columns,
+    """One row per answer × address in scope used by an answered non-branded answer of the window: the answer columns,
     page_id, url, domain, owner, type_group, role, linked, rank, and the answer text the page backs (`backs`)."""
-    cond, args = _scope_sql(con, f, scope, value)
-    sql, params = m.base_sql(f, 0)
-    src = frame(con, "SELECT d.source_id, d.response_id, d.page_id, d.url, d.domain, d.owner, d.type_group, "
-                     "d.role, d.linked, d.rank FROM source_details d LEFT JOIN page_facts pf ON pf.page_id = d.page_id "
-                     f"WHERE d.role = ? AND {cond} "
-                     f"AND d.response_id IN (SELECT response_id FROM ({sql}) b)", [role, *args, *params])
+    src = _sources(con, f, scope, value, role)
     if src.empty:
         return pd.DataFrame(columns=[*ANSWER_COLS, "page_id", "url", "domain", "owner", "type_group", "role",
                                      "linked", "rank", "backs"])
@@ -139,23 +138,18 @@ def citations(con, f, scope, value=None, role="cited"):
     q = frame(con, f"SELECT source_id, text FROM quotes WHERE kind = 'answer' AND source_id IN "
                    f"({','.join('?' * len(sids))}) ORDER BY source_id, position", sids)
     backs = q.groupby("source_id")["text"].agg(lambda t: " · ".join(t))
-    src["backs"] = src["source_id"].map(backs).fillna("")
+    src = src.assign(backs=src["source_id"].map(backs).fillna(""))
     out = src.merge(_answers(con, f)[ANSWER_COLS], on="response_id")
     return out[[*ANSWER_COLS, "page_id", "url", "domain", "owner", "type_group", "role", "linked", "rank", "backs"]] \
         .sort_values(["run_date", "engine", "number", "rank"], ascending=[False, True, True, True], ignore_index=True)
 
 
 def citation_weekly(con, f, scope, value=None, role="cited", by=("week",)):
-    """Per week (and `by`): k = answers with a source in scope, n = answers with any source in that role."""
-    cond, args = _scope_sql(con, f, scope, value)
-    sql, params = m.base_sql(f, 0)
-    df = frame(con, f"SELECT b.*, CASE WHEN EXISTS (SELECT 1 FROM source_details d LEFT JOIN page_facts pf "
-                    f"ON pf.page_id = d.page_id WHERE d.response_id = b.response_id AND d.role = ? "
-                    f"AND {cond}) THEN 1 ELSE 0 END AS hit FROM ({sql}) b WHERE EXISTS (SELECT 1 FROM sources s "
-                    f"WHERE s.response_id = b.response_id AND s.role = ?)",
-               [role, *args, *params, role])
-    df["week"] = [stats.week_start(d).isoformat() for d in df["run_date"]] if len(df) else pd.Series(dtype=str)
-    return m._count(df.assign(flag=df["hit"] == 1), "flag", by)
+    """Per week (and `by`): k = answers with a source in scope, n = answers with any source in that role
+    (metrics.answers_citing())."""
+    ans = m.answers_citing(con, f, (role,))
+    hit = _sources(con, f, scope, value, role)["response_id"]
+    return m._count(ans.assign(flag=ans["response_id"].isin(hit)), "flag", by)
 
 
 def brand_weekly(con, f, brand, condition="named", by=("week",), branded=0):

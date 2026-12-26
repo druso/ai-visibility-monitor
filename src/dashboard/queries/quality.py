@@ -75,8 +75,9 @@ def false_matches(con, f):
 
 def false_match_flags(con, f):
     """Every false-match flag to review: the window's answers (all prompts) and the current versions of the pages
-    they cite, with the flagged brand and whether it is confirmed: item_type, item_id, item (engine #prompt, or the
-    page URL), brand, analysis, confirmed, by. The main analysis's flags only (metrics.false_match_source)."""
+    they cite (an alias's target: the pages the figures read), with the flagged brand and whether it is
+    confirmed: item_type, item_id, item (engine #prompt, or the page URL), brand, analysis, confirmed, by. The
+    main analysis's flags only (metrics.false_match_source)."""
     sql, params = m.base_sql(f, None)
     source = m.false_match_source(con)
     cols = ["item_type", "item_id", "item", "brand", "analysis", "confirmed", "by"]
@@ -93,8 +94,9 @@ def false_match_flags(con, f):
         LEFT JOIN confirmed_false_matches c ON c.item_type = ar.item_type
              AND c.item_id = COALESCE(ar.response_id, ar.version_id) AND c.brand = af.value
         WHERE ({pairs}) AND (ar.response_id IN (SELECT response_id FROM ({sql}) x)
-             OR ar.version_id IN (SELECT p2.current_version_id FROM sources s JOIN pages p2 ON p2.id = s.page_id
-                                  WHERE s.response_id IN (SELECT response_id FROM ({sql}) y)))
+             OR ar.version_id IN (SELECT t.current_version_id FROM sources s JOIN pages c ON c.id = s.page_id
+                                  JOIN pages t ON t.id = COALESCE(c.alias_of, c.id)
+                                  WHERE s.role = 'cited' AND s.response_id IN (SELECT response_id FROM ({sql}) y)))
         ORDER BY ar.item_type, item""", args + params + params)
     df["confirmed"] = df["by"].notna()
     return df[cols]
@@ -122,19 +124,20 @@ def candidates_by_week(con, f, top=10):
 
 def answers_by_engine(con, f):
     """Per engine, the window's answers (all prompts) by status, and of the answered: without any cited source
-    (those whose reply doesn't tell left out), without any tracked brand, and short (under 40 words:
+    (those whose reply doesn't tell left out), without any tracked brand (metrics.hits()), and short (under 40 words:
     e.g. an AI Overview cut to its first sentence)."""
     sql, params = m.base_sql(f, None, None)
-    df = frame(con, "SELECT b.engine, b.status, a.n_cited, a.n_brands, a.words, r.not_told FROM (" + sql + ") b "
+    df = frame(con, "SELECT b.response_id, b.engine, b.status, a.n_cited, a.words, r.not_told FROM (" + sql + ") b "
                     "JOIN responses r ON r.id = b.response_id "
                     "LEFT JOIN answer_facts a ON a.response_id = b.response_id", params)
     if df.empty:
         return pd.DataFrame(columns=["engine"])
-    out = df.pivot_table(index="engine", columns="status", values="n_brands", aggfunc="size", fill_value=0)
+    out = df.pivot_table(index="engine", columns="status", values="response_id", aggfunc="size", fill_value=0)
     done = df[df["status"] == "done"]
     told = ~done["not_told"].fillna("").str.contains('"cited"')
     out["no source"] = done[told & (done["n_cited"].fillna(0) == 0)].groupby("engine").size()
-    out["no tracked brand"] = done[done["n_brands"].fillna(0) == 0].groupby("engine").size()
+    named = done["response_id"].isin(m.hits(con, f, None)["response_id"])
+    out["no tracked brand"] = done[~named].groupby("engine").size()
     out["under 40 words"] = done[done["words"].fillna(0) < 40].groupby("engine").size()
     return out.fillna(0).astype(int).reset_index()
 

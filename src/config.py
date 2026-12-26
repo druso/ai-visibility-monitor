@@ -428,8 +428,9 @@ def _check_costs(path, key, value, known):
             raise SettingsError(f"{path}: {key}.{name} needs both input and output")
 
 
-# Names the figures give to sites shown by owner: a group of the same name would be added to them.
-OWNER_GROUPS = ("ours", "competitor", "third_party", "untracked brand site")
+# Names the figures give to sites shown by owner (and the dashboard's label of the last one): a group of the same name
+# would be added to them.
+OWNER_GROUPS = ("ours", "competitor", "third_party", "untracked brand site", "our_other_brands", "our other brands")
 TYPE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 WORDS = {   # what an entry of each `page_words` list looks like
     "product_paths": (re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*"), "a word of an address, lower case (garden-tools)"),

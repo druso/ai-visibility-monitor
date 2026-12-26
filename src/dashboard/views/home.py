@@ -29,8 +29,8 @@ SECTIONS = [
 
 
 def render(f=None):
-    p = c.q(ops.project)
-    ours = p["ours"]
+    p = c.q(ops.project, f)
+    ours = [*p["ours"], *p["our_other_brands"]]   # the brand that is us first
     st.title("AI visibility tracker")
     st.markdown(
         f"How AI assistants present **{ours[0] if ours else 'our brands'}**"
@@ -55,7 +55,8 @@ def render(f=None):
     engines = ", ".join(definitions.ENGINE_NAMES.get(e, e) for e in p["engines"]) or ", ".join(config.ENGINES)
     steps = [
         ("Questions", f"{p['prompts']} questions a customer might ask, grouped by theme; {p['non_branded']} don't "
-                      "name our brands (the fair test of visibility), the others ask about us by name."),
+                      f"name {f.perspective if f and f.perspective else 'our brands'} (the fair test of visibility), "
+                      "the others ask about us by name."),
         ("Weekly collection", f"Every week each question goes to {engines}, as a user in {', '.join(config.LOCATIONS)}, "
                               f"through a scraping service ({', '.join(p['providers']) or 'Oxylabs'}); one answer per "
                               "question and engine is stored as it came back."),

@@ -92,7 +92,7 @@ of their own through Oxylabs ([configuration.md](configuration.md#site-methods))
 description and transcript, a Reddit thread its post and comments (off by default, since Reddit's robots.txt disallows
 it). From each page it keeps the main text as Markdown (trafilatura), its title, dates, outbound links and the tracked
 brands it names, as a new version when the text changes. Every version can be traced back to the answers, prompts and
-quotes that cited it (`page_context()` in `dashboard/queries/__init__.py`).
+quotes that cited it (`page_context()` in `dashboard/queries/sources.py`).
 Details: [development.md](development.md#page-scraper).
 
 ### 5. LLM analysis of pages
@@ -112,12 +112,16 @@ change is significant (neither on the two share metrics; their caveats on the Me
 provider (one at a time: providers are never mixed in a figure), engines, prompt groups and window, and sets the
 **perspective**: your own brands as one, or one of them; it opens on the instance's default perspective
 (`settings.yaml`, `perspective`; our brands as one when unset: [configuration.md](configuration.md), "The default perspective"), and
-the MCP server uses the same default. Under one brand's perspective "us" is that brand: its own visibility and first
-mention, share of voice against the competitors only (your other brands get none), its own branded prompts (those
-naming it, so a prompt naming only your main brand is non-branded from a second brand's perspective), our sites are
-its official sites (domain citation rate, citation share, the Sources page's "ours"), and a page names us when it
-names that brand (brand-supporting citation rate); only "Names us" on the Sources page detail and the SEO page reads
-all your brands. An LLM analysis's figures show only under a perspective the analysis is about.
+the MCP server uses the same default. Under one brand's perspective "us" is that brand, in every figure and on every
+page (Sources, SEO, Actions and the details of a page or an answer included): its own visibility and first mention;
+share of voice against the competitors only (your other brands get none); its own branded prompts (those naming it, so
+a prompt naming only your main brand is non-branded from a second brand's perspective); our sites are its official
+sites, and those of your other brands are a group of their own, "our other brands", neither ours nor a third party's;
+a page names us when it names that brand. An LLM analysis's figures show only under a perspective the analysis is
+about.
+
+The share of answers citing a site is out of the answers that cite any source. A site is the domain as cited, its
+subdomains apart; a page counts once, under its main address, when several addresses lead to it.
 
 - **Start here:** a landing page ("About this project": the aim, how it works, live counts, a map of the pages).
 - **Analysis:** **Overview** (KPI strip, visibility trend with bands, engine × prompt group), **Prompts** (prompt ×

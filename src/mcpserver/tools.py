@@ -4,6 +4,7 @@ parameter raises Invalid (shown to Claude as a tool error with the allowed value
 import inspect
 import re
 from dataclasses import asdict
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -80,6 +81,11 @@ def filters(con, provider=None, end=None, weeks=4, engines=None, groups=None, pe
         if bad:
             raise Invalid(f"unknown prompt groups {bad}; groups: {known}")
     f = m.Filters(provider, end, int(weeks), tuple(engines) if engines else None, tuple(groups) if groups else None)
+    return _seen_from(con, f, perspective)
+
+
+def _seen_from(con, f, perspective):
+    """The filters from this perspective: one of our brands, m.US (as one), or None: the instance's default."""
     if perspective is None:
         perspective = _default_perspective(con)
     elif perspective != m.US:
@@ -89,6 +95,11 @@ def filters(con, provider=None, end=None, weeks=4, engines=None, groups=None, pe
     if perspective and perspective != m.US:
         f = m.with_perspective(con, f, perspective)
     return f
+
+
+def no_window(con, perspective=None):
+    """Filters that say only whose figures "us" are, for the tools that read no window (they work without a run)."""
+    return _seen_from(con, m.Filters(config.PROVIDERS[0], date.today().isoformat()), perspective)
 
 
 def _default_perspective(con):
@@ -200,7 +211,7 @@ def _source_health(con):
 
 
 def get_overview(con):
-    project = ops.project(con)
+    project = ops.project(con, no_window(con))
     runs = [dict(zip(("provider", "first_run", "last_run", "runs"), r)) for r in con.execute(
         "SELECT provider, MIN(run_date), MAX(run_date), COUNT(*) FROM runs GROUP BY provider ORDER BY provider")]
     status = ops.status(con)
@@ -214,11 +225,12 @@ def get_overview(con):
     return jsonify.value(out)
 
 
-def list_prompts(con, include_inactive: bool = False):
-    df = qans.prompts(con)
+def list_prompts(con, include_inactive: bool = False, perspective: Perspective = None):
+    f = no_window(con, perspective)
+    df = qans.prompts(con, f)
     if not include_inactive:
         df = df[df["active"] == 1]
-    return table(df)
+    return {"us": m.us(f), **table(df)}
 
 
 def list_brands(con):
@@ -294,10 +306,12 @@ def get_sources(con, view: Literal["top_domains", "top_pages", "mix", "gap_matri
     return {**scope(f), "view": view, **table(df, limit, df.attrs.get("total"))}
 
 
-def get_page(con, page_id: int, max_chars: Annotated[int, Field(description="Cut the page text here.")] = 4000):
+def get_page(con, page_id: int, max_chars: Annotated[int, Field(description="Cut the page text here.")] = 4000,
+             perspective: Perspective = None):
+    f = no_window(con, perspective)
     if not con.execute("SELECT 1 FROM pages WHERE id = ?", (int(page_id),)).fetchone():
         raise Invalid(f"no page {page_id}")
-    p = jsonify.value(qs.page(con, int(page_id)))
+    p = {"us": m.us(f), **jsonify.value(qs.page(con, f, int(page_id)))}
     ctx = p.get("context")
     if ctx:
         ctx["version"]["text_md"], ctx["version"]["text_length"] = _cut(ctx["version"].get("text_md"), max_chars)
@@ -373,7 +387,8 @@ def get_examples(con, kind: Literal["brand", "field", "citation"],
                                                     )] = None,
                  value: Annotated[str | None, Field(description="kind field: the value to find; "
                                                                                 "kind citation with scope domain "
-                                                                                "or page: the domain or page id."
+                                                                                "or page: the domain (its "
+                                                                                "subdomains apart) or page id."
                                                      )] = None,
                  citation_scope: Annotated[Literal["ours", "competitor", "domain", "page", "supporting"],
                                            Field(description="kind citation: whose pages.")] = "ours",
@@ -422,11 +437,13 @@ def search_answers(con, query: Annotated[str, Field(description="Words or a phra
 
 
 def get_answer(con, response_id: int,
-               max_chars: Annotated[int, Field(description="Cut the answer text here.")] = 6000):
-    a = qans.answer(con, int(response_id))
+               max_chars: Annotated[int, Field(description="Cut the answer text here.")] = 6000,
+               perspective: Perspective = None):
+    f = no_window(con, perspective)
+    a = qans.answer(con, f, int(response_id))
     if a is None:
         raise Invalid(f"no answer {response_id}")
-    a = jsonify.value(a)
+    a = {"us": m.us(f), **jsonify.value(a)}
     a["answer"]["answer_md"], a["answer"]["answer_length"] = _cut(a["answer"].get("answer_md"), max_chars)
     return a
 

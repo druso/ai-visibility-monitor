@@ -2,7 +2,7 @@
 import pandas as pd
 import streamlit as st
 
-from dashboard import definitions
+from dashboard import definitions, stats
 from dashboard.queries import analyses as qa
 from dashboard.queries import metrics as m
 from dashboard.queries import sources as qs
@@ -39,8 +39,8 @@ def explain_kpis(analysis, head):
             f"**±** is the 95% interval: the true rate is within it 19 times out of 20 (narrow with many answers); "
             f"share of voice has none (a brand counts among several in an answer). "
             f"**n** is how many items the rate is computed on. An **arrow** appears only when the change from the "
-            f"previous window is statistically significant (p < 0.05) and both windows have at least 30 items; no "
-            f"arrow means no change that chance alone can't explain. **Perspective** (sidebar): "
+            f"previous window is statistically significant (p < {stats.ALPHA}) and both windows have at least "
+            f"{stats.MIN_N} items; no arrow means no change that chance alone can't explain. **Perspective** (sidebar): "
             f"{definitions.TERMS['perspective'].short}")
         keys = ["visibility", "first_mention", "share_of_voice"] + (["headline_rate"] if analysis else []) + \
                ["brand_supporting_citation_rate", "ai_answer_rate"]
@@ -124,7 +124,7 @@ def render(f):
             both = cells.join(ns)
             st.dataframe(c.small_style(both, {g: f"n_{g}" for g in cells.columns}), width="stretch",
                          column_order=list(cells.columns))
-            st.caption("Greyed: fewer than 30 answers. Per cell: rate ± 95% interval.")
+            st.caption(f"Greyed: fewer than {stats.MIN_N} answers. Per cell: rate ± 95% interval.")
 
     # Per brand, with the previous window.
     st.markdown("**All tracked brands, this window vs the previous one**")

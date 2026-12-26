@@ -6,8 +6,12 @@ The SQL returns one row per answer with the flags a metric needs; pandas counts 
 prompt_id, number, week. Every function reads the window [start, end] (ISO dates, inclusive) of a Filters.
 
 Base set: the responses of the provider, engines and prompt groups selected, of active prompts, from runs in the
-window. "Answered" = status `done`. Non-branded = prompts.branded = 0. "Us" (US) = any brand of kind own or
-own_property, counted once per answer.
+window. "Answered" = status `done`.
+
+What depends on whose figures "us" are (Filters.perspective) has one function here, and every reader asks it:
+- is_ours(): is this brand us? - site_owner(): whose site is this source? - our_sites(): which domains are our sites?
+- branded_sql(): does this prompt name us? - versions_naming_us(): which page versions name us?
+And answers_citing() is the base of every share of answers citing something.
 """
 import inspect
 import json
@@ -16,11 +20,13 @@ from datetime import timedelta
 
 import pandas as pd
 
+import config
 from dashboard import stats
 from dashboard.queries import frame
 from storage import config_tables
 
 US = "Our brands"                      # the row standing for all our brands as one
+OUR_OTHER_BRANDS = "our_other_brands"  # under one brand, the owner of our other brands' sites (site_owner())
 GROUPABLE = ("engine", "group_code", "prompt_id", "number", "week")
 
 # Registered metric functions (key -> function): dashboard/definitions.py must define each key (a test checks).
@@ -105,28 +111,35 @@ def perspective_options(con):
     return options, default
 
 
+def branded_sql(f):
+    """(SQL expression, params): 1 when a prompt (alias p) names us, else 0: prompts.branded, or under a brand its own
+    branded prompts."""
+    if f.branded_ids is None:
+        return "p.branded", []
+    if not f.branded_ids:
+        return "0", []
+    return f"CASE WHEN p.id IN ({_in(f.branded_ids)}) THEN 1 ELSE 0 END", list(f.branded_ids)
+
+
 def base_sql(f, branded=None, statuses=("done",), start=None):
-    """(sql, params) selecting the base set's answers: id, run_date, engine, status, prompt columns. branded: 0, 1 or
-    None (both); statuses None = every status; start overrides the window's start (trends read earlier weeks)."""
+    """(sql, params) selecting the base set's answers: id, run_date, engine, status, prompt columns (branded: names
+    us, branded_sql()). branded: 0, 1 or None (both); statuses None = every status; start overrides the window's start
+    (trends read earlier weeks)."""
+    names_us, ids = branded_sql(f)
     sql = ("SELECT r.id AS response_id, u.run_date, r.engine, r.status, p.id AS prompt_id, p.number, p.group_code, "
-           "p.branded FROM responses r JOIN runs u ON u.id = r.run_id JOIN prompts p ON p.id = r.prompt_id "
+           f"{names_us} AS branded "
+           "FROM responses r JOIN runs u ON u.id = r.run_id JOIN prompts p ON p.id = r.prompt_id "
            "WHERE u.provider = ? AND u.run_date >= ? AND u.run_date <= ? AND p.active = 1")
-    params = [f.provider, start or f.window.start, f.window.end]
+    params = [*ids, f.provider, start or f.window.start, f.window.end]
     if f.engines is not None:
         sql += f" AND r.engine IN ({_in(f.engines) or 'NULL'})"
         params += list(f.engines)
     if f.groups is not None:
         sql += f" AND p.group_code IN ({_in(f.groups) or 'NULL'})"
         params += list(f.groups)
-    if branded is not None and f.branded_ids is not None:   # a brand's perspective: its own branded prompts
-        if f.branded_ids:
-            sql += f" AND p.id {'IN' if branded else 'NOT IN'} ({_in(f.branded_ids)})"
-            params += list(f.branded_ids)
-        elif branded:
-            sql += " AND 1 = 0"
-    elif branded is not None:
-        sql += " AND p.branded = ?"
-        params.append(branded)
+    if branded is not None:
+        sql += f" AND {names_us} = ?"
+        params += [*ids, branded]
     if statuses is not None:
         sql += f" AND r.status IN ({_in(statuses)})"
         params += list(statuses)
@@ -139,6 +152,16 @@ def answers(con, f, branded=0, statuses=("done",), start=None):
     df = frame(con, sql, params)
     df["week"] = [stats.week_start(d).isoformat() for d in df["run_date"]] if len(df) else pd.Series(dtype=str)
     return df
+
+
+def answers_citing(con, f, roles=("cited",)):
+    """The base set's answers (answers()) with at least one source in one of these roles: what every share of answers
+    citing something is out of."""
+    sql, params = base_sql(f, 0)
+    citing = {r[0] for r in con.execute(f"SELECT DISTINCT response_id FROM sources WHERE role IN ({_in(roles)}) "
+                                        f"AND response_id IN (SELECT response_id FROM ({sql}) b)", [*roles, *params])}
+    ans = answers(con, f)
+    return ans[ans["response_id"].isin(citing)]
 
 
 def _count(df, flag, by, n_col=None):
@@ -222,6 +245,41 @@ def is_ours(f, brand, kind):
     if f.perspective:
         return brand == f.perspective
     return kind.isin(config_tables.OWN_KINDS) if isinstance(kind, pd.Series) else kind in config_tables.OWN_KINDS
+
+
+def site_owner(f, owner, brand):
+    """Whose site a source is (its `owner` and `domain_brand` in source_details; Series or values): ours, competitor
+    or third_party, and under a brand OUR_OTHER_BRANDS for an official site of another brand of ours."""
+    if not f.perspective:
+        return owner
+    sister = (owner == "ours") & (brand != f.perspective)
+    return owner.mask(sister, OUR_OTHER_BRANDS) if isinstance(owner, pd.Series) else \
+        OUR_OTHER_BRANDS if sister else owner
+
+
+def our_sites(con, f):
+    """The domains of our own sites: those labelled with, or classified as, a type of the role official and a brand
+    that is us. A labelled domain stands for its subdomains too (common.urls.in_domains())."""
+    types = config.types_with("official")
+    rows = con.execute("SELECT d.domain, b.name, b.kind FROM domains d JOIN brands b ON b.id = d.brand_id "
+                       f"WHERE d.type IN ({_in(types)}) UNION SELECT l.domain, b.name, b.kind FROM domain_labels l "
+                       f"JOIN brands b ON b.name = l.brand WHERE l.type IN ({_in(types)})", [*types, *types])
+    return {domain for domain, brand, kind in rows.fetchall() if is_ours(f, brand, kind)}
+
+
+def page_sites(con, f, page_ids):
+    """These pages with what source_details says of a cited one, for a main address that no answer cites itself:
+    page_id, url, domain, owner (site_owner()), group, page_type. A test holds the owner to the view's rule."""
+    ids = sorted({int(i) for i in page_ids})
+    df = frame(con, "SELECT p.id AS page_id, p.url, p.domain, d.type, b.name AS brand, b.kind, pf.page_type "
+                    "FROM pages p LEFT JOIN domains d ON d.domain = p.domain LEFT JOIN brands b ON b.id = d.brand_id "
+                    f"LEFT JOIN page_facts pf ON pf.page_id = p.id WHERE p.id IN ({_in(ids) or 'NULL'})", ids)
+    owner = ["third_party" if config.role(t) != "official" or not isinstance(k, str) else
+             "ours" if k in config_tables.OWN_KINDS else k for t, k in zip(df["type"], df["kind"])]
+    df["owner"] = site_owner(f, pd.Series(owner, index=df.index, dtype=object), df["brand"])
+    df["group"] = [config.DOMAIN_TYPES.get(t or config.UNCLASSIFIED, {}).get("group", config.OTHER_GROUP)
+                   for t in df["type"]]
+    return df[["page_id", "url", "domain", "owner", "group", "page_type"]]
 
 
 def versions_naming_us(con, f, version_ids=None):
@@ -396,17 +454,15 @@ def coverage(con, f, analysis, branded=0):
     return {"answers": answered, "analysed": len(done), "ok": int((done["status"] == "ok").sum()) if len(done) else 0, "eligible": eligible}
 
 
-def _facts(con, f):
-    """The answered non-branded answers with n_cited_domains (sites cited, each once per answer) and cited_ours (of
-    them, our official sites; from a perspective, that brand's)."""
+def _facts(con, f, ans):
+    """These answers of the base set with n_cited_domains (sites cited, each once per answer) and cited_ours (of them,
+    our own sites)."""
     sql, params = base_sql(f, 0)
-    ans = frame(con, sql, params)
     src = frame(con, "SELECT DISTINCT d.response_id, d.domain, d.owner, d.domain_brand FROM source_details d "
                      f"WHERE d.role = 'cited' AND d.response_id IN (SELECT response_id FROM ({sql}) b)", params)
     src = src.drop_duplicates(["response_id", "domain"])
-    ours = (src["owner"] == "ours") & (src["domain_brand"] == f.perspective if f.perspective else True)
-    per = src.assign(ours=ours).groupby("response_id").agg(n_cited_domains=("domain", "size"),
-                                                           cited_ours=("ours", "sum"))
+    per = src.assign(ours=site_owner(f, src["owner"], src["domain_brand"]) == "ours") \
+        .groupby("response_id").agg(n_cited_domains=("domain", "size"), cited_ours=("ours", "sum"))
     ans = ans.merge(per, left_on="response_id", right_index=True, how="left")
     return ans.fillna({"n_cited_domains": 0, "cited_ours": 0}).astype({"n_cited_domains": int, "cited_ours": int})
 
@@ -415,9 +471,7 @@ def _facts(con, f):
 def domain_citation_rate(con, f, by=()):
     """Answered non-branded answers citing one of our sites (from a perspective: that brand's), of those citing any
     site."""
-    df = _facts(con, f)
-    df = df[df["n_cited_domains"] > 0]
-    df = df.assign(week=[stats.week_start(d).isoformat() for d in df["run_date"]]) if "week" in by else df
+    df = _facts(con, f, answers_citing(con, f))
     return _count(df.assign(flag=df["cited_ours"] > 0), "flag", by)
 
 
@@ -425,8 +479,7 @@ def domain_citation_rate(con, f, by=()):
 def citation_share(con, f, by=()):
     """Σ our cited sites ÷ Σ cited sites (a site counts once per answer), over answered non-branded answers. No
     interval (NO_INTERVAL)."""
-    df = _facts(con, f)
-    df = df.assign(week=[stats.week_start(d).isoformat() for d in df["run_date"]]) if "week" in by else df
+    df = _facts(con, f, answers(con, f))
     return _no_interval(_count(df, "cited_ours", by, n_col="n_cited_domains"))
 
 
@@ -435,14 +488,12 @@ def brand_supporting_citation_rate(con, f, by=()):
     """Answered non-branded answers citing a page whose current version names us (one of our brands; from a perspective,
     that brand; confirmed false matches left out), of those citing any page."""
     sql, params = base_sql(f, 0)
-    ans = frame(con, sql, params)
     src = frame(con, "SELECT DISTINCT s.response_id, pf.version_id FROM sources s LEFT JOIN page_facts pf "
                      "ON pf.page_id = s.page_id WHERE s.role = 'cited' "
                      f"AND s.response_id IN (SELECT response_id FROM ({sql}) b)", params)
     naming = versions_naming_us(con, f, src["version_id"].dropna())
-    df = ans[ans["response_id"].isin(src["response_id"])]
+    df = answers_citing(con, f)
     df = df.assign(supports=df["response_id"].isin(src.loc[src["version_id"].isin(naming), "response_id"]))
-    df = df.assign(week=[stats.week_start(d).isoformat() for d in df["run_date"]]) if "week" in by else df
     return _count(df, "supports", by)
 
 

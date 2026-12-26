@@ -9,6 +9,7 @@ import pandas as pd
 
 import config
 from dashboard.queries import frame
+from dashboard.queries import metrics as m
 from llm import definitions
 from storage import alerts, config_tables, db, health, spend
 
@@ -244,16 +245,22 @@ def log_text(con, log_id):
     return row[0] if row else None
 
 
-def project(con):
-    """What the landing page says about the setup and the data: prompts (active, non-branded), our brands and the
+def project(con, f=None):
+    """What the landing page says about the setup and the data, as one or, with filters, from their perspective: prompts
+    (active, non-branded), our brands (ours: us; our_other_brands: the rest, under a brand) and the
     competitors, engines and providers with answers, collections, answers, pages fetched, LLM results."""
     one = lambda sql: con.execute(sql).fetchone()[0]   # noqa: E731
+    names_us, ids = m.branded_sql(f) if f else ("p.branded", [])
     brands = config_tables.brands(con)
+    own = [b["name"] for b in sorted(brands, key=lambda b: (b["kind"] != "own", b["name"]))   # main first
+           if b["kind"] in config_tables.OWN_KINDS]
+    ours = [f.perspective] if f and f.perspective else own
     return {
         "prompts": one("SELECT COUNT(*) FROM prompts WHERE active = 1"),
-        "non_branded": one("SELECT COUNT(*) FROM prompts WHERE active = 1 AND branded = 0"),
-        "ours": [b["name"] for b in sorted(brands, key=lambda b: (b["kind"] != "own", b["name"]))   # main first
-                 if b["kind"] in config_tables.OWN_KINDS],
+        "non_branded": con.execute(f"SELECT COUNT(*) FROM prompts p WHERE p.active = 1 AND {names_us} = 0",
+                                   ids).fetchone()[0],
+        "ours": ours,
+        "our_other_brands": [b for b in own if b not in ours],
         "competitors": sum(b["kind"] == "competitor" for b in brands),
         "engines": [r[0] for r in con.execute("SELECT DISTINCT engine FROM responses ORDER BY engine")],
         "providers": [r[0] for r in con.execute("SELECT DISTINCT provider FROM runs ORDER BY provider")],

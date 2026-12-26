@@ -35,9 +35,12 @@ to wake up: if the first call fails, ask again.
 **How to read the figures** (Claude is told the same): figures cover a window of ISO weeks (4 by default, ending with
 the latest run) and come with `k` of `n` and a 95% interval (none on share of voice and citation share); a change is
 shown only when it is statistically significant; "us" is your brands as one, or the instance's default perspective
-when it sets one (`get_overview` and `list_brands` say `default_perspective`; every window tool's `filters.us` says
-whose figures they are; `perspective` picks another brand of yours, or `"Our brands"` for all of them as one; under one brand,
-`get_metric` and `get_examples` refuse `"Our brands"` as a brand and name that `perspective`);
+when it sets one (`get_overview` and `list_brands` say `default_perspective`; every window tool's `filters.us`, and
+`us` in `get_page`, `get_answer` and `list_prompts`, say whose figures they are; `perspective` picks another brand of
+yours, or `"Our brands"` for all of them as one; under one brand, `get_metric` and `get_examples` refuse
+`"Our brands"` as a brand and name that `perspective`); under one brand, the sites of your other brands are
+`our_other_brands` in `get_sources`, neither `ours` nor `third_party`; the share of answers citing a site is out of
+the answers that cite any source;
 headline figures leave out the prompts that name us and the searches where Google showed no AI answer; `get_analysis`
 and `get_examples` read the prompts that name us with `prompts: "branded"` (default `"non-branded"`; the reply's
 `filters.prompts` says which; answers only, not cited pages or citations), and the two are never pooled or compared;

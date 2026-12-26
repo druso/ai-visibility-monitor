@@ -24,9 +24,11 @@ ENGINE_COLORS = {"chatgpt": "#2a78d6", "gemini": "#eb6834", "google_ai_overview"
 ENGINE_SCALE = alt.Scale(domain=list(ENGINE_COLORS), range=list(ENGINE_COLORS.values()))
 PALETTE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 OTHER = "#8a8984"
-OWNER_COLORS = {"ours": "#2a78d6", "competitor": "#eb6834"}
-# A site's owner, then the groups the instance declares, in its order; beyond the palette, and for `other`, grey.
-GROUP_COLORS = dict(zip(["ours", "competitor", *(g for g in config.type_groups() if g != config.OTHER_GROUP)], PALETTE))
+OWNER_LABELS = {m.OUR_OTHER_BRANDS: "our other brands"}   # the owners shown under another name than their value
+# A site's owner, then the groups the instance declares, in its order; beyond the palette, and for `other`, grey. Our
+# other brands' sites take a lighter tint of ours, no slot of the palette.
+GROUP_COLORS = {"ours": PALETTE[0], m.OUR_OTHER_BRANDS: "#a9c9ef", **dict(zip(
+    ["competitor", *(g for g in config.type_groups() if g != config.OTHER_GROUP)], PALETTE[1:]))}
 
 
 # ---- Cached queries ------------------------------------------------------------------------------------------------
@@ -188,7 +190,7 @@ def kpi(col, key, r, label=None, note=None):
         value = f"{r['rate']:.0%} {pm(r['lo'], r['hi'])}".strip()
         st.metric(label, value, delta, help=definitions.tooltip(key), border=True,
                   delta_color="normal" if delta else "off")
-        small = " · fewer than 30: read with care" if r["n"] < stats.MIN_N else ""
+        small = f" · fewer than {stats.MIN_N}: read with care" if r["n"] < stats.MIN_N else ""
         st.caption(f"n = {int(r['n'])}{small}" + (f" · {note}" if note else ""))
 
 
