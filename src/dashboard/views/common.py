@@ -75,17 +75,19 @@ def q_trend(key, f, **kwargs):
 
 
 def _options(con):
-    runs = con.execute("SELECT provider, run_date FROM runs ORDER BY run_date").fetchall()
+    ended = con.execute("SELECT provider, substr(due_at, 1, 10) FROM collections WHERE ended_at IS NOT NULL "
+                        "ORDER BY due_at").fetchall()
     groups = con.execute("SELECT DISTINCT group_code, group_name FROM prompts WHERE active = 1 "
                          "ORDER BY group_code").fetchall()
-    return {"runs": [tuple(r) for r in runs], "groups": [tuple(g) for g in groups]}
+    return {"ended": [tuple(r) for r in ended], "groups": [tuple(g) for g in groups]}
 
 
 def _brand_slots(con, f):
     """{brand: colour}: us (metrics.is_ours()) and US slot 1; the 7 competitors most named over all data slots 2-8;
     under a brand, our other brands the colour of their sites."""
-    rows = con.execute("SELECT b.name, b.kind, COUNT(m.response_id) AS n FROM brands b "
-                       "LEFT JOIN mentions m ON m.brand_id = b.id GROUP BY b.name, b.kind "
+    rows = con.execute("SELECT b.name, b.kind, COUNT(a.answer_id) AS n FROM brands b "
+                       "LEFT JOIN mentions m ON m.brand_id = b.id "
+                       "LEFT JOIN current_answers a ON a.answer_id = m.answer_id GROUP BY b.name, b.kind "
                        "ORDER BY n DESC, b.name").fetchall()
     out = {m.US: PALETTE[0]}
     comp = [r[0] for r in rows if r[1] == "competitor"]
@@ -106,16 +108,16 @@ def brand_scale(f, brands):
 
 def sidebar_filters():
     """The global filters (sidebar): provider, engines, prompt groups, window end and length, perspective (opening on
-    the instance's default). Returns a Filters, None when there are no runs yet, or the ConfigError of a bad default
+    the instance's default). Returns a Filters, None when no collection has ended yet, or the ConfigError of a bad default
     perspective (shown in the sidebar; the data pages show it instead of figures)."""
     opts = q(_options)
-    if not opts["runs"]:
-        st.sidebar.info("No data yet: no collection has run.")
+    if not opts["ended"]:
+        st.sidebar.info("No data yet: no collection has ended.")
         return None
     sb = st.sidebar
-    providers = [p for p in config.PROVIDERS if p in {r[0] for r in opts["runs"]}]
+    providers = [p for p in config.PROVIDERS if p in {r[0] for r in opts["ended"]}]
     provider = sb.selectbox("Data source", providers, help=definitions.tooltip("provider"), key="f_provider")
-    weeks = sorted({stats.week_start(d).isoformat() for p, d in opts["runs"] if p == provider}, reverse=True)
+    weeks = sorted({stats.week_start(d).isoformat() for p, d in opts["ended"] if p == provider}, reverse=True)
     end = sb.selectbox("Window ends with week", weeks, format_func=lambda w: f"{stats.week_label(w)} (from {w})",
                        help="Latest week by default. " + definitions.tooltip("window"), key="f_end")
     length = sb.select_slider("Window length (weeks)", [1, 2, 4, 8, 12], value=4, key="f_weeks",
@@ -249,13 +251,19 @@ def not_evaluated(field_ok):
         st.caption("⚠ LLM figure, not yet evaluated", help=definitions.tooltip("not_evaluated"))
 
 
+def under_way_note(f):
+    """The line saying that the figures don't count the collection under way yet, of the filters' provider (None: any)."""
+    if line := q(health.under_way_line, f and f.provider):
+        st.caption(f":material/hourglass_top: {line}")
+
+
 def source_health_note(f):
-    """A small note where an engine's figures are shown, for its runs in the window that lost their sources
-    or whose roles are unknown (storage/health.py): its citation figures read low there."""
+    """A small note where an engine's figures are shown, for its collections in the window that lost their sources,
+    can't be read or whose roles are unknown (storage/health.py): its citation figures read low there."""
     rows = q(health.flagged, f.provider, f.window.start, f.window.end, f.engines)
     if rows:
         st.caption(":material/link_off: **Source health:** " + "; ".join(
-            f"{r['engine']}, run of {r['run_date']}: {r['state']}, {health.figures(r)}" for r in rows)
+            f"{r['engine']}, collection of {r['collected_on']}: {r['state']}, {health.figures(r)}" for r in rows)
             + ". That engine's citation figures in this window rest on fewer citations (Pipeline › Source health).")
 
 

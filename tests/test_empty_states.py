@@ -22,16 +22,16 @@ PERSPECTIVES = [None, "Orchard Hall"]
 
 @pytest.fixture(scope="module", params=["no analysis", "analysis"])
 def path(tmp_path_factory, request):
-    """Seeded configuration, one run of queued jobs (a provider that refused every submit), nothing else; with the
+    """Seeded configuration, one collection whose questions all failed, nothing else; with the
     test analysis loaded or none."""
     p = tmp_path_factory.mktemp("empty") / "empty.db"
     con = db.connect(p)
     db.seed(con)
     if request.param == "analysis":
         analyse.sync_definitions(con)
-    run = builders.run(con, status="partial")
+    run = builders.collection(con)
     for (number,) in con.execute("SELECT number FROM prompts").fetchall():
-        builders.answer(con, run, number, status="queued")
+        builders.reply(con, run, number, status="failed", attempts=5)
     con.commit()
     assert bool(con.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]) == (request.param == "analysis")
     con.close()
@@ -64,7 +64,7 @@ def test_every_page_renders(path, view, perspective, tmp_path, monkeypatch):
 def calls():
     out = [("get_overview", {}), ("list_prompts", {}), ("list_brands", {}), ("get_definitions", {}),
            ("get_analysis", {}), ("search_answers", {"query": "Orchard Hall"}), ("get_page", {"page_id": 1}),
-           ("get_answer", {"response_id": 1})]
+           ("get_answer", {"answer_id": 1})]
     for p in PERSPECTIVES:
         extra = {"perspective": p} if p else {}
         out += [("get_metric", {"metric": k, "mode": mode, **extra}) for k in m.METRICS for mode in ("window", "trend")]

@@ -1,6 +1,7 @@
 """The import directions between src/'s packages (docs/development.md, "Code layout"). A new import that
 breaks them fails here: move the code to the right layer instead of widening the rule."""
 import ast
+import re
 from pathlib import Path
 
 SRC = Path(__file__).parent.parent / "src"
@@ -87,3 +88,42 @@ def test_dashboard_reads_never_import_streamlit():
                     [node.module or ""] if isinstance(node, ast.ImportFrom) else []
             bad += [f"{path.relative_to(SRC)} imports {n}" for n in names if n.split(".")[0] == "streamlit"]
     assert not bad, "\n".join(bad)
+
+
+# ---- Which tables a module names in its SQL ---------------------------------------------------------------------------
+
+SQL_NAME = r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE|REFERENCES|ON|EXISTS)\s+{}\b"
+# replies and answers hold what doesn't count too: replies without an answer, answers replaced since, collections under
+# way. Whoever reads them says why here; the rest reads the view current_answers.
+WRITE = {"collection/replies.py", "collection/reading.py", "collection/redirects.py", "extraction/store.py"}
+READ = {"dashboard/queries/ops.py": "the Pipeline page's collections and costs",
+        "dashboard/queries/answers.py": "any answer by its id, a replaced one too",
+        "storage/health.py": "what failed or can't be read, and the questions asked whatever came back",
+        "storage/spend.py": "money hangs off replies", "storage/retries.py": "failed replies tried again",
+        "storage/export.py": "the search index of a whole copy"}
+
+
+def sql_of(path):
+    """The file with its adjacent string literals joined, so a statement over several lines is one text."""
+    return re.sub(r"[\"']\s*\n\s*[fr]?[\"']", "", path.read_text())
+
+
+def naming(names):
+    pattern = re.compile(SQL_NAME.format(f"(?:{'|'.join(names)})"))
+    return {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if pattern.search(sql_of(p))}
+
+
+def test_only_these_modules_read_replies_and_answers_past_the_view():
+    assert naming(["replies", "answers"]) == WRITE | set(READ)
+
+
+def test_the_names_of_earlier_releases_are_gone():
+    """The tables, and the columns that named them. One place knows an old one: the check that refuses its database."""
+    assert not naming(["runs", "responses", "source_redirects", "page_versions"])
+    old = re.compile(r"\b(?:source_redirects|page_versions|response_id|version_id|current_version_id|run_id|"
+                     r"extracted_hash)\b|[\"']responses[\"']")
+    found = [(str(p.relative_to(SRC)), m.group()) for p in SRC.rglob("*") if p.suffix in (".py", ".sql")
+             for m in old.finditer(p.read_text())]
+    assert found == [("storage/db.py", '"responses"')]
+    schemas = "".join((SRC / "storage" / f).read_text() for f in ("schema.sql", "schema_pg.sql"))
+    assert not re.search(SQL_NAME.format("(?:runs|responses)"), schemas)

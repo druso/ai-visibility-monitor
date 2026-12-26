@@ -75,7 +75,7 @@ def check(http=False):
     except Exception as e:   # noqa: BLE001: any connection error ends here, with its reason
         sys.exit(f"mcp_server: can't open the database: {type(e).__name__}: {e}")
     try:
-        con.execute("SELECT COUNT(*) FROM runs").fetchone()
+        con.execute("SELECT COUNT(*) FROM collections").fetchone()
         if db.is_postgres() and writable(con):
             if production or http:
                 sys.exit("mcp_server: mcp_database_url's role can write to the database; it must be a read-only "

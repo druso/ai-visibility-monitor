@@ -55,7 +55,7 @@ def build(path):
     c.executemany("INSERT INTO domain_labels (domain, type, brand) VALUES (?, ?, ?)",
                   [("rivercabins.example", "official", RIVER), ("cabin-resale.example", "reseller", RIVER)])
     c.execute("UPDATE prompts SET text = 'Are the River Cabins quiet?' WHERE number = 3")
-    run, page = builders.run(c), {}
+    run, page = builders.collection(c), {}
     for name, (url, text, status) in PAGES.items():
         links = ("https://www.orchardhall.com/", "https://shop.rivercabins.example/b", "https://rosewoodgardens.com/")
         page[name] = builders.page(c, url, text, links if name == "guide" else (), status=status)
@@ -85,7 +85,7 @@ def build(path):
     job = builders.job(c, "analyse_page")
     for name in ("walks", "listed"):   # the main analysis flags Rosewood Gardens on both
         builders.result(c, "orchard_hall", job, [("false_matches", 0, "", 1, "Rosewood Gardens")],
-                        version_id=builders.current(c, page[name]))
+                        text_id=builders.current(c, page[name]))
     c.commit()
     analysis.apply_config(c)
     return c
@@ -157,18 +157,18 @@ def test_our_sites(con):
 def test_the_branded_column_is_the_branded_filter(con, brand, named):
     f = by(con, brand)
     every = m.answers(con, f, branded=None)
-    assert set(every.loc[every["branded"] == 1, "response_id"]) == named
-    assert set(m.answers(con, f, branded=1)["response_id"]) == named
-    assert set(m.answers(con, f, branded=0)["response_id"]) == set(range(1, 11)) - named
+    assert set(every.loc[every["branded"] == 1, "answer_id"]) == named
+    assert set(m.answers(con, f, branded=1)["answer_id"]) == named
+    assert set(m.answers(con, f, branded=0)["answer_id"]) == set(range(1, 11)) - named
     assert set(m.answers(con, f, branded=1)["branded"]) <= {1} and set(m.answers(con, f)["branded"]) == {0}
 
 
 def test_the_base_of_a_citation_share(con):
     citing = {1, 2, 5, 8, 9, 10}
-    assert set(m.answers_citing(con, F)["response_id"]) == citing
-    assert set(m.answers_citing(con, F, ("listed",))["response_id"]) == {4}
-    assert set(m.answers_citing(con, F, ("cited", "listed"))["response_id"]) == citing | {4}
-    assert set(m.answers_citing(con, by(con, HALL))["response_id"]) == citing | {6}
+    assert set(m.answers_citing(con, F)["answer_id"]) == citing
+    assert set(m.answers_citing(con, F, ("listed",))["answer_id"]) == {4}
+    assert set(m.answers_citing(con, F, ("cited", "listed"))["answer_id"]) == citing | {4}
+    assert set(m.answers_citing(con, by(con, HALL))["answer_id"]) == citing | {6}
 
 
 # ---- The readers, as one and under a brand ------------------------------------------------------------------------------
@@ -209,9 +209,9 @@ def test_a_site_has_one_share_wherever_it_is_shown(con, brand):
 
 
 def test_a_subdomain_is_a_site_of_its_own(con):
-    assert set(ev.citations(con, F, "domain", "guide.example")["response_id"]) == {1, 5}   # R2 cites blog.guide.example
+    assert set(ev.citations(con, F, "domain", "guide.example")["answer_id"]) == {1, 5}   # R2 cites blog.guide.example
     assert kn(ev.citation_weekly(con, F, "domain", "guide.example", by=())) == (2, 6)
-    assert set(ev.citations(con, F, "domain", "blog.guide.example")["response_id"]) == {2}
+    assert set(ev.citations(con, F, "domain", "blog.guide.example")["answer_id"]) == {2}
 
 
 def test_top_pages_and_the_gap_matrix(con):
@@ -239,7 +239,7 @@ def test_the_gap_matrix_highlights_the_brand_that_is_us(con):
 
 def test_examples_of_our_sites_and_of_pages_naming_us(con):
     def ids(brand, scope):
-        return sorted(ev.citations(con, by(con, brand), scope)["response_id"])
+        return sorted(ev.citations(con, by(con, brand), scope)["answer_id"])
     assert ids(None, "ours") == [1, 1, 1, 2, 5, 8, 9, 10] and ids(HALL, "ours") == [1, 5, 10]
     assert ids(None, "supporting") == [1, 1, 1, 2, 5, 5, 8, 9, 10] and ids(HALL, "supporting") == [1, 5, 10]
     f = by(con, HALL)
@@ -278,7 +278,7 @@ def test_actions_follow_the_brand(con):
 def test_a_page_in_detail(con):
     def read(brand):
         d = qs.page(con, by(con, brand), pid(con, "stay"))
-        return d["facts"], {s["response_id"]: s["branded"] for s in d["context"]["sources"]}
+        return d["facts"], {s["answer_id"]: s["branded"] for s in d["context"]["sources"]}
     (one, one_b), (hall, hall_b) = read(None), read(HALL)
     assert (one["names_us"], one["us_first"], one["tracked_brands"], one_b[6], one_b[1]) == (True, True, 1, 1, 0)
     assert (hall["names_us"], hall["us_first"], hall["tracked_brands"], hall_b[6]) == (False, False, 1, 0)
@@ -292,7 +292,7 @@ def test_a_page_in_detail(con):
 
 def test_a_confirmed_false_match_leaves_the_page_detail(con):
     guide = pid(con, "guide")
-    vid = con.execute("SELECT current_version_id FROM pages WHERE id = ?", (guide,)).fetchone()[0]
+    vid = con.execute("SELECT current_text_id FROM pages WHERE id = ?", (guide,)).fetchone()[0]
     con.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) "
                 "VALUES ('page', ?, 'River Cabins', 'test', '2026-11-30')", (vid,))
     try:
@@ -344,11 +344,11 @@ def test_a_page_cited_only_through_an_alias(con):
     action = df[df["rule"] == "get_onto_page"].iloc[0]
     assert action["page_id"] == walks
     shown = ev.citations(con, f, "page", int(action["page_id"]))        # what the action's button opens
-    assert set(shown["response_id"]) == set(action["response_ids"]) == {1, 2} and set(shown["page_id"]) == {walks}
+    assert set(shown["answer_id"]) == set(action["answer_ids"]) == {1, 2} and set(shown["page_id"]) == {walks}
     assert set(shown["url"]) == {"https://walks-old.example/old"}         # the address cited
     assert kn(ev.citation_weekly(con, f, "page", walks, by=())) == (2, 6)
-    assert set(ev.citations(con, f, "page", pid(con, "walks-old"))["response_id"]) == {1, 2}
-    behind = qact.evidence(con, action["response_ids"], action["page_id"])
+    assert set(ev.citations(con, f, "page", pid(con, "walks-old"))["answer_id"]) == {1, 2}
+    behind = qact.evidence(con, action["answer_ids"], action["page_id"])
     assert set(behind["url"]) == {"https://walks-old.example/old"}
     assert "walks-old.example" in set(qs.top_domains(con, f)["domain"])   # a domain stays as cited
 
@@ -378,7 +378,7 @@ def test_the_mcp_details_follow_the_perspective(path, stay, monkeypatch, tmp_pat
     page = {"page_id": stay}
 
     def read(**kw):
-        p, a, l = call(path, "get_page", **page, **kw), call(path, "get_answer", response_id=1, **kw), \
+        p, a, l = call(path, "get_page", **page, **kw), call(path, "get_answer", answer_id=1, **kw), \
             call(path, "list_prompts", **kw)
         assert p["us"] == a["us"] == l["us"]
         owners = {s["domain"]: s["owner"] for s in a["sources"]}
@@ -393,7 +393,7 @@ def test_the_mcp_details_follow_the_perspective(path, stay, monkeypatch, tmp_pat
     assert read() == hall and read(perspective=m.US) == one
     after = call(path, "get_overview")["project"]
     assert (after["ours"], after["non_branded"]) == ([HALL], non_branded)
-    for tool, args in (("get_page", page), ("get_answer", {"response_id": 1}), ("list_prompts", {})):
+    for tool, args in (("get_page", page), ("get_answer", {"answer_id": 1}), ("list_prompts", {})):
         assert "one of our brands" in error(path, tool, perspective="Rosewood Gardens", **args)
         monkeypatch.setattr(tools.config, "PERSPECTIVE", "Nobody")
         assert "settings.yaml" in error(path, tool, **args)

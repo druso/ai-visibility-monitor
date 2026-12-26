@@ -117,7 +117,7 @@ def test_a_stored_setting_of_an_older_core_does_no_harm(con, settings):
 def found(con, world):
     """found(rows): what the analysis says of blog.example/weak, as (record, position, field, n, value)."""
     con.commit()
-    rid = con.execute("SELECT ar.id FROM analysis_results ar JOIN pages p ON p.current_version_id = ar.version_id "
+    rid = con.execute("SELECT ar.id FROM analysis_results ar JOIN pages p ON p.current_text_id = ar.text_id "
                       "WHERE ar.analysis = ? AND p.url = 'https://blog.example/weak'", (world.analysis,)).fetchone()[0]
 
     def store(rows):
@@ -267,10 +267,10 @@ def test_without_an_analysis_of_pages_its_rules_are_off(con, change, why):
 def test_evidence_lists_the_answers_and_what_they_cite(con, world):
     df, _ = fired(con)
     get = df[df["rule"] == "get_onto_page"].iloc[0]
-    ev = qa.evidence(con, get["response_ids"], get["page_id"], None)
+    ev = qa.evidence(con, get["answer_ids"], get["page_id"], None)
     assert len(ev) == 2 and set(ev["url"]) == {"https://guide.example/rival"}
     own = df[df["rule"] == "own_the_source"].iloc[0]
-    assert set(qa.evidence(con, own["response_ids"])["brands"]) == {world.us}
+    assert set(qa.evidence(con, own["answer_ids"])["brands"]) == {world.us}
 
 
 def test_every_rule_is_defined():
@@ -333,7 +333,7 @@ def test_unlabelled_domains_and_prompts(con, world):
 
 def test_data_quality_reads(con, world):
     by = qq.answers_by_engine(con, F).set_index("engine")
-    assert by.loc["google_ai_overview", "done"] == 2 and by.loc["google_ai_overview", "no source"] == 2
+    assert by.loc["google_ai_overview", "answered"] == 2 and by.loc["google_ai_overview", "no source"] == 2
     fm = qq.false_matches(con, F).set_index("brand")
     assert fm.loc[world.rival, "found"] == 3 and fm["flagged"].sum() == 0 and fm["confirmed"].sum() == 0
     assert qq.false_match_flags(con, F).empty

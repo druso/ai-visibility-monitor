@@ -40,13 +40,13 @@ def con(tmp_path_factory):
               "config, prompt, schema FROM analyses WHERE name = 'orchard_hall' AND is_current = 1", (LUNA,))
     c.execute("INSERT INTO settings (key, value) SELECT ?, value FROM settings WHERE key = 'report.orchard_hall'",
               (f"report.{LUNA}",))
-    ids = {t: c.execute("SELECT id FROM responses WHERE answer_md LIKE ?", (t + "%",)).fetchone()[0]
+    ids = {t: c.execute("SELECT id FROM answers WHERE answer_md LIKE ?", (t + "%",)).fetchone()[0]
            for t in ("Visit the Orchard", "Rosewood Gardens is", "The Orchard Hall Nightclub")}
     a1, a2, a6 = ids.values()
     add_result(c, LUNA, a1, "ok", "passing", missed=["Bramble Hollow", "Garden Zeta"])
     add_result(c, LUNA, a2, "ok", "passing", false_matches=["Rosewood Gardens"])
     add_result(c, LUNA, a6, "false_match", "passing", ["Orchard Hall"])
-    own = c.execute("SELECT id FROM analysis_results WHERE analysis = 'orchard_hall' AND response_id = ?",
+    own = c.execute("SELECT id FROM analysis_results WHERE analysis = 'orchard_hall' AND answer_id = ?",
                    (a1,)).fetchone()[0]
     builders.result_fields(c, own, [("missed_brands", 0, "", 1, "Bramble Hollow")])
     c.execute("UPDATE analysis_results SET version = (SELECT a.version FROM analyses a WHERE a.is_current = 1 "
@@ -106,7 +106,7 @@ def test_shared_readers_read_the_main_analysis_once(con, main_is):
 
 def test_a_confirmed_false_match_applies_to_every_analysis(con):
     a1 = IDS["A1"]
-    status = lambda: dict(con.execute("SELECT analysis, status FROM analysis_results WHERE response_id = ?",
+    status = lambda: dict(con.execute("SELECT analysis, status FROM analysis_results WHERE answer_id = ?",
                                       (a1,)).fetchall())
     assert config_tables.confirm_false_match(con, "test", "answer", a1, "Orchard Hall")
     try:

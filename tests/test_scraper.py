@@ -454,7 +454,7 @@ def scon(request, tmp_path):
 def cited_page(con, url):
     """A page cited by an answer of a run inside the scrape list's window. Returns its row."""
     page = fetch_page.page_for(con, url)
-    builders.source(con, builders.answer(con, builders.run(con, "2026-11-12")), page["id"])
+    builders.source(con, builders.answer(con, builders.collection(con, "2026-11-12")), page["id"])
     con.commit()
     return page
 
@@ -478,7 +478,7 @@ def test_a_fetched_page_is_done_until_refetched_by_hand(scon):
     assert fetch_page.refetch(scon, [page["id"]]) == 1
     assert due(scon) == [page["id"]]
     p = fetched(scon, page, LISTICLE.replace(b"Book\nahead in summer.", b"Book ahead, always."))
-    assert scon.execute("SELECT COUNT(*) FROM page_versions WHERE page_id = ?", (page["id"],)).fetchone()[0] == 2
+    assert scon.execute("SELECT COUNT(*) FROM page_texts WHERE page_id = ?", (page["id"],)).fetchone()[0] == 2
     assert p["next_fetch"] is None and due(scon) == []
 
 
@@ -486,11 +486,11 @@ def test_an_alias_of_a_fetched_page_adds_no_version(scon):
     target = cited_page(scon, "https://guide.example/best-gardens")
     fetched(scon, target, LISTICLE)
     alias = cited_page(scon, "https://guide.example/old-gardens")   # its canonical link is /best-gardens
-    first = scon.execute("SELECT current_version_id FROM pages WHERE id = ?", (target["id"],)).fetchone()[0]
+    first = scon.execute("SELECT current_text_id FROM pages WHERE id = ?", (target["id"],)).fetchone()[0]
     a = fetched(scon, alias, LISTICLE.replace(b"Book\nahead in summer.", b"Prices change daily."))
     assert (a["status"], a["alias_of"]) == ("alias", target["id"])
-    assert scon.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 1
-    assert scon.execute("SELECT current_version_id FROM pages WHERE id = ?", (target["id"],)).fetchone()[0] == first
+    assert scon.execute("SELECT COUNT(*) FROM page_texts").fetchone()[0] == 1
+    assert scon.execute("SELECT current_text_id FROM pages WHERE id = ?", (target["id"],)).fetchone()[0] == first
 
 
 def state(con, page):
@@ -580,15 +580,15 @@ def alias(scon):
 
 def read_as(con, page):
     """The version a page's facts are of, and those its quotes were checked on."""
-    version = con.execute("SELECT version_id FROM page_facts WHERE page_id = ?", (page["id"],)).fetchone()[0]
+    version = con.execute("SELECT text_id FROM page_facts WHERE page_id = ?", (page["id"],)).fetchone()[0]
     return version, [r[0] for r in con.execute(
-        "SELECT k.version_id FROM quote_checks k JOIN quotes q ON q.id = k.quote_id JOIN sources s "
+        "SELECT k.text_id FROM quote_checks k JOIN quotes q ON q.id = k.quote_id JOIN sources s "
         "ON s.id = q.source_id WHERE s.page_id = ?", (page["id"],))]
 
 
 def test_an_alias_fetched_again_that_still_leads_there_is_an_alias_again(scon, alias, monkeypatch):
     page, target = alias
-    version = state(scon, target)["current_version_id"]
+    version = state(scon, target)["current_text_id"]
     assert read_as(scon, page) == (version, [version])
     assert fetch_page.refetch(scon, [page["id"]]) == 1
     scon.commit()
@@ -597,7 +597,7 @@ def test_an_alias_fetched_again_that_still_leads_there_is_an_alias_again(scon, a
     assert work(scon, monkeypatch, ctx(FakeDirect())) == 1
     assert (state(scon, page)["status"], state(scon, page)["alias_of"]) == ("alias", target["id"])
     assert read_as(scon, page) == (version, [version]) and due(scon) == []
-    assert scon.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 1
+    assert scon.execute("SELECT COUNT(*) FROM page_texts").fetchone()[0] == 1
 
 
 def test_an_alias_fetched_again_can_be_gone(scon, alias, monkeypatch):
@@ -616,8 +616,8 @@ def test_an_alias_fetched_again_can_be_a_page_of_its_own(scon, alias, monkeypatc
     work(scon, monkeypatch, ctx(FakeDirect(body=OWN)))
     p = state(scon, page)
     assert (p["status"], p["alias_of"]) == ("ok", None)
-    assert p["current_version_id"] != state(scon, target)["current_version_id"]
-    assert read_as(scon, page) == (p["current_version_id"], [p["current_version_id"]])
+    assert p["current_text_id"] != state(scon, target)["current_text_id"]
+    assert read_as(scon, page) == (p["current_text_id"], [p["current_text_id"]])
 
 
 @pytest.mark.parametrize("oxy, status, attempts", [(None, "blocked", 1), ("used up", None, 0)])
@@ -642,7 +642,7 @@ def test_an_alias_no_answer_cites_stays_one(scon, alias):
 
 def test_an_alias_that_had_a_text_of_its_own_goes_back_to_it(scon):
     page = cited_page(scon, "https://guide.example/old-gardens")
-    own = fetched(scon, page, OWN)["current_version_id"]
+    own = fetched(scon, page, OWN)["current_text_id"]
     target = cited_page(scon, "https://guide.example/best-gardens")
     fetched(scon, target, LISTICLE)
     assert fetched(scon, page, LISTICLE)["alias_of"] == target["id"]
@@ -747,22 +747,22 @@ def stored_with_old_reading(con):
                 "WHERE page_id = ?", ("The pass includes a guided walk at eleven with one of the head gardeners", page["id"]))
     p = fetched(con, page, SHOP)
     old = "We came for the roses and stayed for the cakes at Rosewood Gardens."
-    con.execute("UPDATE page_versions SET text_md = ?, word_count = ?, content_hash = ?, extractor_version = NULL "
-                "WHERE id = ?", (old, len(old.split()), extract.content_hash(old), p["current_version_id"]))
+    con.execute("UPDATE page_texts SET text_md = ?, word_count = ?, content_hash = ?, extractor_version = NULL "
+                "WHERE id = ?", (old, len(old.split()), extract.content_hash(old), p["current_text_id"]))
     from analysis import mentions, light
-    mentions.page_mentions(con, [p["current_version_id"]])
-    con.execute("UPDATE quote_checks SET found = 0 WHERE version_id = ?", (p["current_version_id"],))
+    mentions.page_mentions(con, [p["current_text_id"]])
+    con.execute("UPDATE quote_checks SET found = 0 WHERE text_id = ?", (p["current_text_id"],))
     light.page(con, page["id"])
     con.commit()
-    return p["current_version_id"]
+    return p["current_text_id"]
 
 
 def version_state(con, vid):
-    v = con.execute("SELECT word_count, extractor_version FROM page_versions WHERE id = ?", (vid,)).fetchone()
+    v = con.execute("SELECT word_count, extractor_version FROM page_texts WHERE id = ?", (vid,)).fetchone()
     brands = sorted(r[0] for r in con.execute("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id "
-                                              "WHERE m.version_id = ?", (vid,)))
-    found = con.execute("SELECT found FROM quote_checks WHERE version_id = ?", (vid,)).fetchone()[0]
-    words = con.execute("SELECT words FROM page_facts WHERE version_id = ?", (vid,)).fetchone()[0]
+                                              "WHERE m.text_id = ?", (vid,)))
+    found = con.execute("SELECT found FROM quote_checks WHERE text_id = ?", (vid,)).fetchone()[0]
+    words = con.execute("SELECT words FROM page_facts WHERE text_id = ?", (vid,)).fetchone()[0]
     return v["word_count"], v["extractor_version"], brands, found, words
 
 
@@ -778,17 +778,17 @@ def test_stored_pages_are_read_again_in_place(scon):
     words, version, brands, found, fact_words = version_state(scon, vid)
     assert words > 300 and version == extract.VERSION and brands == ["Orchard Hall"] and found == 1
     assert fact_words == words
-    assert scon.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 1   # the same version, read again
+    assert scon.execute("SELECT COUNT(*) FROM page_texts").fetchone()[0] == 1   # the same version, read again
     assert not fetch_page.reextract_due(scon) and fetch_page.reextract(scon) == {}
     assert fetch_page.reextract(scon, everything=True) == {"read": 1}   # read again: nothing changes
 
 
 def test_a_new_reading_equal_to_an_older_version_keeps_the_text(scon):
     vid = stored_with_old_reading(scon)
-    page_id = scon.execute("SELECT page_id FROM page_versions WHERE id = ?", (vid,)).fetchone()[0]
+    page_id = scon.execute("SELECT page_id FROM page_texts WHERE id = ?", (vid,)).fetchone()[0]
     new_hash = extract.extract(SHOP, SHOP_URL, BRANDS)["content_hash"]
     builders.version(scon, page_id, "The same.", fetched_at="2026-11-01", content_hash=new_hash)
-    scon.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, page_id))
+    scon.execute("UPDATE pages SET current_text_id = ? WHERE id = ?", (vid, page_id))
     scon.commit()
     assert fetch_page.reextract(scon) == {"read": 1, "kept (text of an older version)": 1}
     assert version_state(scon, vid)[:2] == (13, extract.VERSION)
@@ -807,12 +807,12 @@ def test_reading_again_stops_at_its_time_budget_and_the_next_call_carries_on(sco
     stored_with_old_reading(scon)
     second = cited_page(scon, "https://guide.example/best-gardens")
     fetched(scon, second, LISTICLE)
-    scon.execute("UPDATE page_versions SET extractor_version = NULL")
+    scon.execute("UPDATE page_texts SET extractor_version = NULL")
     scon.commit()
     counts = fetch_page.reextract(scon, seconds=-1, batch=1)   # the budget is up after the first batch
     assert counts["read"] == 1 and counts["left"] == 1
-    assert scon.execute("SELECT COUNT(*) FROM page_versions WHERE extractor_version IS NULL").fetchone()[0] == 1
+    assert scon.execute("SELECT COUNT(*) FROM page_texts WHERE extractor_version IS NULL").fetchone()[0] == 1
     scon.rollback()   # what was read is committed already
-    assert scon.execute("SELECT COUNT(*) FROM page_versions WHERE extractor_version IS NULL").fetchone()[0] == 1
+    assert scon.execute("SELECT COUNT(*) FROM page_texts WHERE extractor_version IS NULL").fetchone()[0] == 1
     counts = fetch_page.reextract(scon, seconds=-1, batch=1)
     assert counts["read"] == 1 and "left" not in counts and not fetch_page.reextract_due(scon)

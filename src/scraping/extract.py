@@ -11,7 +11,7 @@ from trafilatura.utils import load_html
 import config
 from common.brands import brand_mentions
 
-# The extraction rules' version, recorded on each page version (page_versions.extractor_version). Bump it when a
+# The extraction rules' version, recorded on each page version (page_texts.extractor_version). Bump it when a
 # change here or in a site method's reading (sites.py) would read stored pages differently: tasks/fetch_page.reextract()
 # then reads them again.
 VERSION = "2"

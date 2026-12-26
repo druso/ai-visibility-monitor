@@ -1,5 +1,5 @@
-"""What the light analyses count in a Markdown text: an AI answer's (responses.answer_md) or a fetched page's
-(page_versions.text_md). Pure: no database."""
+"""What the light analyses count in a Markdown text: an AI answer's (answers.answer_md) or a fetched page's
+(page_texts.text_md). Pure: no database."""
 import re
 
 FIELDS = ("words", "question_headings")

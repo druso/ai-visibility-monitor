@@ -18,7 +18,7 @@ from dashboard.queries import analyses as qa
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
 
-ANSWER_COLS = ["response_id", "run_date", "week", "engine", "number", "prompt"]
+ANSWER_COLS = ["answer_id", "collected_on", "week", "engine", "number", "prompt"]
 
 
 def _answers(con, f, branded=0):
@@ -38,22 +38,22 @@ def brand_answers(con, f, brand, condition="named", branded=0):
     when it isn't named)."""
     ans, h = _answers(con, f, branded), m.hits(con, f, branded)
     hb = h[h["brand"] == brand]
-    pos = hb.groupby("response_id")["first_pos"].min()
-    named = ans["response_id"].isin(pos.index)
-    keep = {"named": named, "first": ans["response_id"].map(pos).eq(1), "not_named": ~named}[condition]
+    pos = hb.groupby("answer_id")["first_pos"].min()
+    named = ans["answer_id"].isin(pos.index)
+    keep = {"named": named, "first": ans["answer_id"].map(pos).eq(1), "not_named": ~named}[condition]
     out = ans[keep].copy()
     if out.empty:
         return pd.DataFrame(columns=[*ANSWER_COLS, "position", "brands", "snippet"])
-    ids = out["response_id"].tolist()
-    ment = frame(con, "SELECT m.response_id, b.name, m.first_pos, m.snippet FROM mentions m "
-                      f"JOIN brands b ON b.id = m.brand_id WHERE m.response_id IN ({','.join('?' * len(ids))}) "
-                      "ORDER BY m.response_id, m.first_pos", ids)
-    order = ment.groupby("response_id")["name"].agg(" → ".join)
-    snippet = ment.merge(hb[["response_id", "first_pos"]]).set_index("response_id")["snippet"]
-    out["position"] = out["response_id"].map(pos)
-    out["brands"] = out["response_id"].map(order).fillna("")
-    out["snippet"] = out["response_id"].map(snippet).fillna("")
-    return out[[*ANSWER_COLS, "position", "brands", "snippet"]].sort_values(["run_date", "engine", "number"],
+    ids = out["answer_id"].tolist()
+    ment = frame(con, "SELECT m.answer_id, b.name, m.first_pos, m.snippet FROM mentions m "
+                      f"JOIN brands b ON b.id = m.brand_id WHERE m.answer_id IN ({','.join('?' * len(ids))}) "
+                      "ORDER BY m.answer_id, m.first_pos", ids)
+    order = ment.groupby("answer_id")["name"].agg(" → ".join)
+    snippet = ment.merge(hb[["answer_id", "first_pos"]]).set_index("answer_id")["snippet"]
+    out["position"] = out["answer_id"].map(pos)
+    out["brands"] = out["answer_id"].map(order).fillna("")
+    out["snippet"] = out["answer_id"].map(snippet).fillna("")
+    return out[[*ANSWER_COLS, "position", "brands", "snippet"]].sort_values(["collected_on", "engine", "number"],
                                                                           ascending=[False, True, True])
 
 
@@ -79,10 +79,10 @@ def field_items(con, f, analysis, record, field, value, quote=None, item_type="a
     ids = sorted({int(i) for i in hit["item_id"]})
     if item_type == "answer":
         info = _answers(con, f, branded)[ANSWER_COLS]
-        out = hit.merge(info, left_on="item_id", right_on="response_id")
-        return out[[*ANSWER_COLS, "item_id", "quote"]].sort_values(["run_date", "engine", "number"],
+        out = hit.merge(info, left_on="item_id", right_on="answer_id")
+        return out[[*ANSWER_COLS, "item_id", "quote"]].sort_values(["collected_on", "engine", "number"],
                                                                  ascending=[False, True, True], ignore_index=True)
-    info = frame(con, "SELECT v.id AS item_id, p.id AS page_id, p.url, p.domain, v.title FROM page_versions v "
+    info = frame(con, "SELECT v.id AS item_id, p.id AS page_id, p.url, p.domain, v.title FROM page_texts v "
                       f"JOIN pages p ON p.id = v.page_id WHERE v.id IN ({','.join('?' * len(ids))})", ids)
     return hit.merge(info, on="item_id")[["page_id", "url", "domain", "title", "item_id", "quote"]] \
         .sort_values("domain", ignore_index=True)
@@ -95,7 +95,7 @@ def field_weekly(con, f, analysis, record, field, value, by=("week",), branded=0
                        f"FROM ({sql}) i LEFT JOIN analysis_fields af ON af.result_id = i.result_id AND af.record = ? "
                        "GROUP BY i.item_id", [field, value, *params, record])
     ans = _answers(con, f, branded)
-    df = ans.merge(items, left_on="response_id", right_on="item_id")
+    df = ans.merge(items, left_on="answer_id", right_on="item_id")
     return m._count(df.assign(flag=df["hit"] == 1), "flag", by)
 
 
@@ -109,11 +109,11 @@ def _sources(con, f, scope, value, role):
     """The sources in this role and scope of the window's answered non-branded answers, with the page each resolves to
     (`page_id`: an alias's target; url and domain stay as cited) and its owner (metrics.site_owner())."""
     sql, params = m.base_sql(f, 0)
-    src = frame(con, "SELECT d.source_id, d.response_id, COALESCE(p.alias_of, p.id) AS page_id, d.url, d.domain, "
-                     "d.owner, d.domain_brand, d.type_group, d.role, d.linked, d.rank, pf.version_id "
+    src = frame(con, "SELECT d.source_id, d.answer_id, COALESCE(p.alias_of, p.id) AS page_id, d.url, d.domain, "
+                     "d.owner, d.domain_brand, d.type_group, d.role, d.linked, d.rank, pf.text_id "
                      "FROM source_details d JOIN pages p ON p.id = d.page_id "
                      "LEFT JOIN page_facts pf ON pf.page_id = d.page_id "
-                     f"WHERE d.role = ? AND d.response_id IN (SELECT response_id FROM ({sql}) b)", [role, *params])
+                     f"WHERE d.role = ? AND d.answer_id IN (SELECT answer_id FROM ({sql}) b)", [role, *params])
     src["owner"] = m.site_owner(f, src["owner"], src["domain_brand"])
     if scope in ("ours", "competitor"):
         return src[src["owner"] == scope]
@@ -123,7 +123,7 @@ def _sources(con, f, scope, value, role):
         main = con.execute("SELECT COALESCE(alias_of, id) FROM pages WHERE id = ?", (int(value),)).fetchone()
         return src[src["page_id"] == (main[0] if main else None)]
     if scope == "supporting":
-        return src[src["version_id"].isin(m.versions_naming_us(con, f, src["version_id"].dropna()))]
+        return src[src["text_id"].isin(m.versions_naming_us(con, f, src["text_id"].dropna()))]
     raise ValueError(f"unknown citation scope {scope!r}")
 
 
@@ -139,24 +139,24 @@ def citations(con, f, scope, value=None, role="cited"):
                    f"({','.join('?' * len(sids))}) ORDER BY source_id, position", sids)
     backs = q.groupby("source_id")["text"].agg(lambda t: " · ".join(t))
     src = src.assign(backs=src["source_id"].map(backs).fillna(""))
-    out = src.merge(_answers(con, f)[ANSWER_COLS], on="response_id")
+    out = src.merge(_answers(con, f)[ANSWER_COLS], on="answer_id")
     return out[[*ANSWER_COLS, "page_id", "url", "domain", "owner", "type_group", "role", "linked", "rank", "backs"]] \
-        .sort_values(["run_date", "engine", "number", "rank"], ascending=[False, True, True, True], ignore_index=True)
+        .sort_values(["collected_on", "engine", "number", "rank"], ascending=[False, True, True, True], ignore_index=True)
 
 
 def citation_weekly(con, f, scope, value=None, role="cited", by=("week",)):
     """Per week (and `by`): k = answers with a source in scope, n = answers with any source in that role
     (metrics.answers_citing())."""
     ans = m.answers_citing(con, f, (role,))
-    hit = _sources(con, f, scope, value, role)["response_id"]
-    return m._count(ans.assign(flag=ans["response_id"].isin(hit)), "flag", by)
+    hit = _sources(con, f, scope, value, role)["answer_id"]
+    return m._count(ans.assign(flag=ans["answer_id"].isin(hit)), "flag", by)
 
 
 def brand_weekly(con, f, brand, condition="named", by=("week",), branded=0):
     """Per week (and `by`): k = answers meeting the brand condition, n = answered answers."""
     ans, h = m.answers(con, f, branded=branded), m.hits(con, f, branded)
     hb = h[h["brand"] == brand]
-    pos = hb.groupby("response_id")["first_pos"].min()
-    named = ans["response_id"].isin(pos.index)
-    flag = {"named": named, "first": ans["response_id"].map(pos).eq(1), "not_named": ~named}[condition]
+    pos = hb.groupby("answer_id")["first_pos"].min()
+    named = ans["answer_id"].isin(pos.index)
+    flag = {"named": named, "first": ans["answer_id"].map(pos).eq(1), "not_named": ~named}[condition]
     return m._count(ans.assign(flag=flag), "flag", by)

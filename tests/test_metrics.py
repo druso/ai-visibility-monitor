@@ -164,7 +164,7 @@ from llm import flatten   # noqa: E402
 
 
 def response(con, text_start):
-    return con.execute("SELECT id FROM responses WHERE answer_md LIKE ?", (text_start + "%",)).fetchone()[0]
+    return con.execute("SELECT id FROM answers WHERE answer_md LIKE ?", (text_start + "%",)).fetchone()[0]
 
 
 def test_fields_follow_the_schema_shape():
@@ -203,9 +203,9 @@ def test_prompt_grid_and_answer(con):
 def test_search_finds_the_phrase_in_the_window(con):
     """FTS5 on SQLite, answer_tsv on Postgres: the same answers, matches in bold."""
     hits = qans.search(con, F, "Rosewood Gardens")
-    assert sorted(hits["response_id"]) == sorted([response(con, "Visit the Orchard Hall"), response(con, "Rosewood Gardens is")])
+    assert sorted(hits["answer_id"]) == sorted([response(con, "Visit the Orchard Hall"), response(con, "Rosewood Gardens is")])
     assert all("**" in s for s in hits["snippet"])
-    assert qans.search(con, F, "Nightclub Ohio")["response_id"].tolist() == []   # a phrase, not two words
+    assert qans.search(con, F, "Nightclub Ohio")["answer_id"].tolist() == []   # a phrase, not two words
 
 
 def test_sources_and_seo(con):
@@ -226,9 +226,9 @@ from dashboard.queries import evidence as ev   # noqa: E402
 
 def test_brand_examples_match_the_metric(con):
     named = ev.brand_answers(con, F, m.US, "named")
-    assert sorted(named["response_id"]) == sorted([response(con, "Visit the Orchard Hall"),
+    assert sorted(named["answer_id"]) == sorted([response(con, "Visit the Orchard Hall"),
                                                     response(con, "Rosewood Gardens is calmer")])
-    assert row(named, response_id=response(con, "Visit the Orchard Hall"))["brands"] == "Orchard Hall → Rosewood Gardens"
+    assert row(named, answer_id=response(con, "Visit the Orchard Hall"))["brands"] == "Orchard Hall → Rosewood Gardens"
     assert len(ev.brand_answers(con, F, m.US, "not_named")) == 2              # A3, and A6 (a false match)
     assert list(ev.brand_answers(con, F, "Rosewood Gardens", "first")["number"]) == [1]
     assert kn(ev.brand_weekly(con, F, m.US, by=()).iloc[0]) == kn(row(m.visibility(con, F), brand=m.US))
@@ -237,9 +237,9 @@ def test_brand_examples_match_the_metric(con):
 
 def test_field_examples_with_their_quotes(con):
     key = ev.field_items(con, F, "orchard_hall", "", "prominence", "key")
-    assert list(key["response_id"]) == [response(con, "Visit the Orchard Hall")]
+    assert list(key["answer_id"]) == [response(con, "Visit the Orchard Hall")]
     assert kn(ev.field_weekly(con, F, "orchard_hall", "", "prominence", "key", by=()).iloc[0]) == (1, 2)
-    a1 = con.execute("SELECT id FROM analysis_results WHERE response_id = ?",
+    a1 = con.execute("SELECT id FROM analysis_results WHERE answer_id = ?",
                      (response(con, "Visit the Orchard Hall"),)).fetchone()[0]
     builders.result_fields(con, a1, [("risks", 1, "risk", 0, "crowds"), ("risks", 1, "quote", 0, "very busy"),
                                      ("risks", 2, "risk", 0, "price"), ("risks", 2, "quote", 0, "pricey")])
@@ -255,8 +255,8 @@ def test_an_answer_whose_roles_are_unknown_is_in_no_citation_figure(con):
     rid = response(con, "Rosewood Gardens is calmer")   # A2: cites the guide that names us
     assert kn(m.domain_citation_rate(con, F).iloc[0]) == (1, 2)
     try:
-        con.execute("UPDATE sources SET role = NULL WHERE response_id = ?", (rid,))
-        con.execute("UPDATE responses SET not_told = ? WHERE id = ?", ('["cited", "listed"]', rid))
+        con.execute("UPDATE sources SET role = NULL WHERE answer_id = ?", (rid,))
+        con.execute("UPDATE answers SET not_told = ? WHERE id = ?", ('["cited", "listed"]', rid))
         light.answer(con, rid)
         assert kn(m.domain_citation_rate(con, F).iloc[0]) == (1, 1) and kn(m.citation_share(con, F).iloc[0]) == (1, 2)
         assert kn(m.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 1)
@@ -323,7 +323,7 @@ def test_the_landing_page_counts(con):
     from dashboard.queries import ops
     p = ops.project(con)
     assert p["ours"][0] == "Orchard Hall" and "Granary Restaurant" in p["ours"] and p["prompts"] == 20
-    assert (p["runs"], p["answers"], p["fetched"]) == (2, 6, 1)
+    assert (p["collections"], p["answers"], p["fetched"]) == (2, 6, 1)
 
 
 def test_the_flags_to_review_list_each_flag_with_its_confirmation(con):
@@ -386,7 +386,7 @@ def test_citation_figures_follow_the_perspective(con):
 def test_a_confirmed_false_match_on_a_page_counts_nowhere(con):
     from dashboard.queries import evidence as ev
     from dashboard.queries import sources as qs
-    vid = con.execute("SELECT current_version_id FROM pages WHERE url = 'https://guide.example/x'").fetchone()[0]
+    vid = con.execute("SELECT current_text_id FROM pages WHERE url = 'https://guide.example/x'").fetchone()[0]
     assert m.versions_naming_us(con, F) == {vid}
     con.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) "
                 "VALUES ('page', ?, 'Orchard Hall', 'test', '2026-11-30')", (vid,))

@@ -2,6 +2,7 @@
 import html
 import re
 
+import pandas as pd
 import streamlit as st
 
 import config
@@ -44,10 +45,11 @@ def highlight(f, md, false_names=()):
 
 def show_answer(f, d, title):
     a = d["answer"]
-    st.markdown(f"**{title}** · {a['run_date']} · {a['engine']}" + (f" · {a['model']}" if a["model"] else ""))
-    if a["status"] != "done":
-        st.warning({"no_answer": "No AI Overview shown for this search."}.get(a["status"], f"{a['status']}: "
-                                                                                          f"{a['error']}"))
+    st.markdown(f"**{title}** · {a['collected_on']} · {a['engine']}" + (f" · {a['model']}" if a["model"] else ""))
+    if a["replaced_by"]:
+        st.warning(f"This reading of the reply was replaced by answer {a['replaced_by']}: it is in no figure.")
+    if not a["has_answer"]:
+        st.warning("No AI Overview shown for this search.")
     else:
         false = {b["name"] for b in d["brands"] if b["false_match"]}
         st.markdown(" → ".join(f"~~{b['name']}~~" if b["false_match"] else
@@ -89,10 +91,14 @@ def inspector(f, prompt_id, text):
     if answers.empty:
         st.info("No answers to this prompt in the window.")
         return
-    rid = st.selectbox("Answer", answers["response_id"].tolist(), key="inspect_answer",
-                       format_func=lambda i: " · ".join(str(v) for v in answers.set_index("response_id")
-                                                        .loc[i, ["run_date", "engine", "status"]]))
-    d = c.q(qa.answer, f, rid)
+    answers = answers.set_index("reply_id")
+    reply = answers.loc[st.selectbox(
+        "Answer", answers.index.tolist(), key="inspect_answer",
+        format_func=lambda i: " · ".join(answers.loc[i, ["collected_on", "engine", "outcome"]]))]
+    if pd.isna(reply["answer_id"]):
+        st.warning(f"{reply['outcome']}: {reply['error'] or 'no answer yet'}")
+        return
+    d = c.q(qa.answer, f, int(reply["answer_id"]))
     left, right = st.columns(2)
     with left:
         show_answer(f, d, "This answer")

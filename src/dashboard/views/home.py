@@ -78,14 +78,15 @@ def render(f=None):
 
     st.subheader("Where things stand")
     k = st.columns(4)
-    k[0].metric("Weekly collections", p["runs"], help=f"From {p['first_run']} to {p['last_run']}", border=True)
+    k[0].metric("Weekly collections", p["collections"],
+                help=f"From {p['first_collected']} to {p['last_collected']}", border=True)
     k[1].metric("AI answers", f"{p['answers']:,}", border=True)
     k[2].metric("Cited pages fetched", f"{p['fetched']:,} of {p['pages']:,}", border=True,
                 help="Social networks, PDFs and sites that forbid it (robots.txt) are not fetched.")
     k[3].metric("AI analysis results", f"{p['analysed']:,}", border=True,
                 help="Analyses: " + (", ".join(p["analyses"]) or "none yet"))
-    if p["last_run"]:
-        st.caption(f"Latest collection: {p['last_run']}. One answer per question and engine each week: a single "
+    if p["last_collected"]:
+        st.caption(f"Latest collection: {p['last_collected']}. One answer per question and engine each week: a single "
                    "week is a small sample, so the figures read windows of several weeks.")
 
     st.subheader("The pages")

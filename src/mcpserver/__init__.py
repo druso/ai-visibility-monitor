@@ -8,9 +8,10 @@ import secrets
 
 GRANTED = (
     "prompts", "brands", "domain_labels", "domains", "settings", "annotations", "analyses", "prompt_analyses",
-    "runs", "responses", "scheduler_state", "pages", "page_versions", "page_mentions", "sources", "source_redirects",
-    "quotes", "quote_checks", "organic_results", "mentions", "page_facts",
-    "answer_facts", "source_facts", "analysis_results", "analysis_fields", "confirmed_false_matches", "source_details",
+    "collections", "replies", "answers", "reply_redirects", "scheduler_state", "pages", "page_texts", "page_mentions",
+    "sources", "quotes", "quote_checks", "organic_results", "mentions", "page_facts",
+    "answer_facts", "source_facts", "analysis_results", "analysis_fields", "confirmed_false_matches",
+    "current_answers", "source_details",
     "config_changes",   # brand renames: get_answer flags false matches under a brand's current name
 )
 GROUP = "geo_mcp"   # holds the grants; each person logs in with their own role in it

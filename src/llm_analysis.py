@@ -215,8 +215,8 @@ def main():
     ap.add_argument("--retry", nargs="*", metavar="JOB_KEY",
                     help="queue failed jobs again (--analysis: its own); with job keys, those, failed or done")
     ap.add_argument("--prompts", help="`all` or prompt numbers and ranges, e.g. 1-25,48")
-    ap.add_argument("--from", dest="date_from", help="backfill: runs on or after this date (YYYY-MM-DD)")
-    ap.add_argument("--to", dest="date_to", help="backfill: runs on or before this date")
+    ap.add_argument("--from", dest="date_from", help="backfill: collected on or after this date (YYYY-MM-DD)")
+    ap.add_argument("--to", dest="date_to", help="backfill: collected on or before this date")
     ap.add_argument("--eval", metavar="ANALYSIS", help="run the analysis's eval cases (no database)")
     ap.add_argument("--variant", action="append", help="eval: a prompt folder to score (repeat to compare; "
                                                        "default: the analysis's own folder)")

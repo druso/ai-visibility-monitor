@@ -58,15 +58,15 @@ def false_matches(con, f):
     flagged as a false match (an alert) and how many were confirmed by hand (only those change the figures): brand,
     kind, found, flagged, confirmed, rate (flagged of found)."""
     sql, params = m.base_sql(f, None)
-    found = frame(con, "SELECT b.name AS brand, b.kind, m.response_id FROM mentions m JOIN brands b ON b.id = "
-                       f"m.brand_id WHERE m.response_id IN (SELECT response_id FROM ({sql}) x)", params)
+    found = frame(con, "SELECT b.name AS brand, b.kind, m.answer_id FROM mentions m JOIN brands b ON b.id = "
+                       f"m.brand_id WHERE m.answer_id IN (SELECT answer_id FROM ({sql}) x)", params)
     if found.empty:
         return pd.DataFrame(columns=["brand", "kind", "found", "flagged", "confirmed", "rate"])
     flagged, confirmed = m.flagged_false_matches(con, f), m.false_matches(con, f)
-    pairs = list(zip(found["response_id"], found["brand"]))
+    pairs = list(zip(found["answer_id"], found["brand"]))
     found["flagged"] = [p in flagged for p in pairs]
     found["confirmed"] = [p in confirmed for p in pairs]
-    out = found.groupby(["brand", "kind"]).agg(found=("response_id", "nunique"), flagged=("flagged", "sum"),
+    out = found.groupby(["brand", "kind"]).agg(found=("answer_id", "nunique"), flagged=("flagged", "sum"),
                                                confirmed=("confirmed", "sum")).reset_index()
     out["rate"] = out["flagged"] / out["found"]
     return out.sort_values(["flagged", "found"], ascending=False, ignore_index=True)
@@ -84,18 +84,18 @@ def false_match_flags(con, f):
         return pd.DataFrame(columns=cols)
     pairs, args = "ar.analysis = ? AND af.record = ?", list(source)
     df = frame(con, f"""
-        SELECT ar.item_type, COALESCE(ar.response_id, ar.version_id) AS item_id,
+        SELECT ar.item_type, COALESCE(ar.answer_id, ar.text_id) AS item_id,
                COALESCE(p.url, r.engine || ' #' || pr.number || ' ' || pr.text) AS item, af.value AS brand,
                ar.analysis, c.editor AS by
         FROM analysis_results ar JOIN analysis_fields af ON af.result_id = ar.id
-        LEFT JOIN responses r ON r.id = ar.response_id LEFT JOIN prompts pr ON pr.id = r.prompt_id
-        LEFT JOIN page_versions v ON v.id = ar.version_id LEFT JOIN pages p ON p.id = v.page_id
+        LEFT JOIN current_answers r ON r.answer_id = ar.answer_id LEFT JOIN prompts pr ON pr.id = r.prompt_id
+        LEFT JOIN page_texts v ON v.id = ar.text_id LEFT JOIN pages p ON p.id = v.page_id
         LEFT JOIN confirmed_false_matches c ON c.item_type = ar.item_type
-             AND c.item_id = COALESCE(ar.response_id, ar.version_id) AND c.brand = af.value
-        WHERE ({pairs}) AND (ar.response_id IN (SELECT response_id FROM ({sql}) x)
-             OR ar.version_id IN (SELECT t.current_version_id FROM sources s JOIN pages c ON c.id = s.page_id
+             AND c.item_id = COALESCE(ar.answer_id, ar.text_id) AND c.brand = af.value
+        WHERE ({pairs}) AND (ar.answer_id IN (SELECT answer_id FROM ({sql}) x)
+             OR ar.text_id IN (SELECT t.current_text_id FROM sources s JOIN pages c ON c.id = s.page_id
                                   JOIN pages t ON t.id = COALESCE(c.alias_of, c.id)
-                                  WHERE s.role = 'cited' AND s.response_id IN (SELECT response_id FROM ({sql}) y)))
+                                  WHERE s.role = 'cited' AND s.answer_id IN (SELECT answer_id FROM ({sql}) y)))
         ORDER BY ar.item_type, item""", args + params + params)
     df["confirmed"] = df["by"].notna()
     return df[cols]
@@ -103,11 +103,11 @@ def false_match_flags(con, f):
 
 def candidates_by_week(con, f, top=10):
     """Brand names the main analysis listed as missed that no tracked brand matches (now), per ISO week of the
-    answers' runs (window and earlier): week, name, answers. The top names over the period only."""
+    answers' collections (window and earlier): week, name, answers. The top names over the period only."""
     sql, params = m.base_sql(f, None, start="2000-01-01")
     analysis, field = missed_brands(con)
-    df = frame(con, "SELECT b.run_date, af.value AS name FROM analysis_fields af JOIN analysis_results ar "
-                    "ON ar.id = af.result_id JOIN (" + sql + ") b ON b.response_id = ar.response_id "
+    df = frame(con, "SELECT b.collected_on, af.value AS name FROM analysis_fields af JOIN analysis_results ar "
+                    "ON ar.id = af.result_id JOIN (" + sql + ") b ON b.answer_id = ar.answer_id "
                     "WHERE af.record = ? AND ar.status = 'ok' AND ar.analysis = ?",
                [*params, field, analysis])
     if df.empty:
@@ -117,26 +117,27 @@ def candidates_by_week(con, f, top=10):
     df = df[[not cb.brand_mentions(n, tracked) for n in df["name"]]]   # tracked since (as in candidates())
     if df.empty:
         return pd.DataFrame(columns=["week", "name", "answers"])
-    df["week"] = [stats.week_start(d).isoformat() for d in df["run_date"]]
+    df["week"] = [stats.week_start(d).isoformat() for d in df["collected_on"]]
     names = df["name"].value_counts().head(top).index
     return df[df["name"].isin(names)].groupby(["week", "name"]).size().rename("answers").reset_index()
 
 
 def answers_by_engine(con, f):
-    """Per engine, the window's answers (all prompts) by status, and of the answered: without any cited source
+    """Per engine, what became of the window's questions (all prompts, ended collections): answered, no_answer (no AI
+    Overview shown), unreadable, failed; and of the answered: without any cited source
     (those whose reply doesn't tell left out), without any tracked brand (metrics.hits()), and short (under 40 words:
     e.g. an AI Overview cut to its first sentence)."""
-    sql, params = m.base_sql(f, None, None)
-    df = frame(con, "SELECT b.response_id, b.engine, b.status, a.n_cited, a.words, r.not_told FROM (" + sql + ") b "
-                    "JOIN responses r ON r.id = b.response_id "
-                    "LEFT JOIN answer_facts a ON a.response_id = b.response_id", params)
+    sql, params = m.questions_sql(f)
+    df = frame(con, "SELECT b.answer_id, b.number, b.engine, b.outcome, b.not_told, a.n_cited, a.words "
+                    f"FROM ({sql}) b LEFT JOIN answer_facts a ON a.answer_id = b.answer_id "
+                    "WHERE b.ended_at IS NOT NULL", params)
     if df.empty:
         return pd.DataFrame(columns=["engine"])
-    out = df.pivot_table(index="engine", columns="status", values="response_id", aggfunc="size", fill_value=0)
-    done = df[df["status"] == "done"]
+    out = df.pivot_table(index="engine", columns="outcome", values="number", aggfunc="size", fill_value=0)
+    done = df[df["outcome"] == "answered"]
     told = ~done["not_told"].fillna("").str.contains('"cited"')
     out["no source"] = done[told & (done["n_cited"].fillna(0) == 0)].groupby("engine").size()
-    named = done["response_id"].isin(m.hits(con, f, None)["response_id"])
+    named = done["answer_id"].isin(m.hits(con, f, None)["answer_id"])
     out["no tracked brand"] = done[~named].groupby("engine").size()
     out["under 40 words"] = done[done["words"].fillna(0) < 40].groupby("engine").size()
     return out.fillna(0).astype(int).reset_index()
@@ -147,7 +148,7 @@ def page_quotes(con, f):
     that applied, and how many were found on it: engine, quotes, checked, found, rate."""
     sql, params = m.base_sql(f, None)
     df = frame(con, "SELECT b.engine, q.id, MAX(k.found) AS found, COUNT(k.quote_id) AS checks FROM quotes q "
-                    "JOIN sources s ON s.id = q.source_id JOIN (" + sql + ") b ON b.response_id = s.response_id "
+                    "JOIN sources s ON s.id = q.source_id JOIN (" + sql + ") b ON b.answer_id = s.answer_id "
                     "LEFT JOIN quote_checks k ON k.quote_id = q.id WHERE q.kind = 'page' GROUP BY b.engine, q.id",
                params)
     if df.empty:

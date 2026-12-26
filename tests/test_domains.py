@@ -169,7 +169,7 @@ def test_sync_of_some_domains_only(con):
 
 
 def test_unclassified_worklist_ranks_by_answers(con):
-    run = builders.run(con)
+    run = builders.collection(con)
     page = con.execute("SELECT id FROM pages WHERE domain = 'travelblog.example'").fetchone()[0]
     for _ in range(2):
         builders.source(con, builders.answer(con, run), page)

@@ -15,7 +15,8 @@ def brands(con):
     """Every brand with its kind, patterns (one per line), answers and cited page versions naming it (all time), and
     the analyses naming it (a rename or delete is refused while one does)."""
     df = frame(con, "SELECT b.name, b.kind, b.patterns, "
-                    "(SELECT COUNT(*) FROM mentions m WHERE m.brand_id = b.id) AS answers, "
+                    "(SELECT COUNT(*) FROM mentions m JOIN current_answers a ON a.answer_id = m.answer_id "
+                    " WHERE m.brand_id = b.id) AS answers, "
                     "(SELECT COUNT(*) FROM page_mentions m WHERE m.brand_id = b.id) AS pages FROM brands b")
     df["patterns"] = ["\n".join(json.loads(p)) for p in df["patterns"]]
     used = config_tables.analysis_brands(con)
@@ -27,12 +28,12 @@ def brands(con):
 
 def _texts(con, limit):
     """The latest answered answers and current page versions: kind, id, label, text."""
-    ans = frame(con, "SELECT 'answer' AS kind, r.id, p.number, r.engine, r.answer_md AS text FROM responses r "
-                     "JOIN prompts p ON p.id = r.prompt_id WHERE r.status = 'done' AND r.answer_md IS NOT NULL "
-                     "ORDER BY r.id DESC LIMIT ?", (limit,))
+    ans = frame(con, "SELECT 'answer' AS kind, a.answer_id AS id, p.number, a.engine, a.answer_md AS text "
+                     "FROM current_answers a JOIN prompts p ON p.id = a.prompt_id WHERE a.has_answer = 1 "
+                     "ORDER BY a.answer_id DESC LIMIT ?", (limit,))
     ans["label"] = [f"#{n} {e}" for n, e in zip(ans["number"], ans["engine"])]
     pages = frame(con, "SELECT 'page' AS kind, v.id, p.url AS label, v.text_md AS text FROM pages p "
-                       "JOIN page_versions v ON v.id = p.current_version_id WHERE v.text_md IS NOT NULL "
+                       "JOIN page_texts v ON v.id = p.current_text_id WHERE v.text_md IS NOT NULL "
                        "ORDER BY p.id DESC LIMIT ?", (limit,))
     return pd.concat([ans[["kind", "id", "label", "text"]], pages[["kind", "id", "label", "text"]]],
                      ignore_index=True)
@@ -90,7 +91,8 @@ def candidates(con, limit=40):
     analysis, field = missed_brands(con)
     df = frame(con, "SELECT af.value AS name, ar.item_type, ar.created_at FROM analysis_fields af "
                     "JOIN analysis_results ar ON ar.id = af.result_id WHERE af.record = ? AND ar.status = 'ok' "
-                    "AND ar.analysis = ?", (field, analysis))
+                    "AND ar.analysis = ? AND (ar.answer_id IS NULL OR ar.answer_id IN "
+                    "(SELECT answer_id FROM current_answers))", (field, analysis))
     if df.empty:
         return pd.DataFrame(columns=["name", "answers", "pages", "last_seen"])
     tracked = cb.load_brands(con)
@@ -112,15 +114,17 @@ def suggest_pattern(name):
 def labels(con):
     """The domain labels: domain, type, brand, source, note, and the answers citing the domain (all time)."""
     return frame(con, "SELECT l.domain, l.type, l.brand, l.source, l.note, "
-                      "(SELECT COUNT(DISTINCT s.response_id) FROM sources s JOIN pages p ON p.id = s.page_id "
+                      "(SELECT COUNT(DISTINCT s.answer_id) FROM sources s JOIN current_answers a "
+                      " ON a.answer_id = s.answer_id JOIN pages p ON p.id = s.page_id "
                       " WHERE s.role = 'cited' AND p.domain = l.domain) AS answers "
                       "FROM domain_labels l ORDER BY answers DESC, l.domain")
 
 
 def unlabelled(con, limit=50):
     """The most used domains without a label (answers citing them, all time), with a page of each."""
-    return frame(con, "SELECT p.domain, COUNT(DISTINCT s.response_id) AS answers, MIN(p.url) AS example "
-                      "FROM sources s JOIN pages p ON p.id = s.page_id LEFT JOIN domain_labels l ON l.domain = p.domain "
+    return frame(con, "SELECT p.domain, COUNT(DISTINCT s.answer_id) AS answers, MIN(p.url) AS example "
+                      "FROM sources s JOIN current_answers a ON a.answer_id = s.answer_id "
+                      "JOIN pages p ON p.id = s.page_id LEFT JOIN domain_labels l ON l.domain = p.domain "
                       "LEFT JOIN domains d ON d.domain = p.domain WHERE l.domain IS NULL "
                       "AND COALESCE(d.type, 'unclassified') = 'unclassified' AND s.role = 'cited' "
                       "GROUP BY p.domain ORDER BY answers DESC, p.domain LIMIT ?", (limit,))

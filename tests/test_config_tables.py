@@ -32,14 +32,14 @@ def con(tmp_path):
 
 
 def add_answer(con, text, prompt_number=1):
-    rid = builders.answer(con, builders.run(con), prompt_number, text=text)
+    rid = builders.answer(con, builders.collection(con), prompt_number, text=text)
     con.commit()
     return rid
 
 
-def brands_of(con, response_id):
+def brands_of(con, answer_id):
     return {r[0] for r in con.execute("SELECT b.name FROM mentions m JOIN brands b ON b.id = m.brand_id "
-                                      "WHERE m.response_id = ?", (response_id,))}
+                                      "WHERE m.answer_id = ?", (answer_id,))}
 
 
 # ---- Seeding and downloads -----------------------------------------------------------------------------------------
@@ -341,9 +341,7 @@ def test_a_definition_is_checked_against_the_brands_table(con):
 
 def test_a_backfill_request_is_queued_by_the_tick(con):
     analysis.apply_config(con)
-    con.execute("UPDATE responses SET extracted_hash = 'x'")
     rid = add_answer(con, "The Orchard Hall is lovely.")
-    con.execute("UPDATE responses SET extracted_hash = 'x' WHERE id = ?", (rid,))
     analysis.apply_config(con)
     req = ct.request_backfill(con, ED, "orchard_hall", prompt_ids=[1], date_from="2026-11-01")
     assert analyse.run_backfills(con) == {req: {"new": 1, "failed": 0, "older": 0}}

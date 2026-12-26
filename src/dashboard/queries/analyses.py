@@ -40,13 +40,13 @@ def items_sql(f, analysis, item_type, versions, branded):
     """(sql, params): result_id, item_id of the window's ok results."""
     base, params = m.base_sql(f, branded)
     if item_type == "answer":
-        scope = f"ar.response_id IN (SELECT response_id FROM ({base}) b)"
-        item = "ar.response_id"
+        scope = f"ar.answer_id IN (SELECT answer_id FROM ({base}) b)"
+        item = "ar.answer_id"
     else:
-        scope = ("ar.version_id IN (SELECT t.current_version_id FROM sources s JOIN pages p ON p.id = s.page_id "
+        scope = ("ar.text_id IN (SELECT t.current_text_id FROM sources s JOIN pages p ON p.id = s.page_id "
                  "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.role = 'cited' "
-                 f"AND s.response_id IN (SELECT response_id FROM ({base}) b))")
-        item = "ar.version_id"
+                 f"AND s.answer_id IN (SELECT answer_id FROM ({base}) b))")
+        item = "ar.text_id"
     sql = (f"SELECT ar.id AS result_id, {item} AS item_id FROM analysis_results ar WHERE ar.analysis = ? "
            f"AND ar.item_type = ? AND ar.status = 'ok' AND {scope}")
     args = [analysis, item_type, *params]
@@ -84,9 +84,9 @@ def by_prompt(con, f, analysis, record, field, versions=None, branded=0, values=
     answers with it}; every value of `values`), in prompt order. A prompt with no analysed answer has no row. Counts,
     not rates: a prompt has few answers in a window."""
     items, rows = _rows(con, f, analysis, "answer", record, versions, branded)
-    answers = m.answers(con, f, branded=branded)[["response_id", "prompt_id"]]
-    items = items.merge(answers, left_on="item_id", right_on="response_id")
-    hits = rows[rows["field"] == field].merge(answers, left_on="item_id", right_on="response_id")
+    answers = m.answers(con, f, branded=branded)[["answer_id", "prompt_id"]]
+    items = items.merge(answers, left_on="item_id", right_on="answer_id")
+    hits = rows[rows["field"] == field].merge(answers, left_on="item_id", right_on="answer_id")
     counts = hits.groupby(["prompt_id", "value"])["item_id"].nunique()
     vals = list(values) if values else sorted(hits["value"].dropna().unique())
     df = items.groupby("prompt_id").size().rename("n").reset_index()
@@ -158,16 +158,16 @@ def page_coverage(con, f, analysis):
     row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
     trigger = json.loads(row[0])["trigger"] if row else "always"
     base, params = m.base_sql(f, 0)
-    used = ("SELECT DISTINCT t.current_version_id AS vid FROM sources s JOIN pages p ON p.id = s.page_id "
+    used = ("SELECT DISTINCT t.current_text_id AS vid FROM sources s JOIN pages p ON p.id = s.page_id "
             "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.role = 'cited' "
-            f"AND t.current_version_id IS NOT NULL AND s.response_id IN (SELECT response_id FROM ({base}) b)")
+            f"AND t.current_text_id IS NOT NULL AND s.answer_id IN (SELECT answer_id FROM ({base}) b)")
     cond, extra = "", []
     if isinstance(trigger, dict) and trigger.get("brands"):
         cond = (" AND EXISTS (SELECT 1 FROM page_mentions pm JOIN brands br ON br.id = pm.brand_id WHERE "
-                f"pm.version_id = u.vid AND br.name IN ({','.join('?' * len(trigger['brands']))}))")
+                f"pm.text_id = u.vid AND br.name IN ({','.join('?' * len(trigger['brands']))}))")
         extra = list(trigger["brands"])
-    eligible = con.execute(f"SELECT COUNT(*) FROM ({used}) u JOIN page_versions v ON v.id = u.vid "
+    eligible = con.execute(f"SELECT COUNT(*) FROM ({used}) u JOIN page_texts v ON v.id = u.vid "
                            f"WHERE v.word_count >= ?{cond}", [*params, config.SCRAPER["min_words"], *extra]).fetchone()[0]
-    done = con.execute(f"SELECT COUNT(*) FROM ({used}) u JOIN analysis_results ar ON ar.version_id = u.vid "
+    done = con.execute(f"SELECT COUNT(*) FROM ({used}) u JOIN analysis_results ar ON ar.text_id = u.vid "
                        "AND ar.analysis = ? AND ar.item_type = 'page'", [*params, analysis]).fetchone()[0]
     return {"analysed": done, "eligible": eligible}

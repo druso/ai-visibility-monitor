@@ -226,7 +226,7 @@ def prompts(editor):
             else:
                 _write(config_tables.add_prompt, text, code, gname, intent=intent or None, weight=weight,
                        analyses=analyses)
-    st.caption("Collected from the next weekly run. To compare with another tracking tool, add the same text there "
+    st.caption("Asked from the next collection on. To compare with another tracking tool, add the same text there "
                "and paste its id as the external id.")
 
 
@@ -262,7 +262,7 @@ def analyses(editor):
     on = _fresh(qc.switched_on, name)
     chosen = st.multiselect("Prompts", list(label), default=sorted(on), format_func=label.get, key=f"cfg_on_{name}",
                             disabled=not editor)
-    st.caption("Forward only: a prompt switched on is analysed from today's runs; earlier answers need a backfill.")
+    st.caption("Forward only: a prompt switched on is analysed from today's collections on; earlier answers need a backfill.")
     if editor and set(chosen) != on:
         add, drop = set(chosen) - on, on - set(chosen)
         st.caption(f"Switch on {len(add)}, off {len(drop)}.")

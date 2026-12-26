@@ -3,9 +3,9 @@ types are the instance's own (config.DOMAIN_TYPES); the rules here assign only t
 named after a role. docs/database.md, "Domain types".
 
 Labels come from the domain_labels table (storage/config_tables.py; the configuration's domain_types.csv seeds it,
-and the app edits it); a label applies to its subdomains unless a more specific one exists. Domains without a row go through the rules (government
-and education suffixes; lookalikes of a tracked brand's name), else stay `unclassified`. Written to the `domains`
-table by sync(); the owner is derived, never stored (owner())."""
+and the app edits it); a label applies to its subdomains unless a more specific one exists. Domains without a row go
+through the rules (government and education suffixes; lookalikes of a tracked brand's name), else stay `unclassified`.
+Written to the `domains` table by sync(); the owner is derived, never stored (owner())."""
 import re
 import unicodedata
 
@@ -85,9 +85,10 @@ def sync(con, domains=None):
 
 
 def unclassified(con, limit=50):
-    """The unclassified domains most cited (answers citing them): the labelling worklist."""
+    """The unclassified domains most cited (answers citing them, of those that count): the labelling worklist."""
     return con.execute(
-        "SELECT p.domain, COUNT(DISTINCT s.response_id) AS answers, COUNT(DISTINCT p.id) AS pages "
-        "FROM sources s JOIN pages p ON p.id = s.page_id JOIN domains d ON d.domain = p.domain "
+        "SELECT p.domain, COUNT(DISTINCT s.answer_id) AS answers, COUNT(DISTINCT p.id) AS pages "
+        "FROM sources s JOIN current_answers a ON a.answer_id = s.answer_id "
+        "JOIN pages p ON p.id = s.page_id JOIN domains d ON d.domain = p.domain "
         "WHERE d.type = 'unclassified' AND s.role = 'cited' "
         "GROUP BY p.domain ORDER BY answers DESC, p.domain LIMIT ?", (limit,)).fetchall()

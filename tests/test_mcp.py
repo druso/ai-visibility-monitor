@@ -82,9 +82,9 @@ def error(path, tool, **args):
 
 def test_readonly_sqlite_refuses_writes_and_missing_files(path, tmp_path):
     con = db.connect_readonly(path)
-    assert con.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 2
+    assert con.execute("SELECT COUNT(*) FROM collections").fetchone()[0] == 2
     with pytest.raises(sqlite3.OperationalError):
-        con.execute("DELETE FROM runs")
+        con.execute("DELETE FROM collections")
     con.close()
     with pytest.raises(FileNotFoundError):
         db.connect_readonly(tmp_path / "none.db")
@@ -129,10 +129,10 @@ EVERY_CALL = [
     ("get_examples", {"kind": "brand", "condition": "not_named"}),
     ("get_examples", {"kind": "field", "field": "prominence", "value": "key"}),
     ("get_examples", {"kind": "citation", "citation_scope": "ours"}),
-    ("search_answers", {"query": "Rosewood Gardens"}), ("get_answer", {"response_id": 1}),
+    ("search_answers", {"query": "Rosewood Gardens"}), ("get_answer", {"answer_id": 1}),
     ("get_actions", {}), ("get_definitions", {}), ("get_definitions", {"key": "visibility"}),
 ]
-SQLITE_ONLY = {"answers_fts"}   # full-text search; on Postgres responses.answer_tsv
+SQLITE_ONLY = {"answers_fts"}   # full-text search; on Postgres answers.answer_tsv
 
 
 def test_every_tool_answers_and_reads_only_granted_tables(path):
@@ -202,14 +202,14 @@ def cut_path(tmp_path_factory):
     h.example (1 answer; names Rosewood Gardens), and three values of a list field of the analysis."""
     p = tmp_path_factory.mktemp("cut") / "t.db"
     con = metrics_db.build(p)
-    ids = {text: con.execute("SELECT id FROM responses WHERE answer_md LIKE ?", (text + "%",)).fetchone()[0]
+    ids = {text: con.execute("SELECT id FROM answers WHERE answer_md LIKE ?", (text + "%",)).fetchone()[0]
            for text in ("Visit the Orchard", "The Hidden Garden")}
     for url, text, cited_by in (("b.example/", "The Orchard Hall, then Rosewood Gardens.", ids.values()),
                                  ("h.example/", "Rosewood Gardens in spring.", [ids["Visit the Orchard"]])):
         page = builders.page(con, url, text)
         for r in cited_by:
             builders.source(con, r, page)
-    result = con.execute("SELECT id FROM analysis_results WHERE response_id = ?",
+    result = con.execute("SELECT id FROM analysis_results WHERE answer_id = ?",
                          (ids["Visit the Orchard"],)).fetchone()[0]
     builders.result_fields(con, result, [("missed_brands", 0, "", i, b) for i, b in enumerate(
         ("Bramble Hollow", "Garden Zeta", "Oak Pavilion"), 1)])
@@ -272,15 +272,15 @@ def test_the_mcp_role_reads_every_tool(path, monkeypatch):
 
 def test_a_pages_facts_are_named(path):
     con = db.connect(path)
-    fetched = con.execute("SELECT id FROM pages WHERE current_version_id IS NOT NULL").fetchone()[0]
+    fetched = con.execute("SELECT id FROM pages WHERE current_text_id IS NOT NULL").fetchone()[0]
     con.close()
     facts = call(path, "get_page", page_id=fetched)["facts"]
-    assert set(facts) == {"version_id", "page_type", "words", "question_headings",
+    assert set(facts) == {"text_id", "page_type", "words", "question_headings",
                           "tracked_brands", "names_us", "us_first"}
 
 
 def test_answer_text_is_cut(path):
-    out = call(path, "get_answer", response_id=1, max_chars=100)
+    out = call(path, "get_answer", answer_id=1, max_chars=100)
     assert out["answer"]["answer_length"] == len("Visit the Orchard Hall, then Rosewood Gardens.")
     assert "Orchard Hall" in out["answer"]["answer_md"]
 
@@ -294,7 +294,7 @@ def test_answer_text_is_cut(path):
     ("get_metric", {"metric": "visibility", "end": "last week"}, "ISO date"),
     ("get_metric", {"metric": "visibility", "perspective": "Rosewood Gardens"}, "our brands"),
     ("get_page", {"page_id": 999}, "no page"),
-    ("get_answer", {"response_id": 999}, "no answer"),
+    ("get_answer", {"answer_id": 999}, "no answer"),
     ("get_analysis", {"analysis": "nope"}, "orchard_hall"),
     ("get_analysis", {"field": "nope"}, "prominence"),
     ("get_examples", {"kind": "field"}, "needs"),
@@ -400,7 +400,7 @@ def test_role_sql_grants_select_only():
     assert not any(w in sql for w in ("INSERT", "UPDATE", "DELETE", "ALL PRIVILEGES"))
     assert "current_database()" in sql and "railway" not in sql   # the database it is run on, whatever its name
     with pytest.raises(ValueError):
-        role_sql("x; DROP TABLE runs")
+        role_sql("x; DROP TABLE replies")
 
 
 @pytest.mark.parametrize("name", ["x", "service"])
