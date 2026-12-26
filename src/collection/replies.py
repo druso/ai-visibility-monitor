@@ -105,7 +105,8 @@ def close_older(con, provider, collection_id):
     """What the provider's collections before this one still wait for is given up: questions not sent, redirects not
     looked up, whose replies are read without them, and replies that an error kept from being read, after a last try. A
     question already sent is still received. The caller commits."""
-    older = [r[0] for r in con.execute("SELECT id FROM collections WHERE provider = ? AND id < ?",
+    older = [r[0] for r in con.execute("SELECT DISTINCT c.id FROM collections c JOIN replies r ON "
+                                       f"r.collection_id = c.id WHERE c.provider = ? AND c.id < ? AND r.status IN {OPEN}",
                                        (provider, collection_id))]
     if not older:
         return

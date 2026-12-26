@@ -3,6 +3,7 @@ checklist the Pipeline page gates its Start button on, collections, queue jobs, 
 Streamlit."""
 import json
 import time
+from bisect import bisect_right
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
@@ -10,7 +11,7 @@ import pandas as pd
 import config
 from dashboard.queries import frame
 from llm import definitions
-from storage import alerts, config_tables, db, health, spend
+from storage import alerts, config_tables, db, health, schedule, spend
 
 HEARTBEAT_MAX_AGE = timedelta(hours=2)    # the cron runs every 15 min; a tick can last ~1 h (LLM drain): older means it isn't running
 UNKNOWN = "unknown until the tick service's first heartbeat (its keys are its own variables, not the dashboard's)"
@@ -133,25 +134,35 @@ def ready(checks_):
 
 
 def status(con):
-    """{enabled, collect_every_days, last_collection (the current slot), next_collection, heartbeat, rejected_keys}."""
-    row = con.execute("SELECT last_started FROM scheduler_state WHERE task = 'collect'").fetchone()
-    last = row[0] if row else None
-    every = config_tables.collect_every_days(con)
-    nxt = (datetime.fromisoformat(last) + timedelta(days=every)).isoformat(timespec="minutes") if last else None
-    return {"enabled": config_tables.scheduler_enabled(con), "collect_every_days": every, "last_collection": last,
-            "next_collection": nxt, "heartbeat": config_tables.heartbeat(con), "rejected_keys": alerts.rejected_keys(con)}
+    """{enabled, collect_every ("7 days"), start (of the rhythm, or None), last_collection (the slot of the last scheduled
+    one, or None), next_collection (next_collection()), heartbeat, rejected_keys}."""
+    r, slots = schedule.rhythm(con), schedule.last_slots(con)
+    return {"enabled": config_tables.scheduler_enabled(con), "collect_every": schedule.text(r.every),
+            "start": r.start and schedule.iso(r.start),
+            "last_collection": schedule.iso(max(slots.values())) if slots else None,
+            "next_collection": next_collection(con, r), "heartbeat": config_tables.heartbeat(con),
+            "rejected_keys": alerts.rejected_keys(con)}
+
+
+def next_collection(con, rhythm):
+    """When the next scheduled collection opens in this rhythm: a time (ISO 8601, UTC), or "at once" when a slot is due.
+    Of the providers whose key the last tick saw; before one, of every provider."""
+    keys = (config_tables.heartbeat(con) or {}).get("keys", {})
+    providers = [p for p in config.PROVIDERS if keys.get(p)] or config.PROVIDERS
+    return schedule.next_collection(schedule.turns(con, providers, datetime.now(timezone.utc), rhythm))
 
 
 def collections(con, limit=10):
     """The latest collections (ended_at None: under way), with how many replies each asked for and what became of them
     so far: read, unreadable, failed; the rest is still open."""
-    return frame(con, "SELECT c.id, substr(c.due_at, 1, 10) AS collected_on, c.provider, c.kind, c.started_at, "
-                      "c.ended_at, COUNT(r.id) AS replies, "
-                      + ", ".join(f"COUNT(CASE WHEN r.status = '{s}' THEN 1 END) AS n_{s}"
-                                  for s in ("read", "unreadable", "failed"))
-                      + " FROM collections c LEFT JOIN replies r ON r.collection_id = c.id "
-                        "GROUP BY c.id, c.due_at, c.provider, c.kind, c.started_at, c.ended_at "
-                        "ORDER BY c.id DESC LIMIT ?", (limit,))
+    df = frame(con, "SELECT c.id, c.due_at, c.provider, c.kind, c.started_at, "
+                    "c.ended_at, COUNT(r.id) AS replies, "
+                    + ", ".join(f"COUNT(CASE WHEN r.status = '{s}' THEN 1 END) AS n_{s}"
+                                for s in ("read", "unreadable", "failed"))
+                    + " FROM collections c LEFT JOIN replies r ON r.collection_id = c.id "
+                      "GROUP BY c.id, c.due_at, c.provider, c.kind, c.started_at, c.ended_at "
+                      "ORDER BY c.id DESC LIMIT ?", (limit,))
+    return df.assign(due_at=df["due_at"].map(schedule.minute))
 
 
 def source_health_alerts(con):
@@ -161,16 +172,17 @@ def source_health_alerts(con):
 
 
 def source_health(con, last=8):
-    """Source health of the last `last` ended collections of each provider and engine, newest first: collection, date,
-    provider, engine, answers, no_answer, unreadable, failed, share citing a source, cited sources per answer, their
+    """Source health of the last `last` ended collections of each provider and engine, newest first: collection, its
+    time, provider, engine, answers, no_answer, unreadable, failed, share citing a source, cited sources per answer, their
     baselines, state, the answers whose roles are unknown, and the Google redirects never looked up or failed."""
     rows = health.history(con)
     if not rows:
         return pd.DataFrame()
-    df = pd.DataFrame(rows).sort_values(["provider", "engine", "collected_on", "collection_id"])
-    df = df.groupby(["provider", "engine"]).tail(last).sort_values(["collected_on", "collection_id", "engine"],
+    df = pd.DataFrame(rows).sort_values(["provider", "engine", "due_at", "collection_id"])
+    df = df.groupby(["provider", "engine"]).tail(last).sort_values(["due_at", "collection_id", "engine"],
                                                                     ascending=[False, False, True])
-    return df[["collection_id", "collected_on", "provider", "engine", "state", "answers", "no_answer", "unreadable",
+    df["due_at"] = df["due_at"].map(schedule.minute)
+    return df[["collection_id", "due_at", "provider", "engine", "state", "answers", "no_answer", "unreadable",
                "failed", "share", "per_answer", "base_share", "base_per_answer", "roles_unknown", "redirects_given_up",
                "redirects_failed"]].reset_index(drop=True)
 
@@ -203,17 +215,17 @@ def azure_month(con):
 
 def costs(con):
     """What was spent, as (per month, per collection), newest first: a column per service and unit, e.g. "oxylabs USD"
-    (replies, page fetches, redirect lookups), "azure USD". A reply counts under its own collection and, per month, on
-    the day it arrived (sent, if it never did); everything else on its day, so per collection it goes to the latest one
-    due by then."""
+    (replies, page fetches, redirect lookups), "azure USD". A reply counts under its own collection and, per month, when
+    it arrived (was sent, if it never did); everything else when it was spent, to the minute, so per collection it goes to
+    the latest one started by then. A collection is named by its time and id, "2026-11-04 17:45 (12)"."""
     parts = [frame(con, sql) for sql in (
-        "SELECT substr(c.due_at, 1, 10) AS collection, substr(COALESCE(r.received_at, r.submitted_at), 1, 10) AS day, "
+        "SELECT r.collection_id AS collection, substr(COALESCE(r.received_at, r.submitted_at), 1, 16) AS at, "
         "c.provider AS service, r.cost_unit AS unit, SUM(r.cost) AS cost FROM replies r "
         "JOIN collections c ON c.id = r.collection_id WHERE r.cost > 0 "
         "GROUP BY 1, 2, 3, 4",
-        f"SELECT substr(updated_at, 1, 10) AS day, CASE WHEN {spend.LLM_JOB} THEN 'azure' ELSE 'oxylabs' END AS service, "
+        f"SELECT substr(updated_at, 1, 16) AS at, CASE WHEN {spend.LLM_JOB} THEN 'azure' ELSE 'oxylabs' END AS service, "
         "'USD' AS unit, SUM(cost) AS cost FROM jobs WHERE cost > 0 GROUP BY 1, 2",
-        "SELECT substr(checked_at, 1, 10) AS day, 'oxylabs' AS service, 'USD' AS unit, SUM(cost) AS cost "
+        "SELECT substr(checked_at, 1, 16) AS at, 'oxylabs' AS service, 'USD' AS unit, SUM(cost) AS cost "
         "FROM reply_redirects WHERE cost > 0 GROUP BY 1")]
     parts = [p for p in parts if len(p)]
     if not parts:
@@ -221,12 +233,18 @@ def costs(con):
     df = pd.concat(parts, ignore_index=True)
     if "collection" not in df:
         df["collection"] = None
-    dates = [r[0] for r in con.execute("SELECT DISTINCT substr(due_at, 1, 10) FROM collections ORDER BY 1 DESC")]
-    df["collection"] = [c if isinstance(c, str) else next((d for d in dates if d <= day), "before the first")
-                        for c, day in zip(df["collection"], df["day"])]
-    df["month"], df["what"] = df["day"].str[:7], df["service"] + " " + df["unit"]
-    return tuple(df.pivot_table(index=by, columns="what", values="cost", aggfunc="sum", fill_value=0)
-                 .sort_index(ascending=False).rename_axis(columns=None) for by in ("month", "collection"))
+    known = con.execute("SELECT id, due_at, started_at FROM collections ORDER BY started_at, id").fetchall()
+    started, names = [c["started_at"][:16] for c in known], {c["id"]: f"{schedule.minute(c['due_at'])} ({c['id']})"
+                                                             for c in known}
+    in_order = ["before the first", *names.values()]
+    df["collection"] = [names[own] if pd.notna(own) else in_order[bisect_right(started, at)]
+                        for own, at in zip(df["collection"], df["at"])]
+    df["month"], df["what"] = df["at"].str[:7], df["service"] + " " + df["unit"]
+    per_month, per_collection = (
+        df.pivot_table(index=by, columns="what", values="cost", aggfunc="sum", fill_value=0).rename_axis(columns=None)
+        for by in ("month", "collection"))
+    return (per_month.sort_index(ascending=False),
+            per_collection.loc[[name for name in reversed(in_order) if name in per_collection.index]])
 
 
 def jobs(con):

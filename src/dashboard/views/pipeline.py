@@ -6,7 +6,7 @@ import streamlit as st
 import config
 from dashboard.queries import ops
 from dashboard.views import common as c
-from storage import alerts, config_tables, db, export, health, retries
+from storage import alerts, config_tables, db, export, health, retries, schedule
 
 
 def _fresh(fn, *args):
@@ -50,7 +50,7 @@ def _failed(editor):
         st.caption("Questions of the latest collection that got no usable reply in any attempt, or were never sent. A "
                    "retry starts their attempts over and costs like a new request; the answer joins the collection's "
                    "figures. An older collection buys nothing more.")
-        _retry_table(replies, ["provider", "collected_on", "engine", "prompt", "attempts", "reason", "at"],
+        _retry_table(replies, ["provider", "collection", "engine", "prompt", "attempts", "reason", "at"],
                      "failed_replies", editor, retries.retry_replies, "replies")
     if jobs:
         st.caption("Jobs that used up their attempts, or were refused by the content filter. Nothing tries them again "
@@ -70,9 +70,9 @@ def render(f=None):
     except Exception as e:   # the database itself is unreachable: say so, nothing else can work
         st.error(f"The dashboard can't use the database ({db.location()}): {type(e).__name__}: {e}")
         return
-    state = _fresh(ops.status)
+    state, rhythm = _fresh(ops.status), _fresh(schedule.phrase)
     if state["enabled"]:
-        st.success(f"**Running.** Each tick (every 15 min) collects when due (every {state['collect_every_days']} days), "
+        st.success(f"**Running.** Each tick (every 15 min) collects when due ({rhythm}), "
                    "retries failures and works the queue (page fetches, LLM analyses).", icon=":material/play_circle:")
     else:
         st.warning("**Paused.** Ticks only record their heartbeat and load the analyses' definitions: no collection, "
@@ -96,13 +96,12 @@ def render(f=None):
         (st.error if a["state"] in ("no sources", health.UNREADABLE) else st.warning)(
             f"**Source health: {a['line']}.** See Source health below.", icon=":material/link_off:")
     cols = st.columns(3)
-    cols[0].metric("Collection slot", (state["last_collection"] or "none yet")[:16],
-                   help="The time of the last scheduled collection's slot: the first one's start, moved forward by "
-                        "whole intervals. A late tick or a run by hand doesn't move it.")
-    cols[1].metric("Next collection", (state["next_collection"] or "at the first running tick")[:16],
-                   help=f"The slot plus the interval (every {state['collect_every_days']} days: Configuration › "
-                        "Schedule), give or take 10 minutes, or at once if there has been none. If nothing can run "
-                        "then (no key, key rejected), the next tick tries again.")
+    cols[0].metric("Collection slot", schedule.minute(state["last_collection"] or "none yet"),
+                   help="The time (UTC) the last scheduled collection stands for: whole intervals after the schedule's "
+                        "start. A late tick or a collection by hand doesn't move it.")
+    cols[1].metric("Next collection", schedule.minute(state["next_collection"]),
+                   help=f"The slot plus the interval ({rhythm}: Configuration › Schedule), UTC, give or "
+                        "take 10 minutes. If none can open then (no key), the next tick tries again.")
     beat = state["heartbeat"]
     cols[2].metric("Last tick heartbeat", (beat or {}).get("at", "none yet")[:16],
                    help="The cron service (python src/tick.py) runs every 15 minutes and records this even while paused.")
@@ -128,8 +127,8 @@ def render(f=None):
     with left:
         start = st.button("Start the pipeline", type="primary", disabled=not (editor and ok) or state["enabled"],
                           icon=":material/play_arrow:",
-                          help="Every required check must pass. The next tick (on the hour) starts the first "
-                               "collection at once, then fetches the cited pages and runs the LLM analyses.")
+                          help="Every required check must pass. The next collection opens as said above; every tick "
+                               "fetches cited pages and runs LLM analyses.")
     with right:
         pause = st.button("Pause the pipeline", disabled=not editor or not state["enabled"],
                           icon=":material/pause:", help="The next tick stops: a tick already running finishes.")
@@ -143,7 +142,7 @@ def render(f=None):
             con.close()
         st.rerun()
     if state["enabled"]:
-        st.caption(f"Collection every {state['collect_every_days']} days (Configuration › Schedule); ticks every 15 minutes on "
+        st.caption(f"Collection {rhythm} (Configuration › Schedule); ticks every 15 minutes on "
                    "the Railway cron service. Changes are logged (Configuration › Change log).")
 
     st.subheader("Collections")
@@ -195,7 +194,7 @@ def render(f=None):
                 k: st.column_config.NumberColumn(format="$%.3f" if k.endswith("USD") else "%d") for k in table})
         st.caption("Estimates: the configured price of each request (Oxylabs, Bright Data) and of Azure's token counts, "
                    "recorded as the replies arrive. Page fetches and LLM work count under the latest collection "
-                   "due by then.")
+                   "started by then.")
 
     st.subheader("Queue")
     jobs, spent = _fresh(ops.jobs)

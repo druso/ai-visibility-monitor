@@ -938,25 +938,6 @@ def set_scheduler(con, editor, enabled):
     set_setting(con, editor, "scheduler", {"enabled": bool(enabled)})
 
 
-def collect_every_days(con):
-    """Days between scheduled collections: setting `schedule` (Configuration › Schedule), else config.SCHEDULE."""
-    days = (setting(con, "schedule") or {}).get("collect_every_days")
-    return int(days) if days else config.SCHEDULE["collect_every_s"] // 86400
-
-
-def set_collect_every_days(con, editor, days):
-    """Collect every `days` days (whole days, config.COLLECT_EVERY_DAYS), counted from the start of the last scheduled
-    collection. Logged."""
-    try:
-        days = int(days)
-    except (TypeError, ValueError):
-        raise ConfigError("the interval is a whole number of days") from None
-    low, high = config.COLLECT_EVERY_DAYS
-    if not low <= days <= high:
-        raise ConfigError(f"the interval must be {low} to {high} days")
-    set_setting(con, editor, "schedule", {"collect_every_days": days})
-
-
 def heartbeat(con):
     """The tick service's last heartbeat (tick.py): {at, core_version, commit, service, database, keys, enabled}, or
     None."""

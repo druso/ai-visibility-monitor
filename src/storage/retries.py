@@ -5,7 +5,7 @@ its row, with its attempts starting over, and its last_error, so a rejected repl
 from datetime import datetime, timezone
 
 import config
-from storage import config_tables
+from storage import config_tables, schedule
 
 ITEM_TASKS = {"answer": "analyse_answer", "page": "analyse_page"}   # the LLM tasks, by the item they analyse
 # The answer part of an answer job's key: what the prompt gets of the answer besides its question and engine. md5() is
@@ -128,10 +128,10 @@ def retry_pages(con, editor, ids):
 
 
 def failed_replies(con):
-    """The failed replies of each provider's latest collection: {id, provider, collected_on, engine, prompt, attempts,
-    reason, at}. An older collection buys nothing more: an answer bought today would be dated then."""
-    return [dict(r) for r in con.execute(
-        "SELECT r.id, c.provider, substr(c.due_at, 1, 10) AS collected_on, r.engine, p.text AS prompt, r.attempts, "
+    """The failed replies of each provider's latest collection: {id, provider, collection (its time), engine, prompt,
+    attempts, reason, at}. An older collection buys nothing more: an answer bought today would be dated then."""
+    return [{**dict(r), "collection": schedule.minute(r["collection"])} for r in con.execute(
+        "SELECT r.id, c.provider, c.due_at AS collection, r.engine, p.text AS prompt, r.attempts, "
         "r.error AS reason, r.submitted_at AS at FROM replies r JOIN collections c ON c.id = r.collection_id "
         "JOIN prompts p ON p.id = r.prompt_id WHERE r.status = 'failed' "
         "AND c.id IN (SELECT MAX(id) FROM collections GROUP BY provider) ORDER BY c.provider, r.id")]
@@ -143,14 +143,14 @@ def retry_replies(con, editor, ids):
     answer joins its figures; if the next one opens meanwhile, it isn't sent (replies.fail_unsent()). Logged in
     config_changes. Commits. Returns how many."""
     rows = con.execute(
-        "SELECT r.id, r.attempts, r.error, c.id AS collection_id, c.provider, substr(c.due_at, 1, 10) AS collected_on, "
+        "SELECT r.id, r.attempts, r.error, c.id AS collection_id, c.provider, c.due_at, "
         "(SELECT MAX(x.id) FROM collections x WHERE x.provider = c.provider) AS latest FROM replies r "
         "JOIN collections c ON c.id = r.collection_id "
         f"WHERE r.status = 'failed' AND r.id IN ({_marks(ids)})", [int(i) for i in ids]).fetchall()
     if old := next((r for r in rows if r["collection_id"] != r["latest"]), None):
         raise config_tables.ConfigError(
-            f"Reply {old['id']} is of the {old['provider']} collection of {old['collected_on']}, and a later one has "
-            "started: an answer bought now would be dated then. Nothing was queued.")
+            f"Reply {old['id']} is of the {old['provider']} collection of {schedule.minute(old['due_at'])}, and a "
+            "later one has started: an answer bought now would be dated then. Nothing was queued.")
     n = 0
     for r in rows:
         if not con.execute("UPDATE replies SET status = 'queued', attempts = 0 WHERE id = ? AND status = 'failed'",

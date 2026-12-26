@@ -28,6 +28,7 @@ import statistics
 from datetime import date
 
 import config
+from storage import schedule
 
 UNREADABLE, NOT_LOOKED_UP, UNKNOWN = "unreadable", "not looked up", "roles unknown"
 FLAGGED = (UNREADABLE, UNKNOWN, "no sources", "sources fell")
@@ -38,8 +39,8 @@ FORBIDDEN = "Google's robots.txt disallows them (redirects.obey_robots)"
 # which questions a collection asked and what became of each. outcome: answered, no_answer (no AI Overview shown), or the
 # state of a reply without an answer.
 QUESTIONS = """
-SELECT r.id AS reply_id, r.answer_id, r.collection_id, c.provider, c.ended_at, substr(c.due_at, 1, 10) AS collected_on,
-       r.prompt_id, r.engine, r.status, r.error, a.not_told,
+SELECT r.id AS reply_id, r.answer_id, r.collection_id, c.provider, c.due_at, c.ended_at,
+       substr(c.due_at, 1, 10) AS collected_on, r.prompt_id, r.engine, r.status, r.error, a.not_told,
        CASE a.has_answer WHEN 1 THEN 'answered' WHEN 0 THEN 'no_answer' ELSE r.status END AS outcome
 FROM replies r
 JOIN collections c ON c.id = r.collection_id
@@ -47,7 +48,7 @@ LEFT JOIN answers a ON a.id = r.answer_id
 """
 
 _COLLECTIONS = f"""
-SELECT c.id AS collection_id, substr(c.due_at, 1, 10) AS collected_on, c.provider, r.engine,
+SELECT c.id AS collection_id, c.due_at, substr(c.due_at, 1, 10) AS collected_on, c.provider, r.engine,
        SUM(CASE WHEN a.has_answer = 1 THEN 1 ELSE 0 END) AS answers,
        SUM(CASE WHEN a.has_answer = 0 THEN 1 ELSE 0 END) AS no_answer,
        SUM(CASE WHEN r.status = 'unreadable' THEN 1 ELSE 0 END) AS unreadable,
@@ -114,9 +115,9 @@ COUNTS = ("answers", "no_answer", "unreadable", "failed", "with_sources", "sourc
 
 
 def history(con):
-    """Every ended collection × engine, oldest first per provider and engine: collection_id, collected_on, provider,
-    engine, the COUNTS, received (answers, no_answer and unreadable), told (answers whose cited pages are), share,
-    per_answer, base_share, base_per_answer, base_runs, state."""
+    """Every ended collection × engine, oldest first per provider and engine: collection_id, due_at, collected_on,
+    provider, engine, the COUNTS, received (answers, no_answer and unreadable), told (answers whose cited pages are),
+    share, per_answer, base_share, base_per_answer, base_runs, state."""
     out, earlier = [], {}
     for r in con.execute(_COLLECTIONS).fetchall():
         row = dict(zip(r.keys(), r))
@@ -134,25 +135,30 @@ def history(con):
 
 
 def under_way(con, provider=None):
-    """The latest collection of each provider (or of this one) that hasn't ended: provider, collected_on, replies (asked
-    for) and received (stored, read or not)."""
+    """The collections of each provider (or of this one) that haven't ended, together: provider, n, first and last (their
+    due_at), replies (asked for) and received (stored, read or not)."""
     return con.execute(
-        "SELECT c.provider, substr(c.due_at, 1, 10) AS collected_on, COUNT(r.id) AS replies, COUNT(r.received_at) AS "
-        "received FROM collections c JOIN replies r ON r.collection_id = c.id WHERE c.ended_at IS NULL "
-        "AND c.id IN (SELECT MAX(id) FROM collections GROUP BY provider)" + (" AND c.provider = ?" if provider else "")
-        + " GROUP BY c.id, c.provider, c.due_at ORDER BY c.provider", (provider,) if provider else ()).fetchall()
+        "SELECT c.provider, COUNT(DISTINCT c.id) AS n, MIN(c.due_at) AS first, MAX(c.due_at) AS last, "
+        "COUNT(r.id) AS replies, COUNT(r.received_at) AS received FROM collections c "
+        "JOIN replies r ON r.collection_id = c.id WHERE c.ended_at IS NULL" + (" AND c.provider = ?" if provider else "")
+        + " GROUP BY c.provider ORDER BY c.provider", (provider,) if provider else ()).fetchall()
 
 
 def under_way_line(con, provider=None):
     """What the pages with figures say while a collection is under way, or None."""
-    lines = [f"The collection of {_day(r['collected_on'])} is under way: {r['received']} of {r['replies']} replies are "
-             "in. The figures don't count it yet." for r in under_way(con, provider)]
+    rows = under_way(con, provider)
+    shown = schedule.shown(con) if rows else None
+    lines = [(f"The collection of {_day(shown(r['last']))} is under way" if r["n"] == 1 else
+              f"{r['n']} collections are under way, of {_day(shown(r['first']))} to {_day(shown(r['last']))}")
+             + f": {r['received']} of {r['replies']} replies are in. The figures don't count "
+             + ("it yet." if r["n"] == 1 else "them yet.") for r in rows]
     return " ".join(lines) or None
 
 
-def _day(iso):
-    d = date.fromisoformat(iso)
-    return f"{d.day} {d:%B}"
+def _day(when):
+    """"2026-11-12" as "12 November", "2026-11-12 14:00" as "12 November 14:00"."""
+    d = date.fromisoformat(when[:10])
+    return f"{d.day} {d:%B}{when[10:]}"
 
 
 def alerts(con):
@@ -184,9 +190,9 @@ def figures(row):
 
 
 def describe(row):
-    """One line about a flagged collection, e.g. "google_ai_mode: no sources in collection 5 (2026-12-09, oxylabs): 0 of
-    50 answers cite a source (0%), 0.0 per answer; usually 78%, 1.8; 47 redirects failed"."""
+    """One line about a flagged collection, e.g. "google_ai_mode: no sources in collection 5 (2026-12-09 17:45,
+    oxylabs): 0 of 50 answers cite a source (0%), 0.0 per answer; usually 78%, 1.8; 47 redirects failed"."""
     lost = [f"{n} redirects {what}" for n, what in ((row["redirects_given_up"], "never looked up"),
                                                     (row["redirects_failed"], "failed")) if n]
     return "; ".join([f"{row['engine']}: {row['state']} in collection {row['collection_id']} "
-                      f"({row['collected_on']}, {row['provider']}): {figures(row)}", *lost])
+                      f"({schedule.minute(row['due_at'])}, {row['provider']}): {figures(row)}", *lost])
