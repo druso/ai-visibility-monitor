@@ -173,8 +173,9 @@ def test_an_answer_shows_each_role_under_its_own_label(tmp_path, monkeypatch):
     con.close()
     script = tmp_path / "view.py"
     script.write_text("import streamlit as st\nfrom dashboard.queries import answers\n"
-                      "from dashboard.views import common, prompts\n"
-                      "prompts.show_answer(common.q(answers.answer, st.session_state['id']), 'Answer')\n")
+                      "from dashboard.queries import metrics as m\nfrom dashboard.views import common, prompts\n"
+                      "f = m.Filters('oxylabs', '2026-11-08')\n"
+                      "prompts.show_answer(f, common.q(answers.answer, f, st.session_state['id']), 'Answer')\n")
 
     def shown(name):
         st.cache_data.clear()

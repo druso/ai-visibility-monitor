@@ -414,10 +414,10 @@ page_versions ─► pages (and the pages that are its aliases) ─► sources �
   none, the first one after, flagged `fetched_after_answer` (the text may differ from what the engine saw).
   `quote_checks` says whether each page quote is on each version.
 
-`dashboard.queries.page_context(con, version_id)` assembles this per page version: the page, its versions, brands
-found, links to our sites, and every source of it or of its aliases with the answer, prompt, engine, date, first URL
-as given, its answer quotes, and its page quotes with `found` (on this version) and `found_at_answer` (on the version
-that applied).
+`page_context(con, f, version_id)` in `dashboard/queries/sources.py` assembles this per page version: the page, its
+versions, brands found, links to our sites (from the perspective of the filters `f`), and every source of it or of its
+aliases with the answer, prompt, engine, date, first URL as given, its answer quotes, and its page quotes with `found`
+(on this version) and `found_at_answer` (on the version that applied).
 
 ### Quotes
 
@@ -611,7 +611,8 @@ sites).
 its pages the answer cites; they add up to `n_cited_domains`), `cited_unclassified` (of the third-party ones, not
 classified yet), `cites_ours`, `links_ours` (one of our sites is cited; is linked in the text: 0/1). Site shares are
 measured this way: e.g. our share = `SUM(cited_ours) / SUM(n_cited_domains)`. The dashboard's citation metrics count
-the same way from `source_details`, so that a perspective narrows "ours" to one brand's sites.
+the same way from `source_details`, so that a perspective narrows "ours" to one brand's sites. In the facts of answers
+and pages "ours" is all our brands, whatever the perspective.
 
 `source_facts`, one row per source: `age_days` (the answer's run date minus the page's `published` date, from its
 current version; NULL if unknown or later than the answer; approximate, as the current version may be later than
@@ -647,7 +648,9 @@ place with a similar name); a wrong hit becomes a label (`official`, no brand).
 
 **Owner** (in `source_details` and `answer_facts`, never stored): `ours` = a type with the role `official` and
 a brand of kind `own` or `own_property`; `competitor` = the same with a competitor brand; `third_party` = everything
-else, resellers of our brands included.
+else, resellers of our brands included. This owner doesn't depend on the perspective chosen in the dashboard: under one
+brand, the dashboard and the MCP server show the `ours` sites of your other brands as `our_other_brands`
+(`metrics.site_owner()`, [development.md](development.md#dashboard)).
 
 ## Known limits
 

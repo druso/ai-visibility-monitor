@@ -68,12 +68,12 @@ def table(df, cols, kind, key, column_config=None):
     return df.iloc[rows[0]] if rows else None
 
 
-def open_item(row, item_type="answer"):
+def open_item(f, row, item_type="answer"):
     st.divider()
     if item_type == "answer":
-        show_answer(c.q(qans.answer, int(row["response_id"])), f"#{row['number']} {row['prompt']}")
+        show_answer(f, c.q(qans.answer, f, int(row["response_id"])), f"#{row['number']} {row['prompt']}")
     else:
-        page_detail(int(row["page_id"]))
+        page_detail(f, int(row["page_id"]))
 
 
 ANSWER_CONFIG = {"number": st.column_config.NumberColumn("#", width="small"),
@@ -103,7 +103,7 @@ def brand(f):
                  "brands": st.column_config.TextColumn("brands in order", width="medium"),
                  "snippet": st.column_config.TextColumn("text around the first match", width="large")})
     if row is not None:
-        open_item(row)
+        open_item(f, row)
 
 
 def field(f):
@@ -173,7 +173,7 @@ def field(f):
                     {"url": st.column_config.LinkColumn(width="medium"),
                      "quote": st.column_config.TextColumn("quote (the model's evidence)", width="large")})
     if row is not None:
-        open_item(row, item_type)
+        open_item(f, row, item_type)
 
 
 def citation(f):
@@ -202,11 +202,12 @@ def citation(f):
     st.caption({"ours": definitions.METRICS["domain_citation_rate"].short,
                 "supporting": definitions.METRICS["brand_supporting_citation_rate"].short}.get(
         scope, "Share of answers with such a source that cite it.") +
-        " One row per answer × page; 'backs' is the answer text the engine attributes to the page.")
+        " One row per answer × address cited; 'backs' is the answer text the engine attributes to the page.")
     figure(label, c.q(ev.citation_weekly, f, scope, value, role, by=()),
            "Answered non-branded answers with such a source; k = those citing it.")
     over_time(ev.citation_weekly, f, label, scope=scope, value=value, role=role)
     df = c.q(ev.citations, f, scope, value, role)
+    df = df.assign(owner=df["owner"].replace(c.OWNER_LABELS))
     row = table(df, ["run_date", "engine", "number", "prompt", "url", "owner", "type_group", "role", "linked", "rank",
                      "backs"], "citation", "ex_cit_t",
                 {**ANSWER_CONFIG, "url": st.column_config.LinkColumn("page", width="medium"),
@@ -215,9 +216,9 @@ def citation(f):
                     help="Order of the page among the answer's sources in that role"),
                  "backs": st.column_config.TextColumn("answer text it backs", width="large")})
     if row is not None:
-        open_item(row)
+        open_item(f, row)
         with st.expander(f"The cited page: {row['url']}"):
-            page_detail(int(row["page_id"]))
+            page_detail(f, int(row["page_id"]))
 
 
 def render(f):

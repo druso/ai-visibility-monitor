@@ -5,7 +5,7 @@ import pytest
 import config
 from analysis import domains
 from storage import config_tables
-from common.urls import in_domains
+from common.urls import in_domains, most_specific
 from storage import db
 
 BRANDS = list(config.BRANDS)
@@ -53,6 +53,12 @@ def test_in_domains():
     assert in_domains("support.orchardhall.com", ["orchardhall.com"])
     assert in_domains("orchardhall.com", ["orchardhall.com"])
     assert not in_domains("notorchardhall.com", ["orchardhall.com"])
+
+
+def test_the_most_specific_name_speaks_for_a_domain():
+    names = ["orchardhall.com", "cabins.orchardhall.com", "s.com"]
+    assert most_specific("a.cabins.orchardhall.com", names) == "cabins.orchardhall.com"
+    assert most_specific("shop.orchardhall.com", names) == "orchardhall.com" and most_specific("x.example", names) is None
 
 
 def test_a_row_covers_its_subdomains(labels):

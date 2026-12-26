@@ -192,9 +192,9 @@ def test_prompt_grid_and_answer(con):
     g = qans.prompt_grid(con, F)
     r = g[(g["number"] == 1) & (g["engine"] == "chatgpt")].iloc[0]
     assert (int(r["k"]), int(r["n"]), r["first_brand"]) == (1, 2, "Orchard Hall")   # A1 named, A3 not
-    a = qans.answer(con, response(con, "The Orchard Hall Nightclub"))
+    a = qans.answer(con, F, response(con, "The Orchard Hall Nightclub"))
     assert [(b["name"], b["false_match"]) for b in a["brands"]] == [("Orchard Hall", True)]
-    a1 = qans.answer(con, response(con, "Visit the Orchard Hall"))
+    a1 = qans.answer(con, F, response(con, "Visit the Orchard Hall"))
     assert set(a1["sources"]["owner"]) == {"ours", "competitor"} and a1["previous_id"] is None
 
 
@@ -274,7 +274,8 @@ def test_citation_examples(con):
     assert kn(ev.citation_weekly(con, F, "ours", role="cited", by=()).iloc[0]) == \
            kn(m.domain_citation_rate(con, F).iloc[0])
     assert set(ev.citations(con, F, "supporting")["domain"]) == {"guide.example"}
-    assert len(ev.citations(con, F, "domain", "example")) == 1                # subdomains of the domain count
+    assert ev.citations(con, F, "domain", "example").empty                    # a subdomain is a site of its own
+    assert len(ev.citations(con, F, "domain", "guide.example")) == 1
     page = int(ours["page_id"].iloc[0])
     assert len(ev.citations(con, F, "page", page)) == 1
     t = m.trend(ev.citation_weekly, con, F, scope="ours")
@@ -393,7 +394,7 @@ def test_a_confirmed_false_match_on_a_page_counts_nowhere(con):
         assert kn(m.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 2)
         assert m.versions_naming_us(con, F) == set() and m.page_mentions(con, [vid]).empty
         assert ev.citations(con, F, "supporting").empty
-        assert row(qs.top_pages(con, F), url="https://guide.example/x")["names_ours"] == 0
+        assert row(qs.top_pages(con, F), url="https://guide.example/x")["names_us"] == 0
     finally:   # the fixture is shared
         con.execute("DELETE FROM confirmed_false_matches WHERE item_type = 'page'")
         con.commit()

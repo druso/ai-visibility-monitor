@@ -273,15 +273,3 @@ def test_report_and_explain_settings_are_checked(con):
     con.execute("UPDATE settings SET value = ? WHERE key = 'report.orchard_hall'", (json.dumps({"headline": "x"}),))
     assert ct.checked_setting(con, "report.orchard_hall") is None
     ct.set_setting(con, ED, "actions", {"min_answers": 2})        # other settings are not checked here
-
-
-def test_our_sites_are_official_domains_of_our_brands(con):
-    con.execute("DELETE FROM domain_labels")
-    con.execute("INSERT INTO brands (name, kind, patterns) VALUES ('Us Co', 'own', '[]'), ('Them Co', 'competitor', '[]')")
-    con.executemany("INSERT INTO domain_labels (domain, type, brand) VALUES (?,?,?)",
-                    [("us.example", "official", "Us Co"), ("them.example", "official", "Them Co"),
-                     ("resell.example", "reseller", "Us Co")])
-    ours = ct.our_domains(con)
-    assert ours == {"us.example"}
-    assert ct.is_ours("shop.us.example", ours) and ct.is_ours("us.example", ours)
-    assert not ct.is_ours("notus.example", ours) and not ct.is_ours("resell.example", ours)

@@ -320,21 +320,6 @@ def labels(con):
     return {r["domain"]: (r["type"], r["brand"]) for r in con.execute("SELECT domain, type, brand FROM domain_labels")}
 
 
-def our_domains(con):
-    """The domains of our own sites: a label whose type has the role official, with a brand of kind own or
-    own_property."""
-    types = config.types_with("official")
-    return {r["domain"] for r in con.execute(
-        "SELECT l.domain FROM domain_labels l JOIN brands b ON b.name = l.brand "
-        f"WHERE l.type IN ({','.join('?' * len(types))}) AND b.kind IN ({','.join('?' * len(OWN_KINDS))})",
-        [*types, *OWN_KINDS])}
-
-
-def is_ours(domain, ours):
-    """True when the domain, or a domain it is a subdomain of, is one of `ours` (our_domains())."""
-    return any(domain == d or domain.endswith("." + d) for d in ours)
-
-
 def setting(con, key, default=None):
     row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return json.loads(row[0]) if row else default

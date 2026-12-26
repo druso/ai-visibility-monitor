@@ -29,14 +29,16 @@ def prompt_grid(con, f):
            .agg(lambda s: s.value_counts().index[0]).rename("first_brand"))
     out = out.merge(top, on=["prompt_id", "engine"], how="left")
     out["share"] = out["k"] / out["n"]
-    prompts = frame(con, "SELECT id AS prompt_id, number, text, group_code, branded FROM prompts")
-    return prompts.merge(out, on="prompt_id").sort_values(["number", "engine"], ignore_index=True)
+    texts = prompts(con, f)[["prompt_id", "number", "text", "group_code", "branded"]]
+    return texts.merge(out, on="prompt_id").sort_values(["number", "engine"], ignore_index=True)
 
 
-def prompts(con):
-    """Every prompt: prompt_id, number, text, group_code, group_name, branded, active, intent, weight."""
-    return frame(con, "SELECT id AS prompt_id, number, text, group_code, group_name, branded, active, intent, weight "
-                      "FROM prompts ORDER BY number")
+def prompts(con, f):
+    """Every prompt: prompt_id, number, text, group_code, group_name, branded (names us, metrics.branded_sql()),
+    active, intent, weight."""
+    names_us, ids = m.branded_sql(f)
+    return frame(con, f"SELECT p.id AS prompt_id, p.number, p.text, p.group_code, p.group_name, {names_us} AS branded, "
+                      "p.active, p.intent, p.weight FROM prompts p ORDER BY p.number", ids)
 
 
 def prompt_answers(con, f, prompt_id):
@@ -46,14 +48,16 @@ def prompt_answers(con, f, prompt_id):
                       "ORDER BY run_date DESC, engine", [*params, prompt_id])
 
 
-def answer(con, response_id):
-    """Everything about one answer: the answer and its prompt; brands (with snippet and whether an analysis called it
-    a false match); sources by role with page, owner and quotes; organic results (AI Overview); LLM results; and the
-    id of the previous answer to the same prompt on the same engine and provider (None if none)."""
+def answer(con, f, response_id):
+    """Everything about one answer: the answer and its prompt; brands (with snippet, whether each is us and whether an
+    analysis called it a false match); sources by role with page, owner and quotes; organic results
+    (AI Overview); LLM results; and the id of the previous answer to the same prompt on the same engine and provider
+    (None if none)."""
+    names_us, ids = m.branded_sql(f)
     a = con.execute(
         "SELECT r.id, r.engine, r.status, r.error, r.model, r.answer_md, r.prompt_id, u.run_date, u.provider, "
-        "p.number, p.text AS prompt, p.branded FROM responses r JOIN runs u ON u.id = r.run_id "
-        "JOIN prompts p ON p.id = r.prompt_id WHERE r.id = ?", (response_id,)).fetchone()
+        f"p.number, p.text AS prompt, {names_us} AS branded FROM responses r JOIN runs u ON u.id = r.run_id "
+        "JOIN prompts p ON p.id = r.prompt_id WHERE r.id = ?", (*ids, response_id)).fetchone()
     if not a:
         return None
     a = dict(zip(a.keys(), a))
@@ -74,13 +78,16 @@ def answer(con, response_id):
         fm = json.loads(r.pop("config") or "{}").get("false_match_field")
         if fm and r["analysis"] == main:   # the main analysis's flags only, as on Data quality
             false |= {renamed.get(b, b) for b in r["output"].get(fm, [])}
-    brands = [dict(zip(r.keys(), r), false_match=r["name"] in false) for r in con.execute(
-        "SELECT b.name, b.kind, m.first_pos, m.mention_count, m.snippet FROM mentions m "
-        "JOIN brands b ON b.id = m.brand_id WHERE m.response_id = ? ORDER BY m.first_pos", (response_id,))]
+    brands = [dict(zip(r.keys(), r), us=m.is_ours(f, r["name"], r["kind"]), false_match=r["name"] in false)
+              for r in con.execute("SELECT b.name, b.kind, m.first_pos, m.mention_count, m.snippet FROM mentions m "
+                                   "JOIN brands b ON b.id = m.brand_id WHERE m.response_id = ? ORDER BY m.first_pos",
+                                   (response_id,))]
     sources = frame(con, "SELECT d.source_id, d.role, d.marked, d.linked, d.rank, d.url, d.domain, d.owner, "
-                         "d.type_group, d.page_type, d.page_id, s.title, s.source_name FROM source_details d "
+                         "d.domain_brand, d.type_group, d.page_type, d.page_id, s.title, s.source_name "
+                         "FROM source_details d "
                          "JOIN sources s ON s.id = d.source_id WHERE d.response_id = ? ORDER BY d.role, d.rank",
                     (response_id,))
+    sources["owner"] = m.site_owner(f, sources["owner"], sources["domain_brand"])
     quotes = frame(con, "SELECT q.source_id, q.kind, q.text FROM quotes q JOIN sources s ON s.id = q.source_id "
                         "WHERE s.response_id = ? ORDER BY q.source_id, q.kind, q.position", (response_id,))
     organic = frame(con, "SELECT rank, url, url_key, domain, title FROM organic_results WHERE response_id = ? "

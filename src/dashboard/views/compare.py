@@ -91,6 +91,6 @@ def render(f):
                 row = shown.iloc[rows[0]]
                 st.divider()
                 if item_type == "answer":
-                    show_answer(c.q(qans.answer, int(row["item_id"])), row["item"])
+                    show_answer(f, c.q(qans.answer, f, int(row["item_id"])), row["item"])
                 else:
-                    page_detail(int(row["page_id"]))
+                    page_detail(f, int(row["page_id"]))

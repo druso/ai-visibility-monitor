@@ -27,7 +27,9 @@ How to read the figures:
 - LLM analysis fields say whether they were evaluated; 'not yet evaluated' means their accuracy is unknown.
 - "Our brands" (us) = any of our brands, counted once per answer, unless the instance sets a default perspective
   (get_overview `default_perspective`): then "us" is that brand unless you pass `perspective`. Every window tool's
-  `filters.us` says whose figures they are: state it.
+  `filters.us`, and `us` in list_prompts, get_page and get_answer, say whose figures they are: state it.
+- A site's `owner` is ours, competitor, third_party or, under one brand, our_other_brands: a sister brand's own site,
+  neither ours nor a third party's.
 
 Start with get_overview; use get_definitions for the full text of a metric or term; get_examples and get_answer show
 the answers behind a figure. Don't present a figure with a small n or a wide interval as a finding."""
@@ -38,19 +40,24 @@ TOOLS = {
                     "source health (engines whose answers lost their sources or don't tell which they cite: say so "
                     "before giving citation figures for a `flagged` engine; `ok`, and only it, means that run "
                     "(`run_date`) was checked and normal; a later unfinished run isn't judged). Call first.",
-    "list_prompts": "The tracked prompts: id, number, text, group, branded (names one of our brands), active, intent.",
-    "list_brands": "The tracked brands: name, kind (own, own_property = ours; competitor; other) and the text "
+    "list_prompts": "The tracked prompts: id, number, text, group, branded (names us), active, intent. "
+                    "`us` says whose: `perspective` changes it.",
+    "list_brands": "The tracked brands: name, kind (own, own_property = ours; competitor) and the text "
                    "patterns that match them in answers; the default perspective.",
     "get_metric": "One dashboard metric over the window. mode compare (default): the window against the previous "
                   "one, with the significance-tested `change`; window: just this window, optionally by week; trend: "
                   "per week, rolled over the window's length. Rows have k, n, rate and its 95% interval lo/hi; the "
                   "brand metrics have a row per brand. Metrics:\n" + _metrics(),
-    "get_sources": "Who supplies the answers: top_domains and top_pages (by answers using them, with owner: ours / "
-                   "competitor / third party, label group and page type), mix (per engine, the share of cited sites "
+    "get_sources": "Who supplies the answers: top_domains and top_pages (by answers using them, with owner: ours, "
+                   "our_other_brands (under one brand: a sister brand's site), competitor or third_party, label group "
+                   "and page type; a domain's share is of the answers citing any source; a page counts once, under its "
+                   "main address), mix (per engine, the share of cited sites "
                    "by owner and type), gap_matrix (top third-party pages × the brands they name: here `limit` and "
                    "`total` count pages, each with a row per brand). Use get_page for one page.",
-    "get_page": "One cited page: its URL, fetched text (cut at max_chars), brands it names, links to us, the answers "
-                "citing it with quotes, and its LLM results.",
+    "get_page": "One cited page: its URL, fetched text (cut at max_chars), brands it names, whether it names us "
+                "(facts: names_us, us_first, tracked_brands = how many tracked brands it names; the three are missing "
+                "for a page never fetched), links to our sites, the answers citing it with quotes, and its LLM "
+                "results.",
     "get_analysis": "An LLM analysis of the answers (default: the main analysis, named by get_overview). Without "
                     "`field`: its fields with kinds, values, explanation, evaluation and coverage. "
                     "With `field`: the share of analysed answers per value (k of n, interval) and, for lists, the "
@@ -62,9 +69,9 @@ TOOLS = {
                     "citing our sites, competitors', a domain or a page). `prompts: \"branded\"` (brand and "
                     "field) reads the answers to the prompts naming us. Follow with get_answer.",
     "search_answers": "Full-text search of the answers in the window: response id, date, engine, prompt, snippet.",
-    "get_answer": "One answer in full: text (cut at max_chars), prompt, brands named in order (false matches "
-                  "flagged), sources by type with owner and quotes, Google organic results, LLM results, and the "
-                  "previous answer to the same prompt and engine.",
+    "get_answer": "One answer in full: text (cut at max_chars), prompt, brands named in order (`us`: ours; "
+                  "false matches flagged), sources by type with owner and quotes, Google organic results, LLM "
+                  "results, and the previous answer to the same prompt and engine.",
     "get_actions": "The dashboard's recommended actions for the window (pages to get onto, competitors to displace, "
                    "sources to own, …), best score first, with the rule each comes from and its evidence.",
     "get_definitions": "Definitions: every metric, term and action rule in full (numerator, denominator, prompts), "

@@ -69,6 +69,8 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("domain_types:\n  dealer: {role: reseller}\n", "domain_types.dealer needs a group"),
     ("domain_types:\n  dealer: {group: commerce, role: shop}\n", "domain_types.dealer.role must be one of official"),
     ("domain_types:\n  dealer: {group: ours}\n", "'ours' is no group"),
+    ("domain_types:\n  dealer: {group: our_other_brands}\n", "'our_other_brands' is no group"),
+    ("domain_types:\n  dealer: {group: our other brands}\n", "'our other brands' is no group"),
     ("domain_types:\n  Bike Shop: {group: commerce}\n", "a type is a lower-case word"),
     ("domain_types:\n  forum: {group: talk, role: social}\n", "the role of this type is its name"),
     ("domain_types:\n  unclassified: {group: rest}\n", "unclassified is the core's"),

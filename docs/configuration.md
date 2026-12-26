@@ -22,8 +22,11 @@ folders are loaded at every start: a changed folder becomes a new version of its
 Every file is optional: an instance can start from an empty folder and be set up entirely in the dashboard.
 
 **Who "we" are comes from the configuration only.** Our brands are those of kind `own` or `own_property`; our sites
-are the domains labelled `official` with one of our brands as owner (subdomains included): they give "links to us"
-on a cited page and every "Our brands" figure. The code names no brand, site or place of any instance; an instance
+are the domains labelled `official` with one of our brands as owner (their subdomains too, but for one with a label of
+its own): they give "links to us"
+on a cited page and every "Our brands" figure. Read from one brand's perspective, "we" are that brand and its sites,
+and the sites of our other brands are shown as "our other brands": label each official site with the brand it belongs
+to. The code names no brand, site or place of any instance; an instance
 can check that against its own names (testing.md, [Test data](testing.md#test-data)).
 
 **The default perspective.** The dashboard and the MCP server read "us" as our brands as one, unless `settings.yaml`
@@ -101,7 +104,8 @@ domain_types:                                    # a maker of bicycles
   is the core's and can't be declared.
 - **Names** are lower-case words (`club_board`). Several types can share a group or a role. The figures show the groups in
   the order they are declared, the first six with a colour of their own on the Sources chart. `ours`, `competitor`,
-  `third_party` and `untracked brand site` can't be groups: the figures use them for sites shown by owner.
+  `third_party`, `our_other_brands` (shown as `our other brands`, which can't be one either) and `untracked brand site`
+  can't be groups: the figures use them for sites shown by owner.
 - **A type that isn't declared** is refused in `domain_types.csv` and in Configuration › Domain labels. One that the
   database already has is kept: its sites are third parties in the group `other`, without a role, and every start, the
   tick's summary and Configuration › Domain labels name it with its number of labels.

@@ -39,8 +39,9 @@ def render(f=None):
 
     st.subheader("Sources: owners and site types")
     st.markdown("A cited site is **ours** when its domain is labelled the official site of one of our brands, a "
-                "**competitor's** when it is a competitor's official site, else **third party**. Third-party sites "
-                "are grouped by type:")
+                "**competitor's** when it is a competitor's official site, else **third party**. From one brand's "
+                "perspective only that brand's sites are ours; those of our other brands are a group of their own, "
+                "**our other brands**. Third-party sites are grouped by type:")
     groups = {}
     for t, d in config.DOMAIN_TYPES.items():
         groups.setdefault(d["group"], []).append(t)
