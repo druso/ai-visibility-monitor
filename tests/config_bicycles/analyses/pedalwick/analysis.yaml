@@ -1,0 +1,13 @@
+description: Test analysis of the second world - mention, points against, ratings; another shape than orchard_hall's.
+applies_to: [answer, page]
+trigger:
+  brands: [Pedalwick]
+message:
+  answer: |
+    Content: AI answer to the question "{{question}}"
+
+    {{content}}
+  page: |
+    Content: web page {{url}}
+
+    {{content}}

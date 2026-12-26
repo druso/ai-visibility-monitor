@@ -1,0 +1,25 @@
+# Which fields and values of this analysis the core reads (README.md, "`report.yaml`"): the Perception page, the action
+# rules, the brand candidates. What isn't here is off. Seeds the setting `report.<name>` of a database that lacks it;
+# then edited in the app. Not part of the analysis's version: a change here re-analyses nothing.
+
+headline:                 # the rate that leads: analysed items with field = value
+  field: sentiment
+  value: positive
+  label: Positive rate
+  weak: []                # the values that make a page worth lifting (Actions), e.g. [mixed, neutral]; []: none is.
+                          # Quote yes, no, on and off: YAML reads them bare as true and false.
+
+# tone:                   # another field with fixed values, shown as a distribution
+#   field: tone
+# risks:                  # a list of objects: the share of items with each value, and an action per page with one
+#   field: risks
+#   enum: risk            # the key with fixed values
+#   quote: quote          # optional: the key with the quote
+# strengths:              # the same, for what speaks for you (no action)
+#   field: strengths
+#   enum: strength
+#   quote: quote
+# stances:                # an object of objects with fixed values, one per value of yours
+#   field: values
+#   weak: [negative]      # those a page of yours should not have (Actions)
+# missed_brands_field: missed_brands   # a list of the brands the content names and the text search missed

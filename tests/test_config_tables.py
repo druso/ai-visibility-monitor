@@ -51,9 +51,9 @@ def test_seed_fills_empty_tables_from_the_files(con):
     assert {b["name"]: (b["kind"], b["patterns"]) for b in ct.brands(con)} == ct.read_brands_file()
     assert con.execute("SELECT COUNT(*) FROM prompts").fetchone()[0] == 20
     assert ct.labels(con) == ct.read_labels_file()
-    assert ct.actions_settings(con) == ct.ACTION_DEFAULTS
+    assert ct.setting(con, "actions") is None and ct.actions_settings(con) == ct.ACTION_DEFAULTS
     assert ct.setting(con, "report.orchard_hall")["headline"] == {"field": "prominence", "value": "key",
-                                                                  "label": "Key rate"}
+                                                                  "label": "Key rate", "weak": ["passing"]}
     assert "natural origin" in ct.setting(con, "explain.orchard_hall")["values"]["keys"]["nature"]
 
 

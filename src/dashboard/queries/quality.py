@@ -9,8 +9,7 @@ from common import brands as cb
 from dashboard import stats
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
-from dashboard.queries.configuration import MISSED
-from storage import config_tables
+from dashboard.queries.configuration import missed_brands
 
 LLM_TASKS = ("analyse_answer", "analyse_page")
 
@@ -106,10 +105,11 @@ def candidates_by_week(con, f, top=10):
     """Brand names the main analysis listed as missed that no tracked brand matches (now), per ISO week of the
     answers' runs (window and earlier): week, name, answers. The top names over the period only."""
     sql, params = m.base_sql(f, None, start="2000-01-01")
+    analysis, field = missed_brands(con)
     df = frame(con, "SELECT b.run_date, af.value AS name FROM analysis_fields af JOIN analysis_results ar "
                     "ON ar.id = af.result_id JOIN (" + sql + ") b ON b.response_id = ar.response_id "
                     "WHERE af.record = ? AND ar.status = 'ok' AND ar.analysis = ?",
-               [*params, MISSED, config_tables.main_analysis(con)])
+               [*params, field, analysis])
     if df.empty:
         return pd.DataFrame(columns=["week", "name", "answers"])
     tracked = cb.load_brands(con)

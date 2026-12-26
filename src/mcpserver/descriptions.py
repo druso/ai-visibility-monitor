@@ -77,7 +77,9 @@ TOOLS = {
                   "false matches flagged), sources by type with owner and quotes, Google organic results, LLM "
                   "results, and the previous answer to the same prompt and engine.",
     "get_actions": "The dashboard's recommended actions for the window (pages to get onto, competitors to displace, "
-                   "sources to own, …), best score first, with the rule each comes from and its evidence.",
+                   "sources to own, …), best score first, with the rule each comes from and its evidence. "
+                   "`rules_off`: the rules that list nothing, or only in part, and why (a setting, not a finding): "
+                   "say it before concluding that there is nothing to do.",
     "get_definitions": "Definitions: every metric, term and action rule in full (numerator, denominator, prompts), "
                        "and each LLM analysis's field explanations. With `key`, one of them.",
 }

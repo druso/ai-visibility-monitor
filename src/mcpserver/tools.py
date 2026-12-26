@@ -370,7 +370,7 @@ def get_analysis(con, analysis: Annotated[str | None, Field(description="Default
                                       **kw)
         out["rates"], out["quotes"] = table(rates, limit), table(quotes, limit)
     elif x["kind"] == "stances":
-        rates, quotes = qa.stances(con, f, analysis, x["record"], x["enum"], x.get("quote") or "quote",
+        rates, quotes = qa.stances(con, f, analysis, x["record"], x["enum"], x["quote"],
                                    keys=x.get("keys"), values=x["values"], **kw)
         out["rates"], out["quotes"] = table(rates, limit), table(quotes, limit)
     else:
@@ -458,8 +458,8 @@ def get_actions(con, limit: Limit = 20, provider: Provider = None, end: End = No
     df = qact.actions(con, f)
     rules = {k: {"name": d.name, "short": d.short} for k, d in definitions.RULES.items()}
     used = sorted(set(df["rule"])) if len(df) else []
-    return {**scope(f), "analysis_used": df.attrs.get("analysis"), "rules": {k: rules[k] for k in used if k in rules},
-            **table(df, _limit(limit))}
+    return {**scope(f), "analysis_used": df.attrs["analysis"], "rules_off": df.attrs["rules_off"],
+            "rules": {k: rules[k] for k in used if k in rules}, **table(df, _limit(limit))}
 
 
 def get_definitions(con, key: Annotated[str | None, Field(description="One metric, term or rule key; or an "

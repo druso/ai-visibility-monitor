@@ -207,8 +207,8 @@ TERMS = {
         "(Configuration › Prompts; default 1). **Reach**: the window's non-branded answers behind the action (citing "
         "the page or domain, or the prompt × engine's answers) ÷ all the window's non-branded answers, so a page used "
         "across many prompts outranks one used once. **Brand gap**: how much is missing for us (per rule). **Lever "
-        "weight**: how much the kind of action tends to move answers (per rule, in the `actions` setting). Scores "
-        "rank actions within a window; they are not a forecast."),
+        "weight**: how much the kind of action tends to move answers (per rule, in the `actions` setting); 0 turns the "
+        "rule off. Scores rank actions within a window; they are not a forecast."),
     "action_type": Definition(
         "Action type",
         "earned: get third-party sites to name or cite us; refresh: improve a page of ours; publish: write a new "
@@ -233,16 +233,16 @@ RULES = {
         "target prompts."),
     "lift_on_page": Definition(
         "Lift us on a page",
-        "A third-party page the answers use that names us only in passing: ask for a fuller mention.",
-        "As *Get onto a page*, but the page names us and its LLM analysis rates our prominence `passing` (setting "
-        f"`lift_value`). Brand gap {actions.PASSING_GAP}. Type: earned. Verify with the headline rate on the target "
-        "prompts."),
+        "A third-party page the answers use that names us only weakly: ask for a fuller mention.",
+        "As *Get onto a page*, but the page names us and its LLM analysis gives the headline field a value that the "
+        "analysis's report settings call weak (`headline.weak`; none: the rule is off). Brand gap "
+        f"{actions.WEAK_GAP}. Type: earned. Verify with the headline rate on the target prompts."),
     "counter_risk": Definition(
         "Counter a risk",
         "A third-party page the answers use that raises a soft risk about us (price, quality, delays…): answer it.",
-        "As *Get onto a page*, but the page's LLM analysis lists at least one risk (the analysis runs only on pages "
-        "naming us). One action per page, with every risk and its quote. Brand gap 1. Type: earned. Verify with the "
-        "risk's occurrence in answers."),
+        "As *Get onto a page*, but the page's LLM analysis lists at least one risk, in the list its report settings "
+        "name (`risks`; none: the rule is off). One action per page, with every risk and, where the analysis has one, "
+        "its quote. Brand gap 1. Type: earned. Verify with the risk's occurrence in answers."),
     "displace_competitor": Definition(
         "Displace a competitor page",
         "A competitor's own page cited in answers that name that competitor first and don't name us.",
@@ -260,10 +260,10 @@ RULES = {
         "Strengthen our page",
         "A page of ours the answers use that is weak: brand values missing, old, or no question headings.",
         "Fires for a page on one of our sites (from a perspective: that brand's), cited by the window's answers and "
-        "fetched, when its LLM "
-        "analysis rates any brand value `none` or `negative`, or its latest date (modified, else published) is over "
-        "`stale_months` old, or it has no question headings (answer engines favour Q&A structure). Brand gap 0.5 + "
-        "0.1 per value missing (max 1). Type: refresh. Verify with the headline rate and the value stances."),
+        "fetched, when its LLM analysis gives any brand value a stance that its report settings call weak "
+        "(`stances.weak`; none: this part is off), or its latest date (modified, else published) is over `stale_months` "
+        "old, or it has no question headings (answer engines favour Q&A structure). Brand gap 0.5 + 0.1 per value "
+        "missing (max 1). Type: refresh. Verify with the headline rate and the value stances."),
     "fix_broken_page": Definition(
         "Fix a broken page",
         "A page of ours the answers cite that our fetch found gone, failing or blocked.",

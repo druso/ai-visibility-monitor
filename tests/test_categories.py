@@ -5,6 +5,7 @@ code itself. Run with:  .venv/bin/pytest"""
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 import analysis
 import config
 import labels
+import worlds
 from analysis import domains, pages
 from conftest import DATABASES, database
 from dashboard.queries import actions as qa
@@ -24,53 +26,20 @@ from storage import db
 
 ROOT = Path(__file__).parent.parent
 ED = "Tester"
-BICYCLES = """
-domain_types:
-  dealer: {group: commerce}
-  magazine: {group: press}
-  question_board: {group: community, role: forum}
-  clip_site: {group: community, role: social}
-  federation: {group: reference, role: institution}
-  maker: {group: makers, role: official}
-  outlet: {group: outlets, role: reseller}
-page_words:
-  product_paths: [bikes, frame-sets]
-  product_schemas: [Vehicle]
-  listing_nouns: [bicycles, bike lights]
-  listing_verbs: [ride]
-"""
+BICYCLES = (worlds.BICYCLES.folder / "settings.yaml").read_text(encoding="utf-8")
 
 
 def declare(monkeypatch, tmp_path, text):
     """The settings with this settings.yaml, for the test."""
     path = tmp_path / "settings.yaml"
     path.write_text(text, encoding="utf-8")
-    target = {**{n: getattr(config, n) for n in config.OVERRIDABLE}, "DOMAIN_TYPES": config.ROLE_TYPES,
-              "PAGE_WORDS": {k: [] for k in config.PAGE_WORDS}}
-    assert not config.apply_settings(path, target)
-    for name in ("DOMAIN_TYPES", "PAGE_WORDS"):
-        monkeypatch.setattr(config, name, target[name])
+    worlds.declare(monkeypatch, path)
 
 
 @pytest.fixture
 def bicycles(monkeypatch, tmp_path):
-    declare(monkeypatch, tmp_path, BICYCLES)
-    seeds = tmp_path / "config"
-    seeds.mkdir()
-    (seeds / "brands.json").write_text(json.dumps({
-        "Pedalwick": {"kind": "own", "patterns": ["pedalwick"]},
-        "Cogsworthy": {"kind": "competitor", "patterns": ["cogsworthy"]}}))
-    (seeds / "prompts.csv").write_text("number,group_code,group_name,text,external_id,analyses\n"
-                                       "1,A,Buying,Which touring bicycle should I buy?,,\n")
-    (seeds / "domain_types.csv").write_text(
-        "domain,type,brand,source,note\npedalwick.example,maker,Pedalwick,hand,\ncogsworthy.example,maker,Cogsworthy,hand,\n"
-        "sprocket.example,maker,,hand,not tracked\npedalwick-sale.example,outlet,Pedalwick,hand,\n"
-        "wheels.example,dealer,,hand,\nspokes.example,magazine,,hand,\nask.example,question_board,,hand,\n"
-        "clips.example,clip_site,,hand,\nfederation.example,federation,,hand,\n")
-    for name, file in (("BRANDS_FILE", "brands.json"), ("PROMPTS_FILE", "prompts.csv"),
-                       ("DOMAIN_TYPES_FILE", "domain_types.csv")):
-        monkeypatch.setattr(config, name, seeds / file)
-    monkeypatch.setattr(config, "ANALYSES_DIR", seeds / "analyses")
+    """The second world, in a copy a test can write to."""
+    worlds.configure(monkeypatch, shutil.copytree(worlds.BICYCLES.folder, tmp_path / "config"))
 
 
 @pytest.fixture(params=DATABASES)

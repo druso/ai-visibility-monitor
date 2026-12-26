@@ -24,12 +24,11 @@ import config
 KINDS = ("own", "own_property", "competitor")
 OWN_KINDS = ("own", "own_property")
 
-# The action rules' thresholds and lever weights; the `actions` setting overrides any of them.
+# The action rules' thresholds and lever weights (0 turns a rule off); the `actions` setting overrides any of them.
 ACTION_DEFAULTS = {
     "min_answers": 2,         # a page must be cited in at least this many non-branded window answers
     "stale_months": 12,       # an own page older than this (published / modified) is stale
     "organic_top": 10,        # "ranks" = in Google's organic top N
-    "lift_value": "passing",  # the headline field's value that makes "Lift us on a page" fire
     "levers": {
         "get_onto_page": 1.0, "lift_on_page": 0.8, "counter_risk": 0.8, "displace_competitor": 0.5,
         "own_the_source": 0.6, "strengthen_page": 0.6, "fix_broken_page": 1.0, "seo_gap": 0.4,
@@ -225,10 +224,13 @@ def read_labels_file(path=None, brand_names=None, problems=None, check_types=Tru
 FOLDER_SETTINGS = {"report": "report.yaml", "explain": "explain.yaml"}
 
 
-# section -> (the keys it needs, those it may have): what the Perception page reads
-REPORT_SECTIONS = {"headline": (("field", "value"), ("label",)), "tone": (("field",), ()),
+# What a report says of an analysis's fields, for the Perception page, the action rules and the brand candidates.
+# section -> (the keys it needs, those it may have)
+REPORT_SECTIONS = {"headline": (("field", "value"), ("label", "weak")), "tone": (("field",), ()),
                    "risks": (("field", "enum"), ("quote",)), "strengths": (("field", "enum"), ("quote",)),
-                   "stances": (("field",), ())}
+                   "stances": (("field",), ("weak",))}
+WEAK = "weak"                           # a section's key that is a list: the values worth improving
+MISSED_BRANDS = "missed_brands_field"   # beside the sections: the field that lists brands the text search missed
 
 
 def _unstorable(value, where=""):
@@ -269,9 +271,28 @@ def report_problems(value, fields=None):
             out.append(f"{section} must be a mapping ({', '.join(f'{r}: …' for r in required)})")
             continue
         wrong = [f"{section} needs {k}" for k in required if not _scalar(s.get(k))]
-        wrong += [f"{section}.{k} must be a text" for k in optional if k in s and not _scalar(s[k])]
+        wrong += [f"{section}.{k} must be a text" for k in optional if k in s and k != WEAK and not _scalar(s[k])]
+        if WEAK in optional and WEAK in s and not (isinstance(s[WEAK], list) and all(map(_scalar, s[WEAK]))):
+            wrong.append(f"{section}.{WEAK} must be a list of values ([] when none is)")
         out += wrong or ([] if fields is None else _report_misfits(section, s, fields))
+    if MISSED_BRANDS in value:
+        name = value[MISSED_BRANDS]
+        if not (isinstance(name, str) and name):
+            out.append(f"{MISSED_BRANDS} must be a text")
+        elif fields is not None and not any(f["name"] == name and f["kind"] == "strings" and f["listed"]
+                                            for f in fields):
+            out.append(f"{MISSED_BRANDS}: the schema has no top-level list of texts {name!r}")
     return out
+
+
+def _not_among(values, allowed, where, field):
+    """A message per value that is not one of a field's fixed values: the same type too (YAML reads a bare no as
+    false)."""
+    known = {_json(v) for v in allowed}
+    return [f"{where}: {v!r} is no value of {field} ({', '.join(map(str, allowed))})"
+            + (": YAML reads a bare yes, no, on or off as true or false, put it in quotes" if isinstance(v, bool)
+               else "")
+            for v in values if _json(v) not in known]
 
 
 def _report_misfits(section, s, fields):
@@ -283,12 +304,16 @@ def _report_misfits(section, s, fields):
     if section in ("headline", "tone"):
         if not (f := find("enum", record="")):
             return [f"{section}.field: the schema has no top-level field {s['field']!r} with fixed values"]
-        if section == "headline" and s["value"] not in f["values"]:
-            return [f"headline.value: {s['value']!r} is no value of {s['field']} "
-                    f"({', '.join(map(str, f['values']))})"]
+        if section == "headline":
+            weak = s.get(WEAK, [])
+            return [*_not_among([s["value"]], f["values"], "headline.value", s["field"]),
+                    *_not_among(weak, f["values"], "headline.weak", s["field"]),
+                    *([f"headline.weak: {s['value']!r} is the headline value, not a weak one"]
+                      if _json(s["value"]) in map(_json, weak) else [])]
     elif section == "stances":
-        if not find("stances"):
+        if not (f := find("stances")):
             return [f"stances.field: the schema has no object {s['field']!r} of objects with fixed values"]
+        return _not_among(s.get(WEAK, []), f["values"], "stances.weak", s["field"])
     else:
         if not (f := find("occurrence", enum=s["enum"])):
             return [f"{section}: the schema has no list of objects {s['field']!r} whose {s['enum']!r} has fixed values"]
@@ -301,7 +326,7 @@ def report_warnings(value):
     """The sections and keys of a report that nothing reads: ignored, since a newer core may know them."""
     if not isinstance(value, dict):
         return []
-    out = [f"unknown section {k!r}, ignored" for k in value if k not in REPORT_SECTIONS]
+    out = [f"unknown section {k!r}, ignored" for k in value if k not in REPORT_SECTIONS and k != MISSED_BRANDS]
     for section, keys in REPORT_SECTIONS.items():
         if isinstance(value.get(section), dict):
             out += [f"unknown key {section}.{k}, ignored" for k in value[section] if k not in (*keys[0], *keys[1])]
@@ -383,7 +408,7 @@ def seed(con):
     prompts = usable(read_prompts_file, own_patterns=[*own_patterns(con), *own_brand_patterns(brands_ or {})],
                      analyses=None if unread else folders) if "prompts" in empty else []
     labels_ = usable(_label_rows, brand_names=names) if "domain_labels" in empty else {}
-    settings, reports, bad_report = {"actions": ACTION_DEFAULTS, "scheduler": {"enabled": False}}, [], False
+    settings, reports, bad_report = {"scheduler": {"enabled": False}}, [], False
     for kind, file in FOLDER_SETTINGS.items():
         for name in folders:
             key, folder, found = f"{kind}.{name}", config.ANALYSES_DIR / name, []
@@ -422,11 +447,9 @@ def seed(con):
     con.executemany("INSERT INTO domain_labels (domain, type, brand, source, note) VALUES (?,?,?,?,?) "
                     "ON CONFLICT (domain) DO NOTHING",
                     [(d, r["type"], r["brand"], r["source"], r["note"]) for d, r in labels_.items()])
-    # The main analysis: the Actions page's former `analysis` key if one was set, else the first folder with a report;
-    # not while one is left out, since it stays once stored.
-    first = None if bad_report or unread else min(reports, default=None)
-    if main := (setting(con, "actions") or {}).get("analysis") or first:
-        settings["main_analysis"] = main
+    # The main analysis: the first folder with a report; not while one is left out, since it stays once stored.
+    if reports and not bad_report and not unread:
+        settings["main_analysis"] = min(reports)
     con.executemany("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO NOTHING",
                     [(k, _json(v)) for k, v in settings.items()])
     con.commit()
@@ -515,7 +538,7 @@ def setting(con, key, default=None):
 
 def main_analysis(con):
     """The main analysis (setting `main_analysis`): the one Overview, Sources, Actions and the MCP server report, and
-    whose `missed_brands` and false-match flags are read. Other analyses of the same content show only in the
+    whose missed brands and false-match flags are read. Other analyses of the same content show only in the
     selectors and on Compare analyses. The setting when it names a current analysis, else the first current one by
     name with report settings, else None."""
     names = [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]
@@ -533,10 +556,12 @@ def set_main_analysis(con, editor, name):
 
 
 def actions_settings(con):
-    """The action thresholds and lever weights: ACTION_DEFAULTS overridden by the `actions` setting."""
-    s = setting(con, "actions", {}) or {}
-    return {**ACTION_DEFAULTS, **{k: v for k, v in s.items() if k != "levers"},
-            "levers": {**ACTION_DEFAULTS["levers"], **s.get("levers", {})}}
+    """The action thresholds and lever weights: ACTION_DEFAULTS overridden by the `actions` setting, whose other keys
+    are ignored."""
+    s = setting(con, "actions") or {}
+    levers = s.get("levers", {})
+    return {**{k: s.get(k, v) for k, v in ACTION_DEFAULTS.items()},
+            "levers": {k: levers.get(k, v) for k, v in ACTION_DEFAULTS["levers"].items()}}
 
 
 def _hash(obj):

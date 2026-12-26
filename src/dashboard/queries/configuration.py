@@ -11,9 +11,6 @@ from common import brands as cb
 from dashboard.queries import frame
 from storage import config_tables
 
-MISSED = "missed_brands"   # the analyses' list of brands their content names that our text search didn't find
-
-
 def brands(con):
     """Every brand with its kind, patterns (one per line), answers and cited page versions naming it (all time), and
     the analyses naming it (a rename or delete is refused while one does)."""
@@ -68,13 +65,32 @@ def test_patterns(con, patterns, current=None, limit=500):
             "rows": pd.DataFrame(rows, columns=["kind", "label", "change", "snippet"])}
 
 
+def missed_brands(con):
+    """(the main analysis, its field that lists the brands our text search missed), as its report settings name it; None
+    for what there isn't."""
+    name = config_tables.main_analysis(con)
+    report = config_tables.checked_setting(con, f"report.{name}") or {}
+    return name, report.get(config_tables.MISSED_BRANDS)
+
+
+def candidates_off(con):
+    """Why there can be no brand candidate, or None."""
+    name, field = missed_brands(con)
+    if field:
+        return None
+    if not name:
+        return "There is no main analysis to list them (Configuration › Analyses)."
+    return f"The analysis `{name}` lists no missed brands (`{config_tables.MISSED_BRANDS}` in its report settings)."
+
+
 def candidates(con, limit=40):
-    """Brand candidates: the values of the main analysis's `missed_brands` lists (config_tables.main_analysis: a
-    second analysis of the same items doubles none) that no tracked brand's patterns match, counted: name, answers,
-    pages, last_seen (the latest result's date)."""
+    """Brand candidates: the names in the main analysis's list of missed brands (a second analysis of the same items
+    doubles none) that no tracked brand's patterns match, counted: name, answers, pages, last_seen (the latest
+    result's date)."""
+    analysis, field = missed_brands(con)
     df = frame(con, "SELECT af.value AS name, ar.item_type, ar.created_at FROM analysis_fields af "
                     "JOIN analysis_results ar ON ar.id = af.result_id WHERE af.record = ? AND ar.status = 'ok' "
-                    "AND ar.analysis = ?", (MISSED, config_tables.main_analysis(con)))
+                    "AND ar.analysis = ?", (field, analysis))
     if df.empty:
         return pd.DataFrame(columns=["name", "answers", "pages", "last_seen"])
     tracked = cb.load_brands(con)

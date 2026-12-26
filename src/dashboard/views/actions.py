@@ -65,6 +65,18 @@ def card(f, a):
             evidence(f, a)
 
 
+def rules_off(f):
+    """Which rules are off, and why, a line per rule; those that lack an analysis of pages to read in one line."""
+    why = c.q(qa.page_analysis, f)[2]
+    lines = [f"{definitions.RULES[r['rule']].name} is {r['reason']}." for r in c.q(qa.rules_off, f)
+             if not (why and why in r["reason"])]
+    if why:
+        lines.insert(0, "The rules that read the LLM analysis of pages (Lift us on a page, Counter a risk, the brand "
+                        f"values of Strengthen our page) are off: {why}.")
+    if lines:
+        st.info("  \n".join(lines))
+
+
 def render(f):
     st.title("Actions")
     st.caption(f"{f.window.label} · {f.provider} · what to do next, from the window's non-branded answers and the "
@@ -74,10 +86,7 @@ def render(f):
         st.markdown(definitions.TERMS["action_score"].full)
         st.markdown("\n".join(f"- **{d.name}**: {d.short}" for d in definitions.RULES.values()))
         st.caption(definitions.TERMS["action_type"].short)
-    if df.attrs.get("analysis") is None:
-        st.info("The rules that read the LLM analysis of pages (Lift us on a page, Counter a risk, the brand values "
-                "of Strengthen our page) are off: the main analysis (Configuration › Analyses) doesn't apply to pages"
-                + (f" or is about {f.perspective}" if f.perspective else "") + ".")
+    rules_off(f)
     if df.empty:
         st.info("No action fires in this window. Rules need at least a few answers citing a page: widen the window "
                 "or wait for more weekly collections.")
