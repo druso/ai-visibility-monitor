@@ -86,17 +86,17 @@ Web Scraper API, `connectors/oxylabs.py`. Key `oxylab_key`.
 
 ### AI Overview (Google search)
 
-- `POST /v1/async/scrape/google/search`, `"output": ["json", "markdown"], "expand_aio": true, "run_js": true`. A
-  normal Google search: the AI Overview is one block of the parsed results page, next to `organic`, `paid` and
-  `related_questions`. Not every search shows one (status `no_answer`).
-- Json: `results.ai_overviews[0]`: `answer_text[].fragments[].text`, `bullet_list[]` (`list_title`,
-  `points[].text`; often where brands are named), `source_panel.items[]`. `answer_text` and `bullet_list` number
-  `pos` separately, so the parser puts the lists after the first paragraph.
+- `POST /v1/async/scrape/google/search`, `"output": ["json", "markdown"], "expand_aio": true, "run_js": true`. A normal
+  Google search: the AI Overview is one block of the parsed results page, next to `organic`, `paid` and
+  `related_questions`. Not every search shows one (`has_answer` 0).
+- Json: `results.ai_overviews[0]`: `answer_text[].fragments[].text`, `bullet_list[]` (`list_title`, `points[].text`;
+  often where brands are named), `source_panel.items[]`. `answer_text` and `bullet_list` number `pos` separately, so the
+  parser puts the lists after the first paragraph.
 - The json drops the names of Google's place cards; the markdown keeps them, so the answer text is read from the
   markdown ([database.md](database.md#google-answer-text-oxylabs): the reader, unloaded and truncated overviews).
   Sources and organic results come from the json.
-- Some jobs never finish: every poll returns HTTP 500, sometimes for a large share of a run's jobs. The grace rule
-  resends them.
+- Some jobs never finish: every poll returns HTTP 500, sometimes for a large share of a collection's jobs. The grace
+  rule resends them.
 
 ### AI Mode
 
@@ -187,7 +187,7 @@ Scraper API, `connectors/brightdata.py`, collection in `collection/brightdata.py
   `GET /datasets/v3/progress/{id}` until `ready`; then `GET /datasets/v3/snapshot/{id}?format=json` (202 while the
   file is being built).
 - One snapshot per engine per 10 prompts (`BATCH`): a snapshot returns only when all its records are done. Each input
-  carries the response id as `index`, to match the records back. `raw_json` drops the `*html` and `response_raw`
+  carries the reply id as `index`, to match the records back. `raw_json` drops the `*html` and `response_raw`
   fields (~1 MB a record).
 - Full schemas: `https://docs.brightdata.com/scrapers-full.json`. The fields that tell cited pages from listed ones
   are read as documented there; no reply with them has been read yet (`COVERS` in `extraction/parsers/brightdata.py`

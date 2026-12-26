@@ -10,30 +10,39 @@ newer version of it than the database (`schema_version`). How to write SQL both 
 Read-only access (the MCP server's roles, which tables they can read): [mcp.md](mcp.md#the-database-roles).
 
 Conventions:
-- Dates and timestamps are ISO 8601 **text** in UTC: `run_date` is `YYYY-MM-DD`; timestamps are like
+- Dates and timestamps are ISO 8601 **text** in UTC: dates are `YYYY-MM-DD`; timestamps are like
   `2026-11-05T14:28:00+00:00`, or `2026-11-05 14:28:00` for column defaults.
 - Flags are integers 0/1. Lists inside a column are JSON text.
-- `responses.raw_json` is the provider's full reply, gzip-compressed JSON (`bytea` / BLOB).
+- `replies.raw_json` is the provider's full reply, gzip-compressed JSON (`bytea` / BLOB).
 
 ## Concepts
 
 What the database holds, each thing defined here once; [Tables](#tables) says where it is stored.
 
-- **Run**: one collection, by one provider on one day. It asks every active **prompt** of every engine.
-- **Answer** (`responses`): one engine's reply to one prompt in a run. The provider's reply is kept whole (`raw_json`);
-  everything below down to *search query* is read from it by a parser, and read again when the parser changes.
+- **Collection** (`collections`): one provider's round of questions, every active **prompt** on every engine,
+  `scheduled` or `manual` (by hand). It stands for a time, `due_at`, whose date is the collection's day in every figure,
+  whenever its replies arrive. It is **under way** until every reply has ended (`ended_at`), and only then in the
+  figures.
+- **Reply** (`replies`): what the provider sent back for one question: one prompt on one engine, from one country. Its
+  row is there from the question on, and says how far it is ([Reply](#reply)). It is stored once, whole (`raw_json`),
+  and never changes: everything below down to *search query* is read from it by a parser.
+- **Answer** (`answers`): one reading of a reply. Written once and never changed: a reply read again, by a newer parser,
+  gets another answer beside the first, and the ids of the earlier one keep what hangs off them. **The answer that
+  counts** is the one `replies.answer_id` names, the last read; the view `current_answers` holds these, one per reply
+  that has been read, and is what every figure and every LLM analysis starts from. An answer with `has_answer` 0 is a
+  search for which Google showed no AI Overview.
 - **Page** (`pages`): a web page, whoever uses it and however its URL was written (`url_key`). Its text is fetched
-  separately: each distinct text is a **page version**.
+  separately: each distinct text is kept (`page_texts`), and one is the page's **current text**.
 - **Source** (`sources`): an answer's use of a page. One row per page and answer, however often and in whatever ways the
-  answer uses it. An image's page is not a source, nor is the page of an ad, an offer or a place,
-  unless the answer cites it too.
+  answer uses it. An image's page is not a source, nor is the page of an ad, an offer or a place, unless the answer
+  cites it too.
 - **Role** (`sources.role`): how the answer uses the page.
   - `cited`: the answer points at it, as the basis of something it says or as a link to follow. Every citation figure
     counts these, and only these are fetched and analysed.
   - `listed`: the engine shows or found it for this answer, and the answer points at it nowhere (Gemini's Sources panel,
     the pages ChatGPT's search found).
-  - NULL, unknown: the reply names the page and doesn't tell which of the two it is. An answer with unknown roles is
-    in no citation figure: neither in the count nor in the total it is a share of.
+  - NULL, unknown: the reply names the page and doesn't tell which of the two it is. An answer with unknown roles is in
+    no citation figure: neither in the count nor in the total it is a share of.
 - **Marked, linked** (`sources.marked`, `sources.linked`): how a `cited` page is pointed at. *Marked*: by a source mark
   or the engine's list of citations; *linked*: by a link in the answer's text. A page can be both; a `listed` one is
   neither; both are NULL when the role is unknown.
@@ -41,15 +50,16 @@ What the database holds, each thing defined here once; [Tables](#tables) says wh
   cited pages that are only linked come after the marked ones.
 - **Quote** (`quotes`): a passage tied to a source: `page`, one of the page the engine pointed at; `answer`, the part of
   the answer the page backs.
-- **Not told** (`responses.not_told`): the things this one reply couldn't tell, by their names in `coverage`,
-  so that "it has none" and "it doesn't say" stay apart.
+- **Not told** (`answers.not_told`): the things this one reply couldn't tell, by their names in `coverage`, so that "it
+  has none" and "it doesn't say" stay apart.
 - **Coverage** (`coverage`): what a provider's replies for an engine can hold (`cited`, `listed`, `organic`, `products`,
   `ads`, `places`, `search_queries`), and since when; without a date, it is only documented. An answer without products
-  shows none only if its provider and engine cover products and its run is not older: a count of any of these is over
-  the answers it covers.
-- **Organic result** (`organic_results`): one of Google's search results shown under an AI Overview. SEO: never a source.
-- **Placement** (`placement` of products, ads and places): `answer`, in the AI's answer; `results_page`, on Google's page
-  around it, whether or not that shows an AI Overview.
+  shows none only if its provider and engine cover products and its collection is not older: a count of any of these is
+  over the answers it covers.
+- **Organic result** (`organic_results`): one of Google's search results shown under an AI Overview. SEO: never a
+  source.
+- **Placement** (`placement` of products, ads and places): `answer`, in the AI's answer; `results_page`, on Google's
+  page around it, whether or not that shows an AI Overview.
 - **Product** (`products`): one product card the engine shows, not the product itself: the same one in two answers is
   two rows.
 - **Offer** (`offers`): one merchant's price for a product, and the only place a product's price is. A card with a price
@@ -63,47 +73,48 @@ What the database holds, each thing defined here once; [Tables](#tables) says wh
 - **Mention** (`mentions`, `page_mentions`): a tracked **brand** named in an answer's text or a page's.
 - **Site, domain type, owner**: a page's domain, what kind of site it is, and whose it is, ours, a competitor's or a
   third party's ([Domain types](#domain-types)).
-- **Analysis**: an LLM reading of an answer or a page version, defined by the instance
+- **Analysis**: an LLM reading of an answer or a page text, defined by the instance
   ([llm_analysis.md](llm_analysis.md)).
 
 ## Tables
 
 ```mermaid
 erDiagram
-    prompts ||--o{ responses : "asked as"
-    runs ||--o{ responses : "collects"
-    responses ||--o{ sources : "uses"
+    prompts ||--o{ replies : "asked as"
+    collections ||--o{ replies : "collects"
+    replies ||--o{ answers : "read as"
+    replies ||--o{ reply_redirects : "cites through"
+    answers ||--o{ sources : "uses"
     pages ||--o{ sources : "is used in"
     sources ||--o{ quotes : "has"
     quotes ||--o{ quote_checks : "checked in"
-    page_versions ||--o{ quote_checks : "checks"
-    responses ||--o{ organic_results : "SEO results"
-    responses ||--o{ products : "shows"
+    page_texts ||--o{ quote_checks : "checks"
+    answers ||--o{ organic_results : "SEO results"
+    answers ||--o{ products : "shows"
     products ||--o{ offers : "sold as"
-    responses ||--o{ ads : "shows"
-    responses ||--o{ places : "shows"
-    responses ||--o{ search_queries : "searched"
+    answers ||--o{ ads : "shows"
+    answers ||--o{ places : "shows"
+    answers ||--o{ search_queries : "searched"
     products ||--o{ product_brands : "names"
     ads ||--o{ ad_brands : "names"
     places ||--o{ place_brands : "names"
     brands ||--o{ product_brands : "named in"
     brands ||--o{ ad_brands : "named in"
     brands ||--o{ place_brands : "named in"
-    responses ||--o{ source_redirects : "cites through"
-    responses ||--o{ mentions : "names"
+    answers ||--o{ mentions : "names"
     brands ||--o{ mentions : "named in"
-    pages ||--o{ page_versions : "fetched as"
+    pages ||--o{ page_texts : "fetched as"
     pages |o..o{ pages : "alias_of (no FK)"
-    page_versions ||--o{ page_mentions : "names"
+    page_texts ||--o{ page_mentions : "names"
     brands ||--o{ page_mentions : "named in"
     prompts ||--o{ prompt_analyses : "has switched on"
-    responses ||--o{ analysis_results : "analysed as"
-    page_versions ||--o{ analysis_results : "analysed as"
+    answers ||--o{ analysis_results : "analysed as"
+    page_texts ||--o{ analysis_results : "analysed as"
     jobs ||--o{ analysis_results : "produced"
     analysis_results ||--|{ analysis_fields : "flattened as"
     brands |o--o{ domains : "owns or is resold by"
     pages ||--o| page_facts : "described by"
-    responses ||--o| answer_facts : "described by"
+    answers ||--o| answer_facts : "described by"
     sources ||--o| source_facts : "described by"
 
     prompts {
@@ -112,19 +123,23 @@ erDiagram
     brands {
         int id PK
     }
-    runs {
+    collections {
         int id PK
     }
-    responses {
+    replies {
         int id PK
-        int run_id FK
+        int collection_id FK
         int prompt_id FK
-        text extractor_version
-        text extracted_hash
+        int answer_id "the one that counts, soft link"
+    }
+    answers {
+        int id PK
+        int reply_id FK
+        text parser_version
     }
     sources {
         int id PK
-        int response_id FK
+        int answer_id FK
         int page_id FK
         text role
     }
@@ -135,16 +150,16 @@ erDiagram
     }
     quote_checks {
         int quote_id PK,FK
-        int version_id PK,FK
+        int text_id PK,FK
     }
     organic_results {
         int id PK
-        int response_id FK
+        int answer_id FK
         text url_key "matches pages.url_key, no FK"
     }
     products {
         int id PK
-        int response_id FK
+        int answer_id FK
     }
     offers {
         int id PK
@@ -153,17 +168,17 @@ erDiagram
     }
     ads {
         int id PK
-        int response_id FK
+        int answer_id FK
         text url_key "matches pages.url_key, no FK"
     }
     places {
         int id PK
-        int response_id FK
+        int answer_id FK
         text url_key "matches pages.url_key, no FK"
     }
     search_queries {
         int id PK
-        int response_id FK
+        int answer_id FK
     }
     product_brands {
         int product_id PK,FK
@@ -182,26 +197,26 @@ erDiagram
         text engine PK
         text object PK
     }
-    source_redirects {
+    reply_redirects {
         int id PK
-        int response_id FK
+        int reply_id FK
     }
     mentions {
-        int response_id PK,FK
+        int answer_id PK,FK
         int brand_id PK,FK
     }
     pages {
         int id PK
         text url_key UK
         int alias_of "soft link"
-        int current_version_id "soft link"
+        int current_text_id "soft link"
     }
-    page_versions {
+    page_texts {
         int id PK
         int page_id FK
     }
     page_mentions {
-        int version_id PK,FK
+        int text_id PK,FK
         int brand_id PK,FK
     }
     analyses {
@@ -214,8 +229,8 @@ erDiagram
     }
     analysis_results {
         int id PK
-        int response_id FK
-        int version_id FK
+        int answer_id FK
+        int text_id FK
         int job_id FK
     }
     analysis_fields {
@@ -231,10 +246,10 @@ erDiagram
     }
     page_facts {
         int page_id PK,FK
-        int version_id FK
+        int text_id FK
     }
     answer_facts {
-        int response_id PK,FK
+        int answer_id PK,FK
     }
     source_facts {
         int source_id PK,FK
@@ -244,21 +259,26 @@ erDiagram
     }
 ```
 
-Soft links (not enforced): `pages.current_version_id`, `pages.alias_of`, the `url_key` of `organic_results`, `offers`,
-`ads` and `places` ↔ `pages.url_key`, `domains.domain` ↔ the `domain` of `pages` and of those four, `jobs.item_key` ↔
-its item, `prompt_analyses.analysis` and `analysis_results.analysis` / `version` ↔ `analyses`. SQLite also has
-`answers_fts` (search index, keyed by `response_id`). One view, `source_details` (see [Light
-analyses](#light-analyses)). Foreign keys to `runs`, `pages` and `jobs`, and `responses.prompt_id`, don't cascade;
-`domains.brand_id` and `page_facts.version_id` are set NULL; every other foreign key (`prompt_analyses.prompt_id`
-included) cascades on delete.
+Soft links (not enforced): `replies.answer_id` (its answer that counts), `pages.current_text_id`, `pages.alias_of`, the
+`url_key` of `organic_results`, `offers`, `ads` and `places` ↔ `pages.url_key`, `domains.domain` ↔ the `domain` of
+`pages` and of those four, `jobs.item_key` ↔ its item, `prompt_analyses.analysis` and `analysis_results.analysis` /
+`version` ↔ `analyses`. SQLite also has `answers_fts` (search index, keyed by `answer_id`). Foreign keys to
+`collections`, `pages` and `jobs`, and `replies.prompt_id`, don't cascade; `domains.brand_id` and `page_facts.text_id`
+are set NULL; every other foreign key (`prompt_analyses.prompt_id` included) cascades on delete.
+
+Two views:
+- **`current_answers`**: the answers that count, one per reply that has been read, with the collection each belongs to:
+  `answer_id`, `reply_id`, `collection_id`, `provider`, `due_at`, `ended_at`, `collected_on` (the date of `due_at`),
+  `prompt_id`, `engine`, `location`, `has_answer`, `answer_md`. A query that skips it counts a reply once per reading. A
+  figure also asks for `ended_at IS NOT NULL`.
+- **`source_details`**: their sources, with page, site and type ([Light analyses](#light-analyses)).
 
 Two kinds of derived data:
 - **Extracted** (`extraction.store.extract()`): what a raw reply contains: answer text, sources, quotes, organic
-  results, products, offers, ads, places, search queries. Written once when the answer arrives; rewritten only by a new
-  extractor version, **in place on each row's natural key**, so ids survive and analyses can point at them. A row the
-  fixed parser no longer produces is deleted, with what hangs off it.
+  results, products, offers, ads, places, search queries. Written once with the answer, and never changed: a newer parser
+  writes a new answer, only when asked to (`python src/rebuild.py extract`), and what pointed at the earlier one stays.
 - **Analysis**: brand mentions, the brands of products, ads and places, quote checks, light analyses, LLM analyses.
-  Reads extracted data, writes only its own tables; can be rebuilt at any time.
+  Reads extracted data, writes only its own tables; can be rebuilt at any time (of the answers that count).
 
 **What we track (configuration).** Edited in the app, logged in `config_changes`; the seed files fill only empty
 tables ([development.md](development.md#conventions)).
@@ -296,8 +316,9 @@ A brand rename updates `domain_labels.brand`. Past LLM results keep the old name
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `runs` | provider per collection day | `run_date`, `provider` (`oxylabs`, `brightdata`), `started_at`, `finished_at`, `status` (`running`, `done`, `partial`) |
-| `responses` | prompt × engine × location × sample in a run | `run_id`, `prompt_id`, `engine` (`chatgpt`, `gemini`, `google_ai_overview`, `google_ai_mode`), `location` (country code), `sample_no`, `status`, `attempts`, `request_id` (provider job id), `submitted_at`, `completed_at`, `error`, `model`, `answer_md`, `raw_json`, `extractor_version` (parser version that extracted it, `extraction.extractor_version()`), `extracted_hash` (hash of the extraction output: unchanged = nothing rewritten), `not_told` (JSON list, see [Concepts](#concepts); NULL = not extracted since the column exists), `cost` and `cost_unit` (`USD`, `credits`: every finished attempt, at the price of its day; empty until one finishes; [deployment.md](deployment.md#spending)) |
+| `collections` | provider × kind × time it stands for | `provider` (`oxylabs`, `brightdata`), `due_at`, `kind` (`scheduled`, `manual`), `started_at`, `ended_at` (NULL = under way) |
+| `replies` | prompt × engine × location × sample in a collection | `collection_id`, `prompt_id`, `engine` (`chatgpt`, `gemini`, `google_ai_overview`, `google_ai_mode`), `location` (country code), `sample_no`, `status` ([Reply](#reply)), `attempts` (times sent), `error` (why the last attempt failed, or why it can't be read), `request_id` (provider job id), `submitted_at`, `received_at`, `raw_json`, `cost` and `cost_unit` (`USD`, `credits`: every finished attempt, at the price of its day; empty until one finishes; [deployment.md](deployment.md#spending)), `answer_id` (the answer that counts; NULL = none) |
+| `reply_redirects` | Google redirect (`google.com/goto`) among a reply's sources | `id`, `reply_id`, `url` (the redirect), `target` (the page it leads to), `status` (`pending`, `resolved`, `failed` = no attempt left, `given_up` = not looked up: forbidden by the settings, or the next collection started), `attempts`, `error`, `cost` (USD, lookups through Oxylabs), `checked_at`. Unique: `reply_id`, `url`. Added when the reply is first read, looked up by `collection/redirects.py`, never deleted: the raw reply has only the redirect ([development.md](development.md#extraction)) |
 | `scheduler_state` | recurring task, or state the pipeline keeps | `task`, `last_started` (when it last ran), `version` (text or JSON); the rows are below |
 
 The `scheduler_state` rows:
@@ -307,36 +328,50 @@ The `scheduler_state` rows:
 | `collect` | `last_started`: the current collection slot, the first scheduled collection's time moved forward by whole intervals, so late ticks and manual runs don't shift the schedule |
 | `tick_heartbeat` | the last tick's time, core version, commit (hosted: the instance repository's), database and the keys it sees (never their values), as JSON in `version` |
 | `key_rejected` | the providers whose key was rejected, whose quota is used up or that can't be reached (Azure), and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected`, `quota used up` or `not reachable` (`storage/alerts.py`) |
-| `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of every parser's extractor version and `COVERS`, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick re-extracts, writes `coverage` and rebuilds brand matches, light analyses and quote checks |
+| `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of `urls.VERSION`, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick brings the pages' keys to the current rules and rebuilds brand matches, light analyses and quote checks |
 | `config` | `version`: `config_tables.config_version()` the last `analysis.apply_config()` applied |
 | `light` | when the light analyses were last rebuilt in full, and `analysis.light.version()` of that rebuild |
 
-The `responses.status` values (collection sets them; extraction only switches an answer between `done` and
-`no_answer`, when a new parser finds an answer where there was none or the reverse) are:
+### Reply
+
+A reply ends as `read`, `unreadable` or `failed`; its collection ends when all of its replies have (`replies.status`,
+written by `collection/`):
 
 | Status | Meaning |
 |---|---|
-| `queued` | Not sent yet. `error` "submit: …" when the provider was unreachable at the last try (no attempt used; the next tick sends it) |
+| `queued` | To be sent. `error` says why the last attempt failed, or "submit: …" when the provider couldn't be reached (no attempt used; the next tick sends it) |
 | `pending` | Sent, waiting for the provider |
-| `done` | Has an answer |
-| `no_answer` | Google showed no AI Overview. Left out of visibility figures. |
-| `failed` | Retried while `attempts < config.MAX_ATTEMPTS`. Also an Oxylabs AI Overview Google hadn't loaded or showed only part of (`error` "AI Overview not loaded" / "AI Overview truncated", see [Google answer text](#google-answer-text-oxylabs); a truncated one is kept as `done` on its last attempt), and a job whose polls kept failing for `config.POLL_ERROR_GRACE_S` (`error` "unanswered: …"). `error` "parse: …" = the reply is stored (`raw_json`) but couldn't be extracted: never sent again, re-extracted after the parser fix (`extract_all()`), then `done` |
+| `received` | Stored, and not read yet: normally for an instant. An AI Mode reply stays here while its redirects are looked up, one whose process was killed until the next tick reads it |
+| `read` | It has an answer (`answer_id`) |
+| `unreadable` | Stored, and no answer could be read from it: `error` says why ("parse: …", the parser fails on it; "AI Overview not loaded"; "the reply has no answer text"; "the reply has neither an AI Overview nor organic results"). Paid, so never sent again: a fixed parser reads it ([development.md](development.md#extraction)) |
+| `failed` | The provider gave nothing to keep in `config.MAX_ATTEMPTS` attempts, or it wasn't sent before the provider's next collection |
 
-**Extracted.** Written by `extraction.store.extract()` (see above).
+- **An attempt fails** when the provider refuses the question or reports a failed job; when its polls keep failing for
+  `config.POLL_ERROR_GRACE_S` ("unanswered: …"); when nothing has come `config.REPLY_WAIT_S` (24 hours) after it was
+  sent, whatever the polls say; and for an AI Overview that Google hadn't loaded or showed only part of ([Google answer
+  text](#google-answer-text-oxylabs)). The reply is then `queued` again, or `failed` after the last attempt.
+- **Only a provider's latest collection sends.** When its next one starts, what the older ones haven't sent is `failed`
+  ("not sent before the next collection"), and the redirects still waiting are given up, so their replies are read
+  without them. What was already sent is still received, for as long as any reply may take.
+- **By hand**, a `failed` reply of the latest collection can be sent again (Pipeline page). Its answer joins the
+  collection's figures; `ended_at` stays.
+
+**Extracted.** Written by `extraction.store.extract()` (see above): an answer and its parts, in one transaction with its
+brand mentions and light analyses.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `sources` | page an AI answer uses | `id`, `response_id`, `page_id` (→ `pages`), `url` (the first address the engine gave for the page, raw: tracking tags and `#:~:text=` fragments kept; any other is only in the reply), `role`, `marked`, `linked`, `rank` ([Concepts](#concepts)), `title` (of a page only linked: the link's text), `source_name` (the engine's label for the site), `description` (the summary the engine showed). Unique: `response_id`, `page_id` |
+| `answers` | reading of a reply | `reply_id`, `parser_version` (`extraction.parser_version()`), `extracted_at`, `has_answer` (0 = Google showed no AI Overview), `answer_md`, `model`, `not_told` (JSON list, see [Concepts](#concepts)) |
+| `sources` | page an AI answer uses | `id`, `answer_id`, `page_id` (→ `pages`), `url` (the first address the engine gave for the page, raw: tracking tags and `#:~:text=` fragments kept; any other is only in the reply), `role`, `marked`, `linked`, `rank` ([Concepts](#concepts)), `title` (of a page only linked: the link's text), `source_name` (the engine's label for the site), `description` (the summary the engine showed). Unique: `answer_id`, `page_id` |
 | `quotes` | quote attached to a source | `id`, `source_id`, `kind` (`page`, `answer`), `text`, `position` |
-| `organic_results` | Google organic result of an AI Overview search | `id`, `response_id`, `rank` (the order among the results kept, 1 = first, unique per answer; not Google's own position number, which counts what isn't kept), `url`, `url_key` (to compare with `pages.url_key`; no `pages` row), `domain`, `title` |
-| `products` | product card of an answer or results page | `id`, `response_id`, `placement`, `position` (the reply's order within the placement; carousels follow one another), `name`, `description`, `rating`, `reviews` (how many), `badge` (the engine's label, "Gardener's choice"). Unique: `response_id`, `placement`, `position` |
+| `organic_results` | Google organic result of an AI Overview search | `id`, `answer_id`, `rank` (the order among the results kept, 1 = first, unique per answer; not Google's own position number, which counts what isn't kept), `url`, `url_key` (to compare with `pages.url_key`; no `pages` row), `domain`, `title` |
+| `products` | product card of an answer or results page | `id`, `answer_id`, `placement`, `position` (the reply's order within the placement; carousels follow one another), `name`, `description`, `rating`, `reviews` (how many), `badge` (the engine's label, "Gardener's choice"). Unique: `answer_id`, `placement`, `position` |
 | `offers` | merchant's price for a product | `id`, `product_id`, `position`, `merchant`, `price`, `price_before` (the price struck through), `currency` (see [Prices](#prices)), `url`, `url_key`, `domain`. Unique: `product_id`, `position` |
-| `ads` | ad of an answer or results page | `id`, `response_id`, `placement`, `position`, `kind`, `advertiser`, `title`, `description`, `price`, `price_before`, `currency`, `url`, `url_key`, `domain`. Unique: `response_id`, `placement`, `position` |
-| `places` | place on an answer's map | `id`, `response_id`, `placement`, `position`, `name`, `category`, `rating`, `reviews`, `price` (a level, "$$", or a range, as shown), `address`, `website` (the place's own; `url_key` and `domain` are its), `url_key`, `domain`, `url` (the listing the engine took it from). Unique: `response_id`, `placement`, `position` |
-| `search_queries` | search run for an answer | `id`, `response_id`, `position`, `text`. Unique: `response_id`, `position` |
-| `coverage` | provider × engine × object its replies can hold | `provider`, `engine`, `object`, `since` (NULL = only documented). A copy of the parsers' `COVERS`, written by `extraction.store.write_coverage()` in every rebuild |
-| `source_redirects` | Google redirect (`google.com/goto`) among an answer's sources | `id`, `response_id`, `url` (the redirect), `target` (the page it leads to), `status` (`pending`, `resolved`, `failed` = no attempt left: the answer lacks that source), `attempts`, `error`, `cost` (USD, lookups through Oxylabs), `checked_at`. Unique: `response_id`, `url`. Added by `extract()`, resolved by `collection/redirects.py`, never deleted: the raw reply has only the redirect ([development.md](development.md#extraction)) |
-| search index | answer | SQLite: the FTS5 table `answers_fts`. Postgres: the generated column `responses.answer_tsv` (English stemming, GIN index). |
+| `ads` | ad of an answer or results page | `id`, `answer_id`, `placement`, `position`, `kind`, `advertiser`, `title`, `description`, `price`, `price_before`, `currency`, `url`, `url_key`, `domain`. Unique: `answer_id`, `placement`, `position` |
+| `places` | place on an answer's map | `id`, `answer_id`, `placement`, `position`, `name`, `category`, `rating`, `reviews`, `price` (a level, "$$", or a range, as shown), `address`, `website` (the place's own; `url_key` and `domain` are its), `url_key`, `domain`, `url` (the listing the engine took it from). Unique: `answer_id`, `placement`, `position` |
+| `search_queries` | search run for an answer | `id`, `answer_id`, `position`, `text`. Unique: `answer_id`, `position` |
+| `coverage` | provider × engine × object its replies can hold | `provider`, `engine`, `object`, `since` (NULL = only documented). A copy of the parsers' `COVERS`, written by `extraction.store.write_coverage()` when a process that reads or shows answers starts |
+| search index | answer | SQLite: the FTS5 table `answers_fts`. Postgres: the generated column `answers.answer_tsv` (English stemming, GIN index). |
 
 The `url_key` and `domain` of an offer, an ad or a place are there to compare with `pages` and `domains`: they create no
 `pages` row, so nothing fetches them. Both are NULL without a URL and for Google's own links (its product viewer,
@@ -350,13 +385,13 @@ SQLite the FTS5 query syntax as typed, so the same query can behave differently 
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `mentions` | tracked brand named in an answer | `response_id`, `brand_id`, `first_pos` (1 = first tracked brand named), `mention_count`, `snippet` (text around the first match) |
+| `mentions` | tracked brand named in an answer | `answer_id`, `brand_id`, `first_pos` (1 = first tracked brand named), `mention_count`, `snippet` (text around the first match) |
 | `product_brands`, `ad_brands`, `place_brands` | tracked brand in a product, an ad or a place | `product_id` / `ad_id` / `place_id`, `brand_id`. Same patterns as `mentions` (`analysis.mentions.object_brands()`); an ad's advertiser and title are matched each on its own |
-| `quote_checks` | page quote × version of its page | `quote_id`, `version_id`, `found` (0/1): whether the passage is on that version (`analysis.quotes.check_quotes()`, against the source's page or the page it is an alias of) |
+| `quote_checks` | page quote × text of its page | `quote_id`, `text_id`, `found` (0/1): whether the passage is in that text (`analysis.quotes.check_quotes()`, against the source's page or the page it is an alias of) |
 | `domains` | domain of a page, organic result, offer, ad, place or fetch | `type` (see [Domain types](#domain-types)), `brand_id` (role `official`: its owner; `reseller`: the brand it resells). Also the scraper's `route` (learned start route: Oxylabs after direct was blocked twice) and `blocked_count` |
 | `domain_types` | domain type the instance declares | `type`, `type_group`, `role`: a copy of `settings.yaml`'s declaration, made equal to it at every start, so that `source_details` can join it. Not copied between databases |
 | `page_facts` | page | see [Light analyses](#light-analyses) |
-| `answer_facts` | answer with status `done` | see [Light analyses](#light-analyses) |
+| `answer_facts` | answer with a text | see [Light analyses](#light-analyses) |
 | `source_facts` | source | `age_days`: see [Light analyses](#light-analyses) |
 
 **Durable.** Only added to, by extraction and the scraper: never deleted, so whatever hangs off a page (sources,
@@ -364,7 +399,7 @@ the scraper's content) survives.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `pages` | page that is a source of an answer (organic results, offers, ads and places don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`. The scraper's state: `status` (NULL = never fetched, also when put off for want of Oxylabs requests, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`; `oxylabs_youtube`, `oxylabs_reddit`: a [site method](development.md#site-methods)), `http_status` (the site's own; NULL when an Oxylabs reply names none), `last_fetched`, `next_fetch` (due again: a failed fetch's retry, a page put off by a run without Oxylabs requests left, whatever its status, or made due by hand; no scheduled refetch), `attempts` (failed fetches in a row), `last_error`, `current_version_id`, `alias_of` (the page a redirect or canonical link points to, or the one with the clean address of the same video or thread) |
+| `pages` | page that is a source of an answer (organic results, offers, ads and places don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`. The scraper's state: `status` (NULL = never fetched, also when put off for want of Oxylabs requests, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`; `oxylabs_youtube`, `oxylabs_reddit`: a [site method](development.md#site-methods)), `http_status` (the site's own; NULL when an Oxylabs reply names none), `last_fetched`, `next_fetch` (due again: a failed fetch's retry, a page put off by a run without Oxylabs requests left, whatever its status, or made due by hand; no scheduled refetch), `attempts` (failed fetches in a row), `last_error`, `current_text_id`, `alias_of` (the page a redirect or canonical link points to, or the one with the clean address of the same video or thread) |
 
 `url_key` (`common.urls.url_key()`) is the URL with `https`, a lower-case host without `www.` or a default port, no
 fragment, tracking tags or shop state (`common.urls.TRACKING`: `utm_*`, `gclid`, `fbclid`, `srsltid`, `mc_*`, `ref`,
@@ -373,16 +408,16 @@ fragment, tracking tags or shop state (`common.urls.TRACKING`: `utm_*`, `gclid`,
 page whichever variant or price list the link opened; product options such as `sku`, `size`, `color` and `lang` stay),
 the other parameters sorted, uniform percent-encoding, and no trailing `/` except on the root. It never follows
 redirects or `rel=canonical` (those need a fetch: the scraper records them as aliases, `pages.alias_of`), so it stays
-a pure function of the URL given and re-extraction is deterministic. It identifies a page in `pages`, so its rules are
-pinned by `tests/test_urls.py`, and re-extraction finds a source's page by it.
+a pure function of the URL given: every reading of a reply finds the same pages. Its rules are pinned by
+`tests/test_urls.py`.
 
-**When the rules change**, `common.urls.VERSION` is bumped. The rebuild (the tick's, after a deploy, or
-`python src/rebuild.py`) then runs `extraction.store.remap_pages()` before re-extracting: each page's key is recomputed from its
-old key. A page whose new key is free takes it in place. If another page already has it, the two are one page: the one
-with a fetched version, or the one the other already redirects to, keeps (or takes, by swapping keys) the new key, the
-other becomes its alias (`status` `alias`, `alias_of`), as a redirect would; its aliases follow. Ids never change, so
+**When the rules change**, `common.urls.VERSION` is bumped. The rebuild (the tick's, after a deploy, or `python
+src/rebuild.py`) then runs `extraction.store.remap_pages()` first: each page's key is recomputed from its old key. A
+page whose new key is free takes it in place. If another page already has it, the two are one page: the one with a
+fetched version, or the one the other already redirects to, keeps (or takes, by swapping keys) the new key, the other
+becomes its alias (`status` `alias`, `alias_of`), as a redirect would; its aliases follow. Ids never change, so
 versions, analyses and sources stay attached; nothing is fetched again. `pages.url` and the `url_key` of
-`organic_results`, `offers`, `ads` and `places` follow the new rules too. A second run changes nothing.
+`organic_results`, `offers`, `ads` and `places` follow the new rules too. Done again, it changes nothing.
 
 ### Tracing a page back to its answers
 
@@ -390,20 +425,20 @@ Every fetched page leads back to why it was fetched: which answers used it, what
 trace is kept by keys, never by copies:
 
 ```
-page_versions ─► pages (and the pages that are its aliases) ─► sources ─► responses ─► prompts, runs
-   text_md                                                      quotes      answer_md     (date, provider, engine)
-   fetched_at                                                   role, rank
+page_texts ─► pages (and the pages that are its aliases) ─► sources ─► current_answers ─► prompts, collections
+   text_md                                                   quotes      answer_md           (date, provider, engine)
+   fetched_at                                                role, rank
 ```
 
 - **Nothing from the sources is copied into the scraper's tables.** Quotes and counts are read from `sources` and
-  `quotes` when needed, so they stay right when a parser fix re-extracts them.
+  `quotes` when needed, of the answers that count, so they stay right when replies are read again.
 - **`url_key` is the link**, so it must stay stable (above, after the `pages` table): `pages` and the scraped content
-  behind them are kept across re-extractions.
-- **The version that applies to an answer** is the last one fetched on or before the answer's run date; if there is
+  behind them are kept whenever replies are read again.
+- **The version that applies to an answer** is the last one fetched on or before the answer's date; if there is
   none, the first one after, flagged `fetched_after_answer` (the text may differ from what the engine saw).
   `quote_checks` says whether each page quote is on each version.
 
-`page_context(con, f, version_id)` in `dashboard/queries/sources.py` assembles this per page version: the page, its
+`page_context(con, f, text_id)` in `dashboard/queries/sources.py` assembles this per page text: the page, its
 versions, brands found, links to our sites (from the perspective of the filters `f`), and every source of it or of its
 aliases with the answer, prompt, engine, date, first URL as given, its answer quotes, and its page quotes with `found`
 (on this version) and `found_at_answer` (on the version that applied).
@@ -448,12 +483,12 @@ The role belongs to the engine, whichever provider scrapes it; where to read it 
 | AI Mode | cited, marked | `citations[].urls[]`, redirects swapped for their page; title and site name from `links[]` | `citations[]` (home pages only) |
 | | cited, linked | none | `links_attached[]` |
 
-**ChatGPT on Oxylabs is read twice.** The stream's marks and the `text` origin must name the same pages. The roles of the
-whole answer are unknown when they don't, or when the answer shows source chips and neither names a page: an answer
+**ChatGPT on Oxylabs is read twice.** The stream's marks and the `text` origin must name the same pages. The roles of
+the whole answer are unknown when they don't, or when the answer shows source chips and neither names a page: an answer
 missing from a figure is better than one that counts everything the search found as cited. Source health then flags the
-run ([deployment.md](deployment.md#the-tick), "Source health"). When only one of the two can be read, it is used. Pages whose only
-origin is `images`, `shopping` or `offers` are no sources. Replies from before 18 November 2026 have no origins: the
-stream alone gives their cited and listed pages, and `listed` is not told where it holds no search.
+collection ([deployment.md](deployment.md#the-tick), "Source health"). When only one of the two can be read, it is used.
+Pages whose only origin is `images`, `shopping` or `offers` are no sources. Replies from before 18 November 2026 have no
+origins: the stream alone gives their cited and listed pages, and `listed` is not told where it holds no search.
 
 **Gemini on Bright Data**: when a citation lacks the `cited` flag, the answer's roles are unknown.
 
@@ -495,13 +530,13 @@ and the organic results.
   button labels glued before a text ("Call Directions Website Best for…") are stripped only before a capitalised
   word, so "Call ahead to book" keeps its first word (`strip_buttons()`).
 - **Incomplete AI Overviews are collected again** (`incomplete()` in `extraction/parsers/oxylabs.py`, checked when a
-  job is fetched): the job fails, so the tick's `--retry-failed` resends it. *Not loaded* (~15% of pages: "Loading..."
+  reply arrives): the attempt fails, and the question is sent again. *Not loaded* (~15% of pages: "Loading..."
   / "Show more" where the overview should be, sometimes after "Can't generate an AI overview right now. Try again
-  later."; the json then shows none, which would otherwise read as `no_answer`) stays `failed` after the last attempt.
-  *Truncated* (Google itself showed only part): the answer's last line ends with ":", or is a short line (under 80
-  characters, not a list item or table row) without closing punctuation, i.e. a title with nothing under it; or
-  "Loading..." follows within 300 characters after the answer's end marker (only the first sentence loaded). A
-  truncated answer is stored as it is on the last attempt.
+  later."; the json then shows none, which would otherwise read as no AI Overview): on the last attempt the reply is kept
+  as `unreadable`. *Truncated* (Google itself showed only part): the answer's last line ends with ":", or is a short
+  line (under 80 characters, not a list item or table row) without closing punctuation, i.e. a title with nothing under
+  it; or "Loading..." follows within 300 characters after the answer's end marker (only the first sentence loaded). On
+  the last attempt a truncated reply is read as it is.
 - **No markdown, no place names.** An answer stored without the `markdown` output has unnamed place cards. The json can't recover them: the cards' references point to "Google" or to the
   article backing them, never to the place, and sometimes to another brand, which would make a false mention.
 
@@ -518,14 +553,14 @@ from the full markdown. An answer without images is stored as it is.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `page_versions` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown; of a video its title, description and transcript, of a thread its post and comments), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (current version only: gzip HTML, or on a [site method](development.md#site-methods)'s route its JSON reply, a Reddit one without its users), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs, and for YouTube), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; another than the current one: read again by `rebuild.py pages`) |
-| `page_mentions` | tracked brand named in a page version | `version_id`, `brand_id`, `first_pos`, `mention_count`, `snippet` |
+| `page_texts` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown; of a video its title, description and transcript, of a thread its post and comments), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (current version only: gzip HTML, or on a [site method](development.md#site-methods)'s route its JSON reply, a Reddit one without its users), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs, and for YouTube), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; another than the current one: read again by `rebuild.py pages`) |
+| `page_mentions` | tracked brand named in a page text | `text_id`, `brand_id`, `first_pos`, `mention_count`, `snippet` |
 
 **Job queue.** Written by `jobqueue.py` and the tasks, worked by `tick.py`.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: `<analysis>:<response id>:<md5 of answer_md, 16 hex>`, `<analysis>:<page id>:<version id>`, `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue since its version was no longer current), `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `output` (validated JSON), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at`, `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
+| `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: `<analysis>:<answer id>:<md5 of answer_md, 16 hex>`, `<analysis>:<page id>:<text id>`, `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue since its version was no longer current), `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `output` (validated JSON), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at`, `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
 | `logs` | run of the tick or a CLI script | `source` (`tick`, `collect`, `scraper`, `llm_analysis`, `rebuild`), `started_at`, `finished_at` (NULL = running or killed), `status` (`running`, `ok`, `error`), `summary`, `text` (all its output; `storage/logs.py`) |
 | `llm_batches` | Azure OpenAI batch | `batch_id`, `task`, `model`, `n_jobs`, `submitted_at`, `status` (Azure's, as last polled; `gone` = Azure answered 404, its jobs queued again), `polled_at`, `finished_at`, `request_counts` (JSON), `errors`, `input_gz` / `output_gz` (the request and result lines, gzip) |
 
@@ -546,15 +581,16 @@ tasks `analyse_answer` and `analyse_page` (`tasks/analyse.py`); [llm_analysis.md
 | Table | One row per | Main columns |
 |---|---|---|
 | `analyses` | analysis × version | `name`, `version` (hash of config, prompt and schema), `is_current` (the one the sweep uses), `config` (`analysis.yaml` as JSON), `prompt`, `schema` (JSON, with its placeholders), `created_at` |
-| `prompt_analyses` | prompt × analysis switched on | `prompt_id`, `analysis`, `since` (UTC date switched on: answers from runs on or after it are analysed) |
-| `analysis_results` | analysis × item | `id`, `analysis`, `version`, `item_type` (`answer`, `page`), `response_id` (answer) or `version_id` (page version), `job_id`, `model`, `status` (`ok`; `false_match`: every trigger brand found is a false match confirmed by hand, left out of figures), `output` (the validated JSON), `created_at` |
-| `confirmed_false_matches` | brand × item confirmed by hand as a false match on Data quality (what a confirmation does: [llm_analysis.md](llm_analysis.md#results)) | `item_type` (`answer`, `page`), `item_id` (response id or page version id), `brand`, `editor`, `at` |
+| `prompt_analyses` | prompt × analysis switched on | `prompt_id`, `analysis`, `since` (UTC date switched on: answers of collections on or after it are analysed) |
+| `analysis_results` | analysis × item | `id`, `analysis`, `version`, `item_type` (`answer`, `page`), `answer_id` (answer) or `text_id` (page text), `job_id`, `model`, `status` (`ok`; `false_match`: every trigger brand found is a false match confirmed by hand, left out of figures), `output` (the validated JSON), `created_at` |
+| `confirmed_false_matches` | brand × item confirmed by hand as a false match on Data quality (what a confirmation does: [llm_analysis.md](llm_analysis.md#results)) | `item_type` (`answer`, `page`), `item_id` (answer id or page text id), `brand`, `editor`, `at` |
 | `analysis_fields` | value in a result | `result_id`, `record` (top-level list or object; `''` for a top-level scalar), `position` (1… in a list of objects, else 0), `field` (path inside, dots between levels), `n` (1… in a list of scalars, else 0), `value` (text; booleans `true` / `false`) |
 
-Deleting a `responses` row deletes its sources (with their quotes and checks), organic results, products (with
-their offers), ads, places, search queries, mentions and analysis results (not its pages). Deleting a brand (in the app)
-deletes its mentions and its rows in `product_brands`, `ad_brands` and `place_brands`; its domain labels lose it. A
-brand named by a current analysis can be neither renamed nor deleted.
+Deleting a `replies` row deletes its redirects and its answers; deleting an `answers` row, its sources (with their
+quotes and checks), organic results, products (with their offers), ads, places, search queries, mentions and analysis
+results (not its pages). Deleting a brand (in the app) deletes its mentions and its rows in `product_brands`,
+`ad_brands` and `place_brands`; its domain labels lose it. A brand named by a current analysis can be neither renamed
+nor deleted.
 
 ### Light analyses
 
@@ -562,7 +598,7 @@ Cheap, deterministic facts (no LLM, no fetch) in `analysis/light.py`, written wh
 when brands, labels or a rule change (where they run, the `VERSION` bump: [development.md](development.md#light-analyses)).
 
 `page_facts`, one row per page (an alias page gets its target's content; a page never fetched gets only its type, from
-the URL rules): `version_id`, `page_type`, and of the version's text (`analysis/text.py`) `words` (plain text, Markdown
+the URL rules): `text_id`, `page_type`, and of the version's text (`analysis/text.py`) `words` (plain text, Markdown
 and URLs removed) and `question_headings` (headings ending in `?`).
 
 `page_type` (`analysis/pages.py`), the first rule that matches. The instance's words are those of its `page_words`
@@ -584,15 +620,15 @@ and URLs removed) and `question_headings` (headings ending in `?`).
 7. `article`: types Article, NewsArticle, BlogPosting or `og:type` article; or dated (`published`) with 300+ words.
 8. Otherwise `other`.
 
-`answer_facts`, one row per `done` answer: `words` (as above, of `answer_md`) and `n_cited` (the pages it cites).
+`answer_facts`, one row per answer with a text: `words` (as above, of `answer_md`) and `n_cited` (the pages it cites).
 
-`source_facts`, one row per source: `age_days` (the answer's run date minus the page's `published` date, from its
+`source_facts`, one row per source: `age_days` (the answer's date minus the page's `published` date, from its
 current version; NULL if unknown or later than the answer; approximate, as the current version may be later than
 the one the engine saw; known only for fetched, dated pages).
 
-The view **`source_details`** joins every source with its answer (engine, provider, run date), page, domain
-(`domain_type`, `type_group`, `domain_role`, `domain_brand`, `owner`), `page_type` and `age_days`. Shares of cited sites
-are counted from it: **a site counts once per answer**, however many of its pages the answer cites
+The view **`source_details`** joins every source of the answers that count with its answer (engine, provider, date),
+page, domain (`domain_type`, `type_group`, `domain_role`, `domain_brand`, `owner`), `page_type` and `age_days`. Shares
+of cited sites are counted from it: **a site counts once per answer**, however many of its pages the answer cites
 ([example](#example-share-of-cited-sites-by-owner-and-domain-type-per-engine)).
 
 ### Domain types
@@ -632,7 +668,7 @@ brand, the dashboard and the MCP server show the `ours` sites of your other bran
 - **Page types** are rules on the URL, the page's metadata and its headings: reliable for `home` and `listing`,
   rougher for `article` and `other`, where guides, company pages and FAQs blur.
 - **`age_days`** is known for about a fifth of sources (fetched pages with a published date).
-- **An engine's error message can be stored as an answer** (a Gemini "Sorry, something went wrong" as `done`): it
+- **An engine's error message can be stored as an answer** (a Gemini "Sorry, something went wrong"): it
   counts as an answer naming no brand.
 - **An ad card inside an answer can count as a mention** (a marketplace's "<Brand> offers" card in
   ChatGPT's answer text). The ads ChatGPT gives apart (`ads`) never do.
@@ -651,16 +687,15 @@ The share of answered, non-branded prompts that mention your brand, by provider 
 dashboard's "Visibility, non-branded".
 
 ```sql
-SELECT ru.provider, r.engine,
-       AVG(CASE WHEN m.response_id IS NOT NULL THEN 1.0 ELSE 0 END) AS visibility,
+SELECT a.provider, a.engine,
+       AVG(CASE WHEN m.answer_id IS NOT NULL THEN 1.0 ELSE 0 END) AS visibility,
        COUNT(*) AS answers
-FROM responses r
-JOIN runs ru ON ru.id = r.run_id
-JOIN prompts p ON p.id = r.prompt_id
-LEFT JOIN mentions m ON m.response_id = r.id
+FROM current_answers a
+JOIN prompts p ON p.id = a.prompt_id
+LEFT JOIN mentions m ON m.answer_id = a.answer_id
      AND m.brand_id = (SELECT id FROM brands WHERE name = 'Your Brand')
-WHERE r.status = 'done' AND p.branded = 0
-GROUP BY ru.provider, r.engine
+WHERE a.has_answer = 1 AND a.ended_at IS NOT NULL AND p.branded = 0
+GROUP BY a.provider, a.engine
 ORDER BY 1, 2;
 ```
 
@@ -669,12 +704,12 @@ ORDER BY 1, 2;
 Pages cited by the most answers, with the engines citing them and one passage they quoted.
 
 ```sql
-SELECT p.url, p.domain, COUNT(DISTINCT s.response_id) AS answers,
-       COUNT(DISTINCT r.engine) AS engines,
+SELECT p.url, p.domain, COUNT(DISTINCT s.answer_id) AS answers,
+       COUNT(DISTINCT a.engine) AS engines,
        MAX(q.text) AS a_page_quote
 FROM sources s
 JOIN pages p ON p.id = s.page_id
-JOIN responses r ON r.id = s.response_id
+JOIN current_answers a ON a.answer_id = s.answer_id
 LEFT JOIN quotes q ON q.source_id = s.id AND q.kind = 'page'
 WHERE s.role = 'cited'
 GROUP BY p.id, p.url, p.domain
@@ -687,10 +722,10 @@ LIMIT 20;
 For an analysis whose schema has a `risks` list of objects with a `risk` field:
 
 ```sql
-SELECT r.engine, f.value AS risk, COUNT(DISTINCT x.id) AS answers
+SELECT a.engine, f.value AS risk, COUNT(DISTINCT x.id) AS answers
 FROM analysis_results x
 JOIN analysis_fields f ON f.result_id = x.id AND f.record = 'risks' AND f.field = 'risk'
-JOIN responses r ON r.id = x.response_id
+JOIN current_answers a ON a.answer_id = x.answer_id
 WHERE x.analysis = 'my_analysis' AND x.status = 'ok'
 GROUP BY 1, 2 ORDER BY 1, 3 DESC;
 ```
@@ -698,12 +733,13 @@ GROUP BY 1, 2 ORDER BY 1, 3 DESC;
 ## Example: our passages that engines quote, and whether they are still there
 
 ```sql
-SELECT p.url, q.text AS passage, COUNT(DISTINCT s.response_id) AS answers, k.found AS on_current_version
+SELECT p.url, q.text AS passage, COUNT(DISTINCT s.answer_id) AS answers, k.found AS on_current_text
 FROM quotes q
 JOIN sources s ON s.id = q.source_id
+JOIN current_answers a ON a.answer_id = s.answer_id
 JOIN pages p ON p.id = s.page_id
 JOIN pages t ON t.id = COALESCE(p.alias_of, p.id)
-LEFT JOIN quote_checks k ON k.quote_id = q.id AND k.version_id = t.current_version_id
+LEFT JOIN quote_checks k ON k.quote_id = q.id AND k.text_id = t.current_text_id
 WHERE q.kind = 'page' AND p.domain LIKE '%yourbrand.com'
 GROUP BY p.url, q.text, k.found
 ORDER BY answers DESC;
@@ -715,7 +751,7 @@ A site counts once per answer, however many of its pages it cites.
 
 ```sql
 WITH sites AS (
-    SELECT DISTINCT response_id, engine, domain, domain_type, owner
+    SELECT DISTINCT answer_id, engine, domain, domain_type, owner
     FROM source_details WHERE role = 'cited'
 )
 SELECT engine, owner, domain_type, COUNT(*) AS answer_sites,
@@ -730,10 +766,10 @@ ORDER BY engine, answer_sites DESC;
 `url_key` matches the two, whatever the address each gave.
 
 ```sql
-SELECT o.response_id, o.rank AS organic_rank, o.url, s.rank AS aio_source_rank
+SELECT o.answer_id, o.rank AS organic_rank, o.url, s.rank AS aio_source_rank
 FROM organic_results o
-JOIN responses r ON r.id = o.response_id AND r.status = 'done'
+JOIN current_answers a ON a.answer_id = o.answer_id AND a.has_answer = 1
 LEFT JOIN pages p ON p.url_key = o.url_key
-LEFT JOIN sources s ON s.page_id = p.id AND s.response_id = o.response_id AND s.role = 'cited'
-ORDER BY o.response_id, o.rank;
+LEFT JOIN sources s ON s.page_id = p.id AND s.answer_id = o.answer_id AND s.role = 'cited'
+ORDER BY o.answer_id, o.rank;
 ```

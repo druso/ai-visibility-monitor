@@ -16,7 +16,7 @@ last), sync-only analyses (`models` with only `sync`) through a pool of parallel
     python src/llm_analysis.py --reanalyse        # also queue items analysed by an older version
 
     python src/llm_analysis.py --analysis my_analysis --item 3087    # one sync request on answer 3087, printed,
-    python src/llm_analysis.py --analysis my_analysis --item p1120   # ... or on page version 1120; not stored
+    python src/llm_analysis.py --analysis my_analysis --item p1120   # ... or on page text 1120; not stored
     python src/llm_analysis.py --analysis my_analysis --switch on --prompts 1-25,48   # from today on
     python src/llm_analysis.py --analysis my_analysis --switch off --prompts all
     python src/llm_analysis.py --analysis my_analysis --backfill --from 2026-10-22 [--to ...] [--prompts ...]
@@ -148,7 +148,7 @@ def backfill(con, d, args):
 
 
 def one_item(con, d, item):
-    """One sync request on an answer (`3087`, `a3087`) or page version (`p1120`); the reply printed, not stored."""
+    """One sync request on an answer (`3087`, `a3087`) or page text (`p1120`); the reply printed, not stored."""
     item_type, item_id = ("page", int(item[1:])) if item.startswith("p") else ("answer", int(item.lstrip("a")))
     if item_type not in d["config"]["applies_to"]:
         raise SystemExit(f"{d['name']} does not apply to {item_type}s.")
@@ -207,7 +207,7 @@ def main():
     ap.add_argument("--reanalyse", action="store_true", help="also queue items analysed by an older version")
     ap.add_argument("--analysis", help="the analysis for --item, --switch and --backfill; with --publish, the "
                                          "analysis to publish for when it is not --eval's")
-    ap.add_argument("--item", help="answer id (3087) or page version id (p1120): one sync request, printed")
+    ap.add_argument("--item", help="answer id (3087) or page text id (p1120): one sync request, printed")
     ap.add_argument("--switch", choices=["on", "off"], help="switch the analysis on (from today) or off for --prompts")
     ap.add_argument("--backfill", action="store_true",
                     help="queue earlier items of the analysis with no result of its current version")

@@ -33,34 +33,32 @@ to wake up: if the first call fails, ask again.
 - "What actions does the dashboard recommend?"
 
 **How to read the figures** (Claude is told the same): figures cover a window of ISO weeks (4 by default, ending with
-the latest run) and come with `k` of `n` and a 95% interval (none on share of voice and citation share); a change is
-shown only when it is statistically significant; "us" is your brands as one, or the instance's default perspective
-when it sets one (`get_overview` and `list_brands` say `default_perspective`; every window tool's `filters.us`, and
-`us` in `get_page`, `get_answer` and `list_prompts`, say whose figures they are; `perspective` picks another brand of
-yours, or `"Our brands"` for all of them as one; under one brand, `get_metric` and `get_examples` refuse
-`"Our brands"` as a brand and name that `perspective`); under one brand, the sites of your other brands are
-`our_other_brands` in `get_sources`, neither `ours` nor `third_party`; the share of answers citing a site is out of
-the answers that cite any source;
-headline figures leave out the prompts that name us and the searches where Google showed no AI answer; `get_analysis`
-and `get_examples` read the prompts that name us with `prompts: "branded"` (default `"non-branded"`; the reply's
-`filters.prompts` says which; answers only, not cited pages or citations), and the two are never pooled or compared;
-`get_analysis` with an enum field and `by: "prompt_id"` gives, per prompt, how many of its `n` analysed answers have
-each value; an LLM field "not yet evaluated" has unknown accuracy; an LLM
-analysis's figures are refused under a perspective it isn't about (an analysis of your main brand, read from a
-second brand's perspective: ask with `perspective: "Our brands"` or that brand); the analysis tools read the main analysis unless asked for another by name
+the latest collection) and come with `k` of `n` and a 95% interval (none on share of voice and citation share); a change
+is shown only when it is statistically significant; "us" is your brands as one, or the instance's default perspective
+when it sets one (`get_overview` and `list_brands` say `default_perspective`; every window tool's `filters.us`, and `us`
+in `get_page`, `get_answer` and `list_prompts`, say whose figures they are; `perspective` picks another brand of yours,
+or `"Our brands"` for all of them as one; under one brand, `get_metric` and `get_examples` refuse `"Our brands"` as a
+brand and name that `perspective`); under one brand, the sites of your other brands are `our_other_brands` in
+`get_sources`, neither `ours` nor `third_party`; the share of answers citing a site is out of the answers that cite any
+source; headline figures leave out the prompts that name us and the searches where Google showed no AI answer;
+`get_analysis` and `get_examples` read the prompts that name us with `prompts: "branded"` (default `"non-branded"`; the
+reply's `filters.prompts` says which; answers only, not cited pages or citations), and the two are never pooled or
+compared; `get_analysis` with an enum field and `by: "prompt_id"` gives, per prompt, how many of its `n` analysed
+answers have each value; an LLM field "not yet evaluated" has unknown accuracy; an LLM analysis's figures are refused
+under a perspective it isn't about (an analysis of your main brand, read from a second brand's perspective: ask with
+`perspective: "Our brands"` or that brand); the analysis tools read the main analysis unless asked for another by name
 (`get_overview` names it). Ask Claude for the window and the `n` of any figure you plan to repeat.
 
 **When our own set-up changed.** `get_metric` in mode `compare` gives `setup_changes`, null or:
 
-- `runs`: how many finished runs the two windows have together for that metric;
-- `prompts` (`number`, `runs`) and `engines` (`engine`, `runs`): those in only some of these runs, with how many.
-  Prompts are those of the metric: all for `ai_answer_rate`, those the analysis was on for with `headline_rate`,
+- `collections`: how many ended collections the two windows have together for that metric;
+- `prompts` (`number`, `collections`) and `engines` (`engine`, `collections`): those in only some of these, with how
+  many. Prompts are those of the metric: all for `ai_answer_rate`, those the analysis was on for with `headline_rate`,
   else the non-branded ones;
 - `text`: the sentence the dashboard's Overview shows, which Claude is told to say with the change.
 
-Null means that every prompt and engine was in every run, or that one window has no finished run to compare
-(none at all, or only one still being collected). It says that the set-up changed, not how much of a change comes from
-it. What counts:
+Null means that every prompt and engine was in every collection, or that one window has no ended collection to compare.
+It says that the set-up changed, not how much of a change comes from it. What counts:
 [development.md](development.md#dashboard).
 
 **Rules that are off.** `get_actions` gives `rules_off`, a list of `{rule, reason}` (empty when every rule is on): the
@@ -72,16 +70,22 @@ do". The reason is read after the rule's name: "Lift us on a page is" "off: …"
 **The version.** `get_overview` gives `core_version`, the version of the core this server runs
 ([deployment.md](deployment.md#the-image)).
 
+**A collection under way** is in no figure until it ends. `get_overview` says so in `under_way` (how many replies are
+in), null when there is none; `collections_by_provider` and the default window count only ended ones.
+
+**An answer read again.** A reply can be read again by a newer parser, which gives a new answer with another id; only
+that one is in the figures. `get_answer` still gives the earlier one, with `replaced_by`: the id of the answer that
+counts.
+
 **Engines that lost their sources.** `get_overview` gives `source_health`
 ([deployment.md](deployment.md#the-tick), "Source health"), so that Claude says it before giving that engine's
 citation figures:
 
-- `latest`: the state of the latest finished run of each provider and engine. Only `ok` means that run
-  (`run_date`) was checked and normal; `sources pending`, `not enough history` and `too few answers` mean not judged. A
-  later unfinished run isn't judged, though the figures already include its answers.
-- `flagged`: the runs with `no sources`, `sources fell` or `roles unknown` since the start of each provider's default
-  window, which ends with that provider's latest run (each lowers that window's citation figures), and a flagged
-  latest run however old, with its figures in `detail`.
+- `latest`: the state of the latest ended collection of each provider and engine. Only `ok` means that this collection
+  (`collected_on`) was checked and normal; `not looked up`, `not enough history` and `too few answers` mean not judged.
+- `flagged`: the collections with `unreadable`, `no sources`, `sources fell` or `roles unknown` since the start of each
+  provider's default window, which ends with that provider's latest collection (each lowers that window's citation
+  figures, an unreadable one all of them), and a flagged latest collection however old, with its figures in `detail`.
 - `{"error": "not readable: …"}` instead: the database role lacks a grant
   ([The database roles](#the-database-roles)); the rest of the reply is normal.
 

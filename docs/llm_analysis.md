@@ -28,22 +28,22 @@ the pipeline collects and the dashboard shows the text-search figures, and the P
   the stored results stay. `prompts.csv`'s `analyses` column seeds the switches only of prompts inserted for the first
   time; after that the table is edited in the app (Configuration) or with `llm_analysis.py --switch`. Earlier content
   is analysed only on purpose, by a [backfill](#backfills-and-retries).
-- **Items.** Answers: `done`, of a switched-on prompt, from a run on or after the switch date, once the run has
-  nothing queued or pending (one batch per collection). Pages: the current version of a page (not an alias, at least
+- **Items.** Answers: those that count and have a text, of a switched-on prompt, from a collection dated on or after the
+  switch date, once it has ended (one batch per collection). Pages: the current text of a page (not an alias, at least
   `SCRAPER["min_words"]` words) cited by such an answer; for a video or thread read by a
   [site method](development.md#site-methods), cited itself or through one of its aliases.
 
 ## On the queue
 
 Two queue tasks (`tasks/analyse.py`, machinery in `tasks/llm.py`): `analyse_answer` and `analyse_page`, one job per
-analysis × item. Job key `<analysis>:<response id>:<answer hash>` (16 hex of `md5(answer_md)`: an answer is analysed again when its
-text changes, not when re-extraction changes only its sources) or
-`<analysis>:<page id>:<version id>` (a page is analysed again when its text changes); job version = the analysis's
-version. A new version is used for new items; with `reanalyse` (`config.TASKS`: on for both tasks, or
-`--reanalyse`) the items an older version analysed since the switch date are queued again (a prompt saved in the app
-too; earlier ones wait for a backfill); queued jobs of an old version are dropped and requeued under the current one. Each
-job keeps its tokens and their cost in USD; `llm_monthly_limit_usd` caps both tasks together per month, counted on the jobs
-updated that month: once reached, they wait for the next month ([deployment.md](deployment.md#spending)).
+analysis × item. Job key `<analysis>:<answer id>:<answer hash>` (16 hex of `md5(answer_md)`; a reply read again by a
+newer parser is a new answer, and analysed as one) or `<analysis>:<page id>:<text id>` (a page is analysed again when
+its text changes); job version = the analysis's version. A new version is used for new items; with `reanalyse`
+(`config.TASKS`: on for both tasks, or `--reanalyse`) the items an older version analysed since the switch date are
+queued again (a prompt saved in the app too; earlier ones wait for a backfill); queued jobs of an old version are
+dropped and requeued under the current one. Each job keeps its tokens and their cost in USD; `llm_monthly_limit_usd`
+caps both tasks together per month, counted on the jobs updated that month: once reached, they wait for the next month
+([deployment.md](deployment.md#spending)).
 
 Each request is the analysis's prompt as system message and its message template for the item type, both filled
 from the item's **context** (`{{content}}`, `{{question}}`, `{{brands_found}}`, …; list in the template README), and
@@ -152,15 +152,15 @@ content sent, the model, the checks) needs an eval run that holds the current pa
 Both only add to the queue, on purpose; the sweep never does either.
 
 **Backfill** (`llm_analysis.py --backfill`, or Configuration › Analyses). Takes the items the analysis's trigger
-selects, whatever its switch date, of the prompts switched on (or the ones named), from the runs dated `--from` to
-`--to`, that have no result of the current version and none on its way: **new** (never analysed), **failed** (the job
+selects, whatever its switch date, of the prompts switched on (or the ones named), from the collections dated `--from`
+to `--to`, that have no result of the current version and none on its way: **new** (never analysed), **failed** (the job
 failed, under this version or an older one) and **older version** (only results of an older one). An item done on the
 current version is never analysed again, and asking twice queues nothing twice. How many of each kind it queued is
-printed and kept in the change log (the app's backfill table shows them). The CLI then works the queue; with
-`--request` it only stores the request, for the next tick (a stored request has no `--to`).
+printed and kept in the change log (the app's backfill table shows them). The CLI then works the queue; with `--request`
+it only stores the request, for the next tick (a stored request has no `--to`).
 
 **Retry** (`llm_analysis.py --retry`, or the Pipeline page). Queues again the failed jobs of the current versions
-whose item is still what their key names (the answer's text, the page's current version); `--analysis` keeps to one.
+whose item is still what their key names (the answer that counts, the page's current text); `--analysis` keeps to one.
 With job keys (`--retry <key> ...`; the keys are on the Pipeline page and in `--retry --dry-run`) it also runs DONE
 items again, and the new reply replaces the result. A retry keeps the job's row: its attempts start over and its
 `last_error` stays, so if the last reply was rejected, the next request says what was refused, as every retry of a
@@ -168,17 +168,18 @@ rejected reply does. A request never tried before is the plain one. A done item'
 model at temperature 0 may well reply the same. Each job retried is logged in the change log.
 
 The Pipeline page also lists page fetches that crashed out of their attempts, and the failed or blocked pages whose
-automatic retries are used up ([development.md](development.md#page-scraper)); a retry there fetches each once more.
+automatic retries are used up ([development.md](development.md#page-scraper)): a retry there fetches each once more; and
+the failed replies of each provider's latest collection, which it sends again ([database.md](database.md#reply)).
 
 ## Results
 
-- `analysis_results`: one row per analysis × item (an answer or a page version), the validated JSON in `output`, the
+- `analysis_results`: one row per analysis × item (an answer or a page text), the validated JSON in `output`, the
   model, the version, and `status`: `ok`, or `false_match` when every trigger brand found is a false match
   **confirmed by hand** (left out of figures). A re-analysis replaces the row.
 - **False matches.** The analysis's `false_match_field` is only an alert (the model also flags passing mentions, such
   as "a quieter alternative to the famous <your brand>"): the [main analysis](#analyses-side-by-side)'s flags are
   listed on Data quality, where a person confirms the real ones (`config_tables.confirm_false_match()`, table `confirmed_false_matches`, logged in `config_changes`).
-  A confirmation drops the brand from that answer's or page version's mentions in the figures (applied when the
+  A confirmation drops the brand from that answer's or page text's mentions in the figures (applied when the
   dashboard reads them: `mentions` and `page_mentions` keep it, so nothing is rebuilt), takes the answer out of the
   analysis's eligible count, sets the item's results to `false_match` (every analysis's), and survives a
   re-analysis.
@@ -235,32 +236,32 @@ Several analyses can read the same items: one folder each (e.g. `my_analysis` on
 `my_analysis_luna`, the same questions on gpt-6-luna), each with its own results, version, prompts switched on and mode.
 A model change inside one folder is a new version that replaces its results; a second folder keeps both.
 
-- **The main analysis** (setting `main_analysis`, Configuration › Analyses; `config_tables.main_analysis()`) is the
-  one Overview (its headline), Sources (the top pages' headline column), the Actions page's page rules and the MCP
-  server (every `analysis` parameter's default; `get_overview` names it) report, and the one whose missed brands
-  (Brand candidates) and false-match flags (Data quality, the answer's struck-through brands) are read, so a second
-  analysis of the same items doubles none of them. Seeded with the first folder that has a `report.yaml`; a setting
-  naming no current analysis falls back to the first by name with report settings (Configuration warns). The other
-  analyses show only in the selectors (Perception, Analysis explorer, Examples; the main one first, marked "(main)"),
-  by name in the MCP tools, and on Compare analyses. A confirmed false match applies to every analysis's results.
-- **Compare analyses** (Operations; `dashboard/queries/compare.py`): two analyses on the items both read (status
-  `ok`, current versions) in the window, all prompts; answers (one engine or all) or the current versions of the
-  pages they cite. The fields both schemas share with the same shape are compared: an enum by agreement and a
-  confusion table, a list of objects by its enum (items where both, only A or only B raised each value), an object of
-  stances by key, a list of names by the same set (case, accents and apostrophes folded, as the eval does). Each field
-  lists its disagreements with both quotes; a row opens the answer or page. **Cost per item:** the current version's
-  done jobs per analysis (all, not only the window's; job keys start with `<analysis>:`): input and output tokens
-  (reasoning included), the share retried, and $ per item from `config.LLM_PRICES` (per deployment; none shown for a
-  deployment missing there). At today's prices, so analyses run months apart
-  compare; the monthly limit is shared by all the analyses.
+- **The main analysis** (setting `main_analysis`, Configuration › Analyses; `config_tables.main_analysis()`) is the one
+  Overview (its headline), Sources (the top pages' headline column), the Actions page's page rules and the MCP server
+  (every `analysis` parameter's default; `get_overview` names it) report, and the one whose missed brands (Brand
+  candidates) and false-match flags (Data quality, the answer's struck-through brands) are read, so a second analysis of
+  the same items doubles none of them. Seeded with the first folder that has a `report.yaml`; a setting naming no
+  current analysis falls back to the first by name with report settings (Configuration warns). The other analyses show
+  only in the selectors (Perception, Analysis explorer, Examples; the main one first, marked "(main)"), by name in the
+  MCP tools, and on Compare analyses. A confirmed false match applies to every analysis's results.
+- **Compare analyses** (Operations; `dashboard/queries/compare.py`): two analyses on the items both read (status `ok`,
+  current versions) in the window, all prompts; answers (one engine or all) or the current versions of the pages they
+  cite. The fields both schemas share with the same shape are compared: an enum by agreement and a confusion table, a
+  list of objects by its enum (items where both, only A or only B raised each value), an object of stances by key, a
+  list of names by the same set (case, accents and apostrophes folded, as the eval does). Each field lists its
+  disagreements with both quotes; a row opens the answer or page. **Cost per item:** the current version's done jobs per
+  analysis (all, not only the window's; job keys start with `<analysis>:`): input and output tokens (reasoning
+  included), the share retried, and $ per item from `config.LLM_PRICES` (per deployment; none shown for a deployment
+  missing there). At today's prices, so analyses made months apart compare; the monthly limit is shared by all the
+  analyses.
 - **Running a second analysis** next to the main one: add its folder (it loads with no prompt switched on: nothing
   runs); switch it on for a sample of prompts (Configuration › Analyses, or `--switch on --prompts ...`); backfill the
-  runs to compare (the app's backfill, or `--backfill --from ...`), which queues the answers and the pages they cite;
-  check the monthly limit against its cost per item; read Compare analyses after the backfill and after each run.
-- **Switching** the main analysis: set `main_analysis`, switch the new one on for every prompt and backfill the
-  history wanted, then switch the old one off for every prompt. Its results, settings and jobs stay (the comparison
-  stays readable); readers follow the setting at once, and the coverage line says how much of the window the new one
-  has read.
+  collections to compare (the app's backfill, or `--backfill --from ...`), which queues the answers and the pages they
+  cite; check the monthly limit against its cost per item; read Compare analyses after the backfill and after each
+  collection.
+- **Switching** the main analysis: set `main_analysis`, switch the new one on for every prompt and backfill the history
+  wanted, then switch the old one off for every prompt. Its results, settings and jobs stay (the comparison stays
+  readable); readers follow the setting at once, and the coverage line says how much of the window the new one has read.
 
 ## Evaluation
 
