@@ -59,7 +59,7 @@ says ([llm_analysis.md](../../docs/llm_analysis.md#what-the-core-reads-in-an-ana
 | `tone` | `field` | another top-level field with fixed values |
 | `risks`, `strengths` | `field`, `enum`; optional `quote` | a list of objects, the key with fixed values and the one with the quote: the share of items with each value, with its quotes; a page with `risks` is one to answer (Actions) |
 | `stances` | `field`; optional `weak` | an object of objects with fixed values, one per value of yours; `weak`: those that a page of yours should not have (Actions) |
-| `missed_brands_field` | (a text, beside the sections) | a top-level list of texts: the brands the content names that the text search missed (Configuration › Brands, "Brand candidates") |
+| `missed_brands_field` | (a text, beside the sections) | a top-level list of texts (items of type `string` only, not null): the brands the content names that the text search missed (Configuration › Brands, "Brand candidates") |
 
 `weak` is always a list; `weak: []` means that none is, on purpose. YAML reads a bare `no`, `yes`, `on` or `off` as true
 or false: put such a value in quotes (`weak: ["no"]`). `src/check_config.py` and the app compare the report with the

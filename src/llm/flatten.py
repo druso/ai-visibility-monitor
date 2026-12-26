@@ -76,7 +76,8 @@ def _texts(props):
 
 def fields(schema_):
     """The schema's fields as [{name, kind, record, field, enum, values, quote, texts, keys, listed}] (see the module
-    docstring); texts: the text fields a list's object has; listed: whether a `strings` field is a list of texts."""
+    docstring); texts: the text fields a list's object has; listed: whether a `strings` field is a list of texts, none of
+    them null."""
     out = []
     for name, node in (schema_ or {}).get("properties", {}).items():
         t = node.get("type")
@@ -88,7 +89,7 @@ def fields(schema_):
                                 "quote": _quote_field(props), "texts": _texts(props)})
         elif t == "array":
             out.append({"name": name, "kind": "strings", "record": name, "field": "",
-                        "listed": "string" in (node.get("items", {}).get("type") or ())})
+                        "listed": node.get("items", {}).get("type") == "string"})
         elif t == "object":
             props = node.get("properties", {})
             inner = {k: v for k, v in props.items() if v.get("type") == "object"}

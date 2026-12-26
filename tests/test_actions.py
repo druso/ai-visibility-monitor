@@ -11,6 +11,7 @@ from conftest import DATABASES, database
 from dashboard import definitions
 from dashboard.queries import actions as qa
 from dashboard.queries import metrics as m
+from llm import flatten
 from storage import config_tables
 
 
@@ -107,6 +108,65 @@ def test_a_stored_setting_of_an_older_core_does_no_harm(con, settings):
     assert config_tables.actions_settings(con) == config_tables.ACTION_DEFAULTS
     after, _ = fired(con)
     assert before.equals(after)
+
+
+# ---- What the analysis found on a page ---------------------------------------------------------------------------------
+
+@pytest.fixture
+def found(con, world):
+    """found(rows): what the analysis says of blog.example/weak, as (record, position, field, n, value, number), for the
+    test."""
+    con.commit()
+    rid = con.execute("SELECT ar.id FROM analysis_results ar JOIN pages p ON p.current_version_id = ar.version_id "
+                      "WHERE ar.analysis = ? AND p.url_key = 'blog.example/weak'", (world.analysis,)).fetchone()[0]
+
+    def store(rows):
+        con.execute("DELETE FROM analysis_fields WHERE result_id = ?", (rid,))
+        con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value, number) VALUES "
+                        "(?, ?, ?, ?, ?, ?, ?)", [(rid, *row) for row in rows])
+    yield store
+    con.rollback()
+
+
+def lifted(con):
+    """The details of the pages worth lifting."""
+    df, _ = fired(con)
+    return df.loc[df["rule"] == "lift_on_page", "detail"].tolist()
+
+
+def test_every_weak_value_is_worth_lifting(con, world, settings, found):
+    report = config_tables.setting(con, f"report.{world.analysis}")
+    field, good, weak = world.headline
+    report["headline"]["weak"] = both = [weak, "another"]
+    settings(f"report.{world.analysis}", report)
+    for value in both:
+        found(flatten.flatten({field: value}))
+        (detail,) = lifted(con)
+        assert f"({field} = {value})" in detail
+    found(flatten.flatten({field: good}))
+    assert not lifted(con)
+
+
+@pytest.mark.parametrize("values, weak, said", [([True, False], False, "false"), ([0, 1, 2], 1, "1")])
+def test_a_weak_value_may_be_no_text(con, world, settings, found, values, weak, said):
+    field = world.headline[0]
+    schema = json.dumps({"type": "object", "properties": {field: {"enum": values}}})
+    report = {"headline": {"field": field, "value": values[-1] if weak else values[0], "weak": [weak]}}
+    assert config_tables.report_problems(report, flatten.fields(json.loads(schema))) == []
+    con.execute("UPDATE analyses SET schema = ? WHERE name = ? AND is_current = 1", (schema, world.analysis))
+    settings(f"report.{world.analysis}", report)
+    found(flatten.flatten({field: weak}))
+    (detail,) = lifted(con)
+    assert f"({field} = {said})" in detail
+
+
+def test_a_risk_without_its_value_is_left_out(con, world, found):
+    record, _, enum, value = world.risks[0]
+    found(flatten.flatten({record: [{enum: value, "quote": "a"}, {enum: None, "quote": "b"}]}))
+    df, _ = fired(con)
+    (risk,) = df[df["rule"] == "counter_risk"].to_dict("records")
+    assert risk["title"] == f"Counter {value} on blog.example" and "nan" not in risk["detail"]
+    assert risk["detail"].endswith(f"raises {value}: “a”" if world is worlds.HALL else f"raises {value}")
 
 
 # ---- What turns a rule off -------------------------------------------------------------------------------------------

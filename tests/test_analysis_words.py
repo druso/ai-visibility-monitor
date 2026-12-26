@@ -175,9 +175,10 @@ def test_the_stance_bars_follow_the_schema(world, page):
         assert color["scale"] == {"domain": field["values"], "range": common.PALETTE}
 
 
-def test_perception_of_a_report_the_schema_no_longer_fits(world, page):
+@pytest.mark.parametrize("now", ["gone", "of another kind"])
+def test_perception_of_a_report_the_schema_no_longer_fits(world, page, now):
     report = stored(world)
-    report["stances"]["field"] = "gone"
+    report["stances"]["field"] = "gone" if now == "gone" else report["headline"]["field"]   # an enum, no stances
     store(f"report.{world.analysis}", report)
     assert " per value" not in said(page("perception"))
 
@@ -221,6 +222,7 @@ SCHEMA = {"type": "object", "properties": {
     "listed": {"type": "string", "enum": ["yes", "no"]},
     "names": {"type": "array", "items": {"type": "string"}},
     "scores": {"type": "array", "items": {"type": "integer"}},
+    "gaps": {"type": "array", "items": {"type": ["string", "null"]}},
     "remark": {"type": "string"},
     "sides": {"type": "object", "properties": {
         "left": {"type": "object", "properties": {"view": {"type": "string", "enum": ["good", "bad"]}}}}}}}
@@ -243,6 +245,7 @@ SCHEMA = {"type": "object", "properties": {
     ({"missed_brands_field": "nowhere"}, "missed_brands_field: the schema has no top-level list of texts 'nowhere'"),
     ({"missed_brands_field": "remark"}, "missed_brands_field: the schema has no top-level list of texts 'remark'"),
     ({"missed_brands_field": "scores"}, "missed_brands_field: the schema has no top-level list of texts 'scores'"),
+    ({"missed_brands_field": "gaps"}, "missed_brands_field: the schema has no top-level list of texts 'gaps'"),
     ({"missed_brands_field": "sides"}, "missed_brands_field: the schema has no top-level list of texts 'sides'")])
 def test_what_a_report_names_is_in_the_schema(report, problem):
     found = ct.report_problems(report, flatten.fields(SCHEMA))
