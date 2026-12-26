@@ -5,7 +5,7 @@ app runs on SQLite or on Postgres (DATABASE_URL). On Postgres it is best effort:
 fail it. It is not a backup (there is none).
 
     python src/export.py export geo_export.zip   # on the host, e.g. docker compose exec web python src/export.py export data/export.zip
-    python src/export.py restore geo_export.zip  # locally: replaces data/geo.db (old one archived), merges logs, rebuilds
+    python src/export.py restore geo_export.zip  # locally: replaces data/geo.db (old one archived), merges logs
     python src/export.py to-postgres             # copy data/geo.db (or --from <file>) into the empty DATABASE_URL database
 
 The dashboard's Pipeline page offers only the logs and batches as a download. restore works on the local SQLite file only:

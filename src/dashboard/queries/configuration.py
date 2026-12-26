@@ -113,9 +113,10 @@ def candidates(con, limit=40):
 def earlier_settings(con):
     """How many past answers were read with other brands, labels, site types or page words than today's: an edit
     applies to new answers."""
+    today = config_tables.light_settings(*config_tables.light_tables(con))
     return con.execute("SELECT COUNT(*) FROM current_answers a JOIN answer_light l ON l.answer_id = a.answer_id "
                        "JOIN light_versions v ON v.version = l.light_version WHERE a.has_answer = 1 "
-                       "AND (v.config IS NULL OR v.config <> ?)", (config_tables.light_settings(con),)).fetchone()[0]
+                       "AND (v.config IS NULL OR v.config <> ?)", (today,)).fetchone()[0]
 
 
 def suggest_pattern(name):

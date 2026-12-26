@@ -117,6 +117,17 @@ def savepoint(con):
     con.execute(f"RELEASE SAVEPOINT {name}")
 
 
+def lock_rows(con, table, ids):
+    """Hold these rows, in order of id, until the transaction ends: another lock_rows() or an update of one waits, a
+    reader or a row that refers to one doesn't. SQLite has one writer at a time: the transaction becomes it."""
+    if isinstance(con, PgConnection):
+        ids = sorted(set(ids))
+        con.execute(f"SELECT id FROM {table} WHERE id IN ({','.join('?' * len(ids)) or 'NULL'}) ORDER BY id "
+                    "FOR NO KEY UPDATE", ids)
+    elif not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
+
+
 def md5(text):
     """Postgres's md5(text): the hex MD5 of the text's UTF-8 bytes (NULL stays NULL)."""
     return None if text is None else hashlib.md5(text.encode()).hexdigest()

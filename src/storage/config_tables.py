@@ -572,13 +572,21 @@ def actions_settings(con):
             "levers": {k: levers.get(k, v) for k, v in ACTION_DEFAULTS["levers"].items()}}
 
 
-def light_settings(con):
-    """Today's configuration that the light analysis reads, as JSON: the tracked brands, the domain labels, and the
-    domain types (with their roles) and page words settings.yaml declares. Part of its version (analysis/light.py), and
-    kept with it (light_versions.config)."""
-    return _json({"brands": sorted((b["id"], b["name"], b["kind"], b["patterns"]) for b in brands(con)),
-                  "labels": [tuple(r) for r in con.execute("SELECT domain, type, brand_id FROM domain_labels "
-                                                           "ORDER BY domain")],
+def light_tables(con):
+    """(brands, labels) as the light analysis reads them: [(id, name, kind, patterns)] of the tracked brands by id,
+    [(domain, type, brand id or None)] by domain. In one statement, so an edit made meanwhile is in both or in
+    neither; sorted here, as each database sorts text its own way."""
+    rows = con.execute("SELECT 'brand' AS what, id, name, kind, patterns FROM brands WHERE deleted_at IS NULL "
+                       "UNION ALL SELECT 'label', brand_id, domain, type, NULL FROM domain_labels").fetchall()
+    return (sorted((r["id"], r["name"], r["kind"], json.loads(r["patterns"])) for r in rows if r["what"] == "brand"),
+            sorted((r["name"], r["kind"], r["id"]) for r in rows if r["what"] == "label"))
+
+
+def light_settings(brands_, labels_):
+    """The configuration that the light analysis reads, as JSON: the tracked brands and the domain labels
+    (light_tables()), and the domain types (with their roles) and page words settings.yaml declares. Part of its
+    version (analysis/light.py), and kept with it (light_versions.config)."""
+    return _json({"brands": brands_, "labels": labels_,
                   "types": {t: d["role"] for t, d in config.DOMAIN_TYPES.items()}, "words": config.PAGE_WORDS})
 
 

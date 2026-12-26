@@ -6,8 +6,13 @@ import re
 
 def load_brands(con):
     """[(id, name, compiled patterns)] of the brands looked for: a deleted one isn't."""
-    return [(r["id"], r["name"], [re.compile(p, re.I) for p in json.loads(r["patterns"])])
-            for r in con.execute("SELECT id, name, patterns FROM brands WHERE deleted_at IS NULL")]
+    return compiled((r["id"], r["name"], json.loads(r["patterns"])) for r in con.execute(
+        "SELECT id, name, patterns FROM brands WHERE deleted_at IS NULL ORDER BY id"))
+
+
+def compiled(brands):
+    """load_brands()' rows, of (id, name, patterns)."""
+    return [(id_, name, [re.compile(p, re.I) for p in patterns]) for id_, name, patterns in brands]
 
 
 _SPACES = re.compile(r"\s+")

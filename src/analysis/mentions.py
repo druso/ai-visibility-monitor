@@ -20,6 +20,7 @@ def _found(text, setup):
 def mentions(con, item_type, rows, setup):
     """(Re)write the mentions of these answers or page texts: rows of (its id, the id its confirmed false matches go by,
     its text). The caller commits."""
+    false_matches.lock(con, item_type, [key for _, key, _ in rows])
     confirmed = false_matches.confirmed(con, item_type, [key for _, key, _ in rows])
     for item_id, key, text in rows:
         found = _found(text, setup)

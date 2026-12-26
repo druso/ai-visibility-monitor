@@ -5,7 +5,7 @@ text, so it holds when the reply is read again and when the light analysis is ma
 result none of whose trigger brands is left in the record has the status `false_match`: it is in no figure."""
 import json
 
-from storage import config_tables
+from storage import config_tables, db
 from storage.config_tables import ConfigError
 
 # item type: (its column in false_matches, the table of its mentions, the item's column there and in analysis_results)
@@ -15,6 +15,13 @@ MENTION = ("brand_id", "kind", "first_pos", "mention_count", "snippet")
 
 def _in(ids):
     return ",".join("?" * len(ids))
+
+
+def lock(con, item_type, keys):
+    """Hold these replies or page texts until the transaction ends: whoever writes the mentions of a record takes this
+    before it reads the record's confirmations, so a confirmation and a redo of the same record wait for each other
+    instead of missing each other. A confirmation holds one record; a pass over many takes them in order of id."""
+    db.lock_rows(con, "replies" if item_type == "answer" else "page_texts", keys)
 
 
 def confirmed(con, item_type, keys):
@@ -57,18 +64,21 @@ def confirm(con, editor, item_type, item_id, brand, confirmed_=True):
     if item_type not in ITEMS:
         raise ConfigError(f"unknown item type {item_type!r}")
     key_column, table, column = ITEMS[item_type]
-    item_id, key = int(item_id), int(item_id)
-    if item_type == "answer":   # the reply's, and the answer that counts of it
-        row = con.execute("SELECT r.id, r.answer_id FROM answers a JOIN replies r ON r.id = a.reply_id WHERE a.id = ?",
-                          (item_id,)).fetchone()
-        if not row:
-            raise ConfigError(f"no answer {item_id}")
-        key, item_id = row
     brand_id = _brand_ids(con).get(brand)
     if brand_id is None:
         raise ConfigError(f"no brand named {brand!r}")
+    item_id, key = int(item_id), int(item_id)
+    if item_type == "answer":   # the reply's
+        row = con.execute("SELECT reply_id FROM answers WHERE id = ?", (item_id,)).fetchone()
+        if not row:
+            raise ConfigError(f"no answer {item_id}")
+        key = row[0]
+    lock(con, item_type, [key])
+    if item_type == "answer":   # the one that counts of it, now that no other reading can replace it
+        item_id = con.execute("SELECT answer_id FROM replies WHERE id = ?", (key,)).fetchone()[0]
     false = confirmed(con, item_type, [key]).get(key, {})
     if (brand_id in false) == confirmed_:
+        con.commit()   # lets go of the record
         return False
     # Every mention the text search found, in order: those left out stand where they were among all of them.
     found = [dict(zip(MENTION, r)) for r in con.execute(
@@ -106,16 +116,15 @@ def trigger_brands(cfg):
 
 
 def status(con, item_type, item_id, cfg, ids=None):
-    """A result's status: `false_match` when the analysis's trigger brands found in the item are all confirmed false
-    matches (nothing real triggered it); else `ok`."""
+    """A result's status: `false_match` when a trigger brand of the analysis is a confirmed false match in the item and
+    the item names none (nothing real triggered it); else `ok`. Also when today's patterns no longer find that brand."""
     key_column, table, column = ITEMS[item_type]
     ids = ids or _brand_ids(con)
     trigger = {ids[b] for b in trigger_brands(cfg) if b in ids}
     left = {r[0] for r in con.execute(f"SELECT brand_id FROM {table} WHERE {column} = ?", (item_id,))}
     key = "?" if item_type == "page" else "(SELECT reply_id FROM answers WHERE id = ?)"
-    removed = {r[0] for r in con.execute(f"SELECT brand_id FROM false_matches WHERE {key_column} = {key} "
-                                         "AND removed IS NOT NULL", (item_id,))}
-    return "false_match" if trigger & removed and not trigger & left else "ok"
+    false = {r[0] for r in con.execute(f"SELECT brand_id FROM false_matches WHERE {key_column} = {key}", (item_id,))}
+    return "false_match" if trigger & false and not trigger & left else "ok"
 
 
 def restatus(con, item_type, item_ids):

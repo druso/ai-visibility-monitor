@@ -11,7 +11,7 @@ from datetime import date
 
 import config
 from analysis import domains, mentions, pages, quotes, text
-from common.brands import brand_mentions, load_brands
+from common.brands import brand_mentions, compiled
 from storage import config_tables, false_matches
 
 VERSION = 4   # bump when a rule changes (here, in pages.py, text.py or domains.py): version() then changes
@@ -25,10 +25,10 @@ class Setup:
     version: str
     rules: str
     config: str               # config_tables.light_settings()
-    brands: list              # common.brands.load_brands()
+    brands: list              # common.brands.compiled(), by id
     kinds: dict               # {brand id: kind}
     ids: dict                 # {brand name: id}
-    labels: dict              # config_tables.labels()
+    labels: dict              # {domain: (type, brand name or None)}
     sites: dict = field(default_factory=dict)       # {domain: site()}
     contents: dict = field(default_factory=dict)    # {page text id: what pages.page_type() reads of it}
 
@@ -44,10 +44,13 @@ class Setup:
 def load(con):
     """The Setup of today's rules and configuration."""
     rules = json.dumps({"light": VERSION, "mentions": mentions.VERSION}, sort_keys=True)
-    settings = config_tables.light_settings(con)
-    brands = config_tables.brands(con)
-    return Setup(hashlib.sha256(f"{rules}{settings}".encode()).hexdigest()[:12], rules, settings, load_brands(con),
-                 {b["id"]: b["kind"] for b in brands}, {b["name"]: b["id"] for b in brands}, config_tables.labels(con))
+    brands, labels = config_tables.light_tables(con)
+    settings = config_tables.light_settings(brands, labels)
+    names = {id_: name for id_, name, _, _ in brands}
+    return Setup(hashlib.sha256(f"{rules}{settings}".encode()).hexdigest()[:12], rules, settings,
+                 compiled((id_, name, patterns) for id_, name, _, patterns in brands),
+                 {id_: kind for id_, _, kind, _ in brands}, {name: id_ for id_, name in names.items()},
+                 {domain: (type_, names.get(brand_id)) for domain, type_, brand_id in labels})
 
 
 def version(con):
@@ -86,9 +89,10 @@ def texts(con, text_ids, setup):
         rows = con.execute("SELECT v.id, v.text_md, p.domain FROM page_texts v JOIN pages p ON p.id = v.page_id "
                            f"WHERE v.id IN ({_in(ids)})", ids).fetchall()
         mentions.mentions(con, "page", [(r["id"], r["id"], r["text_md"]) for r in rows], setup)
+        facts = {r["id"]: text.text_facts(r["text_md"]) for r in rows}
         _upsert(con, "text_light", "text_id", ("light_version", *text.FIELDS, "site_type"),
-                [(r["id"], setup.version, *(text.text_facts(r["text_md"])[f] for f in text.FIELDS),
-                  setup.site(r["domain"])[0]) for r in rows])
+                [(r["id"], setup.version, *(facts[r["id"]][f] for f in text.FIELDS), setup.site(r["domain"])[0])
+                 for r in rows])
         false_matches.restatus(con, "page", ids)
 
 
@@ -120,11 +124,11 @@ EARLIER = ("(SELECT l.text_id FROM answers n JOIN answers e ON e.reply_id = n.re
            "WHERE n.id = s.answer_id AND l.text_id IS NOT NULL ORDER BY e.id DESC LIMIT 1)")
 
 
-def _citations(con, column, ids, setup, new=True):
+def _citations(con, column, ids, setup):
     """(Re)make the light analysis of the citations of these answers ("s.answer_id") or read with these texts
     ("l.text_id"), or of these ("s.id"), each with its text. The page is its main address: that of the page it is an
-    alias of. A page text newly cited (not only listed) is analysed again if its version isn't today's, unless `new` is
-    False. The caller commits."""
+    alias of. A page text newly cited (not only listed) is analysed again if its version isn't today's. The caller
+    commits."""
     rows = con.execute(
         "SELECT s.id, s.role, substr(c.due_at, 1, 10) AS collected_on, t.url, t.domain, t.current_text_id, "
         f"l.text_id AS had, {EARLIER} AS earlier, "
@@ -138,7 +142,7 @@ def _citations(con, column, ids, setup, new=True):
     text_ids = sorted({t for t in read_with.values() if t})
     made = {r["text_id"]: r["light_version"] for r in con.execute(
         f"SELECT text_id, light_version FROM text_light WHERE text_id IN ({_in(text_ids)})", text_ids)}
-    texts(con, [t for t in text_ids if t not in made or new and t in cited and made[t] != setup.version], setup)
+    texts(con, [t for t in text_ids if t not in made or t in cited and made[t] != setup.version], setup)
     _load_contents(con, text_ids, setup)
     out = []
     for r in rows:
@@ -168,10 +172,10 @@ def _sites(con, rows, setup):
                     [(a, d, *setup.site(d)) for a, d in rows])
 
 
-def answers(con, answer_ids, setup, new=True):
+def answers(con, answer_ids, setup):
     """(Re)make the light analysis of these answers, with a text or without: the brands they and their questions,
     products, ads and places name, their sites, their citations and counts. A citation keeps the page text it was read
-    with; one without takes the page's current one. new: whether it is their first (_citations()). The caller commits."""
+    with; one without takes the page's current one. The caller commits."""
     _use(con, setup)
     for ids in _batches(answer_ids):
         rows = con.execute(
@@ -184,7 +188,7 @@ def answers(con, answer_ids, setup, new=True):
         mentions.question_brands(con, [(r["id"], r["question"]) for r in rows], setup)
         con.execute(f"DELETE FROM answer_sites WHERE answer_id IN ({_in(ids)})", ids)
         _sites(con, [tuple(r) for r in con.execute(SITES.format(ids=_in(ids)), ids * 6) if r["domain"]], setup)
-        _citations(con, "s.answer_id", ids, setup, new)
+        _citations(con, "s.answer_id", ids, setup)
         quotes.check_quotes(con, answer_ids=ids)
         _upsert(con, "answer_light", "answer_id", ("light_version", "words", "n_cited"),
                 [(r["id"], setup.version, text.words(r["answer_md"]), r["n_cited"]) for r in rows])
@@ -247,8 +251,7 @@ def rebuild(con):
     configuration. Commits as it goes. Returns the counts."""
     setup, counts = load(con), Counter()
     for name, sql, make in (("page texts", "SELECT id FROM page_texts ORDER BY id", texts),
-                            ("answers", "SELECT answer_id FROM current_answers ORDER BY answer_id",
-                             lambda *args: answers(*args, new=False))):
+                            ("answers", "SELECT answer_id FROM current_answers ORDER BY answer_id", answers)):
         for ids in _batches(r[0] for r in con.execute(sql).fetchall()):
             make(con, ids, setup)
             con.commit()
