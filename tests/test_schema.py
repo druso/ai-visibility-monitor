@@ -144,3 +144,23 @@ def test_a_database_of_an_earlier_release_is_refused_with_the_way_out(con, versi
     with pytest.raises(SystemExit, match="export.py replay"):
         db.ensure_schema(con, "test")
     assert db.schema_version(con) == (version or 0) and not db._has_table(con, "source_details")   # left as it was
+
+
+def test_the_dashboard_says_the_way_out_of_an_earlier_releases_database(tmp_path, monkeypatch):
+    """Instead of a page that never ends: Streamlit swallows a SystemExit."""
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setattr(config, "DATABASE_URL", "")
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "geo.db")
+    con = db.connect()
+    con.execute("ALTER TABLE responses ADD COLUMN answer_text text")
+    con.execute("DELETE FROM schema_version")
+    con.commit()
+    con.close()
+    db._schema_done.discard(str((tmp_path / "geo.db").resolve()))
+    st.cache_resource.clear()
+    try:
+        at = AppTest.from_file(str(config.ROOT / "src" / "app.py"), default_timeout=20).run()
+    finally:
+        st.cache_resource.clear()
+    assert not at.exception and "export.py replay" in at.error[0].value

@@ -1,13 +1,15 @@
 """export.py replay: an export of any age (here the schema before versioned extraction) loads into an empty database and is extracted
 with today's parsers. Run with:  .venv/bin/pytest"""
+import gzip
 import json
 import sqlite3
 import zipfile
 
 import pytest
 
+import builders
 import config
-from storage import db
+from storage import db, export as storage_export
 import export
 from test_extract import BASE, gemini
 
@@ -76,3 +78,37 @@ def test_replay_refuses_a_database_with_data(old_export, target):
     export.replay(old_export)
     with pytest.raises(SystemExit):
         export.replay(old_export)
+
+
+def test_restore_refuses_an_older_export_before_touching_the_database(old_export, target, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    con = db.connect()
+    db.seed(con)
+    con.commit()
+    con.close()
+    before = target.read_bytes()
+    with pytest.raises(SystemExit, match="Nothing was changed.*replay"):
+        export.restore(old_export)
+    assert target.read_bytes() == before
+    assert not (tmp_path / "data").exists()
+
+
+def test_restore_replaces_the_database_and_keeps_the_former_one(target, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    con = db.connect()
+    db.seed(con)
+    builders.answer(con, builders.run(con), 1, "gemini", raw_json=gzip.compress(json.dumps(gemini(BASE)).encode()))
+    con.commit()
+    con.close()
+    zpath = tmp_path / "current.zip"
+    zpath.write_bytes(storage_export.build_export())
+    con = db.connect()
+    con.execute("DELETE FROM responses")
+    con.commit()
+    con.close()
+    export.restore(zpath)
+    con = db.connect()
+    assert con.execute("SELECT COUNT(*) FROM responses WHERE status = 'done'").fetchone()[0] == 1
+    con.close()
+    (kept,) = (tmp_path / "data" / "archive").iterdir()
+    assert sqlite3.connect(kept).execute("SELECT COUNT(*) FROM responses").fetchone()[0] == 0

@@ -132,7 +132,11 @@ OLD_SCHEMA = ("{where} was made by an earlier release, whose tables this one can
               "`python src/export.py replay <zip>`.")
 
 
-def _made_by_an_earlier_release(con):
+class OldDatabase(SystemExit):
+    """An earlier release made this database. It ends a command with its message; the dashboard shows it (app.py)."""
+
+
+def made_by_an_earlier_release(con):
     """By its shape, a column that every earlier release had. Not by its version, which may have been deleted to apply
     the schema again (docs/deployment.md)."""
     columns = ("information_schema.columns WHERE table_schema = current_schema() AND table_name = 'responses' "
@@ -164,8 +168,8 @@ def ensure_schema(con, where):
     if found > SCHEMA_VERSION:
         print(f"{where} has schema version {found}, newer than this code's {SCHEMA_VERSION}: left as it is.")
         return
-    if _made_by_an_earlier_release(con):
-        raise SystemExit(OLD_SCHEMA.format(where=where))
+    if made_by_an_earlier_release(con):
+        raise OldDatabase(OLD_SCHEMA.format(where=where))
     (_apply_postgres if isinstance(con, PgConnection) else _apply_sqlite)(con)
 
 

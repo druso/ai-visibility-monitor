@@ -80,14 +80,22 @@ def _write_logs(z, con):
 
 def restore_file(zip_path):
     """Overwrite the local SQLite database with an export's (the current one archived to data/archive/) and copy
-    its logs. Returns the number of log files. Re-extraction is the caller's (export.py restore)."""
+    its logs. Returns the number of log files. An export an earlier release made is refused before anything changes.
+    Re-extraction is the caller's (export.py restore)."""
     if db.is_postgres():
         raise SystemExit("restore replaces the local SQLite file, but DATABASE_URL is set. Run it with DATABASE_URL= "
                          "(empty), then `python src/export.py to-postgres` to load it into an empty Postgres database.")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    with zipfile.ZipFile(zip_path) as z:
+    with zipfile.ZipFile(zip_path) as z, tempfile.TemporaryDirectory() as tmp:
         if "geo.db" not in z.namelist():
             raise SystemExit(f"{zip_path} has no geo.db; is it an export from this tool?")
+        z.extract("geo.db", tmp)
+        src = sqlite3.connect(Path(tmp) / "geo.db")
+        if db.made_by_an_earlier_release(src):
+            src.close()
+            raise SystemExit(f"{zip_path} was made by an earlier release, whose tables this one can't use. Nothing was "
+                             "changed. To use its answers, load it into an empty database with "
+                             "`python src/export.py replay <zip>`.")
         if config.DB_PATH.exists():
             archive = config.DATA_DIR / "archive" / f"geo_before_restore_{stamp}.db"
             archive.parent.mkdir(parents=True, exist_ok=True)
@@ -96,13 +104,11 @@ def restore_file(zip_path):
             old.close()
             copy.close()
             print(f"Archived the current database to {archive}")
-        with tempfile.TemporaryDirectory() as tmp:
-            z.extract("geo.db", tmp)
-            config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-            src, dst = sqlite3.connect(Path(tmp) / "geo.db"), sqlite3.connect(config.DB_PATH)
-            src.backup(dst)   # overwrite in place, so a running local dashboard sees the new data
-            src.close()
-            dst.close()
+        config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        dst = sqlite3.connect(config.DB_PATH)
+        src.backup(dst)   # overwrite in place, so a running local dashboard sees the new data
+        src.close()
+        dst.close()
         logs = [n for n in z.namelist() if n.startswith("logs/") and n.endswith(".log")]
         for name in logs:
             target = config.DATA_DIR / "logs" / Path(name).name
