@@ -19,12 +19,15 @@ The same rule read from the schema: fields() gives each field's kind, what the d
 SCALARS = (str, int, float, bool, type(None))
 
 
-def _row(record, position, field, n, value):
+def text(value):
+    """A scalar as the `value` of its row."""
     if isinstance(value, bool):
-        return (record, position, field, n, "true" if value else "false", 1.0 if value else 0.0)
-    if isinstance(value, (int, float)):
-        return (record, position, field, n, str(value), float(value))
-    return (record, position, field, n, value, None)
+        return "true" if value else "false"
+    return str(value) if isinstance(value, (int, float)) else value
+
+
+def _row(record, position, field, n, value):
+    return (record, position, field, n, text(value), float(value) if isinstance(value, (int, float)) else None)
 
 
 def _inside(record, position, prefix, node, rows):
@@ -72,8 +75,9 @@ def _texts(props):
 
 
 def fields(schema_):
-    """The schema's fields as [{name, kind, record, field, enum, values, quote, texts, keys}] (see the module
-    docstring); texts: the text fields a list's object has."""
+    """The schema's fields as [{name, kind, record, field, enum, values, quote, texts, keys, listed}] (see the module
+    docstring); texts: the text fields a list's object has; listed: whether a `strings` field is a list of texts, none of
+    them null."""
     out = []
     for name, node in (schema_ or {}).get("properties", {}).items():
         t = node.get("type")
@@ -84,7 +88,8 @@ def fields(schema_):
                     out.append({"name": name, "kind": "occurrence", "record": name, "enum": k, "values": v["enum"],
                                 "quote": _quote_field(props), "texts": _texts(props)})
         elif t == "array":
-            out.append({"name": name, "kind": "strings", "record": name, "field": ""})
+            out.append({"name": name, "kind": "strings", "record": name, "field": "",
+                        "listed": node.get("items", {}).get("type") == "string"})
         elif t == "object":
             props = node.get("properties", {})
             inner = {k: v for k, v in props.items() if v.get("type") == "object"}
@@ -102,5 +107,5 @@ def fields(schema_):
         elif _enum(node):
             out.append({"name": name, "kind": "enum", "record": "", "field": name, "values": node["enum"]})
         else:
-            out.append({"name": name, "kind": "strings", "record": "", "field": name})
+            out.append({"name": name, "kind": "strings", "record": "", "field": name, "listed": False})
     return out

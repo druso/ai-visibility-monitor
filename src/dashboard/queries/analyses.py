@@ -113,8 +113,8 @@ def occurrence(con, f, analysis, record, enum, quote=None, item_type="answer", v
     return rates.sort_values("k", ascending=False, ignore_index=True), q
 
 
-def stances(con, f, analysis, record, enum="stance", quote="quote", keys=None, item_type="answer", versions=None,
-            branded=0, values=None):
+def stances(con, f, analysis, record, enum, quote=None, keys=None, item_type="answer", versions=None, branded=0,
+            values=None):
     """An object of {enum, quote} objects: per key and enum value, k items of n analysed, and the quotes (key,
     value, quote, item_id). Returns (rates, quotes)."""
     items, rows = _rows(con, f, analysis, item_type, record, versions, branded)

@@ -1,0 +1,5 @@
+{
+  "Pedalwick": {"kind": "own", "patterns": ["pedalwick"]},
+  "Treadlow": {"kind": "own_property", "patterns": ["treadlow"]},
+  "Cogsworthy": {"kind": "competitor", "patterns": ["cogsworthy"]}
+}

@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mention", "points", "traits"],
+  "properties": {
+    "mention": {"type": "string", "enum": ["main", "minor", "brief"]},
+    "points": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["point"],
+        "properties": {"point": {"type": "string", "enum": ["price", "weight", "spares"]}}
+      }
+    },
+    "traits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["comfort", "durability"],
+      "properties": {
+        "comfort": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rating"],
+          "properties": {"rating": {"type": "string", "enum": ["strong", "weak", "absent"]}}
+        },
+        "durability": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rating"],
+          "properties": {"rating": {"type": "string", "enum": ["strong", "weak", "absent"]}}
+        }
+      }
+    }
+  }
+}

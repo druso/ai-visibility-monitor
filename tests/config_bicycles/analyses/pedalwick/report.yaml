@@ -1,0 +1,12 @@
+# Two weak values, risks without a quote, no `missed_brands_field`: what tests/config's report doesn't have.
+headline:
+  field: mention
+  value: main
+  label: Main rate
+  weak: [minor, brief]
+risks:
+  field: points
+  enum: point
+stances:
+  field: traits
+  weak: [weak, absent]

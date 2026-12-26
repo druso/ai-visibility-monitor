@@ -92,7 +92,10 @@ folder and `GEO_CONFIG_DIR` to `tests/config/`, a
 configuration of its own around a fictional brand (Orchard Hall, in a fictional country, Valdoria, with competitors and
 properties of its own): `brands.json`, 20 prompts, a few domain labels, the site types and words of its
 industry (`settings.yaml`), and a test analysis `orchard_hall` with three
-synthetic eval cases. The fixtures in `tests/fixtures/` (engine replies, answers, LLM replies, stored pages) are all
+synthetic eval cases. A second world, a maker of bicycles (`tests/config_bicycles/`), has site types, words and an
+analysis of another shape (two weak values, risks without a quote, no list of missed brands): a rule that knows a word of
+the first fails in the second. `tests/worlds.py` describes both and builds the same small database in either; a test of
+an action rule, or of a page or tool that reads report settings, runs on both. The fixtures in `tests/fixtures/` (engine replies, answers, LLM replies, stored pages) are all
 written by hand in the same fictional world, shaped like what the providers and engines return: a provider reply keeps
 only the structure the parser reads (for an Oxylabs Google reply, the markdown around the AI answer and the json's
 AI Overview fragments). No fixture comes from an instance's collected data: when a new reply shape needs a test, write

@@ -1,15 +1,18 @@
-# How the dashboard's Perception page reports this analysis. Seeds the `report.orchard_hall` setting of an empty
-# database; after that it is edited in the app (Configuration > Analyses) and downloaded back with the folder.
-# Not part of the analysis's version: a change here re-analyses nothing.
+# How the dashboard reads this analysis: the Perception page, the action rules, the brand candidates. Seeds the
+# `report.orchard_hall` setting of an empty database; after that it is edited in the app (Configuration > Analyses) and
+# downloaded back with the folder. Not part of the analysis's version: a change here re-analyses nothing.
 headline:                 # the headline rate: analysed items with field = value
   field: prominence
   value: key
   label: Key rate
+  weak: [passing]         # a page with one of these is worth lifting (Actions)
 tone:                     # an enum field shown as a distribution
   field: sentiment
 risks:                    # a list of objects: occurrence of each enum value, with quotes
   field: risks
   enum: risk
   quote: quote
-stances:                  # an object of {stance, quote}: positive / negative / absent bars per key, with quotes
+stances:                  # an object of {stance, quote}: a bar per key, with quotes
   field: values
+  weak: [none, negative]  # a value of ours that a page of ours doesn't convey (Actions)
+missed_brands_field: missed_brands   # brands the text names and our search missed (Configuration > Brands)

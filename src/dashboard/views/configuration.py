@@ -138,9 +138,12 @@ def brands(editor):
             st.caption("No text changes match.")
 
     st.subheader("Brand candidates")
+    st.caption("Names the main LLM analysis lists as brands our text search missed, minus those a tracked brand's "
+               "patterns already match. Select one to start a new brand with it.")
+    if off := c.q(qc.candidates_off):
+        st.caption(off)
+        return
     cand = c.q(qc.candidates)
-    st.caption("Names the LLM analyses list as brands our text search missed (`missed_brands`), minus those a tracked "
-               "brand's patterns already match. Select one to start a new brand with it.")
     if cand.empty:
         st.caption("None yet.")
         return
@@ -290,8 +293,9 @@ def analyses(editor):
         st.caption("No backfill requested yet.")
 
     st.subheader("Report settings and explanations")
-    st.caption("What the Perception page shows (report) and what each field and value means (explain). Not part of "
-               "the analysis's version: saving changes nothing already analysed.")
+    st.caption("What the Perception page shows, what the action rules look for and where missed brands are listed "
+               "(report), and what each field and value means (explain). Not part of the analysis's version: saving "
+               "changes nothing already analysed.")
     for kind in ("report", "explain"):
         current = _fresh(config_tables.setting, f"{kind}.{name}") or {}
         text = st.text_area(f"{kind}.yaml", yaml.safe_dump(current, sort_keys=False, allow_unicode=True, width=110),
@@ -386,25 +390,24 @@ def actions(editor):
     st.markdown(definitions.TERMS["action_score"].short + " Thresholds and lever weights apply to the Actions page at "
                 "once; values equal to the defaults are not stored.")
     with st.form("cfg_actions"):
-        cols = st.columns(4)
+        cols = st.columns(3)
         min_answers = cols[0].number_input("Min answers", 1, 50, int(s["min_answers"]),
                                            help="A page (or prompt) needs at least this many window answers")
         stale = cols[1].number_input("Stale after (months)", 1, 120, int(s["stale_months"]))
         top = cols[2].number_input("Organic top", 1, 100, int(s["organic_top"]), help="'Ranks' = in this top N")
-        lift = cols[3].text_input("Lift value", s["lift_value"],
-                                  help="The headline field's value that fires 'Lift us on a page'")
-        st.markdown("**Lever weights**")
+        st.markdown("**Lever weights** (0 turns the rule off)")
         cols = st.columns(3)
         levers = {k: cols[i % 3].number_input(definitions.RULES[k].name, 0.0, 5.0, float(v), 0.1,
                                               help=definitions.RULES[k].short)
                   for i, (k, v) in enumerate(s["levers"].items())}
         if st.form_submit_button("Save", type="primary", disabled=not editor):
-            new = {"min_answers": min_answers, "stale_months": stale, "organic_top": top, "lift_value": lift,
-                   "levers": levers}
+            new = {"min_answers": min_answers, "stale_months": stale, "organic_top": top, "levers": levers}
             value = {k: v for k, v in new.items() if k != "levers" and v != d[k]}
             if lv := {k: v for k, v in levers.items() if v != d["levers"][k]}:
                 value["levers"] = lv
             _write(config_tables.set_setting, "actions", value)
+    st.caption("What a rule looks for in the main LLM analysis (weak values, risks) is in the analysis's report "
+               "settings: Analyses › Report settings and explanations.")
     if not editor:
         st.caption("Unlock editing above to change them.")
 

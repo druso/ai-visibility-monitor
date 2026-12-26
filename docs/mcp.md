@@ -63,6 +63,12 @@ Null means that every prompt and engine was in every run, or that one window has
 it. What counts:
 [development.md](development.md#dashboard).
 
+**Rules that are off.** `get_actions` gives `rules_off`, a list of `{rule, reason}` (empty when every rule is on): the
+action rules that list nothing, or only in part, because of a setting (the main analysis's report settings name no weak
+value, it isn't about the perspective's brand, a lever of 0), so that Claude doesn't take an empty list for "nothing to
+do". The reason is read after the rule's name: "Lift us on a page is" "off: …"
+([llm_analysis.md](llm_analysis.md#what-the-core-reads-in-an-analysis)).
+
 **The version.** `get_overview` gives `core_version`, the version of the core this server runs
 ([deployment.md](deployment.md#the-image)).
 

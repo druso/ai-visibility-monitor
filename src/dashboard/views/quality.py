@@ -6,6 +6,7 @@ import streamlit as st
 from storage import config_tables, db
 
 from dashboard import definitions
+from dashboard.queries import configuration as qc
 from dashboard.queries import quality as qq
 from dashboard.views import common as c
 
@@ -35,9 +36,11 @@ def render(f):
 
     st.subheader("Brands the text search missed")
     w = c.q(qq.candidates_by_week, f)
-    st.caption("Names the LLM analyses list as brands our search didn't find, per week (the top 10). Add the real "
-               "ones in Configuration › Brands › Brand candidates.")
-    if w.empty:
+    st.caption("Names the main LLM analysis lists as brands our search didn't find, per week (the top 10). Add the "
+               "real ones in Configuration › Brands › Brand candidates.")
+    if off := c.q(qc.candidates_off):
+        st.caption(off)
+    elif w.empty:
         st.caption("None yet.")
     else:
         st.altair_chart(alt.Chart(w).mark_bar().encode(

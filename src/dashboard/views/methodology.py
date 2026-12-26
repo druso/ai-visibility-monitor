@@ -8,6 +8,7 @@ from dashboard import definitions, stats
 from dashboard.queries import analyses as qa
 from dashboard.queries import metrics as m
 from dashboard.views import common as c
+from dashboard.views.actions import rules_off
 from storage import config_tables
 
 
@@ -60,6 +61,7 @@ def render(f=None):
                 "page). " + definitions.TERMS["action_score"].full)
     st.caption(f"Thresholds: min answers {s['min_answers']}, stale after {s['stale_months']} months, organic top "
                f"{s['organic_top']}. Lever weights: " + ", ".join(f"{k} {v}" for k, v in s["levers"].items()) + ".")
+    rules_off(f)
     for d in definitions.RULES.values():
         with st.expander(d.name):
             st.markdown(d.full)

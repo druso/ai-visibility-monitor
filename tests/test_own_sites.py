@@ -153,8 +153,7 @@ def test_the_source_to_own_goes_by_the_site_as_cited(fresh):
     con.execute("DELETE FROM sources WHERE response_id IN (8, 9)")
     cite(con, 8, short, 1)
     cite(con, 9, short, 1)
-    con.execute("UPDATE settings SET value = ? WHERE key = 'actions'", (json.dumps(
-        {**config_tables.actions_settings(con), "min_answers": 1}),))
+    config_tables.set_setting(con, "Tester", "actions", {"min_answers": 1})
     analysis.apply_config(con)
     f = by(con, HALL)
     df = qact.actions(con, f)

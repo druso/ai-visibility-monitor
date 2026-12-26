@@ -59,6 +59,7 @@ def test_template_folder_is_valid(tmp_path):
     shutil.copytree(ROOT / "templates" / "analysis", dst)
     d = definitions.load(dst)
     assert d["name"] == "my_analysis"
+    assert config_tables.read_folder_setting(dst, "report", flatten.fields(d["schema"]))[1] == []
 
 
 def test_version_ignores_yaml_comments_and_follows_content(folder):
