@@ -15,13 +15,14 @@ OWNED = {"official": "untracked brand site", "reseller": "reseller"}   # a role'
 
 
 def _sources(con, f, roles=("cited",)):
-    """Source rows of the window's answers: source_details joined with the base set, with the page each resolves to
-    (`main_id`: itself, or an alias's target)."""
+    """Source rows of the window's answers, the latest answer's first: source_details joined with the base set, with the
+    page each resolves to (`main_id`: itself, or an alias's target)."""
     sql, params = m.base_sql(f, 0)
     s = frame(con, "SELECT d.answer_id, d.engine, d.domain, d.domain_role, d.domain_brand, d.type_group, d.owner, "
                    "d.age_days, COALESCE(p.alias_of, p.id) AS main_id FROM source_details d "
                    f"JOIN pages p ON p.id = d.page_id WHERE d.role IN ({','.join('?' * len(roles))}) "
-                   f"AND d.answer_id IN (SELECT answer_id FROM ({sql}) b)", [*roles, *params])
+                   f"AND d.answer_id IN (SELECT answer_id FROM ({sql}) b) ORDER BY d.collected_on DESC, d.answer_id DESC, "
+                   "d.source_id", [*roles, *params])
     return s.assign(owner=m.site_owner(f, s["owner"], s["domain_brand"]))
 
 
@@ -51,14 +52,15 @@ def fetched(con, f):
 
 
 def top_domains(con, f, limit=30, roles=("cited",)):
-    """Domains, as cited, by answers using them: domain, owner, group, answers, share (of the answers with a source in
-    these roles: metrics.answers_citing()), engines.
+    """Domains, as cited, by answers using them: domain, owner and group (as for the latest of these answers), answers,
+    share (of the answers with a source in these roles: metrics.answers_citing()), engines.
     attrs["total"]: how many there are before the cut to `limit`."""
     s = _sources(con, f, roles)
     if s.empty:
         return pd.DataFrame(columns=["domain", "owner", "group", "answers", "share", "engines"])
-    g = s.groupby(["domain", "owner", "type_group"]).agg(
-        answers=("answer_id", "nunique"), engines=("engine", lambda e: ", ".join(sorted(set(e))))).reset_index()
+    g = s.groupby("domain").agg(
+        owner=("owner", "first"), type_group=("type_group", "first"), answers=("answer_id", "nunique"),
+        engines=("engine", lambda e: ", ".join(sorted(set(e))))).reset_index()
     g = g.rename(columns={"type_group": "group"})
     g["share"] = g["answers"] / len(m.answers_citing(con, f, roles))
     out = g.sort_values(["answers", "domain"], ascending=[False, True]).head(limit).reset_index(drop=True)

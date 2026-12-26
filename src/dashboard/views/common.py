@@ -260,8 +260,8 @@ def under_way_note(f):
 def light_versions_note(f):
     """The line saying that the window's answers were read with different brands, labels or rules."""
     if (n := q(m.light_versions, f)) > 1:
-        st.caption(f":material/tune: This window's answers were read with {n} versions of the brands, labels or rules: "
-                   "an edit applies to new answers only (Configuration).")
+        st.caption(f":material/tune: This window's answers and pages were read with {n} versions of the brands, labels "
+                   "or rules: an edit applies to new answers only (Configuration).")
 
 
 def source_health_note(f):

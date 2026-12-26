@@ -181,11 +181,16 @@ def _count(df, flag, by, n_col=None):
 
 
 def light_versions(con, f):
-    """How many versions of the light analysis the window's answers were read with (docs/database.md, "Light
-    analysis"): with more than one, brands, labels or rules changed in between."""
+    """How many versions of the light analysis the window's answers, their citations and the page texts these were read
+    with have (docs/database.md, "Light analysis"): with more than one, brands, labels or rules changed in between."""
     sql, params = base_sql(f, None, answered=False)
-    return con.execute("SELECT COUNT(DISTINCT light_version) FROM answer_light WHERE answer_id IN "
-                       f"(SELECT answer_id FROM ({sql}) b)", params).fetchone()[0]
+    return con.execute(
+        f"WITH b AS (SELECT answer_id FROM ({sql}) x), cited AS (SELECT DISTINCT l.light_version, l.text_id FROM b "
+        "JOIN sources s ON s.answer_id = b.answer_id JOIN source_light l ON l.source_id = s.id WHERE s.role = 'cited') "
+        "SELECT COUNT(*) FROM (SELECT l.light_version FROM b JOIN answer_light l ON l.answer_id = b.answer_id "
+        "UNION SELECT light_version FROM cited "
+        "UNION SELECT t.light_version FROM cited JOIN text_light t ON t.text_id = cited.text_id) v",
+        params).fetchone()[0]
 
 
 # ---- Brands in answers and pages -----------------------------------------------------------------------------------
@@ -234,12 +239,14 @@ def is_ours(f, brand, kind):
 
 def site_owner(f, owner, brand):
     """Whose site a source is (its `owner` and `domain_brand` in source_details; Series or values): ours, competitor
-    or third_party, and under a brand OUR_OTHER_BRANDS for an official site of another brand of ours."""
+    or third_party. Under a brand, an official site is ours when it is that brand's, whatever its kind was then (as
+    is_ours()), and OUR_OTHER_BRANDS when it was another brand of ours."""
     if not f.perspective:
         return owner
-    sister = (owner == "ours") & (brand != f.perspective)
-    return owner.mask(sister, OUR_OTHER_BRANDS) if isinstance(owner, pd.Series) else \
-        OUR_OTHER_BRANDS if sister else owner
+    if not isinstance(owner, pd.Series):
+        return site_owner(f, pd.Series([owner], dtype=object), pd.Series([brand], dtype=object)).iloc[0]
+    official, us_ = owner != "third_party", brand == f.perspective     # the rule of the view: only an official site
+    return owner.mask(official & us_, "ours").mask((owner == "ours") & ~us_, OUR_OTHER_BRANDS)
 
 
 def our_sites(con, f, domains):
