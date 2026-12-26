@@ -46,7 +46,8 @@ run. An instance's `Dockerfile` runs it, so a bad folder is never deployed ([dep
 - **Warnings** are what the core ignores: a file or a report section it doesn't know (maybe misspelt), an eval
   expectation for a value the schema lacks. Without a `brands.json` (an instance set up in the app) one says that the
   brands other files name aren't checked.
-- **Its limits:** of an analysis's definition it shows the first problem only; what depends on a file that can't be read
+- **Its limits:** of an analysis's definition it shows the first problem only; the SQL of a `views.sql` isn't run (the
+  tick names one that the database refuses, and keeps the versions in use); what depends on a file that can't be read
   isn't checked; and it reads the folder, not what was edited in the app since.
 
 ### A folder with a problem
@@ -58,7 +59,7 @@ The seed applies the same rules, and checks every file it needs before it writes
 | Fresh (no brands and no prompts) | a seed file, `report.yaml`, `explain.yaml` | nothing is written: the tick lists every problem and exits with 1, the dashboard shows them |
 | In use | one whose table has rows, or whose setting is stored | it isn't read |
 | In use | one whose table is empty, or whose setting isn't stored | it isn't loaded, a printed line names it, and the service goes on |
-| Any | an analysis's definition | the tick names it and keeps the version in use |
+| Any | an analysis's definition or its `views.sql` | the tick names it and keeps the version in use |
 | Any | `settings.yaml` | every service stops at its start, listing every problem: running without it could ignore a spending limit or robots.txt |
 
 **Who "we" are comes from the configuration only.** Our brands are those of kind `own` or `own_property`; our sites
@@ -75,8 +76,10 @@ sets `perspective` to one of our brands (kind `own` or `own_property`): then the
 `perspective: "Our brands"`). Set it when one of your tracked brands must not count as "us" by default, e.g. a sister
 brand tracked to be told apart. The name is checked when figures are read: a name that is no brand, or a competitor,
 shows its error on the dashboard's data pages and as the MCP tools' error, rather than figures under an unintended
-"us". A rename in Configuration is followed (Configuration › Brands asks you to update `settings.yaml`); deleting the
-brand, or making it a competitor, is refused while `settings.yaml` names it.
+"us". A rename in Configuration is followed; deleting the
+brand, or making it a competitor, is refused while `settings.yaml` names it. **After a rename,** commit together the new
+name in `settings.yaml` and the `brands.json` and `domain_types.csv` downloaded from Configuration › Downloads (and the
+analyses whose trigger names the brand): the files must agree, or [the check](#checking-the-folder) fails the build.
 
 ## `settings.yaml`
 

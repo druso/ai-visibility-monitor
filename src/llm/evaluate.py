@@ -53,7 +53,7 @@ def load_cases(eval_dir, only=None, problems=None):
     eval_dir, out, found, ids = Path(eval_dir), [], [], set()
     try:
         cases = yaml.load((eval_dir / "cases.yaml").read_text(encoding="utf-8"), LOADER) or []
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+    except (OSError, ValueError, yaml.YAMLError) as e:   # ValueError: not UTF-8, or an impossible date
         cases = []
         found.append(f"can't be read: {' '.join(str(e).split())}")
     if not isinstance(cases, list):

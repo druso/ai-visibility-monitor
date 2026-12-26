@@ -43,21 +43,23 @@ def sync_definitions(con, root=definitions.ROOT):
     """Load every folder of analyses/ into `analyses`: a new content becomes a new, current version; a content that
     is already a version (even an older one, or one the app replaced) changes nothing. Creates each folder's
     views.sql. Returns {name: "new" | "unchanged" | "older" (a known version that isn't the current one)}. Raises
-    DefinitionError on a bad folder."""
+    DefinitionError on a bad folder, the database's error on a bad views.sql; nothing is loaded then."""
     out = {}
-    for name, d in definitions.load_all(root, config_tables.brand_names(con)).items():
-        known = con.execute("SELECT is_current FROM analyses WHERE name = ? AND version = ?",
-                            (name, d["version"])).fetchone()
-        if known:
-            out[name] = "unchanged" if known[0] else "older"
-        else:
-            con.execute("UPDATE analyses SET is_current = 0 WHERE name = ?", (name,))
-            con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES (?,?,1,?,?,?)",
-                        (name, d["version"], json.dumps(d["config"], ensure_ascii=False), d["prompt"],
-                         json.dumps(d["schema"], ensure_ascii=False)))
-            out[name] = "new"
-        if d["views"]:
-            db.script(con, d["views"])
+    with db.savepoint(con):
+        for name, d in definitions.load_all(root, config_tables.brand_names(con)).items():
+            known = con.execute("SELECT is_current FROM analyses WHERE name = ? AND version = ?",
+                                (name, d["version"])).fetchone()
+            if known:
+                out[name] = "unchanged" if known[0] else "older"
+            else:
+                con.execute("UPDATE analyses SET is_current = 0 WHERE name = ?", (name,))
+                con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
+                            "VALUES (?,?,1,?,?,?)",
+                            (name, d["version"], json.dumps(d["config"], ensure_ascii=False), d["prompt"],
+                             json.dumps(d["schema"], ensure_ascii=False)))
+                out[name] = "new"
+            if d["views"]:
+                db.script(con, d["views"])
     con.commit()
     return out
 

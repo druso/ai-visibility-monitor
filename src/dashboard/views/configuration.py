@@ -77,7 +77,8 @@ def _default_perspective_note():
                "settings.yaml names it.")
     if current != config.PERSPECTIVE:
         st.warning(f"settings.yaml names the default perspective {config.PERSPECTIVE!r}, renamed {current!r} since: "
-                   "update settings.yaml at the next deploy.")
+                   "in one commit, update it there and replace brands.json and domain_types.csv with those of "
+                   "Configuration › Downloads. The three must agree, or the next build fails.")
 
 
 def brands(editor):
@@ -89,7 +90,8 @@ def brands(editor):
                                 "answers": st.column_config.NumberColumn(help="Answers naming it, all time"),
                                 "pages": st.column_config.NumberColumn(help="Cited page versions naming it"),
                                 "analyses": st.column_config.TextColumn(
-                                    help="Analyses naming it: rename or delete it there first")})
+                                    help="Analyses naming it: rename or delete it there first, then commit "
+                                         "the analysis's download with the new brands.json")})
     _default_perspective_note()
     if not editor:
         return
@@ -299,7 +301,7 @@ def analyses(editor):
         if editor and st.button(f"Save {kind}", key=f"cfg_save_{kind}"):
             try:
                 value = yaml.safe_load(text) or {}
-            except yaml.YAMLError as e:
+            except (yaml.YAMLError, ValueError) as e:   # ValueError: an impossible date
                 st.error(f"Not valid YAML: {e}")
             else:
                 _write(config_tables.set_setting, f"{kind}.{name}", value,   # checked: report/explain_problems()
@@ -322,7 +324,7 @@ def analyses(editor):
         if st.form_submit_button("Validate and save as a new version", type="primary"):
             try:
                 cfg, schema = yaml.safe_load(cfg_text), json.loads(schema_text)
-            except (yaml.YAMLError, json.JSONDecodeError) as e:
+            except (yaml.YAMLError, ValueError) as e:
                 st.error(f"Not valid: {e}")
             else:
                 brands_ = _fresh(config_tables.brand_names)

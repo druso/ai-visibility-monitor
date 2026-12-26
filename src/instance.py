@@ -2,6 +2,7 @@
 instance's own tests may ask of it (brands_named(), branded_prompts(), site(), page_type(): docs/testing.md, "An
 instance's own tests"). No database and no network. The rules of each file are where the app uses them:
 storage/config_tables.py, llm/, config.py."""
+import os
 import re
 from collections import namedtuple
 from contextlib import contextmanager
@@ -32,12 +33,14 @@ def check(folder):
         settings["LLM_MODELS"] = {"": {}}   # every deployment's name starts with it: not checked
     with _applied(settings):
         brands = config_tables.read_brands_file(brands_file, problems)
-        if not brands_file.exists() and not is_empty(folder):
+        if not config.present(brands_file) and not is_empty(folder):
             warnings.append(f"no {brands_file.name}: the brands that other files name aren't checked")
         if brands is not None:
             problems += _perspective(settings["PERSPECTIVE"], brands)
-        analyses = config_tables.analysis_folders(folder / "analyses")
-        config_tables.read_prompts_file(prompts_file, own_patterns=[], analyses=analyses, problems=problems)
+        analyses = config_tables.analysis_folders(folder / "analyses", unread := [])
+        problems += unread
+        config_tables.read_prompts_file(prompts_file, own_patterns=[], analyses=None if unread else analyses,
+                                        problems=problems)
         config_tables.read_labels_file(labels_file, brands, problems, check_types=not bad.keys() & {"", "domain_types"})
         for name in analyses:
             _check_analysis(folder / "analyses" / name, brands, problems, warnings)
@@ -46,7 +49,12 @@ def check(folder):
 
 def is_empty(folder):
     """Whether the folder holds nothing the core reads."""
-    return not any((folder / f).exists() for f in FILES) and not config_tables.analysis_folders(folder / "analyses")
+    return not any(config.present(folder / f) for f in FILES) and not _analyses(folder)
+
+
+def _analyses(folder):
+    """The analysis folders' names; none when they can't be listed, which check() says."""
+    return config_tables.analysis_folders(folder / "analyses", [])
 
 
 @contextmanager
@@ -62,11 +70,10 @@ def _applied(settings):
 
 def _unread_files(folder):
     """A warning per file with a name the core doesn't read: maybe a misspelt one."""
-    root = folder / "analyses"
-    known = [(folder, [*FILES, "analyses"]), (root, config_tables.analysis_folders(root)),
-             *((root / name, ANALYSIS_FILES) for name in config_tables.analysis_folders(root))]
+    root, names = folder / "analyses", _analyses(folder)
+    known = [(folder, [*FILES, "analyses"]), (root, names), *((root / name, ANALYSIS_FILES) for name in names)]
     return [f"{path.relative_to(folder)}: not a name the core reads, ignored"
-            for where, names in known if where.is_dir() for path in sorted(where.iterdir())
+            for where, names in known if os.access(where, os.R_OK) for path in sorted(where.iterdir())
             if path.name not in names and path.name != "README.md" and not path.name.startswith((".", "_"))]
 
 
@@ -79,18 +86,21 @@ def _perspective(name, brands):
 
 def _check_analysis(folder, brands, problems, warnings):
     where, definition, fields = f"analyses/{folder.name}", None, None
+    if not os.access(folder, os.R_OK | os.X_OK):
+        problems.append(f"{where}: can't be read: permission denied")
+        return
     try:
         definition = definitions.load(folder, brand_names=brands)
         fields = flatten.fields(definition["schema"])
     except definitions.DefinitionError as e:
         problems.append(f"{where}{' '.join(str(e).split()).removeprefix(str(folder))}")
     for kind, file in config_tables.FOLDER_SETTINGS.items():
-        if (folder / file).exists():
+        if config.present(folder / file):
             value, found = config_tables.read_folder_setting(folder, kind, fields)
             problems += found
             if kind == "report":
                 warnings += [f"{where}/{file}: {w}" for w in config_tables.report_warnings(value)]
-    if definition and (folder / "eval" / "cases.yaml").exists():
+    if definition and config.present(folder / "eval" / "cases.yaml"):
         found, unsure = _check_cases(definition, folder / "eval")
         problems += [f"{where}/eval/cases.yaml: {p}" for p in found]
         warnings += [f"{where}/eval/cases.yaml: {w}" for w in unsure]

@@ -4,9 +4,11 @@ SQLite database."""
 import gzip
 import io
 import json
+import shutil
 import sys
 import time
 import zipfile
+from contextlib import contextmanager
 
 import pytest
 
@@ -93,6 +95,40 @@ def test_a_paused_tick_loads_the_definitions_and_queues_nothing(con, monkeypatch
             "version), gone (no folder).") in capsys.readouterr().out
     assert {tuple(r) for r in current()} == {("orchard_hall", "v9"), ("gone", "v9")}
     assert con.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
+
+
+def test_the_paused_load_holds_the_tick_lock(con, monkeypatch):
+    """A second process loading at the same moment would race it."""
+    held = []
+
+    @contextmanager
+    def lock():
+        held.append(True)
+        yield True
+        held.pop()
+    loads = []
+    monkeypatch.setattr(tick, "tick_lock", lock)
+    monkeypatch.setattr(tick, "load_definitions", lambda c: loads.append(bool(held)))
+    monkeypatch.setattr(sys, "argv", ["tick.py"])
+    tick.main()
+    tick.main()          # the second has no past data to bring up to date
+    assert loads == [True, True]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_a_views_file_the_database_refuses_does_not_end_the_tick(con, monkeypatch, capsys, tmp_path, enabled):
+    root = shutil.copytree(config.ANALYSES_DIR, tmp_path / "analyses")
+    (root / "orchard_hall" / "views.sql").write_text("CREATE VIEW broken AS SELECT FROM;", encoding="utf-8")
+    monkeypatch.setattr(tick.analyse.sync_definitions, "__defaults__", (root,))
+    if enabled:
+        config_tables.set_scheduler(con, "Tester", True)
+    for k in SECRETS:                                              # no key: nothing to collect with
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(sys, "argv", ["tick.py"])
+    tick.main()
+    out = capsys.readouterr().out
+    assert "Bad analysis, definitions not loaded (the previous ones stay in use): OperationalError" in out
+    assert con.execute("SELECT status FROM logs ORDER BY id DESC").fetchone()[0] == "ok"   # past data, or the tick
 
 
 @pytest.fixture

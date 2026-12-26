@@ -12,8 +12,11 @@ import pytest
 
 import config
 import instance
+import tick
+from conftest import DATABASES, database
 from storage import config_tables as ct
 from storage import db
+from tasks import analyse
 
 SCRIPT = Path(__file__).parent.parent / "src" / "check_config.py"
 ED = "Tester"
@@ -22,7 +25,10 @@ ED = "Tester"
 @pytest.fixture
 def folder(tmp_path):
     """The test configuration, to spoil."""
-    return Path(shutil.copytree(config.CONFIG_DIR, tmp_path / "config"))
+    copy = Path(shutil.copytree(config.CONFIG_DIR, tmp_path / "config"))
+    yield copy
+    for path in (copy / "analyses", copy / HALL):   # readable again, for pytest to remove it
+        path.chmod(0o755)
 
 
 def edit(folder, name, old, new):
@@ -74,6 +80,7 @@ PROBLEMS = [
     (brand({"kind": "rival", "patterns": ["foo"]}), "brands.json: Foo Garden: kind must be one of own, "),
     (brand({"kind": "competitor", "patterns": []}), "Foo Garden: a brand needs at least one pattern"),
     (brand({"kind": "competitor", "patterns": ["foo("]}), "not a valid regular expression"),
+    (brand({"kind": "competitor", "patterns": ["foo\0"]}), "Foo Garden: a text holds a character that can't be stored"),
     (brand({"kind": "competitor", "patterns": ["foo"]}, name=" "), "brands.json: "),
     # prompts.csv
     (put("prompts.csv", "number,text\n1,Which garden?\n"), "prompts.csv"),
@@ -87,6 +94,9 @@ PROBLEMS = [
     (add("prompts.csv", "21,A,G,What are the best gardens in Valdoria right now?,,,,1"),
      "prompts.csv, line 22: the same text as line 2"),
     (add("prompts.csv", "21,A,G,Which garden?,,,,0"), "prompts.csv, line 22: "),
+    (add("prompts.csv", "21,A,G,Which garden?,,,,1e300"), "prompts.csv, line 22: the weight must be a number"),
+    (add("prompts.csv", "3000000000,A,G,Which garden?,,,,1"), "prompts.csv, line 22: the number must be"),
+    (add("prompts.csv", "21,A,G,Which\0garden?,,,,1"), "prompts.csv: can't be read: it holds a NUL"),
     # domain_types.csv
     (add("domain_types.csv", "a.example,shop,,hand,"), "unknown type 'shop'"),
     (add("domain_types.csv", "not a domain,forum,,hand,"), "domain_types.csv, line "),
@@ -108,7 +118,20 @@ PROBLEMS = [
     (put(f"{HALL}/schema.json", "{"), f"{HALL}/schema.json: "),
     (drop(f"{HALL}/prompt.md"), f"{HALL}"),
     (swap(f"{HALL}/analysis.yaml", "brands: [Orchard Hall]", "brands: [Orchard Hal]"), f"{HALL}/analysis.yaml: "),
+    (add(f"{HALL}/report.yaml", "future: {since: 2026-01-01}"), "future.since: 2026-01-01 can't be stored"),
+    (add(f"{HALL}/report.yaml", "future: 2026-13-45"), f"{HALL}/report.yaml: "),
+    (put(f"{HALL}/explain.yaml", "prominence: {values: {yes: good, unclear: u}}"),
+     "prominence.values: the key True must be a text: put it in quotes"),
+    (put(f"{HALL}/explain.yaml", "prominence: 2026-13-45"), f"{HALL}/explain.yaml: "),
+    (put(f"{HALL}/explain.yaml", "prominence: &a {again: *a}"), f"{HALL}/explain.yaml: it contains itself"),
+    (add(f"{HALL}/analysis.yaml", "stopper: 2026-13-45"), f"{HALL}/analysis.yaml: "),
+    (swap(f"{HALL}/analysis.yaml", "description: ", "description: 2026-01-01 #"), "`description` must be a text"),
+    (add(f"{HALL}/analysis.yaml", "on: 1\nfoo: 2"), "unknown keys [True, 'foo']"),
+    (lambda folder: (folder / HALL / "views.sql").write_bytes(b"\xff"), f"{HALL}/views.sql: "),
+    (lambda folder: (folder / HALL).chmod(0), f"{HALL}: can't be read"),
+    (lambda folder: (folder / "analyses").chmod(0), "analyses: can't be read"),
     # its eval
+    (add(CASES, "- 2026-13-45"), f"{CASES}: can't be read"),
     (put(CASES, "- id: ["), f"{CASES}: "),
     (swap(CASES, "- id: p2-booking-guide-pointer", "- id: p3-crowded-control"), "p3-crowded-control"),
     (drop(f"{HALL}/eval/cases/p3-crowded-control.md"), "p3-crowded-control"),
@@ -132,6 +155,67 @@ def test_what_the_core_ignores_is_a_warning(folder, change, message):
     change(folder)
     problems, warnings = instance.check(folder)
     assert not problems and len(warnings) == 1 and message in warnings[0], warnings
+
+
+NOT_LOADED = [   # valid, yet the tick can't load the analysis, and says so: what the check can't know
+    drop("brands.json"),                                              # a brand its trigger names isn't tracked yet
+    put(f"{HALL}/views.sql", "CREATE VIEW broken AS SELECT FROM;"),   # its SQL isn't run
+]
+VALID = [   # odd, and fine
+    *NOT_LOADED, drop("domain_types.csv"), drop("prompts.csv"), drop(f"{HALL}/report.yaml"),
+    add(f"{HALL}/report.yaml", "future: {since: '2026-01-01', on_top: [1, 2.5, null, yes]}"),
+    put(f"{HALL}/explain.yaml", "prominence: {values: {'yes': good, 'no': bad, unclear: u}}"),
+    put(f"{HALL}/views.sql", "CREATE VIEW hall_wide AS SELECT id FROM analysis_results"),
+    put(f"{HALL}/views.sql", "-- none yet"),
+    add("prompts.csv", "1000000000,A,G,Which garden?,,,,1000"),
+    swap(f"{HALL}/analysis.yaml", "description: ", "description: # "),
+    swap(f"{HALL}/prompt.md", "a", "a\u2028\U0001f33f"),
+]
+
+
+@pytest.mark.parametrize("kind", DATABASES)
+@pytest.mark.parametrize("change", [*VALID, *(spoil for spoil, _ in PROBLEMS)], ids=range(len(VALID) + len(PROBLEMS)))
+def test_a_folder_the_check_calls_valid_is_loaded(folder, tmp_path, monkeypatch, capsys, kind, change):
+    """And one it doesn't is refused in words: neither the seed nor the load raises anything else."""
+    change(folder)
+    problems, _ = instance.check(folder)
+    assert not (change in VALID and problems), problems
+    for name in ("BRANDS_FILE", "PROMPTS_FILE", "DOMAIN_TYPES_FILE", "ANALYSES_DIR"):
+        monkeypatch.setattr(config, name, folder / getattr(config, name).name)
+    monkeypatch.setattr(analyse.sync_definitions, "__defaults__", (config.ANALYSES_DIR,))
+    with database(kind, tmp_path / "t.db") as con:
+        try:
+            db.seed(con)
+        except ct.ConfigError:
+            assert problems
+        tick.load_definitions(con)
+        loaded = con.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]
+    said = capsys.readouterr().out
+    if not problems:
+        assert "Not loaded" not in said
+        assert (loaded == 0) == ("Bad analysis" in said) == (change in NOT_LOADED), said
+
+
+@pytest.mark.parametrize("kind", DATABASES)
+def test_a_load_that_fails_half_way_writes_nothing(folder, tmp_path, monkeypatch, capsys, kind):
+    """The first folder is good and new, the second's views.sql fails at its second statement."""
+    with database(kind, tmp_path / "t.db") as con:
+        db.seed(con)
+        analyse.sync_definitions(con, folder / "analyses")
+        before = [tuple(r) for r in con.execute("SELECT name, version, is_current FROM analyses")]
+        edit(folder, f"{HALL}/prompt.md", "a", "aa")
+        shutil.copytree(folder / HALL, folder / "analyses" / "zz_later")
+        views = "analyses/zz_later/views.sql"
+        put(views, "CREATE VIEW half AS SELECT 1 AS x; CREATE VIEW broken AS SELECT FROM;")(folder)
+        monkeypatch.setattr(analyse.sync_definitions, "__defaults__", (folder / "analyses",))
+        tick.load_definitions(con)
+        assert "Bad analysis" in capsys.readouterr().out
+        assert [tuple(r) for r in con.execute("SELECT name, version, is_current FROM analyses")] == before
+        con.execute("CREATE VIEW half AS SELECT 2 AS x")   # it isn't there
+        put(views, "CREATE VIEW later AS SELECT ';' AS x; CREATE VIEW again AS SELECT 1 AS x")(folder)
+        tick.load_definitions(con)
+        assert con.execute("SELECT COUNT(*) FROM analyses WHERE is_current = 1").fetchone()[0] == 2
+        assert con.execute("SELECT x FROM later").fetchone()[0] == ";" and con.execute("SELECT x FROM again").fetchone()
 
 
 def test_without_brands_the_names_are_not_checked(folder):

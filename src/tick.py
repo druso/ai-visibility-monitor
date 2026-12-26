@@ -98,9 +98,10 @@ def load_definitions(con):
     what the folder holds. Queues nothing."""
     try:
         loaded = analyse.sync_definitions(con)
-    except definitions.DefinitionError as e:
+    except Exception as e:   # a bad folder, or a views.sql the database refuses: the tick has other work
         con.rollback()
-        print(f"Bad analysis, definitions not loaded (the previous ones stay in use): {e}")
+        what = "" if isinstance(e, definitions.DefinitionError) else f"{type(e).__name__}: "
+        print(f"Bad analysis, definitions not loaded (the previous ones stay in use): {what}{e}")
         return
     current = [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]
     con.commit()

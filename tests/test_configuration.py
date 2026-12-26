@@ -103,6 +103,11 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("engines: chatgpt\n", "engines"),
     ("engines: []\n", "engines"),
     ("scraper:\n  user_agent: x\n", "unknown scraper entry 'user_agent'"),
+    ("scraper:\n  timeout_s: 0\n", "scraper.timeout_s must be a number above 0"),
+    ("scraper:\n  max_bytes: 1.5\n", "scraper.max_bytes must be a whole number"),
+    ("tick:\n  llm_drain_s: -1\n", "tick.llm_drain_s must be a number, 0 or more"),
+    ("tasks:\n  analyse_page:\n    priority: 1.5\n", "tasks.analyse_page.priority must be a whole number"),
+    ("tasks:\n  analyse_page:\n    priority: 3000000000\n", "tasks.analyse_page.priority must be a whole number"),
     ("scraper:\n  workers: many\n", "scraper.workers"),
     ("schedule:\n  every: 3\n", "unknown schedule entry 'every'"),
     ("scraper:\n  since: last week\n", "scraper.since"),
@@ -115,6 +120,15 @@ def test_a_bad_setting_is_named_and_keeps_the_cores_value(tmp_path, text, messag
     found = problems(tmp_path, text, target)
     assert len(found) == 1 and message in found[0], found
     assert target == settings()
+
+
+def test_fractions_of_a_second_and_a_priority_below_0(tmp_path):
+    target = settings()
+    assert not problems(tmp_path, "scraper: {timeout_s: 7.5, oxylabs_timeout_s: 0.5}\n"
+                                  "llm_sync: {rate_waits: [0.5, 2]}\ntick: {time_budget_s: 90.5}\n"
+                                  "tasks:\n  analyse_page: {backoff_s: 0.5, priority: -1}\n", target)
+    assert target["SCRAPER"]["timeout_s"] == 7.5 and target["LLM_SYNC"]["rate_waits"] == [0.5, 2]
+    assert target["TASKS"]["analyse_page"]["priority"] == -1
 
 
 def test_every_problem_is_returned_and_the_good_settings_applied(tmp_path):

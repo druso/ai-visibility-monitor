@@ -48,6 +48,14 @@ ANALYSES_DIR = CONFIG_DIR / "analyses"                 # the LLM analyses, one f
 SETTINGS_FILE = CONFIG_DIR / "settings.yaml"           # overrides of the settings in this file
 
 
+def present(path):
+    """Whether a folder has this file. One that can't be looked at counts: reading it says why."""
+    try:
+        return Path(path).exists()
+    except OSError:
+        return True
+
+
 def _from_file(path, name):
     if not path.exists():
         return None
@@ -385,8 +393,8 @@ SITE_METHODS = {"youtube": ("oxylabs",), "reddit": ("oxylabs",)}   # the provide
 FREE_NAMES = {"enqueued_tokens", "workers"}   # mappings of a number per deployment: the names are the instance's
 # Numbers that can't be 0 (the others can: no wait, no limit on words)
 ONE_OR_MORE = {"samples_per_prompt", "max_attempts", "batch_size", "limit", "workers", "default_workers", "grow_after",
-               "chars_per_token", "enqueued_tokens", "default_enqueued_tokens", "max_bytes", "timeout_s",
-               "oxylabs_timeout_s", "lease_s", "llm_poll_s"}
+               "chars_per_token", "enqueued_tokens", "default_enqueued_tokens", "max_bytes"}
+ABOVE_ZERO = {"timeout_s", "oxylabs_timeout_s", "lease_s", "llm_poll_s"}   # seconds that can't be 0, but can be 0.5
 NOT_EMPTY = {"engines", "batch_models", "sync_models", "user_agents"}   # lists the code takes an entry from
 NOT_A_SETTING = {"budget": "use llm_monthly_limit_usd", "routes": "use scraper.proxy"}
 
@@ -403,6 +411,11 @@ def _check_since(where, value):
     except (TypeError, ValueError):   # TypeError: YAML reads a date without quotes as a date, not as a text
         ok = False
     return [] if ok else [f"{where} must be a date in quotes (\"2026-01-15\")"]
+
+
+def _check_priority(where, value):   # a whole number of the database's kind; below 0: after the others
+    ok = type(value) is int and abs(value) < 2 ** 31
+    return [] if ok else [f"{where} must be a whole number"]
 
 
 def _check_interval(where, value):
@@ -432,7 +445,8 @@ def _check_routes(where, value):
 
 # A typo here must not switch robots.txt off or spend money. By the setting's name, wherever it is.
 RULES = {"proxy": _one_of(PROXY), "mode": _one_of(("sync", "batch")), "since": _check_since,
-         "collect_every_s": _check_interval, "site_methods": _check_site_methods, "domain_routes": _check_routes}
+         "priority": _check_priority, "collect_every_s": _check_interval,
+         "site_methods": _check_site_methods, "domain_routes": _check_routes}
 
 
 def _check_value(where, name, value, core):
@@ -465,7 +479,10 @@ def _check_value(where, name, value, core):
         return [] if isinstance(value, str) and value.strip() else [f"{where} must be a text"]
     if name == "limit" and value is None:   # no cap
         return []
-    least, whole = (1 if name in ONE_OR_MORE else 0), core is None or isinstance(core, int)
+    if name in ABOVE_ZERO:
+        return [] if _amount(value) and value > 0 else [f"{where} must be a number above 0"]
+    seconds = name.endswith("_s") or name == "rate_waits"   # a wait or a time limit: a fraction will do
+    least, whole = (1 if name in ONE_OR_MORE else 0), not seconds and (core is None or isinstance(core, int))
     if _amount(value) and value >= least and (isinstance(value, int) or not whole):
         return []
     return [f"{where} must be a {'whole ' if whole else ''}number, {least} or more"]
@@ -614,7 +631,7 @@ def apply_settings(path=SETTINGS_FILE, target=None):
     """Apply settings.yaml to this module's settings (or to `target`, a dict of them). Returns what is wrong with it, as
     {setting: [messages]}, '' for the file as a whole: a setting with a problem keeps the value it had."""
     target = globals() if target is None else target
-    if not Path(path).exists():
+    if not present(path):
         return {}
     try:
         data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}

@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import zipfile
+from datetime import date
 
 import pytest
 
@@ -153,6 +154,40 @@ def test_a_database_in_use_goes_on_without_a_bad_file(empty, folder, capsys, nam
     shutil.copy(config.CONFIG_DIR / name, folder / name)      # corrected: loaded by the next seed
     db.seed(empty)
     assert rows(empty) != before
+
+
+def test_a_report_left_out_leaves_the_main_analysis_open(empty, folder, capsys):
+    """Else the first folder with a good report would be the main one for good."""
+    shutil.copytree(folder / "analyses" / "orchard_hall", folder / "analyses" / "zz_later")
+    db.seed(empty)
+    empty.execute("DELETE FROM settings WHERE key IN ('main_analysis', 'report.orchard_hall')")
+    empty.commit()
+    report = folder / "analyses" / "orchard_hall" / "report.yaml"
+    good = report.read_text(encoding="utf-8")
+    report.write_text("headline: x", encoding="utf-8")
+    db.seed(empty)
+    assert "Not loaded: " in capsys.readouterr().out and ct.setting(empty, "main_analysis") is None
+    report.write_text(good, encoding="utf-8")
+    db.seed(empty)
+    assert ct.setting(empty, "main_analysis") == "orchard_hall"
+
+
+def test_what_json_cannot_hold_is_refused_on_save_but_not_on_read(con):
+    for value, says in (({"values": {"values": {True: "good"}}}, "values.values: the key True must be a text"),
+                        ({"values": {"text": "a", "since": date(2026, 1, 1)}}, "values.since: 2026-01-01 can't be"),
+                        ({"values": {"n": float("nan")}}, "values.n: nan can't be stored")):
+        with pytest.raises(ct.ConfigError, match=re.escape(says)):
+            ct.set_setting(con, ED, "explain.orchard_hall", value)
+    con.execute("UPDATE settings SET value = '{\"values\": {\"n\": NaN}}' WHERE key = 'explain.orchard_hall'")
+    assert ct.checked_setting(con, "explain.orchard_hall")        # stored before the rule: read by its form alone
+
+
+def test_a_prompt_the_database_cannot_hold_is_refused(con):
+    for weight in (1e300, 1e-50, 0, "x"):
+        with pytest.raises(ct.ConfigError, match="weight must be a number"):
+            ct.add_prompt(con, ED, "A new garden?", "Z", "New", weight=weight)
+        with pytest.raises(ct.ConfigError, match="weight must be a number"):
+            ct.update_prompt(con, ED, 1, weight=weight)
 
 
 def test_downloads_round_trip_to_the_seed_files(con):

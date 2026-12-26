@@ -12,6 +12,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import re
 import zipfile
 from datetime import datetime, timezone
@@ -81,16 +82,25 @@ def _text(path):
     """A file's text. Raises ConfigError."""
     try:
         with open(path, newline="", encoding="utf-8") as f:
-            return f.read()
+            text = f.read()
     except (OSError, UnicodeDecodeError) as e:
         raise ConfigError(f"can't be read: {e}") from None
+    if "\0" in text:
+        raise ConfigError("can't be read: it holds a NUL character")
+    return text
+
+
+def _storable(text):
+    """Whether a database can hold this text: Postgres takes no NUL, and UTF-8 has no half of a character pair, which a
+    JSON file can write (\\u0000, \\ud83d)."""
+    return "\0" not in text and not any("\ud800" <= c <= "\udfff" for c in text)
 
 
 def read_brands_file(path=None, problems=None):
     """{name: (kind, [patterns])} from brands.json. A brand with a problem is in it, less the patterns that don't
     compile, so that what names it isn't a problem too. None without the file, or when it can't be read."""
     path, found, brands = path or config.BRANDS_FILE, [], None
-    if path.exists():
+    if config.present(path):
         try:
             data = json.loads(_text(path))
             if isinstance(data, dict):
@@ -141,11 +151,16 @@ def _csv_rows(path, columns, found):
     return rows
 
 
-def analysis_folders(root=None):
+def analysis_folders(root=None, problems=None):
     """The names of the analysis folders (those starting with `_` are skipped)."""
-    root = root or config.ANALYSES_DIR
-    return sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))) \
-        if root.is_dir() else []
+    root, names, found = root or config.ANALYSES_DIR, [], []
+    try:
+        if root.is_dir():
+            names = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(("_", ".")))
+    except OSError as e:
+        found.append(f"{root.name}: can't be read: {e}")
+    _give(found, problems)
+    return names
 
 
 def read_prompts_file(path=None, own_patterns=None, analyses=None, problems=None):
@@ -156,12 +171,13 @@ def read_prompts_file(path=None, own_patterns=None, analyses=None, problems=None
         own_patterns = own_brand_patterns(read_brands_file() or {})
     path = path or config.PROMPTS_FILE
     rows, found, numbers, texts = [], [], {}, {}   # numbers, texts: the line each was first on
-    for line, r in _csv_rows(path, ("number", "group_code", "group_name", "text"), found) if path.exists() else ():
+    columns = ("number", "group_code", "group_name", "text")
+    for line, r in _csv_rows(path, columns, found) if config.present(path) else ():
         number, text, weight = r["number"].strip(), r["text"].strip(), (r.get("weight") or "").strip() or 1
         names = [a.strip() for a in (r.get("analyses") or "").split(";") if a.strip()]
         wrong = prompt_problems(text, weight)
-        if not re.fullmatch("[0-9]+", number) or not int(number):
-            wrong.append(f"the number must be a whole number above 0, not {number!r}")
+        if not re.fullmatch("[0-9]{1,18}", number) or not 0 < int(number) <= MAX_NUMBER:
+            wrong.append(f"the number must be a whole number above 0, at most {MAX_NUMBER}, not {number!r}")
         elif (first := numbers.setdefault(int(number), line)) != line:
             wrong.append(f"prompt number {int(number)} is already on line {first}")
         if text and (first := texts.setdefault(text, line)) != line:
@@ -185,7 +201,7 @@ def _label_rows(path=None, brand_names=None, problems=None, check_types=True):
     out."""
     path = path or config.DOMAIN_TYPES_FILE
     labels, found = {}, []
-    for line, r in _csv_rows(path, ("domain", "type", "brand"), found) if path.exists() else ():
+    for line, r in _csv_rows(path, ("domain", "type", "brand"), found) if config.present(path) else ():
         r = {k: r.get(k, "").strip() for k in ("domain", "type", "brand", "source", "note")}
         domain = r.pop("domain").lower()
         wrong = label_problems(domain, r["type"], r["brand"], brand_names, check_types)
@@ -213,6 +229,25 @@ FOLDER_SETTINGS = {"report": "report.yaml", "explain": "explain.yaml"}
 REPORT_SECTIONS = {"headline": (("field", "value"), ("label",)), "tone": (("field",), ()),
                    "risks": (("field", "enum"), ("quote",)), "strengths": (("field", "enum"), ("quote",)),
                    "stances": (("field",), ())}
+
+
+def _unstorable(value, where=""):
+    """What JSON can't hold in a value read from YAML, at any depth: a settings row is JSON."""
+    out, at = [], f"{where}: " if where else ""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if not isinstance(k, str):
+                out.append(f"{at}the key {k} must be a text: put it in quotes (YAML reads a bare yes as true)")
+            out += _unstorable(v, f"{where}.{k}" if where else str(k))
+    elif isinstance(value, list):
+        for v in value:
+            out += _unstorable(v, where)
+    elif isinstance(value, str):
+        if not _storable(value):
+            out.append(f"{at}a text holds a character that can't be stored")
+    elif value is not None and not isinstance(value, int) and not (isinstance(value, float) and math.isfinite(value)):
+        out.append(f"{at}{value} can't be stored: put it in quotes")   # a date, .nan
+    return out
 
 
 def _scalar(v):
@@ -291,17 +326,25 @@ def explain_problems(value):
     return out
 
 
-def setting_problems(key, value, fields=None):
-    """What is wrong with a setting of FOLDER_SETTINGS; [] for any other."""
+def _form_problems(key, value, fields=None):
+    """What is wrong with the form of a setting of FOLDER_SETTINGS; [] for any other."""
     kind = key.split(".", 1)[0] if "." in key else None
     return report_problems(value, fields) if kind == "report" else explain_problems(value) if kind == "explain" else []
+
+
+def setting_problems(key, value, fields=None):
+    """What is wrong with a setting about to be stored: its form, and what JSON can't hold."""
+    try:
+        return _form_problems(key, value, fields) + _unstorable(value)
+    except RecursionError:   # YAML can put a mapping in itself (&a, *a)
+        return ["it contains itself"]
 
 
 def checked_setting(con, key):
     """A `report.<analysis>` or `explain.<analysis>` setting, or None when it is missing or unusable (a bad one
     saved before the check existed must not break the pages that read it)."""
     value = setting(con, key)
-    return value if value is not None and not setting_problems(key, value) else None
+    return value if value is not None and not _form_problems(key, value) else None
 
 
 def read_folder_setting(folder, kind, fields=None):
@@ -310,7 +353,7 @@ def read_folder_setting(folder, kind, fields=None):
     try:
         value = yaml.safe_load(_text(folder / file))
         found = setting_problems(f"{kind}.{folder.name}", value, fields)
-    except (ConfigError, yaml.YAMLError) as e:
+    except (ValueError, yaml.YAMLError) as e:   # ValueError: ConfigError, or an impossible date
         value, found = None, [" ".join(str(e).split())]
     return value, [f"analyses/{folder.name}/{file}: {p}" for p in found]
 
@@ -324,7 +367,9 @@ def seed(con):
     empty = {t for t in ("brands", "prompts", "domain_labels") if _empty(con, t)}
     fresh = {"brands", "prompts"} <= empty
     stored = {r[0] for r in con.execute("SELECT key FROM settings")}
-    bad = []   # per file, what is wrong with it
+    bad, folders = [], analysis_folders(problems=(unread := []))   # bad: per file, what is wrong with it
+    if unread:
+        bad.append(unread)
 
     def usable(read, *args, **kw):
         """What the file holds; when it has a problem, nothing."""
@@ -336,18 +381,19 @@ def seed(con):
     brands_ = usable(read_brands_file) if "brands" in empty else {}
     names = None if fresh and brands_ is None else {*brand_names(con), *(brands_ or {})}
     prompts = usable(read_prompts_file, own_patterns=[*own_patterns(con), *own_brand_patterns(brands_ or {})],
-                     analyses=analysis_folders()) if "prompts" in empty else []
+                     analyses=None if unread else folders) if "prompts" in empty else []
     labels_ = usable(_label_rows, brand_names=names) if "domain_labels" in empty else {}
-    settings, reports = {"actions": ACTION_DEFAULTS, "scheduler": {"enabled": False}}, []
+    settings, reports, bad_report = {"actions": ACTION_DEFAULTS, "scheduler": {"enabled": False}}, [], False
     for kind, file in FOLDER_SETTINGS.items():
-        for name in analysis_folders():
+        for name in folders:
             key, folder, found = f"{kind}.{name}", config.ANALYSES_DIR / name, []
-            if not (folder / file).exists():
+            if not config.present(folder / file):
                 continue
             if key not in stored:
                 settings[key], found = read_folder_setting(folder, kind)
             if found:
                 bad.append(found)
+                bad_report |= kind == "report"
                 del settings[key]
             elif kind == "report":
                 reports.append(name)
@@ -376,8 +422,10 @@ def seed(con):
     con.executemany("INSERT INTO domain_labels (domain, type, brand, source, note) VALUES (?,?,?,?,?) "
                     "ON CONFLICT (domain) DO NOTHING",
                     [(d, r["type"], r["brand"], r["source"], r["note"]) for d, r in labels_.items()])
-    # The main analysis: the Actions page's former `analysis` key if one was set, else the first folder with a report.
-    if main := (setting(con, "actions") or {}).get("analysis") or min(reports, default=None):
+    # The main analysis: the Actions page's former `analysis` key if one was set, else the first folder with a report;
+    # not while one is left out, since it stays once stored.
+    first = None if bad_report or unread else min(reports, default=None)
+    if main := (setting(con, "actions") or {}).get("analysis") or first:
         settings["main_analysis"] = main
     con.executemany("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO NOTHING",
                     [(k, _json(v)) for k, v in settings.items()])
@@ -585,6 +633,8 @@ def brand_problems(name, kind, patterns):
         out.append(f"kind must be one of {', '.join(KINDS)}")
     if not isinstance(patterns, list) or not patterns or not all(isinstance(p, str) and p.strip() for p in patterns):
         return [*out, "a brand needs at least one pattern"]
+    if not all(_storable(t) for t in (name or "", *patterns)):
+        return [*out, "a text holds a character that can't be stored"]
     return out + [problem for p in patterns if (problem := _pattern_problem(p))]
 
 
@@ -708,6 +758,7 @@ def delete_label(con, editor, domain):
 
 # ---- Prompts --------------------------------------------------------------------------------------------------------
 
+MAX_NUMBER, MAX_WEIGHT = 1_000_000_000, 1000   # well within what Postgres's columns hold
 PROMPT_FIELDS = ("group_code", "group_name", "intent", "weight", "active", "external_id")
 
 
@@ -721,15 +772,17 @@ def _prompt(con, prompt_id):
 
 def _weight_problems(weight):
     try:
-        ok = 0 < float(weight) < float("inf")
+        ok = 1 / MAX_WEIGHT <= float(weight) <= MAX_WEIGHT
     except (TypeError, ValueError):
         ok = False
-    return [] if ok else ["the weight must be a number above 0"]
+    return [] if ok else [f"the weight must be a number, {1 / MAX_WEIGHT} to {MAX_WEIGHT}"]
 
 
 def prompt_problems(text, weight):
     """What is wrong with a prompt's own text and weight, as a list of messages."""
-    return ([] if text else ["the prompt text is empty"]) + _weight_problems(weight)
+    wrong = "the prompt text is empty" if not text else "" if _storable(text) else \
+        "the prompt text holds a character that can't be stored"
+    return ([wrong] if wrong else []) + _weight_problems(weight)
 
 
 def add_prompt(con, editor, text, group_code, group_name, intent=None, weight=1.0, analyses=()):
