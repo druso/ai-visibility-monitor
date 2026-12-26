@@ -29,12 +29,15 @@ TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_test .venv/bin/p
 - **In parallel:** add `-n 4` (pytest-xdist; about half the CPUs). Each worker is a process of its own, so it gets its
   own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
-  `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`, `test_objects.py`, `test_sites.py`:
-  collection end to end, the LLM queue and its batches, every dashboard metric and search, the recorded costs and the
-  Azure limit, source health per engine, products, ads and places, videos and threads), plus `test_schema.py` (what a
-  start does at each schema version), `test_transactions.py` (a whole tick, below) and `test_postgres.py` (the schema
-  applied twice, next to a held table and by four processes at once, claims that skip locked rows, the advisory lock,
-  SQLite → Postgres → SQLite copies with every table and row).
+  `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`, `test_objects.py`, `test_sites.py`,
+  `test_perspective.py`, `test_own_sites.py`, `test_setup_changes.py`: collection end to end, the LLM queue and its
+  batches, every dashboard
+  metric and search, the recorded costs and the Azure limit, source health per engine, products, ads and places, videos
+  and threads, the figures under one brand's perspective, what changed in our own set-up),
+  plus `test_schema.py` (what a start does at each schema
+  version), `test_transactions.py` (a whole tick, below) and `test_postgres.py` (the schema applied twice, next to a
+  held table and by four processes at once, claims that skip locked rows, the advisory lock, SQLite → Postgres → SQLite
+  copies with every table and row).
 - To run another test module on both databases, give its database fixture `params=DATABASES` and open the
   connection with `conftest.database(request.param, path)`.
 
@@ -64,8 +67,9 @@ to open one:
 ```
 
 - **Before the tag,** from a checkout of `develop`: [brand neutrality](#brand-neutrality), which fails without a word
-  list, the core's tests in parallel on SQLite and on a throwaway Postgres it starts itself, then each instance's
-  `instance_tests` against this code. It runs them in a temporary clone, without the checkout's `.env`. It doesn't
+  list, the core's tests in parallel on SQLite and on a throwaway Postgres it starts itself, then, for each instance,
+  [the check of its configuration folder](configuration.md#checking-the-folder) and its `instance_tests`, against this
+  code. It runs them in a temporary clone, without the checkout's `.env`. It doesn't
   start unless the branch is `develop`, equal to `origin/develop`, with nothing uncommitted; with `--commit`, whatever
   the checkout is on, the commit must be in `origin/develop`: for a release cut before its tip. It ends with the
   commit it checked and a draft of the tag's message: the merges since the highest version tag. For an instance that
@@ -88,7 +92,10 @@ folder and `GEO_CONFIG_DIR` to `tests/config/`, a
 configuration of its own around a fictional brand (Orchard Hall, in a fictional country, Valdoria, with competitors and
 properties of its own): `brands.json`, 20 prompts, a few domain labels, the site types and words of its
 industry (`settings.yaml`), and a test analysis `orchard_hall` with three
-synthetic eval cases. The fixtures in `tests/fixtures/` (engine replies, answers, LLM replies, stored pages) are all
+synthetic eval cases. A second world, a maker of bicycles (`tests/config_bicycles/`), has site types, words and an
+analysis of another shape (two weak values, risks without a quote, no list of missed brands): a rule that knows a word of
+the first fails in the second. `tests/worlds.py` describes both and builds the same small database in either; a test of
+an action rule, or of a page or tool that reads report settings, runs on both. The fixtures in `tests/fixtures/` (engine replies, answers, LLM replies, stored pages) are all
 written by hand in the same fictional world, shaped like what the providers and engines return: a provider reply keeps
 only the structure the parser reads (for an Oxylabs Google reply, the markdown around the AI answer and the json's
 AI Overview fragments). No fixture comes from an instance's collected data: when a new reply shape needs a test, write
@@ -99,12 +106,38 @@ without a perspective) and every MCP tool on a database with the test configurat
 still queued, but no answers, pages or analysis results, with and without an analysis loaded. Each shows an empty
 state or a one-line reason, never an exception. A new page or tool belongs in its lists.
 
-**An instance's own configuration** is not tested here. An instance can keep checks of its own next to its
-configuration folder, in `instance_tests/`, and run them against the core's code with `GEO_CONFIG_DIR` set: `src/` of
-the core checkout that `GEO_CORE_DIR` names (their `conftest.py` puts it on the path), or the image's `/app/src`. For
-example that its brands compile, its seed files fill an empty database
-(`storage.db.seed`), every analysis loads (`llm.definitions.load`), and every eval case builds a request and its
-expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()`).
+**An instance's own configuration** is not tested here: `src/check_config.py` says whether it is valid
+([configuration.md](configuration.md#checking-the-folder)), and the instance keeps tests of what it should say.
+
+## An instance's own tests
+
+An instance can test that its configuration says what it means: that a pattern finds a brand and not its namesake, that
+a site counts as ours. They live next to its configuration folder, in `instance_tests/`, and may use four functions of
+`src/instance.py`, which read the folder `GEO_CONFIG_DIR` names, without a database. The rest of the code is the core's
+own and changes without notice; a change to one of these is named in the release's tag.
+
+| Function | Gives |
+|---|---|
+| `brands_named(text)` | the tracked brands the text names, in the order they first appear |
+| `branded_prompts(brand=None)` | the set of the prompt numbers that name this brand; none given: any brand of ours |
+| `site(domain)` | its `type`, `group` and `owner` (`ours`, `competitor`, `third_party`), by its label and the core's rules |
+| `page_type(url, **facts)` | the page's type, by its site and address and, when given, by the facts `title`, `meta_types` (its schema.org types), `published`, `words` (how many) and `heading_brands` (how many tracked brands its headings name) |
+
+```python
+from instance import brands_named, site
+
+def test_the_cider_is_not_the_garden():
+    assert brands_named("A glass of Orchard Hall cider") == []
+
+def test_our_shop_is_ours():
+    assert site("shop.orchardhall.com").owner == "ours"
+```
+
+`PYTHONPATH` says which code they run against: `src/` of a core checkout, or `/app/src` in the image.
+
+```bash
+PYTHONPATH=<core>/src GEO_CONFIG_DIR=$PWD/config DATABASE_URL= <core>/.venv/bin/python -m pytest instance_tests
+```
 
 ## Checks on the code and the docs
 
@@ -163,7 +196,8 @@ python3 scripts/check_neutral.py --print-words              # the whole list
 `.github/workflows/tests.yml` runs the whole suite on every push to `main`, `develop` or `task/**` and on pull
 requests to `main` or `develop`: Python 3.12, the pinned versions, SQLite and a Postgres 16 service.
 
-`.github/workflows/release.yml` builds the Docker image on a version tag (`v1.2.3`) and publishes it to GitHub
+`.github/workflows/release.yml` builds the Docker image on a version tag (`v1.2.3`), which the image
+keeps as its version, and publishes it to GitHub
 Container Registry ([deployment.md](deployment.md)).
 
 ## Dependencies

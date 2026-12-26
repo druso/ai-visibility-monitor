@@ -59,22 +59,17 @@ def behind_main():
         return None
 
 
-def commit():
-    if os.environ.get("RAILWAY_GIT_COMMIT_SHA"):   # Railway's build has no .git
-        return os.environ["RAILWAY_GIT_COMMIT_SHA"][:7]
-    try:
-        out = subprocess.run(["git", "-C", str(config.ROOT), "rev-parse", "--short", "HEAD"], timeout=5,
-                             capture_output=True, text=True)
-        return out.stdout.strip() or "unknown"
-    except (OSError, subprocess.TimeoutExpired):
-        return "unknown"
+def code():
+    """What runs: the core's version and, when hosted, the instance repository's commit."""
+    commit = os.environ.get("RAILWAY_GIT_COMMIT_SHA")
+    return f"core {config.core_version()}" + (f", instance commit {commit[:7]}" if commit else "")
 
 
 def check(http=False):
     """The start-up checks: the database answers, and a production role can't write (over HTTP: no role that can
     write at all). Exits on failure."""
     production = use_mcp_database()
-    say(f"reads {db.location()}{' (mcp_database_url)' if production else ''}; code {commit()}")
+    say(f"reads {db.location()}{' (mcp_database_url)' if production else ''}; {code()}")
     try:
         con = db.connect_readonly()
     except Exception as e:   # noqa: BLE001: any connection error ends here, with its reason

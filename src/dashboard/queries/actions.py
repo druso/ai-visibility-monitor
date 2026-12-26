@@ -1,10 +1,12 @@
 """The actions: what to do next, from the window's answers and the pages they cite. One function
 per rule (RULES) finds its candidates; actions() scores and sorts them. The rules' texts are in
 dashboard/definitions.py (RULES, same keys; a test checks); thresholds and lever weights in the `actions` setting
-(config_tables.actions_settings()). No Streamlit.
+(config_tables.actions_settings()). What a rule looks for in an LLM analysis is what its report settings name; without
+it, or with a lever of 0, the rule is off (rules_off()). No Streamlit.
 
 Every rule reads the window's answered non-branded answers (metrics.answers(); the perspective's "us") and their cited
-sources. An action is a dict:
+sources. "Our" page or site is the perspective's: another brand of ours gives neither a page of ours nor a third
+party's. An action is a dict:
 - id: a hash of rule + subject, stable across windows; rule, type (earned / refresh / publish / competitor_copy);
 - subject: 'page' (page_id, url, domain), 'domain' (domain) or 'prompt' (prompt_id, number, engine);
 - title, detail (what fired it), facts (a few page facts, text);
@@ -19,15 +21,20 @@ from datetime import date, timedelta
 
 import pandas as pd
 
+from dashboard.queries import analyses as qan
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
 from dashboard.queries import seo
+from llm import flatten
 from storage import config_tables
 
 BROKEN = ("gone", "failed", "blocked")
 TYPES = ("earned", "refresh", "publish", "competitor_copy")
 NOT_REACHABLE = ("institution",)  # roles (config.ROLES) of sites that are not a page a brand gets onto
+# The brand gaps that are not 1.
 NO_BRAND_GAP = 0.7                # "Get onto a page" when the page names no tracked brand (maybe off-topic)
+MAX_COMPETITORS_GAP = 1.5         # "Get onto a page", however many competitors the page names
+WEAK_GAP = 0.6                    # "Lift us on a page"
 
 RULES = {}   # key -> function(ctx) -> [action]
 
@@ -66,6 +73,68 @@ def _in(values):
     return ",".join("?" * len(values)) or "NULL"
 
 
+# ---- What the main analysis declares --------------------------------------------------------------------------------
+
+def page_analysis(con, f):
+    """The analysis the page rules read (the main analysis, config_tables.main_analysis) and its report settings: (name,
+    report, None). (None, {}, why) when it doesn't apply to pages, has no report settings, or is not about the
+    perspective's brand (its figures would be another brand's). f None: no perspective."""
+    name = config_tables.main_analysis(con)
+    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone()
+    if not row:
+        return None, {}, "there is no main analysis (Configuration › Analyses)"
+    if "page" not in json.loads(row[0]).get("applies_to", []):
+        return None, {}, f"the main analysis, `{name}`, doesn't read pages (Configuration › Analyses)"
+    if f and not m.analysis_applies(con, f, name):
+        return None, {}, f"the main analysis, `{name}`, isn't about {f.perspective} (Configuration › Analyses)"
+    if not (report := m.report(con, name)):
+        return None, {}, f"the main analysis, `{name}`, has no report settings (Configuration › Analyses)"
+    return name, report, None
+
+
+KINDS = {"headline": "enum", "risks": "occurrence", "stances": "stances"}   # section -> the kind of its field
+
+
+def _declared(con, analysis, report):
+    """{section: the schema's field (llm.flatten.fields()) it names, None when the schema has none, edited since}, for
+    the sections of the report that a rule reads."""
+    fields = qan.fields(con, analysis) if analysis else []
+    return {section: next((x for x in fields if x["kind"] == kind and x["name"] == report[section]["field"]
+                           and (section != "risks" or x["enum"] == report[section]["enum"])), None)
+            for section, kind in KINDS.items() if section in report}
+
+
+def _weak(report, section):
+    """The values a section of the report calls weak, as the results store them."""
+    return {flatten.text(v) for v in report.get(section, {}).get("weak", [])}
+
+
+def rules_off(con, f):
+    """The rules that list nothing for the setting they lack, in RULES' order: [{rule, reason}], the reason to be read
+    after "<rule> is". `strengthen_page` is off only for its part on brand values, unless its lever is 0."""
+    analysis, report, why = page_analysis(con, f)
+    declared = _declared(con, analysis, report)
+
+    def reason(section, part=""):
+        if why:
+            return f"off{part}: {why}"
+        if section == "risks" and section not in report:
+            return f"off: the report of `{analysis}` names no list of risks (`risks`)"
+        if section != "risks" and "weak" not in report.get(section, {}):
+            return f"off{part}: the report of `{analysis}` names no weak value (`{section}.weak`)"
+        if not declared[section]:
+            return f"off{part}: the schema of `{analysis}` no longer has the field its report names (`{section}`)"
+        if section != "risks" and not report[section]["weak"]:
+            return f"off{part or ' for this analysis'} (`{section}.weak: []`)"
+        return None
+
+    reasons = {"lift_on_page": reason("headline"), "counter_risk": reason("risks"),
+               "strengthen_page": reason("stances", " for brand values")}
+    levers = config_tables.actions_settings(con)["levers"]
+    reasons.update({k: "off: its lever is 0 (Configuration › Actions)" for k, lever in levers.items() if not lever})
+    return [{"rule": k, "reason": reasons[k]} for k in RULES if reasons.get(k)]
+
+
 class Context:
     """What every rule reads, loaded once per call of actions()."""
 
@@ -73,13 +142,13 @@ class Context:
         self.con, self.f = con, f
         self.s = config_tables.actions_settings(con)
         brands = config_tables.brands(con)
-        self.own = {b["name"] for b in brands if b["kind"] in config_tables.OWN_KINDS}
-        self.ours = {f.perspective} if f.perspective else self.own
+        self.kinds = {b["name"]: b["kind"] for b in brands}
         self.answers = m.answers(con, f)
         weights = dict(con.execute("SELECT id, weight FROM prompts").fetchall())
         self.answers["weight"] = self.answers["prompt_id"].map(weights).fillna(1.0)
         self.texts = dict(con.execute("SELECT id, text FROM prompts").fetchall())
         self.uses = self._uses()
+        self.pages = self._pages()
         self.hits = m.hits(con, f)
         vids = sorted({int(v) for v in self.uses["version_id"].dropna()})
         self.named = m.page_mentions(con, vids).sort_values("first_pos", kind="stable")   # false matches left out
@@ -87,34 +156,36 @@ class Context:
                                    "f.words, f.question_headings FROM page_versions v LEFT JOIN page_facts f "
                                    f"ON f.version_id = v.id WHERE v.id IN ({_in(vids)})", vids) \
             .drop_duplicates("version_id").set_index("version_id")
-        self.analysis, self.report = self._analysis()
+        self.analysis, self.report, _ = page_analysis(con, f)
+        self.declared = _declared(con, self.analysis, self.report)
         self.fields = self._fields(vids) if self.analysis else pd.DataFrame(
             columns=["version_id", "record", "position", "field", "value"])
 
     def _uses(self):
-        """Cited sources of the window's answers, on the page they resolve to (an alias's target): response_id,
-        engine, page_id, url, domain, domain_role, domain_brand, owner, status, last_error, version_id, prompt_id,
-        number."""
+        """Cited sources of the window's answers, with the page they resolve to (an alias's target): response_id,
+        engine, page_id, url, status, last_error, version_id, prompt_id, number; and the site as cited: domain,
+        domain_role, domain_brand, owner (metrics.site_owner()), our_reseller (a site reselling us)."""
         sql, params = m.base_sql(self.f, 0)
         u = frame(self.con,
                   "SELECT d.response_id, d.engine, t.id AS page_id, t.url, d.domain, d.domain_role, d.domain_brand, "
                   "d.owner, t.status, t.last_error, t.current_version_id AS version_id FROM source_details d "
                   "JOIN pages p ON p.id = d.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
                   f"WHERE d.role = 'cited' AND d.response_id IN (SELECT response_id FROM ({sql}) b)", params)
+        u["owner"] = m.site_owner(self.f, u["owner"], u["domain_brand"])
+        u["our_reseller"] = self._resells_us(u)
         return u.merge(self.answers[["response_id", "prompt_id", "number"]], on="response_id")
 
-    def _analysis(self):
-        """The analysis the page rules read (the main analysis, config_tables.main_analysis) and its report settings;
-        (None, None) when it doesn't apply to pages or has no report settings, or when the perspective's brand is not
-        one the analysis is about (its figures would be another brand's)."""
-        name = config_tables.main_analysis(self.con)
-        row = self.con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone()
-        if not row or "page" not in json.loads(row[0]).get("applies_to", []):
-            return None, None
-        report = m.report(self.con, name)
-        if report and m.analysis_applies(self.con, self.f, name):
-            return name, report
-        return None, None
+    def _pages(self):
+        """The same sources for the rules about a page: the site is the page's own (metrics.page_sites()), whatever
+        address was cited."""
+        site = ["domain", "domain_role", "domain_brand", "owner"]
+        p = self.uses.drop(columns=site).merge(
+            m.page_sites(self.con, self.f, self.uses["page_id"])[["page_id", *site]], on="page_id")
+        return p.assign(our_reseller=self._resells_us(p))
+
+    def _resells_us(self, u):
+        brand = u["domain_brand"]
+        return (u["domain_role"] == "reseller") & m.is_ours(self.f, brand, brand.map(self.kinds))
 
     def _fields(self, vids):
         return frame(self.con, "SELECT ar.version_id, af.record, af.position, af.field, af.value FROM analysis_results "
@@ -138,7 +209,8 @@ class Context:
         return self.named[self.named["version_id"] == vid]
 
     def names_us(self, vid):
-        return bool(self.brands_on(vid)["brand"].isin(self.ours).any())
+        b = self.brands_on(vid)
+        return bool(m.is_ours(self.f, b["brand"], b["kind"]).any())
 
     def page_field(self, vid, record, field):
         r = self.fields[(self.fields["version_id"] == vid) & (self.fields["record"] == record)
@@ -181,8 +253,8 @@ class Context:
     def third_party_pages(self, skip=()):
         """Third-party pages (not a reseller of ours, nor of a role in `skip`) used by ≥ min_answers answers,
         fetched."""
-        u = self.uses[(self.uses["owner"] == "third_party") & ~self.uses["domain_role"].isin(skip)
-                      & ~((self.uses["domain_role"] == "reseller") & self.uses["domain_brand"].isin(self.own))]
+        u = self.pages[(self.pages["owner"] == "third_party") & ~self.pages["domain_role"].isin(skip)
+                       & ~self.pages["our_reseller"]]
         g = self.by_page(u)
         return g[(g["answers"] >= self.s["min_answers"]) & g["version_id"].notna()]
 
@@ -218,7 +290,7 @@ def get_onto_page(ctx):
         comp = b.loc[b["kind"] == "competitor", "brand"].tolist()
         out.append(ctx.page_action(
             "get_onto_page", p, f"Get onto {p['domain']}",
-            min(1.5, 1 + 0.1 * len(comp)) if len(b) else NO_BRAND_GAP,
+            min(MAX_COMPETITORS_GAP, 1 + 0.1 * len(comp)) if len(b) else NO_BRAND_GAP,
             f"Used by {_answers(p['answers'])}; names " + (", ".join(comp) if comp else "no competitor")
             + f", not {_us_label(ctx)}.", "earned"))
     return out
@@ -226,33 +298,34 @@ def get_onto_page(ctx):
 
 @rule("lift_on_page")
 def lift_on_page(ctx):
-    head = (ctx.report or {}).get("headline")
-    if not head:
+    head, weak = ctx.declared.get("headline"), _weak(ctx.report, "headline")
+    if not head or not weak:
         return []
-    weak = ctx.s["lift_value"]
     out = []
     for _, p in ctx.third_party_pages().iterrows():
-        if weak in ctx.page_field(p["version_id"], "", head["field"]) and ctx.names_us(p["version_id"]):
+        value = next((v for v in ctx.page_field(p["version_id"], head["record"], head["field"]) if v in weak), None)
+        if value is not None and ctx.names_us(p["version_id"]):
             out.append(ctx.page_action(
-                "lift_on_page", p, f"Lift us on {p['domain']}", 0.6,
-                f"Used by {_answers(p['answers'])}; names us only in passing ({head['field']} = {weak}).", "earned"))
+                "lift_on_page", p, f"Lift us on {p['domain']}", WEAK_GAP,
+                f"Used by {_answers(p['answers'])}; names us only weakly ({head['name']} = {value}).", "earned"))
     return out
 
 
 @rule("counter_risk")
 def counter_risk(ctx):
-    r = (ctx.report or {}).get("risks")
-    if not r:
+    if not (r := ctx.declared.get("risks")):
         return []
+    enum, quote = r["enum"], ctx.report["risks"].get("quote")
     out = []
     for _, p in ctx.third_party_pages().iterrows():
-        rows = ctx.fields[(ctx.fields["version_id"] == p["version_id"]) & (ctx.fields["record"] == r["field"])]
-        if rows.empty:
-            continue
+        rows = ctx.fields[(ctx.fields["version_id"] == p["version_id"]) & (ctx.fields["record"] == r["record"])]
         items = rows.pivot_table(index="position", columns="field", values="value", aggfunc="first")
-        risks = [f"{x[r['enum']]}: “{x.get(r['quote'], '')}”" for _, x in items.iterrows()]
+        if enum not in items:   # none listed, or read by a version with another schema
+            continue
+        items = items.dropna(subset=[enum])
+        risks = [f"{x[enum]}: “{x.get(quote, '')}”" for _, x in items.iterrows()] if quote else sorted(set(items[enum]))
         out.append(ctx.page_action(
-            "counter_risk", p, f"Counter {', '.join(sorted(set(items[r['enum']])))} on {p['domain']}", 1.0,
+            "counter_risk", p, f"Counter {', '.join(sorted(set(items[enum])))} on {p['domain']}", 1.0,
             f"Used by {_answers(p['answers'])}; raises " + "; ".join(risks), "earned"))
     return out
 
@@ -260,7 +333,7 @@ def counter_risk(ctx):
 @rule("displace_competitor")
 def displace_competitor(ctx):
     first, named_us = ctx.first_named()
-    u = ctx.uses[ctx.uses["owner"] == "competitor"]
+    u = ctx.pages[ctx.pages["owner"] == "competitor"]
     u = u[[first.get(r) == b and r not in named_us for r, b in zip(u["response_id"], u["domain_brand"])]]
     out = []
     for _, p in ctx.by_page(u).iterrows():
@@ -277,8 +350,8 @@ def displace_competitor(ctx):
 @rule("own_the_source")
 def own_the_source(ctx):
     _, named_us = ctx.first_named()
-    ours = ctx.uses[ctx.uses["owner"] == "ours"]
-    cited = set(ours["response_id"])
+    cited = set(ctx.uses.loc[ctx.uses["owner"] == "ours", "response_id"])   # as cited: the domain citation rate's
+    ours = ctx.pages[ctx.pages["owner"] == "ours"]
     out = []
     a = ctx.answers.assign(named=ctx.answers["response_id"].isin(named_us),
                            cited=ctx.answers["response_id"].isin(cited))
@@ -300,20 +373,20 @@ def own_the_source(ctx):
 
 @rule("strengthen_page")
 def strengthen_page(ctx):
-    st = (ctx.report or {}).get("stances")
+    st, weak = ctx.declared.get("stances"), _weak(ctx.report, "stances")
     cutoff = (date.fromisoformat(ctx.f.window.end) - timedelta(days=round(ctx.s["stale_months"] * 30.44))).isoformat()
     out = []
-    for _, p in ctx.by_page(ctx.uses[ctx.uses["owner"] == "ours"]).iterrows():
+    for _, p in ctx.by_page(ctx.pages[ctx.pages["owner"] == "ours"]).iterrows():
         vid = p["version_id"]
         if pd.isna(vid) or int(vid) not in ctx.versions.index:
             continue
         v = ctx.versions.loc[int(vid)]
         reasons, missing = [], []
         if st:
-            rows = ctx.fields[(ctx.fields["version_id"] == vid) & (ctx.fields["record"] == st["field"])
-                              & ctx.fields["field"].str.endswith(".stance")]
+            rows = ctx.fields[(ctx.fields["version_id"] == vid) & (ctx.fields["record"] == st["record"])
+                              & ctx.fields["field"].str.endswith(f".{st['enum']}")]
             missing = sorted(f"{x.split('.')[0]} ({val})" for x, val in zip(rows["field"], rows["value"])
-                             if val in ("none", "negative"))
+                             if val in weak)
             if missing:
                 reasons.append("values not conveyed: " + ", ".join(missing))
         dated = _dated(v)
@@ -329,7 +402,7 @@ def strengthen_page(ctx):
 
 @rule("fix_broken_page")
 def fix_broken_page(ctx):
-    g = ctx.by_page(ctx.uses[ctx.uses["owner"] == "ours"])
+    g = ctx.by_page(ctx.pages[ctx.pages["owner"] == "ours"])
     return [ctx.page_action("fix_broken_page", p, f"Fix {p['url']}", 1.0,
                             f"Used by {_answers(p['answers'])}; our fetch got `{p['status']}`"
                             + (f" ({str(p['last_error'])[:120]})" if p["last_error"] else "") + ".", "refresh")
@@ -360,7 +433,7 @@ def seo_gap(ctx):
 
 @rule("reseller_cited")
 def reseller_cited(ctx):
-    u = ctx.uses[(ctx.uses["domain_role"] == "reseller") & ctx.uses["domain_brand"].isin(ctx.own)]
+    u = ctx.uses[ctx.uses["our_reseller"]]
     out = []
     for domain, g in u.groupby("domain"):
         ids = sorted(set(g["response_id"]))
@@ -378,14 +451,14 @@ COLUMNS = ["id", "rule", "type", "subject", "title", "detail", "facts", "score",
 
 
 def actions(con, f):
-    """Every action of the window, best score first (COLUMNS), and whether the page rules could read an analysis
-    (`attrs['analysis']`: its name, or None)."""
+    """Every action of the window, best score first (COLUMNS), none of a rule whose lever is 0. attrs: `analysis`, the
+    one the page rules read, or None; `rules_off`, the rules that are off and why (rules_off())."""
     ctx = Context(con, f)
-    rows = [a for fn in RULES.values() for a in fn(ctx)]
+    rows = [a for key, fn in RULES.items() if ctx.s["levers"][key] for a in fn(ctx)]
     df = pd.DataFrame(rows, columns=COLUMNS) if rows else pd.DataFrame(columns=COLUMNS)
     df = df.astype({"page_id": "Int64", "prompt_id": "Int64", "number": "Int64"})
     df = df.sort_values(["score", "title"], ascending=[False, True], ignore_index=True)
-    df.attrs["analysis"] = ctx.analysis
+    df.attrs.update(analysis=ctx.analysis, rules_off=rules_off(con, f))
     return df
 
 

@@ -8,8 +8,10 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 ## Code layout
 
 `src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `rebuild`, `labels`, `scraper`,
-`llm_analysis`, `export`, `mcp_server`; `streamlit run src/app.py`), `config.py` (the settings we choose), `jobqueue.py`
-(the queue) and one package per layer. `scripts/` holds the maintainer's tools, which are not in the image: `release_check.py`
+`llm_analysis`, `export`, `mcp_server`, `check_config`; `streamlit run src/app.py`), `config.py` (the settings we choose),
+`jobqueue.py` (the queue), `instance.py` (a configuration folder as a whole: its check, and
+[what an instance's own tests may use](testing.md#an-instances-own-tests)) and one package per layer. `scripts/`
+holds the maintainer's tools, which are not in the image: `release_check.py`
 ([testing.md](testing.md#before-and-after-a-release)) and `check_neutral.py`
 ([testing.md](testing.md#brand-neutrality)).
 
@@ -49,6 +51,7 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
   | `llm` | `common`, `config` (pure: no connection) |
   | `tasks` | `jobqueue`, `llm`, `scraping`, `analysis`, `connectors`, `storage`, `common`, `config` |
   | `dashboard` | `llm` (to validate an analysis edited in the app; the kinds of its schema's fields), `storage`, `common`, `config` |
+  | `instance` | `llm`, `storage`, `analysis`, `common`, `config` |
   | `mcpserver` | `dashboard` (queries, definitions, statistics), `storage`, `config` |
 
   `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `dashboard/queries/`, `stats.py` and
@@ -86,6 +89,10 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 - **Configuration lives in the database** (`storage/config_tables.py`): brands, prompts, domain labels, settings,
   annotations, every change logged in `config_changes`. `brands.json`, `prompts.csv`, `domain_types.csv` and
   `analyses/<name>/report.yaml` only seed empty tables: editing a file changes nothing in a database that has rows.
+  The rules of each file are there too, one function each (`…_problems()`, `read_…_file()`), used by the seed, the
+  app's saves and [`check_config.py`](configuration.md#checking-the-folder): a new rule goes in that function, once. The
+  seed and a reader of a stored setting can't see an analysis's schema (`storage` doesn't import `llm`): the callers
+  that can pass its fields in.
   The app downloads the tables in those formats, to commit as the seed. A reworded prompt is a new row, never an edit.
   The Docker image holds no configuration folder ([configuration.md](configuration.md)): an instance builds `FROM`
   it and copies its own into `/app/config`, or mounts one there.
@@ -253,7 +260,9 @@ place that knows the shape of its replies; what belongs to an engine whoever scr
 - Pure functions take plain values; only `light.py` and `domains.sync()` touch the database.
 - `analysis` may not import `scraping`: helpers both need (`in_domains()`) live in `common/`.
 - **The owner rule exists twice:** in `domains.owner()` and in SQL in the `source_details` view. A test checks they
-  agree; change both.
+  agree; change both. `metrics.page_sites()` says it again for a page's main address, which answers may cite only
+  through an alias; a test holds it to the view too. It is the part that doesn't depend on whose figures "us" are
+  (Dashboard, "Perspective").
 - Incremental results must equal a full rebuild (tested): after storing answers and pages one by one,
   `rebuild.py light` changes no row.
 - **Brand patterns** are matched on `common.brands.squeeze(text)` (every run of whitespace as one space, offsets
@@ -447,16 +456,50 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   with `frame()`, not `pd.read_sql_query`), results cached 10 minutes. Never cache a connection: Streamlit reruns on
   other threads.
 - **Perspective:** `Filters.perspective` and `metrics.with_perspective()` make "us" one brand of ours with its own
-  branded prompts. `Filters` are built in two places only, the sidebar (`views.common.sidebar_filters()`, options from
-  `metrics.perspective_options()`) and the MCP's `tools.filters()`; both start from the instance's default,
-  `config_tables.default_perspective()` (settings.yaml `perspective`; a `ConfigError` when it isn't one of our brands). Label "us" with `metrics.us(f)`, never `metrics.US`. LLM figures show only under a perspective the
-  analysis is about (`metrics.analysis_applies()`). "Names us" on the Sources page detail and the SEO page reads
-  `page_facts.names_ours` (all our brands, no perspective).
+  branded prompts. `Filters` are built in two places: the sidebar (`views.common.sidebar_filters()`, options from
+  `metrics.perspective_options()`) and the MCP server (`tools.filters()`, and `tools.no_window()` for the tools without
+  a window); both start from the instance's default, `config_tables.default_perspective()` (settings.yaml
+  `perspective`; a `ConfigError` when it isn't one of our brands). Label "us" with `metrics.us(f)`, never `metrics.US`.
+  LLM figures show only under a perspective the analysis is about (`metrics.analysis_applies()`).
+- **One function per rule**, all in `queries/metrics.py`. Every reader asks it, the detail views too (they take `f`):
+
+  | Question | Function | Rule |
+  |---|---|---|
+  | Is this brand us? | `is_ours(f, brand, kind)` | As one: any brand of kind `own` or `own_property`. Under a brand: that brand only |
+  | Whose site is this source? | `site_owner(f, owner, brand)` | The view's `owner`; under a brand, an `ours` site of another of our brands is `our_other_brands` |
+  | Which domains are our sites? (organic results and links, which have no `owner`) | `our_sites(con, f, domains)` | Those whose type has the role `official` and whose brand is us: as classified in `domains`, or, for a domain that isn't there, by its most specific label |
+  | Does this prompt name us? | `branded_sql(f)` | As one: `prompts.branded`. Under a brand: the prompt is in `f.branded_ids` |
+  | Which page versions name us? | `versions_naming_us(con, f)` | Mentions of a brand that is us, confirmed false matches left out |
+  | What is a share of answers citing something out of? | `answers_citing(con, f, roles)` | The base set's answers with at least one source in these roles |
+
+  The stored facts (`cites_ours`, `names_ours`, `ours_first`, `n_brands`) don't know the perspective: nothing in
+  `dashboard/` or `mcpserver/` reads them (a test checks).
+- **Pages and domains:** a page counts once, under its main address (`COALESCE(alias_of, id)`); a domain counts as
+  cited, its subdomains apart. An action about a page takes its site from the main address too (`page_sites()`); a
+  reseller, and whether answers cite our sites, go by the address cited, as the citation figures do.
 - **Comparisons:** `metrics.compare()` lists every brand of either window in both. Share of voice and citation
   share have no interval or arrow (`metrics.NO_INTERVAL`).
+- **What we changed between the two windows:** `metrics.setup_changes(con, f, key, analysis)` gives the numbers,
+  `definitions.setup_text()` the sentence, for the Overview page and the MCP server alike.
+  - It counts runs, not dates: two runs on one day are two.
+  - A run counts, from the start of the previous window to the end of the current one, when it is finished
+    (`storage.health.FINISHED`: not `running`, no answer `queued` or `pending`) and at least one answer came back
+    (`done` or `no_answer`) in the metric's base set.
+  - The base set is the metric's own: the chosen provider, engines and prompt groups, active prompts; all of them for
+    `ai_answer_rate`, the non-branded ones as seen from the chosen brand for the others, and for `headline_rate` only
+    those the analysis was on for by the run's date (`prompt_analyses.since`).
+  - In a run, a prompt was asked whatever came back; an engine was there if at least one of its answers came back, so
+    one that failed for a whole run is reported and one failed answer isn't.
+  - Reported: each prompt or engine in some of the counted runs but not in all. None when there is none, or when a
+    window has no counted run. A prompt switched off leaves both windows, so it isn't a
+    change; a run of a few prompts only (`collect.py --prompts`) counts, so the others are reported.
 - **Actions:** one function per rule in `queries/actions.py` (`RULES`, with `STEPS`), texts in
-  `definitions.RULES`, levers in `config_tables.ACTION_DEFAULTS`: a test checks all four agree. Rules reading an LLM
-  analysis switch off under a perspective it is not about.
+  `definitions.RULES`, levers in `config_tables.ACTION_DEFAULTS`: a test checks all four agree. What a rule looks
+  for in an LLM analysis comes from the main analysis's report settings and schema, never from a name in the code
+  ([llm_analysis.md](llm_analysis.md#what-the-core-reads-in-an-analysis)). `rules_off(con, f)` lists the rules that are
+  off and why: nothing declared, a lever of 0, or an analysis that doesn't read pages or isn't about the perspective's
+  brand. The Actions and Methodology pages and the MCP server's `get_actions` say it; a new rule that can be off adds
+  its reason there.
 - **Examples:** `views/examples.py` and `queries/evidence.py` list the items behind a figure; other pages open it
   preset with `common.examples_button()`.
 - **Display gotchas:** a delta leads with its sign (`views.common.delta_text()`): Streamlit colours only a leading

@@ -88,17 +88,19 @@ def test_all_passed(core, instance, commands, capsys):
     out = capsys.readouterr().out
     assert "ok     brand neutrality: " in out
     assert "ok     core tests: 5 passed" in out and "ok     orchard_hall tests: 5 passed" in out
+    assert "ok     orchard_hall folder: 5 passed" in out   # the last line the command printed
     (words, _), (neutral, neutral_options) = commands.ran[:2]
     assert words[1:] == ("scripts/check_neutral.py", "--print-words", str(instance))
     assert neutral[1:] == ("scripts/check_neutral.py", "--require")
     checked = neutral_options["cwd"]
     assert neutral_options["NEUTRAL_WORDS"] == "5 passed in 1.00s" and checked != core   # what the first one printed
-    core_run, instance_run = commands.ran[-2:]
+    core_run, folder_run, instance_run = commands.ran[-3:]
     assert "-n" in core_run[0]
     assert core_run[1] == {"cwd": checked, "limit": 600,
                            "TEST_DATABASE_URL": "postgresql://postgres:test@127.0.0.1:5999/geo_test"}
+    assert folder_run[0][1:] == ("src/check_config.py", str(instance / "config")) and folder_run[1] == {"cwd": checked}
     options = instance_run[1]
-    assert options["cwd"] == instance and options["GEO_CORE_DIR"] == str(checked)
+    assert options["cwd"] == instance and options["PYTHONPATH"] == str(checked / "src")
     assert options["AZURE_API_KEY"] == options["oxylab_key"] == "off" and "DATABASE_URL" not in options
     assert options["GEO_CONFIG_DIR"] == str(instance / "config")
     assert Path(options["GEO_DATA_DIR"]).name.startswith("tmp")
@@ -180,6 +182,8 @@ def test_does_not_start(core, instance, commands, change, reason):
     ("-n", (0, "4 passed, 1 deselected in 1.00s"), "FAILED core tests: 4 passed, 1 deselected"),
     ("-n", (0, "4 passed, 1 skipped in 1.00s\n3 files closed in 1.0s"), "FAILED core tests: 4 passed, 1 skipped"),
     ("-n", (0, "nothing pytest says"), "FAILED core tests: nothing pytest says"),
+    ("src/check_config.py", (1, "brands.json: no\n/x/config: 1 problem"),
+     "FAILED orchard_hall folder: /x/config: 1 problem"),
     ("instance_tests", (0, "5 passed, 1 skipped in 1.00s"), "FAILED orchard_hall tests: 5 passed, 1 skipped"),
     ("instance_tests", (1, "1 failed, 4 passed in 1.00s"), "FAILED orchard_hall tests: 1 failed, 4 passed"),
     ("instance_tests", (5, "no tests ran in 0.01s"), "FAILED orchard_hall tests: no tests ran"),
@@ -194,7 +198,7 @@ def test_a_failed_check_fails_the_run_and_the_others_still_run(core, instance, c
     commands.answers[word] = answer
     assert release_check.main([str(instance)]) == 1
     out = capsys.readouterr().out
-    assert line in out and out.count("ok  ") == 2
+    assert line in out and out.count("ok  ") == 3
 
 
 def passes_while(change, core, instance):
@@ -226,7 +230,8 @@ def test_image_mode_only_checks_the_images_and_warns_of_another_pin(core, instan
     (build, build_options), (run, _) = commands.ran
     assert build[:2] == ("docker", "build") and run[:2] == ("docker", "run")
     assert "--pull" in build and "CORE_VERSION=v0.2.0" in build and build_options["cwd"] == instance
-    assert "DATABASE_URL=" in run and f"{instance}/instance_tests:/app/instance_tests:ro" in run
+    assert "DATABASE_URL=" in run and "PYTHONPATH=/app/src" in run
+    assert f"{instance}/instance_tests:/app/instance_tests:ro" in run
     assert "WARNING orchard_hall: its Dockerfile builds on v0.1.0" in capsys.readouterr().out
 
 

@@ -5,6 +5,7 @@ code itself. Run with:  .venv/bin/pytest"""
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 import analysis
 import config
 import labels
+import worlds
 from analysis import domains, pages
 from conftest import DATABASES, database
 from dashboard.queries import actions as qa
@@ -24,52 +26,20 @@ from storage import db
 
 ROOT = Path(__file__).parent.parent
 ED = "Tester"
-BICYCLES = """
-domain_types:
-  dealer: {group: commerce}
-  magazine: {group: press}
-  question_board: {group: community, role: forum}
-  clip_site: {group: community, role: social}
-  federation: {group: reference, role: institution}
-  maker: {group: makers, role: official}
-  outlet: {group: outlets, role: reseller}
-page_words:
-  product_paths: [bikes, frame-sets]
-  product_schemas: [Vehicle]
-  listing_nouns: [bicycles, bike lights]
-  listing_verbs: [ride]
-"""
+BICYCLES = (worlds.BICYCLES.folder / "settings.yaml").read_text(encoding="utf-8")
 
 
 def declare(monkeypatch, tmp_path, text):
     """The settings with this settings.yaml, for the test."""
     path = tmp_path / "settings.yaml"
     path.write_text(text, encoding="utf-8")
-    target = {**{n: getattr(config, n) for n in config.OVERRIDABLE}, "DOMAIN_TYPES": config.ROLE_TYPES,
-              "PAGE_WORDS": {k: [] for k in config.PAGE_WORDS}}
-    config.apply_settings(path, target)
-    for name in ("DOMAIN_TYPES", "PAGE_WORDS"):
-        monkeypatch.setattr(config, name, target[name])
+    worlds.declare(monkeypatch, path)
 
 
 @pytest.fixture
 def bicycles(monkeypatch, tmp_path):
-    declare(monkeypatch, tmp_path, BICYCLES)
-    monkeypatch.setattr(config, "BRANDS", {"Pedalwick": ("own", ["pedalwick"]), "Cogsworthy": ("competitor", ["cogsworthy"])})
-    seeds = tmp_path / "config"
-    seeds.mkdir()
-    (seeds / "brands.json").write_text(json.dumps({n: {"kind": k, "patterns": p} for n, (k, p) in config.BRANDS.items()}))
-    (seeds / "prompts.csv").write_text("number,group_code,group_name,text,external_id,analyses\n"
-                                       "1,A,Buying,Which touring bicycle should I buy?,,\n")
-    (seeds / "domain_types.csv").write_text(
-        "domain,type,brand,source,note\npedalwick.example,maker,Pedalwick,hand,\ncogsworthy.example,maker,Cogsworthy,hand,\n"
-        "sprocket.example,maker,,hand,not tracked\npedalwick-sale.example,outlet,Pedalwick,hand,\n"
-        "wheels.example,dealer,,hand,\nspokes.example,magazine,,hand,\nask.example,question_board,,hand,\n"
-        "clips.example,clip_site,,hand,\nfederation.example,federation,,hand,\n")
-    for name, file in (("BRANDS_FILE", "brands.json"), ("PROMPTS_FILE", "prompts.csv"),
-                       ("DOMAIN_TYPES_FILE", "domain_types.csv")):
-        monkeypatch.setattr(config, name, seeds / file)
-    monkeypatch.setattr(config, "ANALYSES_DIR", seeds / "analyses")
+    """The second world, in a copy a test can write to."""
+    worlds.configure(monkeypatch, shutil.copytree(worlds.BICYCLES.folder, tmp_path / "config"))
 
 
 @pytest.fixture(params=DATABASES)
@@ -127,7 +97,7 @@ def test_the_figures_follow_the_declared_groups_and_roles(con):
     mix = sources.mix(con, F)
     assert set(mix["group"]) == {"ours", "competitor", "untracked brand site", "reseller", "commerce", "press",
                                  "community", "reference", "institution", "other"}
-    assert ct.our_domains(con) == {"pedalwick.example"}
+    assert m.our_sites(con, F, [r[0] for r in con.execute("SELECT domain FROM domains")]) == {"pedalwick.example"}
     assert con.execute("SELECT cited_ours, cited_competitor, cited_third_party, cited_unclassified FROM answer_facts") \
         .fetchone()[:] == (1, 1, 9, 1)
 
@@ -286,12 +256,15 @@ def test_applying_labels_needs_an_editor(monkeypatch):
 def test_the_core_alone_declares_only_the_roles_and_works(tmp_path):
     """The defaults of config.py, as a new instance with an empty configuration folder has them."""
     (tmp_path / "config").mkdir()
-    code = ("import json, config\nfrom analysis import domains, pages\nfrom storage import config_tables as ct, db\n"
+    code = ("import json, config\nfrom analysis import domains, pages\n"
+            "from dashboard.queries import metrics as m\nfrom storage import config_tables as ct, db\n"
             "con = db.connect()\ndb.seed(con)\nct.save_brand(con, 'x', 'Pedalwick', 'own', ['pedalwick'])\n"
             "ct.save_label(con, 'x', 'pedalwick.example', 'official', 'Pedalwick')\n"
             "types = [r[0] for r in con.execute('SELECT type FROM domain_types')]\n"
             "print(json.dumps([sorted(config.DOMAIN_TYPES), sorted(types), sorted(config.ROLES), config.PAGE_WORDS, "
-            "config.type_groups(), sorted(ct.our_domains(con)), domains.classify('town.gov', {}, [])[0], "
+            "config.type_groups(), sorted(m.our_sites(con, m.Filters('oxylabs', '2026-11-08'), "
+            "['pedalwick.example', 'other.example'])), "
+            "domains.classify('town.gov', {}, [])[0], "
             "pages.page_type('https://a.example/products/x', None), pages.page_type('https://a.example/tours/x', None), "
             "pages.page_type('https://a.example/x', 'forum')]))")
     env = {**os.environ, "GEO_CONFIG_DIR": str(tmp_path / "config"), "GEO_DATA_DIR": str(tmp_path / "data"),

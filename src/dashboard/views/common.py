@@ -24,9 +24,11 @@ ENGINE_COLORS = {"chatgpt": "#2a78d6", "gemini": "#eb6834", "google_ai_overview"
 ENGINE_SCALE = alt.Scale(domain=list(ENGINE_COLORS), range=list(ENGINE_COLORS.values()))
 PALETTE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 OTHER = "#8a8984"
-OWNER_COLORS = {"ours": "#2a78d6", "competitor": "#eb6834"}
-# A site's owner, then the groups the instance declares, in its order; beyond the palette, and for `other`, grey.
-GROUP_COLORS = dict(zip(["ours", "competitor", *(g for g in config.type_groups() if g != config.OTHER_GROUP)], PALETTE))
+OWNER_LABELS = {m.OUR_OTHER_BRANDS: "our other brands"}   # the owners shown under another name than their value
+# A site's owner, then the groups the instance declares, in its order; beyond the palette, and for `other`, grey. Our
+# other brands' sites take a lighter tint of ours, no slot of the palette.
+GROUP_COLORS = {"ours": PALETTE[0], m.OUR_OTHER_BRANDS: "#a9c9ef", **dict(zip(
+    ["competitor", *(g for g in config.type_groups() if g != config.OTHER_GROUP)], PALETTE[1:]))}
 
 
 # ---- Cached queries ------------------------------------------------------------------------------------------------
@@ -79,8 +81,9 @@ def _options(con):
     return {"runs": [tuple(r) for r in runs], "groups": [tuple(g) for g in groups]}
 
 
-def _brand_slots(con):
-    """{brand: colour}: our brands and US slot 1; the 7 competitors most named over all data slots 2-8."""
+def _brand_slots(con, f):
+    """{brand: colour}: us (metrics.is_ours()) and US slot 1; the 7 competitors most named over all data slots 2-8;
+    under a brand, our other brands the colour of their sites."""
     rows = con.execute("SELECT b.name, b.kind, COUNT(m.response_id) AS n FROM brands b "
                        "LEFT JOIN mentions m ON m.brand_id = b.id GROUP BY b.name, b.kind "
                        "ORDER BY n DESC, b.name").fetchall()
@@ -89,12 +92,13 @@ def _brand_slots(con):
     for i, name in enumerate(comp[:7], 1):
         out[name] = PALETTE[i]
     for r in rows:
-        out.setdefault(r[0], PALETTE[0] if r[1] != "competitor" else OTHER)
+        out.setdefault(r[0], PALETTE[0] if m.is_ours(f, r[0], r[1]) else
+                       OTHER if r[1] == "competitor" else GROUP_COLORS[m.OUR_OTHER_BRANDS])
     return out
 
 
-def brand_scale(brands):
-    colors = q(_brand_slots)
+def brand_scale(f, brands):
+    colors = q(_brand_slots, f)
     return alt.Scale(domain=list(brands), range=[colors.get(b, OTHER) for b in brands])
 
 
@@ -188,7 +192,7 @@ def kpi(col, key, r, label=None, note=None):
         value = f"{r['rate']:.0%} {pm(r['lo'], r['hi'])}".strip()
         st.metric(label, value, delta, help=definitions.tooltip(key), border=True,
                   delta_color="normal" if delta else "off")
-        small = " · fewer than 30: read with care" if r["n"] < stats.MIN_N else ""
+        small = f" · fewer than {stats.MIN_N}: read with care" if r["n"] < stats.MIN_N else ""
         st.caption(f"n = {int(r['n'])}{small}" + (f" · {note}" if note else ""))
 
 

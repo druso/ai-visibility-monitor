@@ -1,0 +1,14 @@
+# The second test world: a maker of bicycles, with site types and words of its own (docs/testing.md, "Test data").
+domain_types:
+  dealer: {group: commerce}
+  magazine: {group: press}
+  question_board: {group: community, role: forum}
+  clip_site: {group: community, role: social}
+  federation: {group: reference, role: institution}
+  maker: {group: makers, role: official}
+  outlet: {group: outlets, role: reseller}
+page_words:
+  product_paths: [bikes, frame-sets]
+  product_schemas: [Vehicle]
+  listing_nouns: [bicycles, bike lights]
+  listing_verbs: [ride]

@@ -2,7 +2,7 @@
 import pandas as pd
 import streamlit as st
 
-from dashboard import definitions
+from dashboard import definitions, stats
 from dashboard.queries import analyses as qa
 from dashboard.queries import metrics as m
 from dashboard.queries import sources as qs
@@ -39,8 +39,8 @@ def explain_kpis(analysis, head):
             f"**±** is the 95% interval: the true rate is within it 19 times out of 20 (narrow with many answers); "
             f"share of voice has none (a brand counts among several in an answer). "
             f"**n** is how many items the rate is computed on. An **arrow** appears only when the change from the "
-            f"previous window is statistically significant (p < 0.05) and both windows have at least 30 items; no "
-            f"arrow means no change that chance alone can't explain. **Perspective** (sidebar): "
+            f"previous window is statistically significant (p < {stats.ALPHA}) and both windows have at least "
+            f"{stats.MIN_N} items; no arrow means no change that chance alone can't explain. **Perspective** (sidebar): "
             f"{definitions.TERMS['perspective'].short}")
         keys = ["visibility", "first_mention", "share_of_voice"] + (["headline_rate"] if analysis else []) + \
                ["brand_supporting_citation_rate", "ai_answer_rate"]
@@ -55,6 +55,13 @@ def explain_kpis(analysis, head):
                                    "value": head["value"], "item_type": "answer", "branded": 0}, key=f"kpi_ex_{key}")
             elif key in KPI_EXAMPLES:
                 c.examples_button(f"Examples: {d.name.lower()}", KPI_EXAMPLES[key], key=f"kpi_ex_{key}")
+
+
+def setup_note(changes, key, tile=None):
+    """The line saying that our own set-up changed between the two windows (metrics.setup_changes() of metric `key`), if
+    it did; `tile`: the one tile it is about."""
+    if text := definitions.setup_text(changes, key):
+        st.caption(":material/tune: " + (f"{tile}: " if tile else "") + text)
 
 
 def render(f):
@@ -87,6 +94,12 @@ def render(f):
     c.kpi(tiles[4], "brand_supporting_citation_rate", _one(c.q_compare("brand_supporting_citation_rate", f)),
           label="Brand-supporting citations", note=f"pages fetched {fetched['fetched']} of {fetched['pages']}")
     c.kpi(tiles[5], "ai_answer_rate", _one(c.q_compare("ai_answer_rate", f)), note="all prompts")
+    setup = c.q(m.setup_changes, f, "visibility")   # the same for every non-branded metric but the headline
+    setup_note(setup, "visibility")
+    if analysis and not off and (own := c.q(m.setup_changes, f, "headline_rate", analysis)) != setup:
+        setup_note(own, "headline_rate", head.get("label", "Headline rate"))
+    if (own := c.q(m.setup_changes, f, "ai_answer_rate")) != setup:
+        setup_note(own, "ai_answer_rate", definitions.METRICS["ai_answer_rate"].name)
     if analysis and not off:
         c.not_evaluated(c.q(qa.evaluated, analysis, head["field"]) is not None)
     explain_kpis(analysis, head if analysis else None)
@@ -101,7 +114,7 @@ def render(f):
         if trend.empty:
             st.info("No answers yet.")
         else:
-            c.trend_chart(trend, "brand", c.brand_scale(brands),
+            c.trend_chart(trend, "brand", c.brand_scale(f, brands),
                           f"Visibility, {f.weeks}-week rolling, 95% bands", notes, y_title="Visibility")
             st.caption("Each point is the window of " f"{f.weeks} weeks ending that week. Dashed lines: annotations "
                        "(engine changes, analysis versions); hover for the text.",
@@ -124,7 +137,7 @@ def render(f):
             both = cells.join(ns)
             st.dataframe(c.small_style(both, {g: f"n_{g}" for g in cells.columns}), width="stretch",
                          column_order=list(cells.columns))
-            st.caption("Greyed: fewer than 30 answers. Per cell: rate ± 95% interval.")
+            st.caption(f"Greyed: fewer than {stats.MIN_N} answers. Per cell: rate ± 95% interval.")
 
     # Per brand, with the previous window.
     st.markdown("**All tracked brands, this window vs the previous one**")
@@ -149,6 +162,7 @@ def render(f):
                 "share of voice": st.column_config.TextColumn(help=definitions.tooltip("share_of_voice"))})
         st.caption("Change: the arrow is shown for us only (testing every brand would give chance arrows); compare "
                    "with the previous window's rate.", help=definitions.tooltip("change"))
+        setup_note(setup, "visibility")
     if analysis and not off:
         st.caption(f"* {head.get('label')}: from the LLM analysis `{analysis}`; "
                    + definitions.METRICS["headline_rate"].short)

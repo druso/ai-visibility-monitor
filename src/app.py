@@ -12,7 +12,7 @@ import streamlit as st
 import config
 from dashboard.views import (actions, common, compare, configuration, examples, explorer, home, methodology, overview,
                              perception, pipeline, prompts, quality, search, seo, sources)
-from storage import db
+from storage import config_tables, db
 
 st.set_page_config(page_title="GEO Intelligence", page_icon=str(config.ROOT / "src" / "assets" / "favicon.png"),
                    layout="wide")
@@ -36,7 +36,8 @@ def require_password():
 @st.cache_resource
 def seed_once():
     """Fill empty configuration tables from the seed files, once per process (a few counts when they have rows),
-    so a fresh database shows its prompts and brands before the first tick. Nothing is rebuilt here (start.sh)."""
+    so a fresh database shows its prompts and brands before the first tick. Nothing is rebuilt here (start.sh). Raises
+    ConfigError when the files of a fresh database have problems: tried again at the next page load."""
     con = db.connect()
     try:
         db.seed(con)
@@ -45,7 +46,14 @@ def seed_once():
 
 
 require_password()
-seed_once()
+try:
+    seed_once()
+except config_tables.ConfigError as e:
+    st.title("The configuration folder has problems")
+    st.error("Nothing was loaded into this new database. Correct these in the folder and deploy it again:",
+             icon=":material/error:")
+    st.code(str(e), language=None)
+    st.stop()
 filters = common.sidebar_filters()
 
 

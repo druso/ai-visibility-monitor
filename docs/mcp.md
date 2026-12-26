@@ -35,9 +35,12 @@ to wake up: if the first call fails, ask again.
 **How to read the figures** (Claude is told the same): figures cover a window of ISO weeks (4 by default, ending with
 the latest run) and come with `k` of `n` and a 95% interval (none on share of voice and citation share); a change is
 shown only when it is statistically significant; "us" is your brands as one, or the instance's default perspective
-when it sets one (`get_overview` and `list_brands` say `default_perspective`; every window tool's `filters.us` says
-whose figures they are; `perspective` picks another brand of yours, or `"Our brands"` for all of them as one; under one brand,
-`get_metric` and `get_examples` refuse `"Our brands"` as a brand and name that `perspective`);
+when it sets one (`get_overview` and `list_brands` say `default_perspective`; every window tool's `filters.us`, and
+`us` in `get_page`, `get_answer` and `list_prompts`, say whose figures they are; `perspective` picks another brand of
+yours, or `"Our brands"` for all of them as one; under one brand, `get_metric` and `get_examples` refuse
+`"Our brands"` as a brand and name that `perspective`); under one brand, the sites of your other brands are
+`our_other_brands` in `get_sources`, neither `ours` nor `third_party`; the share of answers citing a site is out of
+the answers that cite any source;
 headline figures leave out the prompts that name us and the searches where Google showed no AI answer; `get_analysis`
 and `get_examples` read the prompts that name us with `prompts: "branded"` (default `"non-branded"`; the reply's
 `filters.prompts` says which; answers only, not cited pages or citations), and the two are never pooled or compared;
@@ -46,6 +49,28 @@ each value; an LLM field "not yet evaluated" has unknown accuracy; an LLM
 analysis's figures are refused under a perspective it isn't about (an analysis of your main brand, read from a
 second brand's perspective: ask with `perspective: "Our brands"` or that brand); the analysis tools read the main analysis unless asked for another by name
 (`get_overview` names it). Ask Claude for the window and the `n` of any figure you plan to repeat.
+
+**When our own set-up changed.** `get_metric` in mode `compare` gives `setup_changes`, null or:
+
+- `runs`: how many finished runs the two windows have together for that metric;
+- `prompts` (`number`, `runs`) and `engines` (`engine`, `runs`): those in only some of these runs, with how many.
+  Prompts are those of the metric: all for `ai_answer_rate`, those the analysis was on for with `headline_rate`,
+  else the non-branded ones;
+- `text`: the sentence the dashboard's Overview shows, which Claude is told to say with the change.
+
+Null means that every prompt and engine was in every run, or that one window has no finished run to compare
+(none at all, or only one still being collected). It says that the set-up changed, not how much of a change comes from
+it. What counts:
+[development.md](development.md#dashboard).
+
+**Rules that are off.** `get_actions` gives `rules_off`, a list of `{rule, reason}` (empty when every rule is on): the
+action rules that list nothing, or only in part, because of a setting (the main analysis's report settings name no weak
+value, it isn't about the perspective's brand, a lever of 0), so that Claude doesn't take an empty list for "nothing to
+do". The reason is read after the rule's name: "Lift us on a page is" "off: …"
+([llm_analysis.md](llm_analysis.md#what-the-core-reads-in-an-analysis)).
+
+**The version.** `get_overview` gives `core_version`, the version of the core this server runs
+([deployment.md](deployment.md#the-image)).
 
 **Engines that lost their sources.** `get_overview` gives `source_health`
 ([deployment.md](deployment.md#the-tick), "Source health"), so that Claude says it before giving that engine's
@@ -117,8 +142,9 @@ is no instance folder: [configuration.md](configuration.md#several-instances-on-
 (the developer's own role `geo_mcp_<name>`, through the database's public proxy) or, without it, the local database.
 `mcp_database_url=` (set but empty in the environment) forces the local database, as `DATABASE_URL=` does for the
 app. Calls are logged to stderr (stdout is the protocol) and to `mcp_calls.jsonl` in the data folder, with `who` =
-`local`. The first stderr line says which database it reads (`db.location()`, never a password) and the commit; a
-warning follows when the checkout is behind `origin/main` (`git pull`, then restart Claude Code's server).
+`local`. The first stderr line says which database it reads (`db.location()`, never a password), the core's
+version and, when hosted, the instance repository's commit; a warning follows when the checkout is behind `origin/main`
+(`git pull`, then restart Claude Code's server).
 `python src/mcp_server.py --check` runs these start-up checks and exits. To try the hosted version locally:
 `mcp_public_host=127.0.0.1 python src/mcp_server.py --http` (port 8000).
 

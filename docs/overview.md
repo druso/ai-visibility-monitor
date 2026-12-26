@@ -92,7 +92,7 @@ of their own through Oxylabs ([configuration.md](configuration.md#site-methods))
 description and transcript, a Reddit thread its post and comments (off by default, since Reddit's robots.txt disallows
 it). From each page it keeps the main text as Markdown (trafilatura), its title, dates, outbound links and the tracked
 brands it names, as a new version when the text changes. Every version can be traced back to the answers, prompts and
-quotes that cited it (`page_context()` in `dashboard/queries/__init__.py`).
+quotes that cited it (`page_context()` in `dashboard/queries/sources.py`).
 Details: [development.md](development.md#page-scraper).
 
 ### 5. LLM analysis of pages
@@ -108,19 +108,26 @@ Postgres when `DATABASE_URL` is set (the deployed setup), otherwise SQLite in `d
 The dashboard (`src/app.py`, `dashboard/`) reads every figure over a window of ISO weeks: a week is the Monday–Sunday
 week of the collection run's date, the window is 4 weeks by default, and the previous window, the one changes are
 measured against, has the same length just before it. Figures come with 95% intervals and a change arrow only when a
-change is significant (neither on the two share metrics; their caveats on the Methodology page). The sidebar picks the
+change is significant (neither on the two share metrics; their caveats on the Methodology page). When a prompt or an
+engine was in only some of the two windows' finished runs, a line on the Overview page says so, with how many: part of
+a change can come from our own set-up. It hides and corrects nothing. The sidebar picks the
 provider (one at a time: providers are never mixed in a figure), engines, prompt groups and window, and sets the
 **perspective**: your own brands as one, or one of them; it opens on the instance's default perspective
 (`settings.yaml`, `perspective`; our brands as one when unset: [configuration.md](configuration.md), "The default perspective"), and
-the MCP server uses the same default. Under one brand's perspective "us" is that brand: its own visibility and first
-mention, share of voice against the competitors only (your other brands get none), its own branded prompts (those
-naming it, so a prompt naming only your main brand is non-branded from a second brand's perspective), our sites are
-its official sites (domain citation rate, citation share, the Sources page's "ours"), and a page names us when it
-names that brand (brand-supporting citation rate); only "Names us" on the Sources page detail and the SEO page reads
-all your brands. An LLM analysis's figures show only under a perspective the analysis is about.
+the MCP server uses the same default. Under one brand's perspective "us" is that brand, in every figure and on every
+page (Sources, SEO, Actions and the details of a page or an answer included): its own visibility and first mention;
+share of voice against the competitors only (your other brands get none); its own branded prompts (those naming it, so
+a prompt naming only your main brand is non-branded from a second brand's perspective); our sites are its official
+sites, and those of your other brands are a group of their own, "our other brands", neither ours nor a third party's;
+a page names us when it names that brand. An LLM analysis's figures show only under a perspective the analysis is
+about.
+
+The share of answers citing a site is out of the answers that cite any source. A site is the domain as cited, its
+subdomains apart; a page counts once, under its main address, when several addresses lead to it.
 
 - **Start here:** a landing page ("About this project": the aim, how it works, live counts, a map of the pages).
-- **Analysis:** **Overview** (KPI strip, visibility trend with bands, engine × prompt group), **Prompts** (prompt ×
+- **Analysis:** **Overview** (KPI strip, what changed in our own set-up, visibility trend with bands,
+  engine × prompt group), **Prompts** (prompt ×
   engine grid and the answer inspector), **Perception** (an LLM analysis's report settings: headline, also
   per prompt, tone, risks, strengths, stances; answers and, when the analysis reads them, cited pages; the brand
   description on branded prompts), **Analysis explorer** (any analysis field by field, from its schema, on non-branded
@@ -130,10 +137,11 @@ all your brands. An LLM analysis's figures show only under a perspective the ana
   `explain.yaml`.
 - **Act:** **Actions** ranks what to do next by fixed rules (`dashboard/queries/actions.py`: pages to get onto, risks
   to counter, your pages to fix or strengthen, prompts where your site should be the source…), each with its
-  evidence, a suggested step and the figure that would show it worked. Actions are deterministic: SQL rules plus a
+  evidence, a suggested step and the figure that would show it worked, and the rules that are off with the reason. Actions are deterministic: SQL rules plus a
   score, no LLM call. They are computed for the selected window each time, no status is stored, and an action's id (a
   hash of its rule and subject) stays the same across windows.
-- **Operations:** **Pipeline** (checks, start or pause, runs, source health per engine, costs, queue, batches, logs, a
+- **Operations:** **Pipeline** (the core's version, checks, start or pause, runs, source health per engine, costs,
+  queue, batches, logs, a
   download of the logs), **Data
   quality** (what may skew the figures), **Compare analyses** (two LLM analyses of the same items: agreement per
   field, the disagreements with both quotes, cost per item) and **Configuration**: brands (new or changed patterns are

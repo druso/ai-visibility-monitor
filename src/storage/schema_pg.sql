@@ -31,7 +31,7 @@ ALTER TABLE prompts ADD COLUMN IF NOT EXISTS intent text;
 ALTER TABLE prompts ADD COLUMN IF NOT EXISTS weight real NOT NULL DEFAULT 1;
 
 -- Configuration (storage/config_tables.py). The database is the source of truth: prompts.csv, domain_types.csv,
--- config.BRANDS and analyses/<name>/report.yaml only seed empty tables; the app edits them and logs every change.
+-- brands.json and analyses/<name>/report.yaml only seed empty tables; the app edits them and logs every change.
 
 -- Domain labels: type and owner brand per domain (applies to subdomains); what domain_types.csv seeds.
 CREATE TABLE IF NOT EXISTS domain_labels (

@@ -1,117 +1,31 @@
-"""The action rules (dashboard/queries/actions.py) on a hand-made database: each rule fires on its case and not on
-its near miss; the score's inputs; stable ids; every rule defined. Run with: .venv/bin/pytest"""
+"""The action rules (dashboard/queries/actions.py) on the hand-made database of tests/worlds.py, in both worlds: each
+rule fires on its case and not on its near miss; the score's inputs; stable ids; what turns a rule off; every rule
+defined. Run with: .venv/bin/pytest"""
 import json
 import re
 
 import pytest
 
-import analysis
+import worlds
+from conftest import DATABASES, database
 from dashboard import definitions
 from dashboard.queries import actions as qa
 from dashboard.queries import metrics as m
-from storage import db
-from tasks import analyse
-
-# One run (2026-11-02), non-branded prompts 1, 2, 3. Pages and what they test:
-#   guide.example/rose      third party, used by 2 answers, names Rosewood Gardens only      -> get_onto_page (gap 1.1)
-#   guide.example/once     third party, used by 1 answer, names no brand of ours      -> near miss (min_answers)
-#   weather.example/x             institution, used by 2 answers                             -> skipped
-#   blog.example/passing   names Orchard Hall, analysis: passing, risk crowded        -> lift_on_page, counter_risk
-#   blog.example/key       names Orchard Hall, analysis: key, no risk                  -> neither
-#   rosewoodgardens.com/visit    competitor, cited by 2 answers naming Rosewood Gardens first, not us -> displace_competitor
-#   orchardhall.com/gone    ours, fetch status gone                                     -> fix_broken_page
-#   orchardhall.com/garden     ours, fetched, no question headings, nature = none         -> strengthen_page
-#   orchardhalltickets.com  reseller of Orchard Hall                                     -> reseller_cited
-# Prompt 2 on chatgpt: 2 answers naming us, citing none of our sites -> own_the_source; on gemini: 1 -> near miss.
-# Prompt 3 on AI Overview: 2 searches with orchardhall.com ranked 3rd, not cited -> seo_gap.
+from llm import flatten
+from storage import config_tables
 
 
-@pytest.fixture(scope="module")
-def con(tmp_path_factory):
-    c = db.connect(tmp_path_factory.mktemp("a") / "t.db")
-    db.seed(c)
-    analyse.sync_definitions(c)
-    p = {n: c.execute("SELECT id FROM prompts WHERE number = ?", (n,)).fetchone()[0] for n in (1, 2, 3)}
-    assert not c.execute(f"SELECT SUM(branded) FROM prompts WHERE id IN ({p[1]}, {p[2]}, {p[3]})").fetchone()[0]
-    run = c.execute("INSERT INTO runs (run_date, provider, started_at) VALUES ('2026-11-02', 'oxylabs', "
-                    "'2026-11-02') RETURNING id").fetchone()[0]
-    sample = iter(range(1, 100))
+@pytest.fixture(scope="module", params=worlds.WORLDS)
+def world(request):
+    with worlds.living_in(request.param) as w:
+        yield w
 
-    def answer(prompt, engine, text):
-        return c.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status, answer_md, "
-                         "extracted_hash) VALUES (?,?,?,'US',?,'done',?,'h') RETURNING id",
-                         (run, p[prompt], engine, next(sample), text)).fetchone()[0]
 
-    def page(url, text=None, status="ok"):
-        domain = url.split("/")[0]
-        pid = c.execute("INSERT INTO pages (url_key, url, domain, first_seen, status) VALUES (?,?,?, '2026-11-02', ?) "
-                        "RETURNING id", (url, "https://" + url, domain, status)).fetchone()[0]
-        if text:
-            vid = c.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                            "VALUES (?, '2026-11-03', ?, 9, ?, 'direct') RETURNING id", (pid, url, text)).fetchone()[0]
-            c.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, pid))
-        return pid
-
-    def cite(resp, pid, rank=1):
-        c.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
-                  (resp, pid, rank))
-
-    pages = {u: page(u, t, s) for u, t, s in (
-        ("guide.example/rose", "# Gardens\n\nRosewood Gardens is lovely.", "ok"),
-        ("guide.example/once", "# Gardens\n\nRoses everywhere.", "ok"),
-        ("weather.example/x", "# Weather\n\nWindy.", "ok"),
-        ("blog.example/passing", "# Gardens\n\nRosewood Gardens. Also the Orchard Hall.", "ok"),
-        ("blog.example/key", "# Gardens\n\nThe Orchard Hall is the best.", "ok"),
-        ("rosewoodgardens.com/visit", "# Visit\n\nRosewood Gardens.", "ok"),
-        ("orchardhall.com/gone", None, "gone"),
-        ("orchardhall.com/garden", "# The garden\n\nOrchard Hall garden.", "ok"),
-        ("orchardhalltickets.com/x", "# Tickets\n\nOrchard Hall tickets.", "ok"))}
-    a = {
-        "1c": answer(1, "chatgpt", "Rosewood Gardens first, then the Orchard Hall."),
-        "1g": answer(1, "gemini", "Rosewood Gardens is calm."),
-        "1o": answer(1, "google_ai_mode", "Rosewood Gardens is good."),
-        "2c1": answer(2, "chatgpt", "The Orchard Hall is famous."),
-        "2c2": answer(2, "chatgpt", "Try the Orchard Hall."),
-        "2g": answer(2, "gemini", "The Orchard Hall is near the station."),
-        "3a1": answer(3, "google_ai_overview", "Walled gardens are many."),
-        "3a2": answer(3, "google_ai_overview", "Walled gardens abound."),
-    }
-    for k in ("1c", "1g"):
-        cite(a[k], pages["guide.example/rose"])
-        cite(a[k], pages["weather.example/x"], 2)
-        cite(a[k], pages["blog.example/passing"], 3)
-        cite(a[k], pages["blog.example/key"], 4)
-        cite(a[k], pages["orchardhall.com/gone"], 5)
-    cite(a["1o"], pages["guide.example/once"])
-    for k in ("1g", "1o"):
-        cite(a[k], pages["rosewoodgardens.com/visit"], 6)
-    cite(a["1c"], pages["orchardhall.com/garden"], 7)
-    cite(a["1c"], pages["orchardhalltickets.com/x"], 8)
-    cite(a["2g"], pages["orchardhall.com/garden"])        # our site cited for prompt 2 on another engine: refresh
-    for k in ("3a1", "3a2"):
-        c.execute("INSERT INTO organic_results (response_id, rank, url, url_key, domain) VALUES "
-                  "(?, 3, 'https://www.orchardhall.com/', 'orchardhall.com/', 'orchardhall.com')", (a[k],))
-    job = c.execute("INSERT INTO jobs (task, item_key, version) VALUES ('analyse_page', 'k', 'v') RETURNING id"
-                    ).fetchone()[0]
-
-    def result(url, rows):
-        vid = c.execute("SELECT current_version_id FROM pages WHERE id = ?", (pages[url],)).fetchone()[0]
-        rid = c.execute("INSERT INTO analysis_results (analysis, version, item_type, version_id, job_id, model, "
-                        "status, output) VALUES ('orchard_hall', 'v', 'page', ?, ?, 'm', 'ok', '{}') RETURNING id",
-                        (vid, job)).fetchone()[0]
-        for record, pos, field, value in rows:
-            c.execute("INSERT INTO analysis_fields (result_id, record, position, field, n, value) VALUES "
-                      "(?, ?, ?, ?, 0, ?)", (rid, record, pos, field, value))
-
-    result("blog.example/passing", [("", 0, "prominence", "passing"), ("risks", 1, "risk", "crowded"),
-                                    ("risks", 1, "quote", "always busy")])
-    result("blog.example/key", [("", 0, "prominence", "key")])
-    result("orchardhall.com/garden", [("", 0, "prominence", "key"), ("values", 0, "nature.stance", "none"),
-                                  ("values", 0, "wellbeing.stance", "positive")])
-    c.commit()
-    analysis.apply_config(c)
-    yield c
-    c.close()
+@pytest.fixture(scope="module", params=DATABASES)
+def con(request, world, tmp_path_factory):
+    with database(request.param, tmp_path_factory.mktemp("a") / "t.db") as c:
+        worlds.build(c, world)
+        yield c
 
 
 F = m.Filters("oxylabs", "2026-11-08", 4)
@@ -124,35 +38,38 @@ def fired(con, f=F):
     return df, {(r["rule"], subject(r)) for _, r in df.iterrows()}
 
 
-def test_each_rule_fires_on_its_case_only(con):
+def test_each_rule_fires_on_its_case_only(con, world):
     df, got = fired(con)
     assert got == {
-        ("get_onto_page", "https://guide.example/rose"),
-        ("lift_on_page", "https://blog.example/passing"),
-        ("counter_risk", "https://blog.example/passing"),
-        ("displace_competitor", "https://rosewoodgardens.com/visit"),
-        ("fix_broken_page", "https://orchardhall.com/gone"),
-        ("strengthen_page", "https://orchardhall.com/garden"),
-        ("reseller_cited", "orchardhalltickets.com"),
+        ("get_onto_page", "https://guide.example/rival"),
+        ("lift_on_page", "https://blog.example/weak"),
+        ("counter_risk", "https://blog.example/weak"),
+        ("displace_competitor", f"https://{world.rival_site}/visit"),
+        ("fix_broken_page", f"https://{world.our_site}/gone"),
+        ("strengthen_page", f"https://{world.our_site}/about"),
+        ("reseller_cited", world.reseller),
         ("own_the_source", "#2 chatgpt"),
         ("seo_gap", "#3 google_ai_overview"),
     }
-    assert df.attrs["analysis"] == "orchard_hall"
+    assert df.attrs["analysis"] == world.analysis and df.attrs["rules_off"] == []
 
 
-def test_scores_and_details(con):
+def test_scores_and_details(con, world):
     df, _ = fired(con)
     n = len(m.answers(con, F))   # 8 answers, all non-branded and done
-    get = df[df["rule"] == "get_onto_page"].iloc[0]
+    by = {rule: g.iloc[0] for rule, g in df.groupby("rule")}
+    get = by["get_onto_page"]
     assert (get["gap"], get["influence"], get["answers"], get["type"]) == (1.1, round(2 / n, 3), 2, "earned")
     assert get["score"] == pytest.approx(1.0 * 2 / n * 1.1 * 1.0, abs=1e-4)
-    assert "Rosewood Gardens" in get["detail"] and get["prompts"] == [1]
-    risk = df[df["rule"] == "counter_risk"].iloc[0]
-    assert "crowded" in risk["title"] and "always busy" in risk["detail"]
-    own = df[df["rule"] == "own_the_source"].iloc[0]
+    assert world.rival in get["detail"] and get["prompts"] == [1]
+    field, _, weak = world.headline
+    assert f"names us only weakly ({field} = {weak})." in by["lift_on_page"]["detail"]
+    assert by["counter_risk"]["detail"].endswith(f"raises {world.risks_said}")
+    own = by["own_the_source"]
     assert own["type"] == "refresh" and own["answers"] == 2 and "gemini" in own["detail"]
-    strong = df[df["rule"] == "strengthen_page"].iloc[0]
-    assert strong["gap"] == 0.6 and "nature (none)" in strong["detail"] and "question headings" in strong["detail"]
+    strong = by["strengthen_page"]
+    assert strong["gap"] == 0.6 and "question headings" in strong["detail"]
+    assert f"values not conveyed: {world.missing};" in strong["detail"]
     assert list(df["score"]) == sorted(df["score"], reverse=True)
 
 
@@ -162,39 +79,205 @@ def test_ids_are_stable_across_windows(con):
     assert set(a["id"]) == set(b["id"]) and a["id"].is_unique
 
 
-def test_settings_change_the_rules(con):
-    before = con.execute("SELECT value FROM settings WHERE key = 'actions'").fetchone()[0]
-    con.execute("UPDATE settings SET value = ? WHERE key = 'actions'",
-                (json.dumps({"min_answers": 3, "levers": {"reseller_cited": 0}}),))
-    try:
-        df, got = fired(con)
-        assert {r for r, _ in got} == {"fix_broken_page", "strengthen_page", "reseller_cited"}   # need no minimum
-        assert df.loc[df["rule"] == "reseller_cited", "score"].iloc[0] == 0
-    finally:
-        con.execute("UPDATE settings SET value = ? WHERE key = 'actions'", (before,))
+@pytest.fixture
+def settings(con):
+    """settings(key, value): stores one as it is, unchecked (None: no row), for the test."""
+    before = con.execute("SELECT key, value FROM settings").fetchall()
+
+    def store(key, value):
+        con.execute("DELETE FROM settings WHERE key = ?", (key,))
+        if value is not None:
+            con.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (key, json.dumps(value)))
+    yield store
+    con.execute("DELETE FROM settings")
+    con.executemany("INSERT INTO settings (key, value) VALUES (?, ?)", [tuple(r) for r in before])
+    con.commit()
 
 
-def test_a_perspective_outside_the_analysis_turns_its_rules_off(con):
-    df, got = fired(con, m.with_perspective(con, F, "The Gatehouse"))
+def test_settings_change_the_rules(con, settings):
+    settings("actions", {"min_answers": 3})
+    _, got = fired(con)
+    assert {r for r, _ in got} == {"fix_broken_page", "strengthen_page", "reseller_cited"}   # need no minimum
+
+
+def test_a_stored_setting_of_an_older_core_does_no_harm(con, settings):
+    assert config_tables.setting(con, "actions") is None   # the seed stores none
+    before, _ = fired(con)
+    settings("actions", {**config_tables.ACTION_DEFAULTS, "lift_value": "other", "analysis": "gone",
+                         "levers": {**config_tables.ACTION_DEFAULTS["levers"], "gone": 1}})
+    assert config_tables.actions_settings(con) == config_tables.ACTION_DEFAULTS
+    after, _ = fired(con)
+    assert before.equals(after)
+
+
+# ---- What the analysis found on a page ---------------------------------------------------------------------------------
+
+@pytest.fixture
+def found(con, world):
+    """found(rows): what the analysis says of blog.example/weak, as (record, position, field, n, value, number), for the
+    test."""
+    con.commit()
+    rid = con.execute("SELECT ar.id FROM analysis_results ar JOIN pages p ON p.current_version_id = ar.version_id "
+                      "WHERE ar.analysis = ? AND p.url_key = 'blog.example/weak'", (world.analysis,)).fetchone()[0]
+
+    def store(rows):
+        con.execute("DELETE FROM analysis_fields WHERE result_id = ?", (rid,))
+        con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value, number) VALUES "
+                        "(?, ?, ?, ?, ?, ?, ?)", [(rid, *row) for row in rows])
+    yield store
+    con.rollback()
+
+
+def lifted(con):
+    """The details of the pages worth lifting."""
+    df, _ = fired(con)
+    return df.loc[df["rule"] == "lift_on_page", "detail"].tolist()
+
+
+def test_every_weak_value_is_worth_lifting(con, world, settings, found):
+    report = config_tables.setting(con, f"report.{world.analysis}")
+    field, good, weak = world.headline
+    report["headline"]["weak"] = both = [weak, "another"]
+    settings(f"report.{world.analysis}", report)
+    for value in both:
+        found(flatten.flatten({field: value}))
+        (detail,) = lifted(con)
+        assert f"({field} = {value})" in detail
+    found(flatten.flatten({field: good}))
+    assert not lifted(con)
+
+
+@pytest.mark.parametrize("values, weak, said", [([True, False], False, "false"), ([0, 1, 2], 1, "1")])
+def test_a_weak_value_may_be_no_text(con, world, settings, found, values, weak, said):
+    field = world.headline[0]
+    schema = json.dumps({"type": "object", "properties": {field: {"enum": values}}})
+    report = {"headline": {"field": field, "value": values[-1] if weak else values[0], "weak": [weak]}}
+    assert config_tables.report_problems(report, flatten.fields(json.loads(schema))) == []
+    con.execute("UPDATE analyses SET schema = ? WHERE name = ? AND is_current = 1", (schema, world.analysis))
+    settings(f"report.{world.analysis}", report)
+    found(flatten.flatten({field: weak}))
+    (detail,) = lifted(con)
+    assert f"({field} = {said})" in detail
+
+
+def test_a_risk_without_its_value_is_left_out(con, world, found):
+    record, _, enum, value = world.risks[0]
+    found(flatten.flatten({record: [{enum: value, "quote": "a"}, {enum: None, "quote": "b"}]}))
+    df, _ = fired(con)
+    (risk,) = df[df["rule"] == "counter_risk"].to_dict("records")
+    assert risk["title"] == f"Counter {value} on blog.example" and "nan" not in risk["detail"]
+    assert risk["detail"].endswith(f"raises {value}: “a”" if world is worlds.HALL else f"raises {value}")
+
+
+# ---- What turns a rule off -------------------------------------------------------------------------------------------
+
+def off(df):
+    return {r["rule"]: r["reason"] for r in df.attrs["rules_off"]}
+
+
+@pytest.mark.parametrize("rule", list(qa.RULES))
+def test_a_lever_of_0_turns_any_rule_off(con, settings, rule):
+    settings("actions", {"levers": {rule: 0}})
+    df, got = fired(con)
+    assert {r for r, _ in got} == set(qa.RULES) - {rule}
+    assert off(df) == {rule: "off: its lever is 0 (Configuration › Actions)"}
+
+
+def report_without(con, world, section, key=None):
+    report = config_tables.setting(con, f"report.{world.analysis}")
+    if key:
+        report[section] = {k: v for k, v in report[section].items() if k != key}
+    else:
+        del report[section]
+    return report
+
+
+@pytest.mark.parametrize("section, key", [("headline", "weak"), ("headline", None)])
+def test_lift_us_on_a_page_needs_a_weak_value(con, world, settings, section, key):
+    settings(f"report.{world.analysis}", report_without(con, world, section, key))
+    df, got = fired(con)
+    assert {r for r, _ in got} == set(qa.RULES) - {"lift_on_page"}
+    assert off(df) == {"lift_on_page": f"off: the report of `{world.analysis}` names no weak value (`headline.weak`)"}
+
+
+@pytest.mark.parametrize("section, key", [("stances", "weak"), ("stances", None)])
+def test_without_weak_stances_a_page_of_ours_is_still_old_or_without_questions(con, world, settings, section, key):
+    settings(f"report.{world.analysis}", report_without(con, world, section, key))
+    df, got = fired(con)
+    assert {r for r, _ in got} == set(qa.RULES)
+    strong = df[df["rule"] == "strengthen_page"].iloc[0]
+    assert strong["gap"] == 0.5 and strong["detail"].endswith("; no question headings.")
+    assert off(df) == {"strengthen_page": f"off for brand values: the report of `{world.analysis}` names no weak "
+                                          "value (`stances.weak`)"}
+
+
+def test_an_empty_list_is_off_on_purpose(con, world, settings):
+    report = config_tables.setting(con, f"report.{world.analysis}")
+    report["headline"]["weak"] = report["stances"]["weak"] = []
+    settings(f"report.{world.analysis}", report)
+    df, got = fired(con)
+    assert "lift_on_page" not in {r for r, _ in got} and "not conveyed" not in " ".join(df["detail"])
+    assert off(df) == {"lift_on_page": "off for this analysis (`headline.weak: []`)",
+                       "strengthen_page": "off for brand values (`stances.weak: []`)"}
+
+
+def test_counter_a_risk_needs_a_list_of_risks(con, world, settings):
+    settings(f"report.{world.analysis}", report_without(con, world, "risks"))
+    df, got = fired(con)
+    assert {r for r, _ in got} == set(qa.RULES) - {"counter_risk"}
+    assert off(df) == {"counter_risk": f"off: the report of `{world.analysis}` names no list of risks (`risks`)"}
+
+
+def test_a_report_the_schema_no_longer_fits_breaks_nothing(con, world, settings):
+    report = config_tables.setting(con, f"report.{world.analysis}")
+    report["risks"]["enum"] = report["stances"]["field"] = report["headline"]["field"] = "gone"
+    settings(f"report.{world.analysis}", report)
+    df, got = fired(con)
+    assert {r for r, _ in got} == set(qa.RULES) - {"lift_on_page", "counter_risk"}
+    why = f"the schema of `{world.analysis}` no longer has the field its report names"
+    assert off(df) == {"lift_on_page": f"off: {why} (`headline`)", "counter_risk": f"off: {why} (`risks`)",
+                       "strengthen_page": f"off for brand values: {why} (`stances`)"}
+
+
+def test_a_perspective_outside_the_analysis_turns_its_rules_off(con, world):
+    df, got = fired(con, m.with_perspective(con, F, world.sister))
     assert df.attrs["analysis"] is None
     assert not {r for r, _ in got} & {"lift_on_page", "counter_risk"}
-    assert ("get_onto_page", "https://blog.example/key") in got   # names Orchard Hall, not The Gatehouse
+    assert ("get_onto_page", "https://blog.example/key") in got   # names our other brand, not this one
+    why = f"the main analysis, `{world.analysis}`, isn't about {world.sister} (Configuration › Analyses)"
+    assert off(df) == {"lift_on_page": f"off: {why}", "counter_risk": f"off: {why}",
+                       "strengthen_page": f"off for brand values: {why}"}
 
 
-def test_evidence_lists_the_answers_and_what_they_cite(con):
+@pytest.mark.parametrize("change, why", [
+    ("UPDATE analyses SET is_current = 0", "there is no main analysis"),
+    ("UPDATE analyses SET config = REPLACE(config, '\"page\"', '\"answer\"')", "doesn't read pages"),
+    ("DELETE FROM settings WHERE key LIKE 'report.%'", "has no report settings")])
+def test_without_an_analysis_of_pages_its_rules_are_off(con, change, why):
+    con.commit()
+    con.execute(change)
+    try:
+        df, got = fired(con)
+        assert not {r for r, _ in got} & {"lift_on_page", "counter_risk"} and "strengthen_page" in {r for r, _ in got}
+        assert set(off(df)) == {"lift_on_page", "counter_risk", "strengthen_page"}
+        assert all(why in reason for reason in off(df).values()), off(df)
+    finally:
+        con.rollback()
+
+
+def test_evidence_lists_the_answers_and_what_they_cite(con, world):
     df, _ = fired(con)
     get = df[df["rule"] == "get_onto_page"].iloc[0]
     ev = qa.evidence(con, get["response_ids"], get["page_id"], None)
-    assert len(ev) == 2 and set(ev["url"]) == {"https://guide.example/rose"}
+    assert len(ev) == 2 and set(ev["url"]) == {"https://guide.example/rival"}
     own = df[df["rule"] == "own_the_source"].iloc[0]
-    assert set(qa.evidence(con, own["response_ids"])["brands"]) == {"Orchard Hall"}
+    assert set(qa.evidence(con, own["response_ids"])["brands"]) == {world.us}
 
 
 def test_every_rule_is_defined():
     assert set(qa.RULES) == set(definitions.RULES) == set(qa.STEPS)
     for d in definitions.RULES.values():
         assert d.name and d.short and d.full
-    from storage import config_tables
     assert set(qa.RULES) == set(config_tables.ACTION_DEFAULTS["levers"])
 
 
@@ -204,43 +287,58 @@ from dashboard.queries import configuration as qc   # noqa: E402
 from dashboard.queries import quality as qq          # noqa: E402
 
 
-def test_patterns_are_tested_before_saving(con):
-    r = qc.test_patterns(con, ["rosewood gardens"], current="Rosewood Gardens")
+def test_patterns_are_tested_before_saving(con, world):
+    rival = world.rival.lower()
+    r = qc.test_patterns(con, [rival], current=world.rival)
     assert r["before"] == r["matched"] and r["rows"].empty          # same patterns: nothing changes
-    r = qc.test_patterns(con, ["rosewood gardens is"], current="Rosewood Gardens")
+    r = qc.test_patterns(con, [f"{rival} is"], current=world.rival)
     assert r["matched"]["answer"] < r["before"]["answer"] and set(r["rows"]["change"]) == {"removed"}
-    r = qc.test_patterns(con, ["walled gardens"])
+    r = qc.test_patterns(con, ["there are many|they abound"])
     assert r["before"] is None and r["matched"]["answer"] == 2 and set(r["rows"]["change"]) == {"matched"}
     with pytest.raises(Exception):
         qc.test_patterns(con, ["(unclosed"])
 
 
-def test_brand_candidates_skip_tracked_brands(con):
-    rid = con.execute("SELECT id FROM analysis_results WHERE item_type = 'page' ORDER BY id LIMIT 1").fetchone()[0]
-    for n, name in enumerate(("Bramble Hollow", "Rosewood Gardens", "Bramble Hollow "), 1):
-        con.execute("INSERT INTO analysis_fields (result_id, record, position, field, n, value) VALUES "
-                    "(?, 'missed_brands', 0, '', ?, ?)", (rid, n, name))
+def test_brand_candidates_come_from_the_declared_field(con, world, settings):
+    """The first world's report names one, the second's doesn't; whatever a result holds under that name."""
+    con.commit()
+    for item in ("page", "answer"):
+        rid = con.execute("SELECT MIN(id) FROM analysis_results WHERE item_type = ?", (item,)).fetchone()[0]
+        for n, name in enumerate(("Bramble Hollow", world.rival, "Bramble Hollow "), 1):
+            con.execute("INSERT INTO analysis_fields (result_id, record, position, field, n, value) VALUES "
+                        "(?, 'missed_brands', 0, '', ?, ?)", (rid, n, name))
     try:
-        cand = qc.candidates(con)
-        assert cand["name"].tolist() == ["Bramble Hollow"] and cand.iloc[0]["pages"] == 2
         assert re.search(qc.suggest_pattern("Glass Dome"), "the glass  dome")
+        declared = config_tables.setting(con, f"report.{world.analysis}")
+        assert ("missed_brands_field" in declared) == (world is worlds.HALL)
+        for report in (declared, {**declared, "missed_brands_field": "missed_brands"}):
+            settings(f"report.{world.analysis}", report)
+            cand, weekly = qc.candidates(con), qq.candidates_by_week(con, F)
+            if "missed_brands_field" in report:   # a tracked brand is no candidate
+                assert cand["name"].tolist() == ["Bramble Hollow"]
+                assert cand.iloc[0][["answers", "pages"]].tolist() == [2, 2]
+                assert weekly["name"].tolist() == ["Bramble Hollow"] and qc.candidates_off(con) is None
+            else:
+                assert cand.empty and weekly.empty
+                assert qc.candidates_off(con) == (f"The analysis `{world.analysis}` lists no missed brands "
+                                                  "(`missed_brands_field` in its report settings).")
     finally:
         con.execute("DELETE FROM analysis_fields WHERE record = 'missed_brands'")
 
 
-def test_unlabelled_domains_and_prompts(con):
+def test_unlabelled_domains_and_prompts(con, world):
     un = qc.unlabelled(con)
-    assert "guide.example" in set(un["domain"]) and "orchardhall.com" not in set(un["domain"])
+    assert "guide.example" in set(un["domain"]) and world.our_site not in set(un["domain"])
     p = qc.prompts(con)
-    assert len(p) == 20 and {"weight", "active", "analyses"} <= set(p.columns)
+    assert len(p) == {worlds.HALL: 20, worlds.BICYCLES: 4}[world] and {"weight", "active", "analyses"} <= set(p.columns)
 
 
-def test_data_quality_reads(con):
+def test_data_quality_reads(con, world):
     by = qq.answers_by_engine(con, F).set_index("engine")
     assert by.loc["google_ai_overview", "done"] == 2 and by.loc["google_ai_overview", "no source"] == 2
     fm = qq.false_matches(con, F).set_index("brand")
-    assert fm.loc["Rosewood Gardens", "found"] == 3 and fm["flagged"].sum() == 0 and fm["confirmed"].sum() == 0
+    assert fm.loc[world.rival, "found"] == 3 and fm["flagged"].sum() == 0 and fm["confirmed"].sum() == 0
     assert qq.false_match_flags(con, F).empty
     s = qq.scraping(con)
-    assert "orchardhall.com" in set(s["domain"]) and "gone 1" in s.set_index("domain").loc["orchardhall.com", "statuses"]
+    assert world.our_site in set(s["domain"]) and "gone 1" in s.set_index("domain").loc[world.our_site, "statuses"]
     assert qq.evaluation(con).empty and qq.llm_jobs(con)["jobs"].sum() == 1   # the fixture's one job

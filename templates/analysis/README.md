@@ -13,17 +13,12 @@ How the pipeline runs them: [docs/llm_analysis.md](../../docs/llm_analysis.md).
 | `schema.json` | the JSON schema the reply must match (strict structured output) |
 | `views.sql` (optional) | SQL views over its results, created on load, e.g. one row per result with a column per field |
 | `explain.yaml` (optional) | what each field and value means, for the dashboard's explanations; seeds the setting `explain.<name>` |
-| `report.yaml` (optional) | how the dashboard reports the fields; seeds the setting `report.<name>` |
+| `report.yaml` (optional) | which fields and values the dashboard's pages and action rules read; seeds the setting `report.<name>` |
 | `eval/` (optional) | eval cases: `cases.yaml` (its header lists the kinds of expectation), the texts in `cases/`, prompt drafts in `variants/` ([eval/README.md](eval/README.md), [llm_analysis.md](../../docs/llm_analysis.md#evaluation)) |
 
 Only `analysis.yaml`, `prompt.md`, `schema.json` and `views.sql` are loaded as the analysis; `explain.yaml` and
 `report.yaml` seed their settings only in a database that lacks them (then they are edited in the app and downloaded
 back), and `eval/` is never loaded.
-
-`report.yaml` has up to five sections, all optional: `headline` (`field`, `value`, `label`: an enum field and the value
-whose rate leads; also shown per prompt), `tone` (`field`: another enum), `risks` and `strengths` (`field`, `enum`,
-`quote`: two lists of objects, each drawn as the share of items with every value, with its quotes) and `stances`
-(`field`: an object of stances). `label` and `quote` are optional.
 
 **One subject per analysis.** Ask about one brand (or one question) per request: asking about every tracked brand in
 one request made the model drop brands from its reply. Another brand is another analysis.
@@ -52,6 +47,23 @@ Condition kinds (`trigger` and `stopper`):
 
 New kinds (prompt groups, engines, page types, domain types, a regex on the text) are one function each in
 `src/llm/triggers.py`.
+
+## `report.yaml`
+
+The core knows none of your fields by name: `report.yaml` says which it reads, and what isn't there is off, which the page
+says ([llm_analysis.md](../../docs/llm_analysis.md#what-the-core-reads-in-an-analysis)). Every section is optional:
+
+| Section | Keys | What |
+|---|---|---|
+| `headline` | `field`, `value`; optional `label`, `weak` | a top-level field with fixed values and the value whose rate leads (also shown per prompt); `weak`: the values that make a third-party page worth lifting (Actions) |
+| `tone` | `field` | another top-level field with fixed values |
+| `risks`, `strengths` | `field`, `enum`; optional `quote` | a list of objects, the key with fixed values and the one with the quote: the share of items with each value, with its quotes; a page with `risks` is one to answer (Actions) |
+| `stances` | `field`; optional `weak` | an object of objects with fixed values, one per value of yours; `weak`: those that a page of yours should not have (Actions) |
+| `missed_brands_field` | (a text, beside the sections) | a top-level list of texts (items of type `string` only, not null): the brands the content names that the text search missed (Configuration › Brands, "Brand candidates") |
+
+`weak` is always a list; `weak: []` means that none is, on purpose. YAML reads a bare `no`, `yes`, `on` or `off` as true
+or false: put such a value in quotes (`weak: ["no"]`). `src/check_config.py` and the app compare the report with the
+schema.
 
 ## Template variables
 

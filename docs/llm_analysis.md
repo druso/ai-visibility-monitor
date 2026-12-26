@@ -182,9 +182,11 @@ automatic retries are used up ([development.md](development.md#page-scraper)); a
   dashboard reads them: `mentions` and `page_mentions` keep it, so nothing is rebuilt), takes the answer out of the
   analysis's eligible count, sets the item's results to `false_match` (every analysis's), and survives a
   re-analysis.
-- `missed_brands` is stored as the model gives it, and may repeat a tracked brand under another spelling (without
-  its accents, or with a longer name). Readers filter it: the Brand candidates (Configuration › Brands; Data quality shows only their count per week)
-  read the main analysis's lists and drop the names a tracked brand's patterns match.
+- **Missed brands:** an analysis can have a list of the brands the content names that the text search didn't find; its
+  report settings say which field (`missed_brands_field`). It is stored as the model gives it, and may repeat a tracked
+  brand under another spelling (without its accents, or with a longer name). Readers filter it: the Brand candidates
+  (Configuration › Brands; Data quality shows only their count per week) read the main analysis's lists and drop the
+  names a tracked brand's patterns match. Without the setting both pages say that the analysis lists none.
 - `analysis_fields`: the output flattened, one row per value: `record` (top-level list or object; `''` for a scalar),
   `position` (1… in a list of objects), `field` (path inside), `n` (1… in a list of scalars), `value`, `number`.
   Read figures from here, filtered on analysis, field and `status = 'ok'`; JSON is not queried in SQL. An analysis
@@ -203,6 +205,30 @@ automatic retries are used up ([development.md](development.md#page-scraper)); a
   enum field so (`by: "prompt_id"`). Counts, not percentages: a prompt has few answers.
 - **Perception's layout** follows `applies_to`: an analysis that reads only answers has no "Cited pages" column.
 
+## What the core reads in an analysis
+
+The core knows no field or value of an analysis by name. The report settings (`report.<analysis>`, seeded from the
+folder's `report.yaml`, edited in Configuration › Analyses) name those it uses; what they don't name is off, and the
+page says so:
+
+| Key | What it is for | Without it |
+|---|---|---|
+| `headline` (`field`, `value`, `label`) | the headline rate: Overview, Sources, Perception | no headline rate |
+| `headline.weak`, a list of values | Actions, *Lift us on a page*: a third-party page with one of these is worth lifting | the rule is off |
+| `tone` (`field`) | Perception | not shown |
+| `risks` (`field`, `enum`, `quote`) | Perception; Actions, *Counter a risk* | not shown, the rule is off |
+| `strengths` (`field`, `enum`, `quote`) | Perception | not shown |
+| `stances` (`field`) | Perception, a bar per key in the schema's order of values | not shown |
+| `stances.weak`, a list of values | Actions, *Strengthen our page*: a value of ours that a page of ours doesn't convey | the rule goes by the page's date and question headings only |
+| `missed_brands_field` | the Brand candidates, and their count per week on Data quality | no candidates |
+
+- `weak: []` says that no value is weak: the rule is off on purpose, and the page says that instead.
+- They are display settings, not part of the analysis's version: a change re-analyses nothing.
+- The check of the folder and the app's Save compare them with the schema (`config_tables.report_problems()`): the
+  fields exist and have the right shape, the values are among the field's, `headline.value` isn't also weak. A stored
+  report is read by its form only, so a schema edited later can't blank a page.
+- The action rules read the main analysis only, and only when it reads pages and is about the perspective's brand.
+
 ## Analyses side by side
 
 Several analyses can read the same items: one folder each (e.g. `my_analysis` on gpt-4.1-mini and
@@ -211,7 +237,7 @@ A model change inside one folder is a new version that replaces its results; a s
 
 - **The main analysis** (setting `main_analysis`, Configuration › Analyses; `config_tables.main_analysis()`) is the
   one Overview (its headline), Sources (the top pages' headline column), the Actions page's page rules and the MCP
-  server (every `analysis` parameter's default; `get_overview` names it) report, and the one whose `missed_brands`
+  server (every `analysis` parameter's default; `get_overview` names it) report, and the one whose missed brands
   (Brand candidates) and false-match flags (Data quality, the answer's struck-through brands) are read, so a second
   analysis of the same items doubles none of them. Seeded with the first folder that has a `report.yaml`; a setting
   naming no current analysis falls back to the first by name with report settings (Configuration warns). The other

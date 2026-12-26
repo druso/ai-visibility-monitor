@@ -1,0 +1,10 @@
+domain,type,brand,source,note
+pedalwick.example,maker,Pedalwick,hand,
+cogsworthy.example,maker,Cogsworthy,hand,
+sprocket.example,maker,,hand,not tracked
+pedalwick-sale.example,outlet,Pedalwick,hand,
+wheels.example,dealer,,hand,
+spokes.example,magazine,,hand,
+ask.example,question_board,,hand,
+clips.example,clip_site,,hand,
+federation.example,federation,,hand,

@@ -12,7 +12,7 @@ from extraction import store
 import config
 import connectors
 from storage import db
-from dashboard import queries
+from dashboard.queries import metrics, sources
 from tasks import fetch_page
 from common import urls
 
@@ -135,7 +135,7 @@ def test_scraper_finds_sources_by_page_and_checks_quotes(con, monkeypatch):
                       "RETURNING id", (target,)).fetchone()[0]
     assert quotes.check_quotes(con) == 2
     assert quotes.check_quotes(con) == 0                                    # each pair once
-    pc = queries.page_context(con, vid)
+    pc = sources.page_context(con, metrics.Filters("oxylabs", "2026-11-15"), vid)
     cit = [c for c in pc["sources"] if c["role"] == "cited"][0]
     assert cit["url"] == A
     assert {q["quote"]: q["found"] for q in cit["page_quotes"]} == {"rose walk": True, "open all year": False}

@@ -2,13 +2,11 @@
 Run with:  .venv/bin/pytest"""
 import pytest
 
-import config
 from analysis import domains
-from storage import config_tables
-from common.urls import in_domains
-from storage import db
+from common.urls import in_domains, most_specific
+from storage import config_tables, db
 
-BRANDS = list(config.BRANDS)
+BRANDS = list(config_tables.read_brands_file())
 
 
 @pytest.fixture(scope="module")
@@ -27,7 +25,7 @@ def write_csv(tmp_path, *rows):
 def test_the_csv_loads_and_names_only_tracked_brands(labels):
     assert labels["orchardhall.com"] == ("official", "Orchard Hall")
     assert labels["glassdome.eu"] == ("official", "Ashby Botanic Park")
-    assert {b for _, b in labels.values() if b} <= set(config.BRANDS)
+    assert {b for _, b in labels.values() if b} <= set(BRANDS)
     assert {t for t, _ in labels.values()} <= set(config_tables.label_types())
 
 
@@ -39,7 +37,7 @@ def test_the_csv_loads_and_names_only_tracked_brands(labels):
 def test_a_bad_row_fails_with_its_line(tmp_path, row, error):
     p = write_csv(tmp_path, "b.eu,forum,,hand,", row)
     with pytest.raises(ValueError, match=f"line 3: .*{error}"):
-        config_tables.read_labels_file(p)
+        config_tables.read_labels_file(p, BRANDS)
 
 
 def test_a_domain_listed_twice_fails(tmp_path):
@@ -53,6 +51,12 @@ def test_in_domains():
     assert in_domains("support.orchardhall.com", ["orchardhall.com"])
     assert in_domains("orchardhall.com", ["orchardhall.com"])
     assert not in_domains("notorchardhall.com", ["orchardhall.com"])
+
+
+def test_the_most_specific_name_speaks_for_a_domain():
+    names = ["orchardhall.com", "cabins.orchardhall.com", "s.com"]
+    assert most_specific("a.cabins.orchardhall.com", names) == "cabins.orchardhall.com"
+    assert most_specific("shop.orchardhall.com", names) == "orchardhall.com" and most_specific("x.example", names) is None
 
 
 def test_a_row_covers_its_subdomains(labels):

@@ -6,12 +6,19 @@ import streamlit as st
 
 import config
 from dashboard import definitions
+from dashboard.queries import metrics as m
 from dashboard.queries import sources as qs
 from dashboard.queries.answers import ROLES
 from dashboard.views import common as c
 from dashboard.views.overview import headline_analysis
 
 ROLES_HELP = "Cited: a source mark or a link in the answer. Listed: a page the engine shows or found, but doesn't cite."
+SHARE_HELP = {"cited": "Share of the answers citing any source",
+              "listed": "Share of the answers with any listed source"}
+
+
+def _us(f):
+    return f.perspective or "one of our brands"
 
 
 def mix_chart(mix):
@@ -20,27 +27,30 @@ def mix_chart(mix):
     mix = mix.assign(group=mix["group"].where(mix["group"].isin(list(c.GROUP_COLORS)), config.OTHER_GROUP))
     mix = mix.groupby(["engine", "group"], as_index=False)[["sites", "share"]].sum()
     order = [g for g in (*c.GROUP_COLORS, config.OTHER_GROUP) if g in set(mix["group"])]
-    mix = mix.assign(group_rank=mix["group"].map({g: i for i, g in enumerate(order)}))
+    mix = mix.assign(group_rank=mix["group"].map({g: i for i, g in enumerate(order)}),
+                     group=mix["group"].replace(c.OWNER_LABELS))
+    labels = [c.OWNER_LABELS.get(g, g) for g in order]
     st.altair_chart(alt.Chart(mix).mark_bar().encode(
         y=alt.Y("engine:N", title=None),
         x=alt.X("share:Q", stack="normalize", axis=alt.Axis(format="%"), title="Share of cited sites"),
-        color=alt.Color("group:N", sort=order, title=None, legend=alt.Legend(orient="bottom"),
-                        scale=alt.Scale(domain=order, range=[c.GROUP_COLORS.get(g, c.OTHER) for g in order])),
+        color=alt.Color("group:N", sort=labels, title=None, legend=alt.Legend(orient="bottom"),
+                        scale=alt.Scale(domain=labels, range=[c.GROUP_COLORS.get(g, c.OTHER) for g in order])),
         order=alt.Order("group_rank:Q"),
         tooltip=["engine:N", "group:N", "sites:Q", alt.Tooltip("share:Q", format=".0%")]
     ).properties(height=alt.Step(34)), width="stretch")
 
 
-def page_detail(page_id):
-    d = c.q(qs.page, page_id)
+def page_detail(f, page_id):
+    d = c.q(qs.page, f, page_id)
     p, ctx = d["page"], d["context"]
     st.markdown(f"**[{p['url']}]({p['url']})** · status {p['status'] or 'not fetched'}")
     c.examples_button("All answers citing this page, and their share over time",
                       {"kind": "citation", "scope": "page", "page_id": int(page_id)}, key=f"ex_page_{page_id}")
     if d["facts"]:
         fx = d["facts"]
-        st.caption(f"{fx['page_type']} · {fx['words'] or '?'} words · {fx['n_brands'] or 0} tracked brands"
-                   + (" · names us" if fx["names_ours"] else "") + (" · we are named first" if fx["ours_first"] else ""))
+        st.caption(f"{fx['page_type']} · {fx['words'] or '?'} words · {fx.get('tracked_brands', 0)} tracked brands"
+                   + (f" · names {_us(f)}" if fx.get("names_us") else "")
+                   + (f" · {_us(f)} named first" if fx.get("us_first") else ""))
     if not ctx:
         st.caption("Not fetched: no text, brands or analysis yet.")
         return
@@ -67,6 +77,16 @@ def page_detail(page_id):
         st.markdown(ctx["version"]["text_md"] or "_no text extracted_")
 
 
+def gap_table(f, gap):
+    """The gap matrix as a grid, page × brand, the columns of the brands that are us highlighted."""
+    brand_order = gap.dropna(subset=["first_pos"]).groupby("brand").size().sort_values(ascending=False).index
+    ours = set(gap.loc[m.is_ours(f, gap["brand"], gap["kind"]), "brand"])
+    grid = gap.pivot_table(index=["url", "answers"], columns="brand", values="first_pos", aggfunc="first")
+    grid = grid.reindex(columns=[b for b in brand_order]).sort_index(level="answers", ascending=False)
+    return grid.style.format("{:.0f}", na_rep="").apply(
+        lambda col: ["background-color: rgba(42,120,214,.15)" if col.name in ours else "" for _ in col])
+
+
 def render(f):
     st.title("Sources")
     st.caption(f"{f.window.label} · {f.provider} · sources of answered non-branded answers")
@@ -78,20 +98,20 @@ def render(f):
     st.markdown("**Who is cited: owner, and the kind of third-party site**", help=definitions.tooltip("type_group"))
     mix_chart(mix)
     with st.expander("Table"):
-        st.dataframe(mix.assign(share=mix["share"].map(c.pct)).pivot(index="group", columns="engine", values="share"),
-                     width="stretch")
+        named = mix.assign(share=mix["share"].map(c.pct), group=mix["group"].replace(c.OWNER_LABELS))
+        st.dataframe(named.pivot(index="group", columns="engine", values="share"), width="stretch")
 
     role = st.radio("Sources", list(ROLES), horizontal=True, key="src_role", help=ROLES_HELP)
     left, right = st.columns([2, 3])
     with left:
         st.markdown("**Top domains** (select one for its answers)")
         dom = c.q(qs.top_domains, f, 30, (role,))
-        devent = st.dataframe(dom.assign(share=dom["share"].map(c.pct)), hide_index=True, width="stretch",
+        devent = st.dataframe(dom.assign(share=dom["share"].map(c.pct), owner=dom["owner"].replace(c.OWNER_LABELS)),
+                              hide_index=True, width="stretch",
                               on_select="rerun", selection_mode="single-row", key="top_domains",
                               column_config={
                                   "answers": st.column_config.NumberColumn(help="Answers using a page of the domain"),
-                                  "share": st.column_config.TextColumn(help="Share of the window's answered "
-                                                                            "non-branded answers"),
+                                  "share": st.column_config.TextColumn(help=SHARE_HELP[role]),
                                   "group": st.column_config.TextColumn(help=definitions.tooltip("type_group"))})
         drows = devent.selection.rows if devent and devent.selection else []
         if drows:
@@ -103,22 +123,22 @@ def render(f):
         st.markdown("**Top pages** (select one for its detail)")
         analysis = headline_analysis()
         pages = c.q(qs.top_pages, f, 50, (role,), analysis)
-        cols = ["url", "owner", "group", "page_type", "answers", "prompts", "engines", "age_days", "names_ours"] + \
+        cols = ["url", "owner", "group", "page_type", "answers", "prompts", "engines", "age_days", "names_us"] + \
                (["headline"] if "headline" in pages.columns else [])
-        event = st.dataframe(pages[cols], hide_index=True, width="stretch", on_select="rerun",
-                             selection_mode="single-row", key="top_pages",
+        event = st.dataframe(pages[cols].assign(owner=pages["owner"].replace(c.OWNER_LABELS)), hide_index=True,
+                             width="stretch", on_select="rerun", selection_mode="single-row", key="top_pages",
                              column_config={
                                  "url": st.column_config.LinkColumn(width="medium"),
                                  "age_days": st.column_config.NumberColumn("age (days)", help="From the page's "
                                                                            "published date to the latest answer"),
-                                 "names_ours": st.column_config.CheckboxColumn("names us", help="Its current fetched "
-                                                                               "version names one of our brands"),
+                                 "names_us": st.column_config.CheckboxColumn("names us", help="Its current fetched "
+                                                                             f"version names {_us(f)}"),
                                  "headline": st.column_config.TextColumn("our prominence", help="The page analysis's "
                                                                          "headline field")})
     rows = event.selection.rows if event and event.selection else []
     if rows:
         st.subheader("Page detail")
-        page_detail(int(pages.iloc[rows[0]]["page_id"]))
+        page_detail(f, int(pages.iloc[rows[0]]["page_id"]))
 
     st.subheader("Gap matrix")
     st.caption("The most cited third-party pages (fetched) × the tracked brands they name: a page naming competitors "
@@ -127,10 +147,4 @@ def render(f):
     if gap.empty:
         st.caption("No fetched third-party pages yet.")
     else:
-        brand_order = gap.dropna(subset=["first_pos"]).groupby("brand").size().sort_values(ascending=False).index
-        ours = set(gap.loc[gap["kind"] != "competitor", "brand"])
-        grid = gap.pivot_table(index=["url", "answers"], columns="brand", values="first_pos", aggfunc="first")
-        grid = grid.reindex(columns=[b for b in brand_order]).sort_index(level="answers", ascending=False)
-        st.dataframe(grid.style.format("{:.0f}", na_rep="").apply(
-            lambda col: ["background-color: rgba(42,120,214,.15)" if col.name in ours else "" for _ in col]),
-            width="stretch")
+        st.dataframe(gap_table(f, gap), width="stretch")

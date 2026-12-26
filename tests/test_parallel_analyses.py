@@ -104,7 +104,7 @@ def test_shared_readers_read_the_main_analysis_once(con, main_is):
     flags = qq.false_match_flags(con, F)
     assert flags["analysis"].tolist() == ["orchard_hall"]                              # one row, not one per analysis
     assert m.flagged_false_matches(con, F) == {(IDS["A6"], "Orchard Hall")}       # luna's Rosewood Gardens left out
-    assert not any(b["false_match"] for b in qans.answer(con, IDS["A2"])["brands"])
+    assert not any(b["false_match"] for b in qans.answer(con, F, IDS["A2"])["brands"])
     main_is(LUNA)
     assert set(qc.candidates(con)["name"]) == {"Bramble Hollow", "Garden Zeta"}
     assert (IDS["A2"], "Rosewood Gardens") in m.flagged_false_matches(con, F)

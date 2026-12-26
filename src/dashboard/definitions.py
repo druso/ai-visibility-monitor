@@ -1,6 +1,8 @@
 """What every figure means: the one source of the dashboard's tooltips and of its Methodology page. Plain
-data, no Streamlit. Each entry has a `name`, a `short` text (a tooltip: one or two sentences) and a `full` text
-(Markdown, for the Methodology page); metrics also say what they count (numerator, denominator, prompts).
+data, no Streamlit; the numbers a rule uses come from its module. Each entry has a `name`, a `short` text (a tooltip:
+one or two sentences) and a `full` text (Markdown, for the Methodology page); metrics also say what they count
+(numerator, denominator, prompts). setup_text() is the sentence saying that our own set-up changed, for the page and
+the MCP server.
 
 Keys of METRICS match dashboard.queries.metrics.METRICS; keys of RULES match the action rules (step 5). A test checks
 that every metric and rule has an entry, so a new figure can't ship without its definition.
@@ -8,6 +10,8 @@ that every metric and rule has an entry, so a new figure can't ship without its 
 from dataclasses import dataclass
 
 import config
+from dashboard import stats
+from dashboard.queries import actions
 
 
 @dataclass(frozen=True)
@@ -38,15 +42,16 @@ METRICS = {
         "Visibility",
         "Share of AI answers to non-branded prompts that name the brand. 'Our brands' = any of ours, once.",
         "The headline presence figure. An answer counts for a brand when our text search finds the brand in it and "
-        "no LLM analysis marked that match as a false match (e.g. another business with the same name). For 'Our brands' an "
-        "answer counts when any of our brands is named and at least one of those matches is not a false match. "
-        "Prompts naming one of our brands are left out: they would name us by construction.",
-        "answered answers naming the brand (false matches excluded)", "answered answers", NON_BRANDED),
+        "the match wasn't confirmed by hand as a false one (e.g. another business with the same name; an LLM "
+        "analysis's flag alone changes nothing). For 'Our brands' an answer counts when any of our brands is named "
+        "and at least one of those matches is not a confirmed false match. Prompts naming one of our brands are left "
+        "out: they would name us by construction.",
+        "answered answers naming the brand (confirmed false matches excluded)", "answered answers", NON_BRANDED),
     "first_mention": Definition(
         "First-mention rate",
         "Share of AI answers to non-branded prompts where the brand is the first tracked brand named.",
         "Order matters in AI answers: the first brand named is the one readers see first. Positions come from the "
-        "text search (first match in the answer), before false matches are removed.",
+        "text search (first match in the answer), before confirmed false matches are removed.",
         "answered answers whose first tracked brand is the brand", "answered answers", NON_BRANDED),
     "share_of_voice": Definition(
         "Share of voice",
@@ -58,19 +63,22 @@ METRICS = {
         "answers naming the brand", "answers naming us (once) + Σ competitors of answers naming each", NON_BRANDED),
     "headline_rate": Definition(
         "Headline rate",
-        "Of the answers naming the analysis's brand, the share with its headline value (e.g. of the answers naming "
-        "our brand, those where it is the key recommendation).",
-        "Set per analysis in its report settings (field, value, label). The analysis reads only the answers naming its "
-        "trigger brands, so the rate is out of those, not out of every answer; only "
+        "Of the answers the analysis reads, the share with its headline value (e.g. of the answers naming our brand, "
+        "those where it is the key recommendation).",
+        "Set per analysis in its report settings (field, value, label). An analysis with trigger brands reads "
+        "only the answers naming them, so its rate is out of those, not out of every answer; one that runs on every "
+        "answer has them all as its base. Only "
         "analysed answers count (result status `ok`), and the coverage line says how many are still waiting for the "
         "LLM. Shown only under a perspective the analysis is about (Perspective). LLM figures carry 'not yet "
         "evaluated' until a published eval run reports agreement for the field.",
-        "analysed answers with the headline value", "analysed answers naming the analysis's brand (status ok)",
+        "analysed answers with the headline value",
+        "analysed answers (status ok): those naming the analysis's brand, or all when it runs on every answer",
         NON_BRANDED),
     "domain_citation_rate": Definition(
         "Domain citation rate",
         "Share of AI answers citing sources that cite at least one of our sites.",
-        "Whether the engines use our own sites as sources (from a perspective: that brand's official sites). Only "
+        "Whether the engines use our own sites as sources (from a perspective: that brand's official sites, not our "
+        "other brands'). Only "
         "cited pages count: those a source mark or a link in the answer points to, not those the engine only lists.",
         "answers citing one of our sites", "answers citing any site", NON_BRANDED),
     "citation_share": Definition(
@@ -108,30 +116,40 @@ TERMS = {
         "share have no interval: they count several units per answer."),
     "change": Definition(
         "Change arrow",
-        "▲/▼ only when the change from the previous window is statistically significant (p < 0.05).",
+        "▲/▼ only when the change from the previous window is statistically significant "
+        f"(p < {stats.ALPHA}).",
         "A two-proportion z-test of this window against the previous one. No arrow = the difference is within what "
-        "chance alone would give, or one of the windows has fewer than 30 answers. Like the interval, the test treats "
-        "answers as independent (they are clustered by prompt and engine), so it calls some changes significant that "
-        "are not. And at p < 0.05, one test in twenty shows an arrow by chance: the all-brands table therefore shows "
-        "the arrow for us only. Share of voice and citation share get no arrow."),
+        f"chance alone would give, or one of the windows has fewer than {stats.MIN_N} answers. Like the interval, the "
+        "test treats answers as independent (they are clustered by prompt and engine), so it calls some changes "
+        f"significant that are not. And at p < {stats.ALPHA}, one test in {round(1 / stats.ALPHA)} shows an arrow by "
+        "chance: the all-brands table therefore shows the arrow for us only. Share of voice and citation share get "
+        "no arrow. When a prompt or an engine was in some of the two windows' finished runs but not in all, a line "
+        "under the Overview's tiles and under its brand table says so: part of a change can come from that. The line "
+        "changes neither the figure nor the arrow, and doesn't say how much of a change comes from it. It covers "
+        "prompts, engines and, for the headline rate, the prompts its analysis was on for; not a changed country, "
+        "another number of answers per prompt, an edited prompt text or a new version of an analysis."),
     "small_n": Definition(
         "Small sample",
-        "Fewer than 30 answers: greyed out, no arrow.",
-        "Below 30 answers an interval is too wide to read a rate from; the cell is greyed and gets no arrow."),
+        f"Fewer than {stats.MIN_N} answers: greyed out, no arrow.",
+        f"Below {stats.MIN_N} answers an interval is too wide to read a rate from; the cell is greyed and gets no "
+        "arrow."),
     "perspective": Definition(
         "Perspective",
-        "Whose figures 'us' are: our brands as one, or a single brand of ours. The dashboard opens on the "
-        "instance's default perspective (setting `perspective`), our brands as one when it has none.",
+        "Whose figures 'us' are, sites, SEO and actions included: our brands as one, or a single brand of ours. The "
+        "dashboard opens on the instance's default perspective (setting `perspective`), our brands as one when it "
+        "has none.",
         "With **our brands as one**, an answer counts for us when it names any of our brands (kind own or "
-        "own_property), once; non-branded prompts are those naming none of them. With **one brand**, 'us' is that "
-        "brand alone: visibility and first mention are its own, share of voice sets it against the competitors only "
-        "(our other brands left out), our sites are that brand's official sites, a page names us when it names that "
-        "brand, and the non-branded prompts are those that don't name that brand (so a prompt "
+        "own_property), once; non-branded prompts are those naming none of them. Our sites are the official sites of "
+        "all of them. With **one brand**, 'us' is that brand alone: visibility and first mention are its own, share "
+        "of voice sets it against the competitors only (our other brands left out), our sites are that brand's "
+        "official sites (another brand of ours has its sites in a group of their own, 'our other brands', neither "
+        "ours nor a third party's), a page names us when it names that brand, SEO vs AI and Actions read that "
+        "brand's sites and pages, and the non-branded prompts are those that don't name that brand (so a prompt "
         "naming our main brand counts as non-branded for a sister brand). LLM figures are shown only under a "
         "perspective their analysis is about (an analysis of how content presents our main brand: our brands as one, "
         "or that brand): under another brand, its non-branded prompts would include those naming the main brand, "
-        "where it is the main recommendation by construction. An instance can set the perspective the dashboard and the "
-        "MCP server open on (settings.yaml, `perspective`); readers can still switch, to our brands as one too."),
+        "where it is the main recommendation by construction. An instance can set the perspective the dashboard and "
+        "the MCP server open on (settings.yaml, `perspective`); readers can still switch, to our brands as one too."),
     "us": Definition(
         "Our brands",
         "All brands of kind own or own_property counted as one: an answer naming two of ours counts once.",
@@ -139,11 +157,11 @@ TERMS = {
         "Brands."),
     "non_branded": Definition(
         "Non-branded prompts",
-        "Prompts that don't name one of our brands; brand metrics use only these. Branded prompts are read apart, never "
-        "pooled with them.",
-        "A prompt is branded when our brands' patterns match its text (recomputed when they change). Branded prompts "
-        "are read only where they are asked for: the brand description block of the Perception page, the 'Prompts' "
-        "choice of the Analysis explorer, Examples and Prompts, and `prompts: branded` in the MCP server's "
+        "Prompts that don't name us (one of our brands; from a perspective, that brand); brand metrics use only "
+        "these. Branded prompts are read apart, never pooled with them.",
+        "A prompt is branded when the patterns of our brands, or of the perspective's brand, match its text. Branded "
+        "prompts are read only where they are asked for: the brand description block of the Perception page, the "
+        "'Prompts' choice of the Analysis explorer, Examples and Prompts, and `prompts: branded` in the MCP server's "
         "get_analysis and get_examples. The two are never pooled: an answer to a prompt naming us names us by "
         "construction."),
     "answered": Definition(
@@ -153,19 +171,20 @@ TERMS = {
         "its retries). Only `done` answers are read for brands and sources."),
     "false_match": Definition(
         "False match",
-        "A brand our text search found that the LLM analysis says is something else (e.g. a namesake elsewhere): an "
-        "alert to review on Data quality.",
+        "A brand our text search found that an LLM analysis says is something else (e.g. a namesake elsewhere): an "
+        "alert to review on Data quality. Only a confirmed one leaves the figures.",
         "Analyses with a false-match field flag the brands found by the text search that they think are not the brand "
         "meant. A flag changes nothing by itself; once confirmed by hand (Data quality), the brand is left out of that "
         "answer's or page's mentions (visibility, pages naming us, the gap matrix, the action rules) and the item out "
-        "of the analysis's figures and of its eligible count."),
+        "of the analysis's figures. An answer also leaves the analysis's coverage; a page stays in it."),
     "coverage": Definition(
         "Coverage",
-        "Which answers the analysis reads (those naming its brand) and how many it has analysed: some wait while LLM "
-        "batches are out.",
-        "An answer is read when it names a trigger brand of the analysis (a match confirmed "
-        "as false on Data quality doesn't count), and its prompt has the analysis switched on since before the run. "
-        "Pages: cited pages whose current version names a trigger brand and has enough text."),
+        "Which answers the analysis reads (those naming its brand, or all when it runs on every answer) and how many "
+        "it has analysed: some wait while LLM batches are out.",
+        "An answer is read when it names a trigger brand of the analysis (a match confirmed as false on Data quality "
+        "doesn't count) or the analysis runs on every answer, and its prompt has the analysis switched on since "
+        "before the run. Pages: cited pages whose current version has enough text and, with trigger brands, names "
+        "one (here a confirmed false match still counts)."),
     "not_evaluated": Definition(
         "Not yet evaluated",
         "This LLM field hasn't been checked on the eval cases for the analysis's current version: read with care.",
@@ -188,8 +207,8 @@ TERMS = {
         "(Configuration › Prompts; default 1). **Reach**: the window's non-branded answers behind the action (citing "
         "the page or domain, or the prompt × engine's answers) ÷ all the window's non-branded answers, so a page used "
         "across many prompts outranks one used once. **Brand gap**: how much is missing for us (per rule). **Lever "
-        "weight**: how much the kind of action tends to move answers (per rule, in the `actions` setting). Scores "
-        "rank actions within a window; they are not a forecast."),
+        "weight**: how much the kind of action tends to move answers (per rule, in the `actions` setting); 0 turns the "
+        "rule off. Scores rank actions within a window; they are not a forecast."),
     "action_type": Definition(
         "Action type",
         "earned: get third-party sites to name or cite us; refresh: improve a page of ours; publish: write a new "
@@ -206,22 +225,24 @@ RULES = {
     "get_onto_page": Definition(
         "Get onto a page",
         "A third-party page the answers use that doesn't name us: get us onto it (PR, partnership, an update request).",
-        "Fires for a third-party page (not a reseller of ours, not an institution such as a government office) cited "
-        "by at least `min_answers` of the window's non-branded answers, fetched, whose current "
-        "version names none of our brands (from the perspective: that brand). Brand gap: 1 + 0.1 per competitor the "
-        "page names (max 1.5); 0.7 when it names no tracked brand (it may be off-topic). Type: earned. Verify with "
-        "the brand-supporting citation rate on the target prompts."),
+        "Fires for a third-party page (not a site of our other brands, not a reseller of ours, not an institution "
+        "such as a government office) cited by at least `min_answers` of the window's non-branded answers, fetched, "
+        "whose current version names none of our brands (from the perspective: that brand). Brand gap: 1 + 0.1 per "
+        f"competitor the page names (max {actions.MAX_COMPETITORS_GAP}); {actions.NO_BRAND_GAP} when it names no "
+        "tracked brand (it may be off-topic). Type: earned. Verify with the brand-supporting citation rate on the "
+        "target prompts."),
     "lift_on_page": Definition(
         "Lift us on a page",
-        "A third-party page the answers use that names us only in passing: ask for a fuller mention.",
-        "As *Get onto a page*, but the page names us and its LLM analysis rates our prominence `passing` (setting "
-        "`lift_value`). Brand gap 0.6. Type: earned. Verify with the headline rate on the target prompts."),
+        "A third-party page the answers use that names us only weakly: ask for a fuller mention.",
+        "As *Get onto a page*, but the page names us and its LLM analysis gives the headline field a value that the "
+        "analysis's report settings call weak (`headline.weak`; none: the rule is off). Brand gap "
+        f"{actions.WEAK_GAP}. Type: earned. Verify with the headline rate on the target prompts."),
     "counter_risk": Definition(
         "Counter a risk",
         "A third-party page the answers use that raises a soft risk about us (price, quality, delays…): answer it.",
-        "As *Get onto a page*, but the page's LLM analysis lists at least one risk (the analysis runs only on pages "
-        "naming us). One action per page, with every risk and its quote. Brand gap 1. Type: earned. Verify with the "
-        "risk's occurrence in answers."),
+        "As *Get onto a page*, but the page's LLM analysis lists at least one risk, in the list its report settings "
+        "name (`risks`; none: the rule is off). One action per page, with every risk and, where the analysis has one, "
+        "its quote. Brand gap 1. Type: earned. Verify with the risk's occurrence in answers."),
     "displace_competitor": Definition(
         "Displace a competitor page",
         "A competitor's own page cited in answers that name that competitor first and don't name us.",
@@ -231,33 +252,36 @@ RULES = {
     "own_the_source": Definition(
         "Make our site the source",
         "A prompt × engine where answers name us but never cite our sites: make our page the one they cite.",
-        "Fires for a non-branded prompt on one engine when at least `min_answers` of its window answers, and at least "
-        "half of them, name us, and none cites one of our sites. Type: refresh when a page of ours is cited "
-        "for the same prompt on another engine (improve that page), else publish. Brand gap 1. Verify with the "
-        "domain citation rate on the prompt."),
+        "Fires for a non-branded prompt on one engine when at least `min_answers` of its window answers, and at "
+        "least half of them, name us, and none cites one of our sites (from a perspective: that brand's), by the "
+        "address cited. Type: refresh when a page of ours is cited for the same prompt on another engine (improve "
+        "that page), else publish. Brand gap 1. Verify with the domain citation rate on the prompt."),
     "strengthen_page": Definition(
         "Strengthen our page",
         "A page of ours the answers use that is weak: brand values missing, old, or no question headings.",
-        "Fires for a page on one of our sites, cited by the window's answers and fetched, when its LLM "
-        "analysis rates any brand value `none` or `negative`, or its latest date (modified, else published) is over "
-        "`stale_months` old, or it has no question headings (answer engines favour Q&A structure). Brand gap 0.5 + "
-        "0.1 per value missing (max 1). Type: refresh. Verify with the headline rate and the value stances."),
+        "Fires for a page on one of our sites (from a perspective: that brand's), cited by the window's answers and "
+        "fetched, when its LLM analysis gives any brand value a stance that its report settings call weak "
+        "(`stances.weak`; none: this part is off), or its latest date (modified, else published) is over `stale_months` "
+        "old, or it has no question headings (answer engines favour Q&A structure). Brand gap 0.5 + 0.1 per value "
+        "missing (max 1). Type: refresh. Verify with the headline rate and the value stances."),
     "fix_broken_page": Definition(
         "Fix a broken page",
         "A page of ours the answers cite that our fetch found gone, failing or blocked.",
-        "Fires for a page on one of our sites, cited by the window's answers, whose fetch status is "
-        "`gone`, `failed` or `blocked`. Brand gap 1. Type: refresh. Verify: the page fetched `ok` and still cited."),
+        "Fires for a page on one of our sites (from a perspective: that brand's), cited by the window's answers, "
+        "whose fetch status is `gone`, `failed` or `blocked`. Brand gap 1. Type: refresh. Verify: the page fetched "
+        "`ok` and still cited."),
     "seo_gap": Definition(
         "Close an SEO gap",
         "A prompt where Google ranks our site but its AI Overview doesn't cite it, or the reverse.",
         "Fires for a non-branded prompt when at least `min_answers` of its window AI Overviews, and at least half, "
-        "have our site in the organic top `organic_top` without citing it (or cite it while we don't rank). Brand "
-        "gap 1. Type: refresh. Verify with the domain citation rate in AI Overviews."),
+        "have our site (from a perspective: that brand's) in the organic top `organic_top` without citing it (or "
+        "cite it while we don't rank). Brand gap 1. Type: refresh. Verify with the domain citation rate in AI "
+        "Overviews."),
     "reseller_cited": Definition(
         "Reseller cited",
         "A site reselling what we sell is cited in answers: push for our own site to be cited instead.",
-        "Fires for a domain labelled as a reseller of one of our brands, cited by at least one non-branded "
-        "answer. Brand gap 1. Type: earned. Verify with its citations."),
+        "Fires for a domain labelled as a reseller of one of our brands (from a perspective: of that brand), cited "
+        "by at least one non-branded answer. Brand gap 1. Type: earned. Verify with its citations."),
 }
 
 
@@ -267,3 +291,35 @@ def tooltip(key):
     if d is None:
         raise KeyError(f"no definition for {key!r}: add it to dashboard/definitions.py")
     return d.short
+
+
+MAX_PROMPT_GROUPS = 5   # setup_text(): prompts are grouped by the number of runs they were in
+
+
+def setup_text(changes, key):
+    """metrics.setup_changes() of metric `key` as a sentence (Markdown), or None when there is nothing to say."""
+    if not changes:
+        return None
+    runs, groups = changes["runs"], {}
+    for p in changes["prompts"]:
+        groups.setdefault(p["runs"], []).append(p["number"])
+    verb = "analysed" if key == "headline_rate" else "asked"
+    parts = [f"{_prompts(numbers)} {verb} in {k} of {runs} runs" for k, numbers in groups.items()]
+    if more := sum(len(numbers) for numbers in list(groups.values())[MAX_PROMPT_GROUPS:]):
+        parts = [*parts[:MAX_PROMPT_GROUPS], f"and {more} more prompt{'' if more == 1 else 's'}"]
+    parts += [f"{ENGINE_NAMES.get(e['engine'], e['engine'])} answered in {e['runs']} of {runs} runs"
+              for e in changes["engines"]]
+    return (f"**Our own set-up changed between these two windows:** {'; '.join(parts)}. "
+            "Part of a change can come from that.")
+
+
+def _prompts(numbers):
+    """'prompt #3 was', 'prompts #3, #14 to #18 were': three neighbours or more as a range."""
+    ranges = []
+    for n in sorted(numbers):
+        if ranges and n == ranges[-1][1] + 1:
+            ranges[-1][1] = n
+        else:
+            ranges.append([n, n])
+    text = ", ".join(f"#{a} to #{b}" if b - a > 1 else f"#{a}, #{b}" if b > a else f"#{a}" for a, b in ranges)
+    return f"prompt {text} was" if len(numbers) == 1 else f"prompts {text} were"

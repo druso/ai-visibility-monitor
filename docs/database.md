@@ -287,14 +287,15 @@ The `settings` keys:
 |---|---|
 | `scheduler` | `{"enabled": …}`: the pipeline's on/off switch (Pipeline page) |
 | `schedule` | `{"collect_every_days": n}`: days between scheduled collections (Configuration › Schedule; default `config.SCHEDULE`, weekly) |
-| `actions` | the action rules' thresholds, lever weights and the `lift_value`, over the defaults in `config_tables.ACTION_DEFAULTS` |
+| `actions` | the action rules' thresholds and lever weights (0 turns a rule off) that differ from `config_tables.ACTION_DEFAULTS`; no row until one is changed in the app, and a key the code doesn't know is ignored |
 | `main_analysis` | the name of the main LLM analysis: what Overview, Sources, Actions and the MCP server report, and whose missed brands and false-match flags are read ([llm_analysis.md](llm_analysis.md#analyses-side-by-side)) |
-| `report.<analysis>` | what the Perception page shows: `headline` (`field`, `value`, `label`, e.g. `prominence`, `key`, "Key rate"), `tone` (`field`), `risks` and `strengths` (each a list of objects: `field`, `enum`, `quote`), `stances` (`field`); every section, `label` and `quote` optional. Seeded from `analyses/<name>/report.yaml`; a change is not a new analysis version |
+| `report.<analysis>` | which fields and values the core reads, for the Perception page, the action rules and the brand candidates: `headline` (`field`, `value`, `label`, `weak`, e.g. `prominence`, `key`, "Key rate", `[passing]`), `tone` (`field`), `risks` and `strengths` (each a list of objects: `field`, `enum`, `quote`), `stances` (`field`, `weak`), `missed_brands_field`; every section, `label`, `quote` and `weak` optional ([what each turns on](llm_analysis.md#what-the-core-reads-in-an-analysis)). Seeded from `analyses/<name>/report.yaml`; a change is not a new analysis version |
 | `explain.<analysis>` | what each field and value of the analysis means, for the dashboard's explanations; seeded from `analyses/<name>/explain.yaml` |
 | `eval.<analysis>` | the published eval run ([llm_analysis.md](llm_analysis.md#evaluation)): `version` (the analysis version it measured), `date` (the run's folder name), `model`, `cases`, `runs`, `case_pass` (share of case × runs passed), `fields` (pass rate per field, e.g. `risks`, `risks.booking`). A field counts as evaluated only while `version` is the current one |
 
 `report.<analysis>` and `explain.<analysis>` are checked on save (`config_tables.report_problems()` /
-`explain_problems()`); a stored one that fails the check reads as missing.
+`explain_problems()`), the fields and values a report names against the analysis's schema too. A stored one is read
+by its form alone: one that fails that check reads as missing, and a section or key the code doesn't know is ignored.
 
 A brand rename updates `domain_labels.brand`. Past LLM results keep the old name (in their false-match field, and in
 `confirmed_false_matches`); readers map old names to the current one through the brand renames in `config_changes`.
@@ -312,7 +313,7 @@ The `scheduler_state` rows:
 | `task` | What it records |
 |---|---|
 | `collect` | `last_started`: the current collection slot, the first scheduled collection's time moved forward by whole intervals, so late ticks and manual runs don't shift the schedule |
-| `tick_heartbeat` | the last tick's time, commit, database and the keys it sees (never their values), as JSON in `version` |
+| `tick_heartbeat` | the last tick's time, core version, commit (hosted: the instance repository's), database and the keys it sees (never their values), as JSON in `version` |
 | `key_rejected` | the providers whose key was rejected, whose quota is used up or that can't be reached (Azure), and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected`, `quota used up` or `not reachable` (`storage/alerts.py`) |
 | `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of every parser's extractor version and `COVERS`, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick re-extracts, writes `coverage` and rebuilds brand matches, light analyses and quote checks |
 | `config` | `version`: `config_tables.config_version()` the last `analysis.apply_config()` applied |
@@ -414,10 +415,10 @@ page_versions ─► pages (and the pages that are its aliases) ─► sources �
   none, the first one after, flagged `fetched_after_answer` (the text may differ from what the engine saw).
   `quote_checks` says whether each page quote is on each version.
 
-`dashboard.queries.page_context(con, version_id)` assembles this per page version: the page, its versions, brands
-found, links to our sites, and every source of it or of its aliases with the answer, prompt, engine, date, first URL
-as given, its answer quotes, and its page quotes with `found` (on this version) and `found_at_answer` (on the version
-that applied).
+`page_context(con, f, version_id)` in `dashboard/queries/sources.py` assembles this per page version: the page, its
+versions, brands found, links to our sites (from the perspective of the filters `f`), and every source of it or of its
+aliases with the answer, prompt, engine, date, first URL as given, its answer quotes, and its page quotes with `found`
+(on this version) and `found_at_answer` (on the version that applied).
 
 ### Quotes
 
@@ -611,7 +612,8 @@ sites).
 its pages the answer cites; they add up to `n_cited_domains`), `cited_unclassified` (of the third-party ones, not
 classified yet), `cites_ours`, `links_ours` (one of our sites is cited; is linked in the text: 0/1). Site shares are
 measured this way: e.g. our share = `SUM(cited_ours) / SUM(n_cited_domains)`. The dashboard's citation metrics count
-the same way from `source_details`, so that a perspective narrows "ours" to one brand's sites.
+the same way from `source_details`, so that a perspective narrows "ours" to one brand's sites. In the facts of answers
+and pages "ours" is all our brands, whatever the perspective.
 
 `source_facts`, one row per source: `age_days` (the answer's run date minus the page's `published` date, from its
 current version; NULL if unknown or later than the answer; approximate, as the current version may be later than
@@ -647,7 +649,9 @@ place with a similar name); a wrong hit becomes a label (`official`, no brand).
 
 **Owner** (in `source_details` and `answer_facts`, never stored): `ours` = a type with the role `official` and
 a brand of kind `own` or `own_property`; `competitor` = the same with a competitor brand; `third_party` = everything
-else, resellers of our brands included.
+else, resellers of our brands included. This owner doesn't depend on the perspective chosen in the dashboard: under one
+brand, the dashboard and the MCP server show the `ours` sites of your other brands as `our_other_brands`
+(`metrics.site_owner()`, [development.md](development.md#dashboard)).
 
 ## Known limits
 

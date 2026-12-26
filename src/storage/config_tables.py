@@ -12,6 +12,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import re
 import zipfile
 from datetime import datetime, timezone
@@ -23,12 +24,11 @@ import config
 KINDS = ("own", "own_property", "competitor")
 OWN_KINDS = ("own", "own_property")
 
-# The action rules' thresholds and lever weights; the `actions` setting overrides any of them.
+# The action rules' thresholds and lever weights (0 turns a rule off); the `actions` setting overrides any of them.
 ACTION_DEFAULTS = {
     "min_answers": 2,         # a page must be cited in at least this many non-branded window answers
     "stale_months": 12,       # an own page older than this (published / modified) is stale
     "organic_top": 10,        # "ranks" = in Google's organic top N
-    "lift_value": "passing",  # the headline field's value that makes "Lift us on a page" fire
     "levers": {
         "get_onto_page": 1.0, "lift_on_page": 0.8, "counter_risk": 0.8, "displace_competitor": 0.5,
         "own_the_source": 0.6, "strengthen_page": 0.6, "fix_broken_page": 1.0, "seo_gap": 0.4,
@@ -66,71 +66,157 @@ def log(con, editor, table, key, old, new):
 
 
 # ---- Seed files -----------------------------------------------------------------------------------------------------
+# The rules of each file, for the seed, for the app's edits (the same *_problems() functions) and for the check of a
+# whole folder (instance.check()). A reader given a list `problems` adds what is wrong to it, one line each, and returns
+# what is usable; without one it raises ConfigError with every line.
 
-def read_brands_file(path=None):
-    """{name: (kind, [patterns])} from brands.json; {} when the configuration has none."""
-    path = path or config.BRANDS_FILE
-    if not path.exists():
-        return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return {name: (b["kind"], b["patterns"]) for name, b in data.items()}
+def _give(found, problems):
+    if problems is not None:
+        problems += found
+    elif found:
+        raise ConfigError("\n".join(found))
 
 
-def read_prompts_file(path=None, own_patterns=None):
-    """Rows of prompts.csv: number, group_code, group_name, text, external_id, analyses (`;`-joined), and optionally
-    intent and weight. `branded` is computed from our brands' patterns (default: the seed brands). A number used twice
-    raises ValueError naming both lines."""
-    if own_patterns is None:
-        own_patterns = [p for kind, pats in config.BRANDS.values() if kind in OWN_KINDS for p in pats]
-    path = path or config.PROMPTS_FILE
-    if not path.exists():
-        return []
-    rows, lines = [], {}   # lines: prompt number -> the line its record starts on
-    with open(path, newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
+def _text(path):
+    """A file's text. Raises ConfigError."""
+    try:
+        with open(path, newline="", encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"can't be read: {e}") from None
+    if "\0" in text:
+        raise ConfigError("can't be read: it holds a NUL character")
+    return text
+
+
+def _storable(text):
+    """Whether a database can hold this text: Postgres takes no NUL, and UTF-8 has no half of a character pair, which a
+    JSON file can write (\\u0000, \\ud83d)."""
+    return "\0" not in text and not any("\ud800" <= c <= "\udfff" for c in text)
+
+
+def read_brands_file(path=None, problems=None):
+    """{name: (kind, [patterns])} from brands.json. A brand with a problem is in it, less the patterns that don't
+    compile, so that what names it isn't a problem too. None without the file, or when it can't be read."""
+    path, found, brands = path or config.BRANDS_FILE, [], None
+    if config.present(path):
+        try:
+            data = json.loads(_text(path))
+            if isinstance(data, dict):
+                brands = {}
+            else:
+                found.append(f"{path.name}: must be a mapping of brands: {{name: {{kind, patterns}}}}")
+        except json.JSONDecodeError as e:
+            found.append(f"{path.name}: not valid JSON: {e}")
+        except ConfigError as e:
+            found.append(f"{path.name}: {e}")
+    for name, b in (data.items() if brands is not None else ()):
+        if not isinstance(b, dict):
+            found.append(f"{path.name}: {name} must be a mapping of kind and patterns")
+            b = {}
+        else:
+            found += [f"{path.name}: {name}: {p}" for p in brand_problems(name, b.get("kind"), b.get("patterns"))]
+        patterns = b["patterns"] if isinstance(b.get("patterns"), list) else []
+        brands[name] = (b.get("kind"), [p for p in patterns if isinstance(p, str) and not _pattern_problem(p)])
+    if brands is not None and all(k in KINDS and k != "own" for k, _ in brands.values()):
+        found.append(f"{path.name}: no brand of kind own")
+    _give(found, problems)
+    return brands
+
+
+def _csv_rows(path, columns, found):
+    """[(line, row)] of a CSV file that must have these columns; line: the one its record starts on. A row lacking a
+    cell or holding too many is left out, and named in `found` like the rest."""
+    rows = []
+    try:
+        reader = csv.DictReader(io.StringIO(_text(path), newline=""))
+        header = reader.fieldnames or []
+        if missing := [c for c in columns if c not in header]:
+            found.append(f"{path.name}: no column {', '.join(missing)} (it has: {', '.join(header) or 'none'})")
+            return []
         for r in reader:
-            r["number"] = int(r["number"])
-            line = reader.line_num - sum(v.count("\n") for v in r.values() if isinstance(v, str))
-            if r["number"] in lines:
-                raise ValueError(f"{path}, line {line}: prompt number {r['number']} is already on line "
-                                 f"{lines[r['number']]}")
-            lines[r["number"]] = line
-            rows.append(r)
-    for r in rows:
-        r["branded"] = int(names_own_brand(r["text"], own_patterns))
-        r["external_id"] = r.get("external_id") or None
-        r["analyses"] = [a.strip() for a in (r.get("analyses") or "").split(";") if a.strip()]
-        r["intent"] = (r.get("intent") or "").strip() or None
-        r["weight"] = float(r.get("weight") or 1)
+            extra = r.pop(None, [])
+            line = reader.line_num - sum(v.count("\n") for v in (*r.values(), *extra) if v)
+            if extra:
+                found.append(f"{path.name}, line {line}: more cells than columns (a text with a comma needs quotes)")
+            elif None in r.values():
+                found.append(f"{path.name}, line {line}: fewer cells than columns")
+            else:
+                rows.append((line, r))
+    except ConfigError as e:
+        found.append(f"{path.name}: {e}")
+    except csv.Error as e:
+        found.append(f"{path.name}, line {reader.line_num}: {e}")
     return rows
 
 
-def read_labels_file(path=None, brand_names=None):
-    """{domain: (type, brand or None)} from domain_types.csv. A bad row raises ValueError naming its line."""
-    brand_names = set(config.BRANDS) if brand_names is None else set(brand_names)
+def analysis_folders(root=None, problems=None):
+    """The names of the analysis folders (those starting with `_` are skipped)."""
+    root, names, found = root or config.ANALYSES_DIR, [], []
+    try:
+        if root.is_dir():
+            names = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(("_", ".")))
+    except OSError as e:
+        found.append(f"{root.name}: can't be read: {e}")
+    _give(found, problems)
+    return names
+
+
+def read_prompts_file(path=None, own_patterns=None, analyses=None, problems=None):
+    """Rows of prompts.csv: number, group_code, group_name, text, external_id, analyses (`;`-joined), and optionally
+    intent and weight. `branded` is computed from our brands' patterns (default: those of brands.json). analyses: the
+    names that can be switched on (None = not checked). A row with a problem is left out."""
+    if own_patterns is None:
+        own_patterns = own_brand_patterns(read_brands_file() or {})
+    path = path or config.PROMPTS_FILE
+    rows, found, numbers, texts = [], [], {}, {}   # numbers, texts: the line each was first on
+    columns = ("number", "group_code", "group_name", "text")
+    for line, r in _csv_rows(path, columns, found) if config.present(path) else ():
+        number, text, weight = r["number"].strip(), r["text"].strip(), (r.get("weight") or "").strip() or 1
+        names = [a.strip() for a in (r.get("analyses") or "").split(";") if a.strip()]
+        wrong = prompt_problems(text, weight)
+        if not re.fullmatch("[0-9]{1,18}", number) or not 0 < int(number) <= MAX_NUMBER:
+            wrong.append(f"the number must be a whole number above 0, at most {MAX_NUMBER}, not {number!r}")
+        elif (first := numbers.setdefault(int(number), line)) != line:
+            wrong.append(f"prompt number {int(number)} is already on line {first}")
+        if text and (first := texts.setdefault(text, line)) != line:
+            wrong.append(f"the same text as line {first}")
+        if not r["group_code"].strip():
+            wrong.append("the group code is empty")
+        if analyses is not None:
+            wrong += [f"no analysis folder {a!r}" for a in names if a not in analyses]
+        if wrong:
+            found += [f"{path.name}, line {line}: {w}" for w in wrong]
+            continue
+        rows.append({**r, "number": int(number), "text": text, "external_id": r.get("external_id") or None,
+                     "analyses": names, "intent": (r.get("intent") or "").strip() or None, "weight": float(weight),
+                     "branded": int(names_own_brand(text, own_patterns))})
+    _give(found, problems)
+    return rows
+
+
+def _label_rows(path=None, brand_names=None, problems=None, check_types=True):
+    """{domain: {type, brand, source, note}} from domain_types.csv, an empty cell as None. A row with a problem is left
+    out."""
     path = path or config.DOMAIN_TYPES_FILE
-    labels = {}
-    if not path.exists():
-        return labels
-    with open(path, newline="", encoding="utf-8") as f:
-        for line, row in enumerate(csv.DictReader(f), 2):
-            d, t, b = row["domain"].strip().lower(), row["type"].strip(), (row["brand"] or "").strip() or None
-            try:
-                check_label(d, t, b, brand_names)
-            except ConfigError as e:
-                raise ValueError(f"{path}, line {line}: {e}") from None
-            if d in labels:
-                raise ValueError(f"{path}, line {line}: {d} is listed twice")
-            labels[d] = (t, b)
+    labels, found = {}, []
+    for line, r in _csv_rows(path, ("domain", "type", "brand"), found) if config.present(path) else ():
+        r = {k: r.get(k, "").strip() for k in ("domain", "type", "brand", "source", "note")}
+        domain = r.pop("domain").lower()
+        wrong = label_problems(domain, r["type"], r["brand"], brand_names, check_types)
+        if domain in labels:
+            wrong.append(f"{domain} is listed twice")
+        found += [f"{path.name}, line {line}: {w}" for w in wrong]
+        if not wrong:
+            labels[domain] = {k: v or None for k, v in r.items()}
+    _give(found, problems)
     return labels
 
 
-def _read_label_rows(path=None):
-    path = path or config.DOMAIN_TYPES_FILE
-    if not path.exists():
-        return {}
-    with open(path, newline="", encoding="utf-8") as f:
-        return {r["domain"].strip().lower(): r for r in csv.DictReader(f)}
+def read_labels_file(path=None, brand_names=None, problems=None, check_types=True):
+    """{domain: (type, brand or None)} from domain_types.csv. brand_names: the brands a label may name (None = not
+    checked); check_types False: nor are the types."""
+    return {d: (r["type"], r["brand"]) for d, r in _label_rows(path, brand_names, problems, check_types).items()}
 
 
 # Per-analysis settings seeded from a YAML file of the analysis's folder: setting key prefix -> file name.
@@ -138,30 +224,112 @@ def _read_label_rows(path=None):
 FOLDER_SETTINGS = {"report": "report.yaml", "explain": "explain.yaml"}
 
 
-# section -> required keys (the Perception page reads them)
-REPORT_SECTIONS = {"headline": ("field", "value"), "tone": ("field",), "risks": ("field", "enum"),
-                   "strengths": ("field", "enum"), "stances": ("field",)}
+# What a report says of an analysis's fields, for the Perception page, the action rules and the brand candidates.
+# section -> (the keys it needs, those it may have)
+REPORT_SECTIONS = {"headline": (("field", "value"), ("label", "weak")), "tone": (("field",), ()),
+                   "risks": (("field", "enum"), ("quote",)), "strengths": (("field", "enum"), ("quote",)),
+                   "stances": (("field",), ("weak",))}
+WEAK = "weak"                           # a section's key that is a list: the values worth improving
+MISSED_BRANDS = "missed_brands_field"   # beside the sections: the field that lists brands the text search missed
+
+
+def _unstorable(value, where=""):
+    """What JSON can't hold in a value read from YAML, at any depth: a settings row is JSON."""
+    out, at = [], f"{where}: " if where else ""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if not isinstance(k, str):
+                out.append(f"{at}the key {k} must be a text: put it in quotes (YAML reads a bare yes as true)")
+            out += _unstorable(v, f"{where}.{k}" if where else str(k))
+    elif isinstance(value, list):
+        for v in value:
+            out += _unstorable(v, where)
+    elif isinstance(value, str):
+        if not _storable(value):
+            out.append(f"{at}a text holds a character that can't be stored")
+    elif value is not None and not isinstance(value, int) and not (isinstance(value, float) and math.isfinite(value)):
+        out.append(f"{at}{value} can't be stored: put it in quotes")   # a date, .nan
+    return out
 
 
 def _scalar(v):
     return isinstance(v, (str, int, float, bool)) and v != ""
 
 
-def report_problems(value):
-    """What is wrong with a `report.<analysis>` setting (REPORT_SECTIONS; label and quote optional), as a list of
-    messages; [] when it is usable."""
+def report_problems(value, fields=None):
+    """What is wrong with a `report.<analysis>` setting (REPORT_SECTIONS), as a list of messages; [] when it is usable.
+    fields: those of the analysis's schema (llm.flatten.fields()), to check that it has what the report names. Without
+    them only the form is checked, as for a stored report: a schema edited later can't blank a page."""
     if not isinstance(value, dict):
         return ["it must be a mapping (headline: …, tone: …)"]
-    out = [f"unknown section {k!r} (expected {', '.join(REPORT_SECTIONS)})" for k in value if k not in REPORT_SECTIONS]
-    for section, required in REPORT_SECTIONS.items():
+    out = []
+    for section, (required, optional) in REPORT_SECTIONS.items():
         if section not in value:
             continue
         s = value[section]
         if not isinstance(s, dict):
             out.append(f"{section} must be a mapping ({', '.join(f'{r}: …' for r in required)})")
             continue
-        out += [f"{section} needs {r}" for r in required if not _scalar(s.get(r))]
-        out += [f"{section}.{k} must be a text" for k in ("label", "quote") if k in s and not _scalar(s[k])]
+        wrong = [f"{section} needs {k}" for k in required if not _scalar(s.get(k))]
+        wrong += [f"{section}.{k} must be a text" for k in optional if k in s and k != WEAK and not _scalar(s[k])]
+        if WEAK in optional and WEAK in s and not (isinstance(s[WEAK], list) and all(map(_scalar, s[WEAK]))):
+            wrong.append(f"{section}.{WEAK} must be a list of values ([] when none is)")
+        out += wrong or ([] if fields is None else _report_misfits(section, s, fields))
+    if MISSED_BRANDS in value:
+        name = value[MISSED_BRANDS]
+        if not (isinstance(name, str) and name):
+            out.append(f"{MISSED_BRANDS} must be a text")
+        elif fields is not None and not any(f["name"] == name and f["kind"] == "strings" and f["listed"]
+                                            for f in fields):
+            out.append(f"{MISSED_BRANDS}: the schema has no top-level list of texts {name!r}")
+    return out
+
+
+def _not_among(values, allowed, where, field):
+    """A message per value that is not one of a field's fixed values: the same type too (YAML reads a bare no as
+    false)."""
+    known = {_json(v) for v in allowed}
+    return [f"{where}: {v!r} is no value of {field} ({', '.join(map(str, allowed))})"
+            + (": YAML reads a bare yes, no, on or off as true or false, put it in quotes" if isinstance(v, bool)
+               else "")
+            for v in values if _json(v) not in known]
+
+
+def _report_misfits(section, s, fields):
+    """What a section of a report names that the schema's fields don't have."""
+    def find(kind, **have):
+        return next((f for f in fields if f["name"] == s["field"] and f["kind"] == kind
+                     and all(f[k] == v for k, v in have.items())), None)
+
+    if section in ("headline", "tone"):
+        if not (f := find("enum", record="")):
+            return [f"{section}.field: the schema has no top-level field {s['field']!r} with fixed values"]
+        if section == "headline":
+            weak = s.get(WEAK, [])
+            return [*_not_among([s["value"]], f["values"], "headline.value", s["field"]),
+                    *_not_among(weak, f["values"], "headline.weak", s["field"]),
+                    *([f"headline.weak: {s['value']!r} is the headline value, not a weak one"]
+                      if _json(s["value"]) in map(_json, weak) else [])]
+    elif section == "stances":
+        if not (f := find("stances")):
+            return [f"stances.field: the schema has no object {s['field']!r} of objects with fixed values"]
+        return _not_among(s.get(WEAK, []), f["values"], "stances.weak", s["field"])
+    else:
+        if not (f := find("occurrence", enum=s["enum"])):
+            return [f"{section}: the schema has no list of objects {s['field']!r} whose {s['enum']!r} has fixed values"]
+        if "quote" in s and s["quote"] not in f["texts"]:
+            return [f"{section}.quote: {s['quote']!r} is no text field of {s['field']}"]
+    return []
+
+
+def report_warnings(value):
+    """The sections and keys of a report that nothing reads: ignored, since a newer core may know them."""
+    if not isinstance(value, dict):
+        return []
+    out = [f"unknown section {k!r}, ignored" for k in value if k not in REPORT_SECTIONS and k != MISSED_BRANDS]
+    for section, keys in REPORT_SECTIONS.items():
+        if isinstance(value.get(section), dict):
+            out += [f"unknown key {section}.{k}, ignored" for k in value[section] if k not in (*keys[0], *keys[1])]
     return out
 
 
@@ -183,68 +351,107 @@ def explain_problems(value):
     return out
 
 
-SETTING_CHECKS = {"report": report_problems, "explain": explain_problems}
+def _form_problems(key, value, fields=None):
+    """What is wrong with the form of a setting of FOLDER_SETTINGS; [] for any other."""
+    kind = key.split(".", 1)[0] if "." in key else None
+    return report_problems(value, fields) if kind == "report" else explain_problems(value) if kind == "explain" else []
+
+
+def setting_problems(key, value, fields=None):
+    """What is wrong with a setting about to be stored: its form, and what JSON can't hold."""
+    try:
+        return _form_problems(key, value, fields) + _unstorable(value)
+    except RecursionError:   # YAML can put a mapping in itself (&a, *a)
+        return ["it contains itself"]
 
 
 def checked_setting(con, key):
     """A `report.<analysis>` or `explain.<analysis>` setting, or None when it is missing or unusable (a bad one
     saved before the check existed must not break the pages that read it)."""
     value = setting(con, key)
-    return value if value is not None and not SETTING_CHECKS[key.split(".", 1)[0]](value) else None
+    return value if value is not None and not _form_problems(key, value) else None
 
 
-def read_folder_settings(kind, root=None):
-    """{analysis: settings} from analyses/<name>/<FOLDER_SETTINGS[kind]>, for the folders that have one."""
-    root = root or config.ANALYSES_DIR
-    out = {}
-    for p in sorted(root.glob(f"*/{FOLDER_SETTINGS[kind]}")):
-        if not p.parent.name.startswith(("_", ".")):
-            out[p.parent.name] = yaml.safe_load(p.read_text(encoding="utf-8"))
-    return out
-
-
-def read_reports(root=None):
-    """{analysis: report settings} from analyses/<name>/report.yaml, for the folders that have one."""
-    return read_folder_settings("report", root)
+def read_folder_setting(folder, kind, fields=None):
+    """(value, problems) of the report.yaml or explain.yaml (FOLDER_SETTINGS) of an analysis's folder."""
+    file = FOLDER_SETTINGS[kind]
+    try:
+        value = yaml.safe_load(_text(folder / file))
+        found = setting_problems(f"{kind}.{folder.name}", value, fields)
+    except (ValueError, yaml.YAMLError) as e:   # ValueError: ConfigError, or an impossible date
+        value, found = None, [" ".join(str(e).split())]
+    return value, [f"analyses/{folder.name}/{file}: {p}" for p in found]
 
 
 def seed(con):
-    """Fill the empty configuration tables from the seed files; settings missing a key get its default. Tables that
-    have rows are left alone: the database is the source of truth. The declared domain types come from settings.yaml
+    """Fill the empty configuration tables, and the settings not yet stored, from the seed files; the database is the
+    source of truth for the rest, whose files are not read. Every file is read and checked before anything is written. A
+    bad one stops a fresh database (no brands and no prompts): ConfigError with every problem, nothing written. In a
+    database in use it is not loaded, and named in a printed line. The declared domain types come from settings.yaml
     each time, and labels of a type it doesn't declare are named. Commits. Returns the number of prompts added."""
-    sync_domain_types(con)
-    if _empty(con, "brands"):
-        con.executemany("INSERT INTO brands (name, kind, patterns) VALUES (?,?,?) ON CONFLICT (name) DO NOTHING",
-                        [(n, k, json.dumps(p, ensure_ascii=False)) for n, (k, p) in read_brands_file().items()])
-    n_new = 0
-    if _empty(con, "prompts"):
-        for p in read_prompts_file(own_patterns=own_patterns(con)):
-            row = con.execute(
-                "INSERT INTO prompts (number, group_code, group_name, text, external_id, branded, intent, weight) "
-                "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id",
-                (p["number"], p["group_code"], p["group_name"], p["text"], p["external_id"], p["branded"],
-                 p["intent"], p["weight"])).fetchone()
-            if not row:      # seeded at the same moment by another process (dashboard start and first tick)
+    empty = {t for t in ("brands", "prompts", "domain_labels") if _empty(con, t)}
+    fresh = {"brands", "prompts"} <= empty
+    stored = {r[0] for r in con.execute("SELECT key FROM settings")}
+    bad, folders = [], analysis_folders(problems=(unread := []))   # bad: per file, what is wrong with it
+    if unread:
+        bad.append(unread)
+
+    def usable(read, *args, **kw):
+        """What the file holds; when it has a problem, nothing."""
+        value = read(*args, problems=(found := []), **kw)
+        if found:
+            bad.append(found)
+        return value if not found or fresh else type(value)()
+
+    brands_ = usable(read_brands_file) if "brands" in empty else {}
+    names = None if fresh and brands_ is None else {*brand_names(con), *(brands_ or {})}
+    prompts = usable(read_prompts_file, own_patterns=[*own_patterns(con), *own_brand_patterns(brands_ or {})],
+                     analyses=None if unread else folders) if "prompts" in empty else []
+    labels_ = usable(_label_rows, brand_names=names) if "domain_labels" in empty else {}
+    settings, reports, bad_report = {"scheduler": {"enabled": False}}, [], False
+    for kind, file in FOLDER_SETTINGS.items():
+        for name in folders:
+            key, folder, found = f"{kind}.{name}", config.ANALYSES_DIR / name, []
+            if not config.present(folder / file):
                 continue
-            pid = row[0]
-            con.executemany("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?) "
-                            "ON CONFLICT DO NOTHING", [(pid, a, today()) for a in p["analyses"]])
-            n_new += 1
-    if _empty(con, "domain_labels"):
-        names = brand_names(con)
-        labels, rows = read_labels_file(brand_names=names), _read_label_rows()
-        con.executemany("INSERT INTO domain_labels (domain, type, brand, source, note) VALUES (?,?,?,?,?) "
-                        "ON CONFLICT (domain) DO NOTHING",
-                        [(d, t, b, (rows[d].get("source") or "").strip() or None,
-                          (rows[d].get("note") or "").strip() or None) for d, (t, b) in labels.items()])
-    defaults = {"actions": ACTION_DEFAULTS, "scheduler": {"enabled": False},
-                **{f"{kind}.{n}": r for kind in FOLDER_SETTINGS for n, r in read_folder_settings(kind).items()}}
-    # The main analysis: the Actions page's former `analysis` key if one was set, else the first folder with a report.
-    main = (setting(con, "actions") or {}).get("analysis") or min(read_folder_settings("report"), default=None)
-    if main:
-        defaults["main_analysis"] = main
+            if key not in stored:
+                settings[key], found = read_folder_setting(folder, kind)
+            if found:
+                bad.append(found)
+                bad_report |= kind == "report"
+                del settings[key]
+            elif kind == "report":
+                reports.append(name)
+    if bad and fresh:
+        con.rollback()
+        raise ConfigError("\n".join(p for found in bad for p in found))
+    for found in bad:
+        print(f"Not loaded: {found[0]}" + (f" (and {len(found) - 1} more: src/check_config.py lists them)"
+                                           if len(found) > 1 else ""))
+    sync_domain_types(con)
+    con.executemany("INSERT INTO brands (name, kind, patterns) VALUES (?,?,?) ON CONFLICT (name) DO NOTHING",
+                    [(n, k, json.dumps(p, ensure_ascii=False)) for n, (k, p) in (brands_ or {}).items()])
+    n_new = 0
+    for p in prompts:
+        row = con.execute(
+            "INSERT INTO prompts (number, group_code, group_name, text, external_id, branded, intent, weight) "
+            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id",
+            (p["number"], p["group_code"], p["group_name"], p["text"], p["external_id"], p["branded"],
+             p["intent"], p["weight"])).fetchone()
+        if not row:      # seeded at the same moment by another process (dashboard start and first tick)
+            continue
+        pid = row[0]
+        con.executemany("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?) "
+                        "ON CONFLICT DO NOTHING", [(pid, a, today()) for a in p["analyses"]])
+        n_new += 1
+    con.executemany("INSERT INTO domain_labels (domain, type, brand, source, note) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT (domain) DO NOTHING",
+                    [(d, r["type"], r["brand"], r["source"], r["note"]) for d, r in labels_.items()])
+    # The main analysis: the first folder with a report; not while one is left out, since it stays once stored.
+    if reports and not bad_report and not unread:
+        settings["main_analysis"] = min(reports)
     con.executemany("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO NOTHING",
-                    [(k, _json(v)) for k, v in defaults.items()])
+                    [(k, _json(v)) for k, v in settings.items()])
     con.commit()
     if note := undeclared_note(con):
         print(note)
@@ -305,9 +512,13 @@ def brand_names(con):
     return [r[0] for r in con.execute("SELECT name FROM brands ORDER BY name")]
 
 
+def own_brand_patterns(brands_):
+    """Every pattern of our brands (kind own or own_property) among {name: (kind, patterns)}."""
+    return [p for kind, patterns in brands_.values() if kind in OWN_KINDS for p in patterns]
+
+
 def own_patterns(con):
-    """Every pattern of our brands (kind own or own_property)."""
-    return [p for b in brands(con) if b["kind"] in OWN_KINDS for p in b["patterns"]]
+    return own_brand_patterns({b["name"]: (b["kind"], b["patterns"]) for b in brands(con)})
 
 
 def names_own_brand(text, patterns):
@@ -320,21 +531,6 @@ def labels(con):
     return {r["domain"]: (r["type"], r["brand"]) for r in con.execute("SELECT domain, type, brand FROM domain_labels")}
 
 
-def our_domains(con):
-    """The domains of our own sites: a label whose type has the role official, with a brand of kind own or
-    own_property."""
-    types = config.types_with("official")
-    return {r["domain"] for r in con.execute(
-        "SELECT l.domain FROM domain_labels l JOIN brands b ON b.name = l.brand "
-        f"WHERE l.type IN ({','.join('?' * len(types))}) AND b.kind IN ({','.join('?' * len(OWN_KINDS))})",
-        [*types, *OWN_KINDS])}
-
-
-def is_ours(domain, ours):
-    """True when the domain, or a domain it is a subdomain of, is one of `ours` (our_domains())."""
-    return any(domain == d or domain.endswith("." + d) for d in ours)
-
-
 def setting(con, key, default=None):
     row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return json.loads(row[0]) if row else default
@@ -342,7 +538,7 @@ def setting(con, key, default=None):
 
 def main_analysis(con):
     """The main analysis (setting `main_analysis`): the one Overview, Sources, Actions and the MCP server report, and
-    whose `missed_brands` and false-match flags are read. Other analyses of the same content show only in the
+    whose missed brands and false-match flags are read. Other analyses of the same content show only in the
     selectors and on Compare analyses. The setting when it names a current analysis, else the first current one by
     name with report settings, else None."""
     names = [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]
@@ -360,10 +556,12 @@ def set_main_analysis(con, editor, name):
 
 
 def actions_settings(con):
-    """The action thresholds and lever weights: ACTION_DEFAULTS overridden by the `actions` setting."""
-    s = setting(con, "actions", {}) or {}
-    return {**ACTION_DEFAULTS, **{k: v for k, v in s.items() if k != "levers"},
-            "levers": {**ACTION_DEFAULTS["levers"], **s.get("levers", {})}}
+    """The action thresholds and lever weights: ACTION_DEFAULTS overridden by the `actions` setting, whose other keys
+    are ignored."""
+    s = setting(con, "actions") or {}
+    levers = s.get("levers", {})
+    return {**{k: s.get(k, v) for k, v in ACTION_DEFAULTS.items()},
+            "levers": {k: levers.get(k, v) for k, v in ACTION_DEFAULTS["levers"].items()}}
 
 
 def _hash(obj):
@@ -443,18 +641,31 @@ def _default_perspective_guard(con, name, change):
 
 # ---- Brands ---------------------------------------------------------------------------------------------------------
 
-def check_brand(name, kind, patterns):
+def _pattern_problem(pattern):
+    try:
+        re.compile(pattern, re.I)
+    except re.error as e:
+        return f"pattern {pattern!r} is not a valid regular expression: {e}"
+    return None
+
+
+def brand_problems(name, kind, patterns):
+    """What is wrong with a brand, as a list of messages."""
+    out = []
     if not (name or "").strip():
-        raise ConfigError("a brand needs a name")
+        out.append("a brand needs a name")
     if kind not in KINDS:
-        raise ConfigError(f"kind must be one of {', '.join(KINDS)}")
+        out.append(f"kind must be one of {', '.join(KINDS)}")
     if not isinstance(patterns, list) or not patterns or not all(isinstance(p, str) and p.strip() for p in patterns):
-        raise ConfigError("a brand needs at least one pattern")
-    for p in patterns:
-        try:
-            re.compile(p, re.I)
-        except re.error as e:
-            raise ConfigError(f"pattern {p!r} is not a valid regular expression: {e}") from None
+        return [*out, "a brand needs at least one pattern"]
+    if not all(_storable(t) for t in (name or "", *patterns)):
+        return [*out, "a text holds a character that can't be stored"]
+    return out + [problem for p in patterns if (problem := _pattern_problem(p))]
+
+
+def check_brand(name, kind, patterns):
+    if problems := brand_problems(name, kind, patterns):
+        raise ConfigError("; ".join(problems))
 
 
 def save_brand(con, editor, name, kind, patterns, old_name=None):
@@ -514,21 +725,26 @@ def delete_brand(con, editor, name):
 
 # ---- Domain labels --------------------------------------------------------------------------------------------------
 
-def check_label(domain, type_, brand, brand_names):
+def label_problems(domain, type_, brand, brand_names, check_types=True):
+    """What is wrong with a domain's label, as a list of messages. brand_names: the tracked brands (None = not checked);
+    check_types False: the declared types aren't known."""
+    out = []
     if not domain or "/" in domain or " " in domain:
-        raise ConfigError(f"{domain!r} is not a domain (e.g. example.com)")
-    if type_ not in label_types():
-        raise ConfigError(f"unknown type {type_!r} (settings.yaml, domain_types, declares {', '.join(label_types())})")
-    if brand and brand not in brand_names:
-        raise ConfigError(f"brand {brand!r} is not a tracked brand")
-    if brand and type_ not in brand_types():
-        raise ConfigError(f"a brand only goes with {' or '.join(brand_types())}")
+        out.append(f"{domain!r} is not a domain (e.g. example.com)")
+    if check_types and type_ not in label_types():
+        out.append(f"unknown type {type_!r} (settings.yaml, domain_types, declares {', '.join(label_types())})")
+    elif check_types and brand and type_ not in brand_types():
+        out.append(f"a brand only goes with {' or '.join(brand_types())}")
+    if brand and brand_names is not None and brand not in brand_names:
+        out.append(f"brand {brand!r} is not a tracked brand")
+    return out
 
 
 def save_label(con, editor, domain, type_, brand=None, note=None, source="app"):
     """Add or change a label. Logged and committed. Returns True if something changed."""
     domain, brand, note = domain.strip().lower(), (brand or None), (note or None)
-    check_label(domain, type_, brand, brand_names(con))
+    if problems := label_problems(domain, type_, brand, brand_names(con)):
+        raise ConfigError("; ".join(problems))
     row = con.execute("SELECT type, brand, note FROM domain_labels WHERE domain = ?", (domain,)).fetchone()
     before = dict(zip(("type", "brand", "note"), row)) if row else None
     after = {"type": type_, "brand": brand, "note": note}
@@ -545,16 +761,14 @@ def save_label(con, editor, domain, type_, brand=None, note=None, source="app"):
 def label_changes(con, path=None):
     """What the labels file has that the table lacks or has otherwise: (new, changed, only_here). new and changed: rows
     {domain, type, brand, note, source, before}, before the table's {type, brand, note} or None; only_here: the domains
-    labelled in the table alone, which an import leaves. A bad file raises ValueError."""
-    labels, rows = read_labels_file(path, brand_names(con)), _read_label_rows(path)
+    labelled in the table alone, which an import leaves. A bad file raises ConfigError."""
+    labels = _label_rows(path, brand_names(con))
     here = {r["domain"]: {"type": r["type"], "brand": r["brand"], "note": r["note"]}
             for r in con.execute("SELECT domain, type, brand, note FROM domain_labels")}
     new, changed = [], []
-    for d, (t, b) in labels.items():
-        after = {"type": t, "brand": b, "note": (rows[d].get("note") or "").strip() or None}
-        if here.get(d) != after:
-            (changed if d in here else new).append(
-                {"domain": d, **after, "source": (rows[d].get("source") or "").strip() or None, "before": here.get(d)})
+    for d, r in labels.items():
+        if here.get(d) != {k: r[k] for k in ("type", "brand", "note")}:
+            (changed if d in here else new).append({"domain": d, **r, "before": here.get(d)})
     return new, changed, sorted(here.keys() - labels.keys())
 
 
@@ -569,6 +783,7 @@ def delete_label(con, editor, domain):
 
 # ---- Prompts --------------------------------------------------------------------------------------------------------
 
+MAX_NUMBER, MAX_WEIGHT = 1_000_000_000, 1000   # well within what Postgres's columns hold
 PROMPT_FIELDS = ("group_code", "group_name", "intent", "weight", "active", "external_id")
 
 
@@ -580,16 +795,29 @@ def _prompt(con, prompt_id):
     return {k: row[k] for k in row.keys()}
 
 
+def _weight_problems(weight):
+    try:
+        ok = 1 / MAX_WEIGHT <= float(weight) <= MAX_WEIGHT
+    except (TypeError, ValueError):
+        ok = False
+    return [] if ok else [f"the weight must be a number, {1 / MAX_WEIGHT} to {MAX_WEIGHT}"]
+
+
+def prompt_problems(text, weight):
+    """What is wrong with a prompt's own text and weight, as a list of messages."""
+    wrong = "the prompt text is empty" if not text else "" if _storable(text) else \
+        "the prompt text holds a character that can't be stored"
+    return ([wrong] if wrong else []) + _weight_problems(weight)
+
+
 def add_prompt(con, editor, text, group_code, group_name, intent=None, weight=1.0, analyses=()):
     """A new prompt (collected from the next run), with the analyses switched on from today. The text is never
     edited afterwards: a reworded prompt is a new row. Returns its id."""
     text = (text or "").strip()
-    if not text:
-        raise ConfigError("the prompt text is empty")
+    if problems := prompt_problems(text, weight):
+        raise ConfigError("; ".join(problems))
     if con.execute("SELECT 1 FROM prompts WHERE text = ?", (text,)).fetchone():
         raise ConfigError("this prompt exists already (reactivate it instead)")
-    if not (weight or 0) > 0:
-        raise ConfigError("the weight must be above 0")
     number = (con.execute("SELECT MAX(number) FROM prompts").fetchone()[0] or 0) + 1
     branded = int(names_own_brand(text, own_patterns(con)))
     pid = con.execute("INSERT INTO prompts (number, group_code, group_name, text, branded, intent, weight) "
@@ -606,8 +834,8 @@ def update_prompt(con, editor, prompt_id, **fields):
     """Change a prompt's group, intent, weight, active flag or external id (never its text)."""
     if bad := set(fields) - set(PROMPT_FIELDS):
         raise ConfigError(f"cannot edit {sorted(bad)} (editable: {', '.join(PROMPT_FIELDS)})")
-    if "weight" in fields and not (fields["weight"] or 0) > 0:
-        raise ConfigError("the weight must be above 0")
+    if "weight" in fields and (problems := _weight_problems(fields["weight"])):
+        raise ConfigError("; ".join(problems))
     before = _prompt(con, prompt_id)
     changed = {k: v for k, v in fields.items() if before[k] != v}
     if not changed:
@@ -785,17 +1013,18 @@ def set_collect_every_days(con, editor, days):
 
 
 def heartbeat(con):
-    """The tick service's last heartbeat (tick.py): {at, commit, service, database, keys, enabled}, or None."""
+    """The tick service's last heartbeat (tick.py): {at, core_version, commit, service, database, keys, enabled}, or
+    None."""
     row = con.execute("SELECT version FROM scheduler_state WHERE task = 'tick_heartbeat'").fetchone()
     return json.loads(row[0]) if row and row[0] else None
 
 
 # ---- Settings and annotations ---------------------------------------------------------------------------------------
 
-def set_setting(con, editor, key, value):
-    """Save a setting (logged). report.<analysis> and explain.<analysis> are checked first (SETTING_CHECKS)."""
-    kind = key.split(".", 1)[0]
-    if "." in key and kind in SETTING_CHECKS and (problems := SETTING_CHECKS[kind](value)):
+def set_setting(con, editor, key, value, fields=None):
+    """Save a setting (logged). report.<analysis> (against the schema's fields, when given: report_problems()) and
+    explain.<analysis> are checked first."""
+    if problems := setting_problems(key, value, fields):
         raise ConfigError(f"{key} not saved: " + "; ".join(problems))
     before = setting(con, key)
     if before == value:
@@ -856,7 +1085,7 @@ def brands_json(con):
     """The brands as brands.json (notes kept from the seed file for brands still there)."""
     try:
         notes = {n: b.get("note") for n, b in json.loads(config.BRANDS_FILE.read_text(encoding="utf-8")).items()}
-    except OSError:
+    except (OSError, ValueError, AttributeError):   # no file, or a bad one, which a database in use doesn't read
         notes = {}
     out = {b["name"]: {"kind": b["kind"], "patterns": b["patterns"], **({"note": notes[b["name"]]}
                                                                          if notes.get(b["name"]) else {})}

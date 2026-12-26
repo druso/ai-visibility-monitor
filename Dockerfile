@@ -12,6 +12,11 @@ RUN pip install -r requirements.txt -c constraints.txt
 
 COPY src/ src/
 
+# The core's version, which the release workflow passes (config.core_version(); docs/deployment.md). An instance's image
+# inherits it.
+ARG CORE_VERSION=""
+ENV GEO_CORE_VERSION=$CORE_VERSION
+
 # The instance's configuration folder (GEO_CONFIG_DIR, docs/configuration.md) is not part of the image: an instance
 # builds FROM this image and copies its own into /app/config, or mounts one there. Empty, the tables start empty.
 # Run as uid 1000 so files written to a mounted ./data volume belong to the usual host user.

@@ -8,6 +8,7 @@ from dashboard import definitions, stats
 from dashboard.queries import analyses as qa
 from dashboard.queries import metrics as m
 from dashboard.views import common as c
+from dashboard.views.actions import rules_off
 from storage import config_tables
 
 
@@ -39,8 +40,9 @@ def render(f=None):
 
     st.subheader("Sources: owners and site types")
     st.markdown("A cited site is **ours** when its domain is labelled the official site of one of our brands, a "
-                "**competitor's** when it is a competitor's official site, else **third party**. Third-party sites "
-                "are grouped by type:")
+                "**competitor's** when it is a competitor's official site, else **third party**. From one brand's "
+                "perspective only that brand's sites are ours; those of our other brands are a group of their own, "
+                "**our other brands**. Third-party sites are grouped by type:")
     groups = {}
     for t, d in config.DOMAIN_TYPES.items():
         groups.setdefault(d["group"], []).append(t)
@@ -59,6 +61,7 @@ def render(f=None):
                 "page). " + definitions.TERMS["action_score"].full)
     st.caption(f"Thresholds: min answers {s['min_answers']}, stale after {s['stale_months']} months, organic top "
                f"{s['organic_top']}. Lever weights: " + ", ".join(f"{k} {v}" for k, v in s["levers"].items()) + ".")
+    rules_off(f)
     for d in definitions.RULES.values():
         with st.expander(d.name):
             st.markdown(d.full)

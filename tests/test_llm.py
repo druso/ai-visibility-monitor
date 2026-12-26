@@ -10,6 +10,7 @@ import yaml
 
 import config
 from llm import checks, definitions, flatten, templates, triggers
+from storage import config_tables
 
 ROOT = Path(__file__).parent.parent
 ANALYSES = config.ANALYSES_DIR
@@ -58,6 +59,7 @@ def test_template_folder_is_valid(tmp_path):
     shutil.copytree(ROOT / "templates" / "analysis", dst)
     d = definitions.load(dst)
     assert d["name"] == "my_analysis"
+    assert config_tables.read_folder_setting(dst, "report", flatten.fields(d["schema"]))[1] == []
 
 
 def test_version_ignores_yaml_comments_and_follows_content(folder):
@@ -93,7 +95,7 @@ def test_from_parts_matches_folder(folder):
 def test_bad_config_fails_clearly(folder, change, message):
     edit_yaml(folder, change)
     with pytest.raises(definitions.DefinitionError) as e:
-        definitions.load(folder, brand_names=list(config.BRANDS))
+        definitions.load(folder, brand_names=list(config_tables.read_brands_file()))
     assert str(e.value).startswith(str(folder / "analysis.yaml")) and message in str(e.value)
 
 
@@ -261,7 +263,7 @@ def test_trigger_sql():
 
 
 def test_every_brand_name_is_a_config_brand():
-    triggers.check("trigger", {"brands": list(config.BRANDS)}, allow_always=True)
+    triggers.check("trigger", {"brands": list(config_tables.read_brands_file())}, allow_always=True)
 
 
 def test_failed_azure_request_reports_body_and_request_id():

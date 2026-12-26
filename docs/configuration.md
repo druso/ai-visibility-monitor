@@ -9,7 +9,7 @@ default `config/` next to `src/`; in the Docker image `/app/config`).
 | Path | What it holds | Without it |
 |---|---|---|
 | `brands.json` | seed of the `brands` table: `{name: {kind, patterns}}` ([database.md](database.md#tables)) | no brands until added in Configuration |
-| `prompts.csv` | seed of the `prompts` table and the analyses switched on per prompt; a number used twice stops the seed, naming both lines | no prompts until added in Configuration |
+| `prompts.csv` | seed of the `prompts` table and the analyses switched on per prompt; one row per prompt, no number or text twice | no prompts until added in Configuration |
 | `domain_types.csv` | seed of `domain_labels`: a domain's type and owner brand | domains are typed by the built-in rules only |
 | `analyses/<name>/` | the LLM analyses, one folder each ([llm_analysis.md](llm_analysis.md)); a new one starts from [`templates/analysis/`](../templates/analysis/README.md) | no LLM analysis |
 | `settings.yaml` | overrides of the settings in `src/config.py`, and the instance's [site types](#site-types) and [page-type words](#page-type-words) (below) | the code's defaults |
@@ -21,9 +21,53 @@ folders are loaded at every start: a changed folder becomes a new version of its
 
 Every file is optional: an instance can start from an empty folder and be set up entirely in the dashboard.
 
+### Checking the folder
+
+One command says whether a folder is a valid instance. It applies the app's own rules to every file and setting and
+lists every problem at once, without a database or the network:
+
+```bash
+python src/check_config.py [folder]        # default: GEO_CONFIG_DIR, else the checkout's config/
+```
+
+```
+prompts.csv, line 22: the same text as line 2
+settings.yaml: unknown engine 'gemni' (known: chatgpt, gemini, google_ai_overview, google_ai_mode)
+warning: analyses/orchard_hall/report.yaml: unknown section 'future', ignored
+/app/config: 2 problems, 1 warning
+```
+
+The exit code is 0 when it is valid (warnings allowed; an empty folder is valid), 1 with a problem, 2 when it could not
+run. An instance's `Dockerfile` runs it, so a bad folder is never deployed ([deployment.md](deployment.md#the-image)).
+
+- **What it checks:** the brands and their patterns; every row of the two CSV files; every setting, nested names and
+  kinds of value included; each analysis's definition, that its `report.yaml` names fields and values of its schema, and
+  that its eval cases load, fit the schema and build a request.
+- **Warnings** are what the core ignores: a file or a report section it doesn't know (maybe misspelt), an eval
+  expectation for a value the schema lacks. Without a `brands.json` (an instance set up in the app) one says that the
+  brands other files name aren't checked.
+- **Its limits:** of an analysis's definition it shows the first problem only; the SQL of a `views.sql` isn't run (the
+  tick names one that the database refuses, and keeps the versions in use); what depends on a file that can't be read
+  isn't checked; and it reads the folder, not what was edited in the app since.
+
+### A folder with a problem
+
+The seed applies the same rules, and checks every file it needs before it writes anything:
+
+| Database | Bad file | What happens |
+|---|---|---|
+| Fresh (no brands and no prompts) | a seed file, `report.yaml`, `explain.yaml` | nothing is written: the tick lists every problem and exits with 1, the dashboard shows them |
+| In use | one whose table has rows, or whose setting is stored | it isn't read |
+| In use | one whose table is empty, or whose setting isn't stored | it isn't loaded, a printed line names it, and the service goes on |
+| Any | an analysis's definition or its `views.sql` | the tick names it and keeps the version in use |
+| Any | `settings.yaml` | every service stops at its start, listing every problem: running without it could ignore a spending limit or robots.txt |
+
 **Who "we" are comes from the configuration only.** Our brands are those of kind `own` or `own_property`; our sites
-are the domains labelled `official` with one of our brands as owner (subdomains included): they give "links to us"
-on a cited page and every "Our brands" figure. The code names no brand, site or place of any instance; an instance
+are the domains labelled `official` with one of our brands as owner (their subdomains too, but for one with a label of
+its own): they give "links to us"
+on a cited page and every "Our brands" figure. Read from one brand's perspective, "we" are that brand and its sites,
+and the sites of our other brands are shown as "our other brands": label each official site with the brand it belongs
+to. The code names no brand, site or place of any instance; an instance
 can check that against its own names (testing.md, [Test data](testing.md#test-data)).
 
 **The default perspective.** The dashboard and the MCP server read "us" as our brands as one, unless `settings.yaml`
@@ -32,8 +76,10 @@ sets `perspective` to one of our brands (kind `own` or `own_property`): then the
 `perspective: "Our brands"`). Set it when one of your tracked brands must not count as "us" by default, e.g. a sister
 brand tracked to be told apart. The name is checked when figures are read: a name that is no brand, or a competitor,
 shows its error on the dashboard's data pages and as the MCP tools' error, rather than figures under an unintended
-"us". A rename in Configuration is followed (Configuration › Brands asks you to update `settings.yaml`); deleting the
-brand, or making it a competitor, is refused while `settings.yaml` names it.
+"us". A rename in Configuration is followed; deleting the
+brand, or making it a competitor, is refused while `settings.yaml` names it. **After a rename,** commit together the new
+name in `settings.yaml` and the `brands.json` and `domain_types.csv` downloaded from Configuration › Downloads (and the
+analyses whose trigger names the brand): the files must agree, or [the check](#checking-the-folder) fails the build.
 
 ## `settings.yaml`
 
@@ -41,15 +87,17 @@ Each top-level key names a setting of `src/config.py` in lower case and override
 
 - a mapping merges key by key (a nested mapping too), so only what differs needs writing;
 - anything else (a list, a number, a text) replaces the default;
-- an unknown setting, a provider or task the code doesn't have, a wrong `proxy`, `obey_robots`, `site_methods` or
-  `domain_routes`, a price or limit that isn't an amount, a collection interval that isn't whole days, or a wrong type
-  or word (below) stops the start with an error naming it.
+- an unknown name, at any depth, or a value of another kind than the setting takes stops the start, and
+  [the check](#checking-the-folder), with a line for each. In `llm_models`, `llm_prices`, `llm_batch.enqueued_tokens`,
+  `llm_sync.workers`, `scraper.domain_routes` and `domain_types` the names are yours.
 
 The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `perspective`,
 `provider_prices`, `schedule`, `tick`, `tasks`, `scraper`, `redirects`, `llm_models`, `llm_batch`, `llm_sync`, `llm_prices`,
 `llm_monthly_limit_usd` ([Spending](deployment.md#spending)), `domain_types`, `page_words`. What each
 means is in the comments of `src/config.py`.
 
+- **`locations`** takes one country, as a list: `[GB]`. The engines answer as users there. More than one is refused: no
+  figure tells countries apart, so they would be added up. Changing it later mixes both countries in one trend.
 - **`schedule.collect_every_s`**, the seconds between collections until an interval is set in the app (Configuration ›
   Schedule), must be whole days, 1 to 60 (86400 to 5184000), as there: a provider has one run per day.
 - **`tasks.<task>.backoff_s`**: the seconds a job waits after its first failed try, doubled after each further one (1800
@@ -101,7 +149,8 @@ domain_types:                                    # a maker of bicycles
   is the core's and can't be declared.
 - **Names** are lower-case words (`club_board`). Several types can share a group or a role. The figures show the groups in
   the order they are declared, the first six with a colour of their own on the Sources chart. `ours`, `competitor`,
-  `third_party` and `untracked brand site` can't be groups: the figures use them for sites shown by owner.
+  `third_party`, `our_other_brands` (shown as `our other brands`, which can't be one either) and `untracked brand site`
+  can't be groups: the figures use them for sites shown by owner.
 - **A type that isn't declared** is refused in `domain_types.csv` and in Configuration › Domain labels. One that the
   database already has is kept: its sites are third parties in the group `other`, without a role, and every start, the
   tick's summary and Configuration › Domain labels name it with its number of labels.

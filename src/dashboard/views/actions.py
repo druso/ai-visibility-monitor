@@ -14,7 +14,7 @@ ENGINE_NAMES = {"chatgpt": "ChatGPT", "gemini": "Gemini", "google_ai_overview": 
                 "google_ai_mode": "AI Mode"}
 
 
-def evidence(a):
+def evidence(f, a):
     """The answers behind an action, selectable to read one; the page or domain's links."""
     df = c.q(qa.evidence, tuple(a["response_ids"]), None if pd.isna(a["page_id"]) else int(a["page_id"]),
              None if pd.isna(a["domain"]) else a["domain"])
@@ -30,20 +30,20 @@ def evidence(a):
     rows = event.selection.rows if event and event.selection else []
     if rows:
         r = df.iloc[rows[0]]
-        show_answer(c.q(qans.answer, int(r["response_id"])), f"#{r['number']} {r['prompt']}")
+        show_answer(f, c.q(qans.answer, f, int(r["response_id"])), f"#{r['number']} {r['prompt']}")
     if a["subject"] == "page":
         c.examples_button("All answers citing this page, and their share over time",
                           {"kind": "citation", "scope": "page", "page_id": int(a["page_id"]),
                            "role": "cited"}, key=f"exp_{a['id']}")
         with st.expander("The page: text, brands, analysis"):
-            page_detail(int(a["page_id"]))
+            page_detail(f, int(a["page_id"]))
     elif a["subject"] == "domain":
         c.examples_button("All answers citing this site, and their share over time",
                           {"kind": "citation", "scope": "domain", "domain": a["domain"], "role": "cited"},
                           key=f"exd_{a['id']}")
 
 
-def card(a):
+def card(f, a):
     step, verify = qa.STEPS[a["rule"]]
     rule = definitions.RULES[a["rule"]]
     with st.container(border=True):
@@ -62,7 +62,19 @@ def card(a):
                    f"{a['lever']:g}")
         st.markdown(f"**Suggested step:** {step}  \n**Verify with:** {verify}")
         if st.toggle("Evidence", key=f"show_{a['id']}"):
-            evidence(a)
+            evidence(f, a)
+
+
+def rules_off(f):
+    """Which rules are off, and why, a line per rule; those that lack an analysis of pages to read in one line."""
+    why = c.q(qa.page_analysis, f)[2]
+    lines = [f"{definitions.RULES[r['rule']].name} is {r['reason']}." for r in c.q(qa.rules_off, f)
+             if not (why and why in r["reason"])]
+    if why:
+        lines.insert(0, "The rules that read the LLM analysis of pages (Lift us on a page, Counter a risk, the brand "
+                        f"values of Strengthen our page) are off: {why}.")
+    if lines:
+        st.info("  \n".join(lines))
 
 
 def render(f):
@@ -74,10 +86,7 @@ def render(f):
         st.markdown(definitions.TERMS["action_score"].full)
         st.markdown("\n".join(f"- **{d.name}**: {d.short}" for d in definitions.RULES.values()))
         st.caption(definitions.TERMS["action_type"].short)
-    if df.attrs.get("analysis") is None:
-        st.info("The rules that read the LLM analysis of pages (Lift us on a page, Counter a risk, the brand values "
-                "of Strengthen our page) are off: the main analysis (Configuration › Analyses) doesn't apply to pages"
-                + (f" or is about {f.perspective}" if f.perspective else "") + ".")
+    rules_off(f)
     if df.empty:
         st.info("No action fires in this window. Rules need at least a few answers citing a page: widen the window "
                 "or wait for more weekly collections.")
@@ -94,6 +103,6 @@ def render(f):
     st.download_button("Download CSV", sel.drop(columns=["response_ids"]).to_csv(index=False).encode(),
                        file_name="actions.csv", mime="text/csv", icon=":material/download:")
     for _, a in sel.head(show).iterrows():
-        card(a)
+        card(f, a)
     if len(sel) > show:
         st.caption(f"{len(sel) - show} more: raise 'Show' or narrow by type and rule.")

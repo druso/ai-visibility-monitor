@@ -39,22 +39,19 @@ def version(cfg, prompt, schema):
 def read_folder(path):
     """The raw parts of a folder: name, config, prompt, schema, views. Raises DefinitionError."""
     path = Path(path)
-    parts = {"name": path.name}
-    try:
-        parts["config"] = yaml.safe_load((path / "analysis.yaml").read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as e:
-        raise DefinitionError(f"{path / 'analysis.yaml'}: {e}") from None
-    try:
-        parts["prompt"] = (path / "prompt.md").read_text(encoding="utf-8")
-    except OSError as e:
-        raise DefinitionError(f"{path / 'prompt.md'}: {e}") from None
-    try:
-        parts["schema"] = json.loads((path / "schema.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        raise DefinitionError(f"{path / 'schema.json'}: {e}") from None
-    views = path / "views.sql"
-    parts["views"] = views.read_text(encoding="utf-8") if views.exists() else None
-    return parts
+
+    def read(file, parse=str):
+        try:
+            text = (path / file).read_text(encoding="utf-8")
+            if "\0" in text:
+                raise ValueError("holds a NUL character")
+            return parse(text)
+        except (OSError, ValueError, yaml.YAMLError) as e:   # ValueError: not UTF-8, not JSON, an impossible date
+            raise DefinitionError(f"{path / file}: {e}") from None
+
+    return {"name": path.name, "config": read("analysis.yaml", yaml.safe_load), "prompt": read("prompt.md"),
+            "schema": read("schema.json", json.loads),
+            "views": read("views.sql") if config.present(path / "views.sql") else None}
 
 
 def load(path, brand_names=None):
@@ -66,8 +63,11 @@ def load_all(root=ROOT, brand_names=None):
     """Every analysis folder under root (folders starting with `_` are skipped), as {name: definition}."""
     if not Path(root).is_dir():      # a configuration without analyses
         return {}
-    return {p.name: load(p, brand_names) for p in sorted(Path(root).iterdir())
-            if p.is_dir() and not p.name.startswith(("_", "."))}
+    try:
+        folders = [p for p in sorted(Path(root).iterdir()) if p.is_dir() and not p.name.startswith(("_", "."))]
+    except OSError as e:
+        raise DefinitionError(f"{root}: {e}") from None
+    return {p.name: load(p, brand_names) for p in folders}
 
 
 def from_parts(name, config, prompt, schema, views=None, where=None, brand_names=None):
@@ -85,11 +85,13 @@ def from_parts(name, config, prompt, schema, views=None, where=None, brand_names
     if not isinstance(cfg, dict):
         err("analysis.yaml", "must be a mapping of keys")
     if unknown := set(cfg) - KEYS:
-        err("analysis.yaml", f"unknown keys {sorted(unknown)} (known: {', '.join(sorted(KEYS))})")
+        err("analysis.yaml", f"unknown keys {sorted(unknown, key=str)} (known: {', '.join(sorted(KEYS))})")
     if missing := REQUIRED - set(cfg):
         err("analysis.yaml", f"missing keys {sorted(missing)}")
+    if not isinstance(cfg.get("description"), (str, type(None))):   # a date, which YAML reads from 2026-01-15
+        err("analysis.yaml", "`description` must be a text: put it in quotes")
     applies = cfg["applies_to"]
-    if not isinstance(applies, list) or not applies or set(applies) - set(ITEM_TYPES):
+    if not isinstance(applies, list) or not applies or any(t not in ITEM_TYPES for t in applies):
         err("analysis.yaml", f"`applies_to` must be a non-empty list of {', '.join(ITEM_TYPES)}")
     try:
         triggers.check("trigger", cfg["trigger"], allow_always=True, brand_names=brand_names)
@@ -103,7 +105,7 @@ def from_parts(name, config, prompt, schema, views=None, where=None, brand_names
                                             for t in applies):
         err("analysis.yaml", f"`message` must have a template for each item type in applies_to ({applies})")
     if extra := set(message) - set(applies):
-        err("analysis.yaml", f"`message` has templates for {sorted(extra)}, not in applies_to")
+        err("analysis.yaml", f"`message` has templates for {sorted(extra, key=str)}, not in applies_to")
     if not isinstance(prompt, str) or not prompt.strip():
         err("prompt.md", "is empty")
 
@@ -131,6 +133,8 @@ def from_parts(name, config, prompt, schema, views=None, where=None, brand_names
             check_strict(filled)
     except (ValueError, jsonschema.SchemaError) as e:
         err("schema.json", getattr(e, "message", None) or str(e))
+    except TypeError as e:   # a keyword with a value of another kind, met before the schema's own check
+        err("schema.json", f"not a JSON schema: {e}")
 
     quote_fields = cfg.get("quote_fields") or []
     if not isinstance(quote_fields, list) or not all(isinstance(q, str) for q in quote_fields):
@@ -140,13 +144,16 @@ def from_parts(name, config, prompt, schema, views=None, where=None, brand_names
             err("analysis.yaml", f"`quote_fields` {q}: {problem}")
     fm = cfg.get("false_match_field")
     if fm is not None:
-        node = schema.get("properties", {}).get(fm)
+        node = schema.get("properties", {}).get(fm) if isinstance(fm, str) else None
         if not (isinstance(node, dict) and node.get("type") == "array"
                 and isinstance(node.get("items"), dict) and node["items"].get("type") == "string"):
             err("analysis.yaml", f"`false_match_field` {fm}: must be a top-level list of strings in the schema")
 
-    return {"name": name, "config": cfg, "prompt": prompt, "schema": schema, "views": views,
-            "version": version(cfg, prompt, schema)}
+    try:
+        hash_ = version(cfg, prompt, schema)
+    except ValueError as e:   # half of a character pair (\ud83d), which UTF-8 can't write
+        err("", f"holds a text that can't be stored: {e}")
+    return {"name": name, "config": cfg, "prompt": prompt, "schema": schema, "views": views, "version": hash_}
 
 
 def _check_models(models, err):

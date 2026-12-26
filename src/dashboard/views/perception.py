@@ -99,30 +99,26 @@ def block(f, analysis, rep, item_type, branded=0):
     for section, verb in (("risks", "raising"), ("strengths", "giving")):
         if spec := rep.get(section):
             _list(f, analysis, spec, verb, item_type, branded, base, f"{uid}_{section}")
-    if stances := rep.get("stances"):
-        spec = fields.get(stances["field"], {})
-        rates, q = c.q(qa.stances, f, analysis, stances["field"], spec.get("enum", "stance"),
-                       spec.get("quote", "quote"), keys=spec.get("keys"), item_type=item_type, branded=branded,
-                       values=spec.get("values"))
+    spec = fields.get(rep.get("stances", {}).get("field"), {})
+    if spec.get("kind") == "stances":   # not so when the schema was edited since
+        rates, q = c.q(qa.stances, f, analysis, spec["record"], spec["enum"], spec["quote"], keys=spec["keys"],
+                       item_type=item_type, branded=branded, values=spec["values"])
         if len(rates):
-            st.markdown(f"**{stances['field']}**: stance per value")
-            c.explain_field(analysis, stances["field"])
-            order = [v for v in ("positive", "negative", "none") if v in set(rates["value"])] + \
-                    [v for v in rates["value"].unique() if v not in ("positive", "negative", "none")]
-            colors = {"positive": c.PALETTE[2], "negative": c.PALETTE[1], "none": "#d9d8d4"}
+            st.markdown(f"**{spec['name']}**: {spec['enum']} per value")
+            c.explain_field(analysis, spec["name"])
+            order = spec["values"]
             rates = rates.assign(rank=rates["value"].map({v: i for i, v in enumerate(order)}))
             chart = alt.Chart(rates).mark_bar().encode(
                 y=alt.Y("key:N", title=None), x=alt.X("rate:Q", stack="normalize", axis=alt.Axis(format="%"),
                                                      title="Share of analysed items"),
-                color=alt.Color("value:N", sort=order, scale=alt.Scale(domain=order,
-                                range=[colors.get(v, c.OTHER) for v in order]), title=None,
+                color=alt.Color("value:N", sort=order, scale=alt.Scale(domain=order, range=c.PALETTE), title=None,
                                 legend=alt.Legend(orient="bottom")),
                 order=alt.Order("rank:Q"),
                 tooltip=["key:N", "value:N", alt.Tooltip("rate:Q", format=".0%"),
                          alt.Tooltip("lo:Q", format=".0%", title="95% low"),
                          alt.Tooltip("hi:Q", format=".0%", title="95% high"), "k:Q", "n:Q"])
             st.altair_chart(chart.properties(height=alt.Step(26)), width="stretch")
-            _quotes(q, ["key", "value"], f"Quotes ({len(q)}) and examples", {**base, "field": stances["field"]},
+            _quotes(q, ["key", "value"], f"Quotes ({len(q)}) and examples", {**base, "field": spec["name"]},
                     item_type, f"{uid}_stance")
 
 
