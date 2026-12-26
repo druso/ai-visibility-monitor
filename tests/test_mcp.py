@@ -1,7 +1,7 @@
 """The read-only MCP server: the read-only connection, JSON conversion, every tool on the hand-made
 database of tests/metrics_db.py (the figures are the dashboard's, the tables read are all granted), bad parameters,
 the descriptions, the role SQL, the start-up refusal of a writable role, and one session over stdio.
-Run with: DATABASE_URL= .venv/bin/pytest"""
+Run with: .venv/bin/pytest"""
 import asyncio
 import json
 import re

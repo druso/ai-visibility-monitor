@@ -1,5 +1,6 @@
 import atexit
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -18,8 +19,16 @@ os.environ["GEO_CONFIG_DIR"] = str(Path(__file__).parent / "config")
 # folder) or the core's data/.
 os.environ["GEO_DATA_DIR"] = tempfile.mkdtemp(prefix="geo-tests-")
 atexit.register(shutil.rmtree, os.environ["GEO_DATA_DIR"], ignore_errors=True)
+# ... and without a secret, from the shell or from the checkout's .env: a test that isn't faked can't reach a provider.
+_example = (Path(__file__).parent.parent / ".env.example").read_text(encoding="utf-8")
+for _name in re.findall(r"^(\w+)=", _example, re.M):
+    os.environ.pop(_name, None)
+    os.environ.pop(_name.upper(), None)
+os.environ["DATABASE_URL"] = ""   # before config reads it: SQLite
 
 import config  # noqa: E402
+
+config.ENV_FILES = []
 from storage import db  # noqa: E402
 
 # Tests run on SQLite. With TEST_DATABASE_URL set, the fixtures parametrised with DATABASES (and tests/test_postgres.py)

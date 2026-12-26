@@ -1,4 +1,4 @@
-"""URL normalisation (common/urls.py). Run with:  DATABASE_URL= .venv/bin/pytest
+"""URL normalisation (common/urls.py). Run with:  .venv/bin/pytest
 
 url_key() is the permanent link between rebuilt sources and kept pages (and the scraped content behind them).
 If one of these cases has to change, bump common/urls.py's VERSION: the rebuild then remaps pages.url_key

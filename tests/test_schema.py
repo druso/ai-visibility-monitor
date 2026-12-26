@@ -1,6 +1,6 @@
 """schema.sql (SQLite) and schema_pg.sql (Postgres) define the same tables, columns and views, and a start applies
 them only to a database with a lower schema version.
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+Run with:  .venv/bin/pytest"""
 import hashlib
 import re
 from pathlib import Path

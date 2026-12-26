@@ -1,5 +1,5 @@
 """Extraction keeps ids; analysis never touches extracted rows; quote checks hang off stable ids.
-On a temporary SQLite database. Run with:  DATABASE_URL= .venv/bin/pytest"""
+On a temporary SQLite database. Run with:  .venv/bin/pytest"""
 import gzip
 import json
 import sqlite3

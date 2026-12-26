@@ -1,5 +1,5 @@
 """export.py replay: an export of any age (here the schema before versioned extraction) loads into an empty database and is extracted
-with today's parsers. Run with:  DATABASE_URL= .venv/bin/pytest"""
+with today's parsers. Run with:  .venv/bin/pytest"""
 import json
 import sqlite3
 import zipfile
