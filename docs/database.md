@@ -294,7 +294,8 @@ The `settings` keys:
 | `eval.<analysis>` | the published eval run ([llm_analysis.md](llm_analysis.md#evaluation)): `version` (the analysis version it measured), `date` (the run's folder name), `model`, `cases`, `runs`, `case_pass` (share of case × runs passed), `fields` (pass rate per field, e.g. `risks`, `risks.booking`). A field counts as evaluated only while `version` is the current one |
 
 `report.<analysis>` and `explain.<analysis>` are checked on save (`config_tables.report_problems()` /
-`explain_problems()`); a stored one that fails the check reads as missing.
+`explain_problems()`), the fields and values a report names against the analysis's schema too. A stored one is read
+by its form alone: one that fails that check reads as missing, and a section or key the code doesn't know is ignored.
 
 A brand rename updates `domain_labels.brand`. Past LLM results keep the old name (in their false-match field, and in
 `confirmed_false_matches`); readers map old names to the current one through the brand renames in `config_changes`.

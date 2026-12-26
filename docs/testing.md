@@ -67,8 +67,9 @@ to open one:
 ```
 
 - **Before the tag,** from a checkout of `develop`: [brand neutrality](#brand-neutrality), which fails without a word
-  list, the core's tests in parallel on SQLite and on a throwaway Postgres it starts itself, then each instance's
-  `instance_tests` against this code. It runs them in a temporary clone, without the checkout's `.env`. It doesn't
+  list, the core's tests in parallel on SQLite and on a throwaway Postgres it starts itself, then, for each instance,
+  [the check of its configuration folder](configuration.md#checking-the-folder) and its `instance_tests`, against this
+  code. It runs them in a temporary clone, without the checkout's `.env`. It doesn't
   start unless the branch is `develop`, equal to `origin/develop`, with nothing uncommitted; with `--commit`, whatever
   the checkout is on, the commit must be in `origin/develop`: for a release cut before its tip. It ends with the
   commit it checked and a draft of the tag's message: the merges since the highest version tag. For an instance that
@@ -102,12 +103,38 @@ without a perspective) and every MCP tool on a database with the test configurat
 still queued, but no answers, pages or analysis results, with and without an analysis loaded. Each shows an empty
 state or a one-line reason, never an exception. A new page or tool belongs in its lists.
 
-**An instance's own configuration** is not tested here. An instance can keep checks of its own next to its
-configuration folder, in `instance_tests/`, and run them against the core's code with `GEO_CONFIG_DIR` set: `src/` of
-the core checkout that `GEO_CORE_DIR` names (their `conftest.py` puts it on the path), or the image's `/app/src`. For
-example that its brands compile, its seed files fill an empty database
-(`storage.db.seed`), every analysis loads (`llm.definitions.load`), and every eval case builds a request and its
-expectations fit the analysis's schema (`llm.evaluate.build_request()`, `check()`).
+**An instance's own configuration** is not tested here: `src/check_config.py` says whether it is valid
+([configuration.md](configuration.md#checking-the-folder)), and the instance keeps tests of what it should say.
+
+## An instance's own tests
+
+An instance can test that its configuration says what it means: that a pattern finds a brand and not its namesake, that
+a site counts as ours. They live next to its configuration folder, in `instance_tests/`, and may use four functions of
+`src/instance.py`, which read the folder `GEO_CONFIG_DIR` names, without a database. The rest of the code is the core's
+own and changes without notice; a change to one of these is named in the release's tag.
+
+| Function | Gives |
+|---|---|
+| `brands_named(text)` | the tracked brands the text names, in the order they first appear |
+| `branded_prompts(brand=None)` | the set of the prompt numbers that name this brand; none given: any brand of ours |
+| `site(domain)` | its `type`, `group` and `owner` (`ours`, `competitor`, `third_party`), by its label and the core's rules |
+| `page_type(url, **facts)` | the page's type, by its site and address and, when given, by the facts `title`, `meta_types` (its schema.org types), `published`, `words` (how many) and `heading_brands` (how many tracked brands its headings name) |
+
+```python
+from instance import brands_named, site
+
+def test_the_cider_is_not_the_garden():
+    assert brands_named("A glass of Orchard Hall cider") == []
+
+def test_our_shop_is_ours():
+    assert site("shop.orchardhall.com").owner == "ours"
+```
+
+`PYTHONPATH` says which code they run against: `src/` of a core checkout, or `/app/src` in the image.
+
+```bash
+PYTHONPATH=<core>/src GEO_CONFIG_DIR=$PWD/config DATABASE_URL= <core>/.venv/bin/python -m pytest instance_tests
+```
 
 ## Checks on the code and the docs
 

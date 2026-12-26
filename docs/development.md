@@ -8,8 +8,10 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 ## Code layout
 
 `src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `rebuild`, `labels`, `scraper`,
-`llm_analysis`, `export`, `mcp_server`; `streamlit run src/app.py`), `config.py` (the settings we choose), `jobqueue.py`
-(the queue) and one package per layer. `scripts/` holds the maintainer's tools, which are not in the image: `release_check.py`
+`llm_analysis`, `export`, `mcp_server`, `check_config`; `streamlit run src/app.py`), `config.py` (the settings we choose),
+`jobqueue.py` (the queue), `instance.py` (a configuration folder as a whole: its check, and
+[what an instance's own tests may use](testing.md#an-instances-own-tests)) and one package per layer. `scripts/`
+holds the maintainer's tools, which are not in the image: `release_check.py`
 ([testing.md](testing.md#before-and-after-a-release)) and `check_neutral.py`
 ([testing.md](testing.md#brand-neutrality)).
 
@@ -49,6 +51,7 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
   | `llm` | `common`, `config` (pure: no connection) |
   | `tasks` | `jobqueue`, `llm`, `scraping`, `analysis`, `connectors`, `storage`, `common`, `config` |
   | `dashboard` | `llm` (to validate an analysis edited in the app; the kinds of its schema's fields), `storage`, `common`, `config` |
+  | `instance` | `llm`, `storage`, `analysis`, `common`, `config` |
   | `mcpserver` | `dashboard` (queries, definitions, statistics), `storage`, `config` |
 
   `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `dashboard/queries/`, `stats.py` and
@@ -86,6 +89,10 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 - **Configuration lives in the database** (`storage/config_tables.py`): brands, prompts, domain labels, settings,
   annotations, every change logged in `config_changes`. `brands.json`, `prompts.csv`, `domain_types.csv` and
   `analyses/<name>/report.yaml` only seed empty tables: editing a file changes nothing in a database that has rows.
+  The rules of each file are there too, one function each (`…_problems()`, `read_…_file()`), used by the seed, the
+  app's saves and [`check_config.py`](configuration.md#checking-the-folder): a new rule goes in that function, once. The
+  seed and a reader of a stored setting can't see an analysis's schema (`storage` doesn't import `llm`): the callers
+  that can pass its fields in.
   The app downloads the tables in those formats, to commit as the seed. A reworded prompt is a new row, never an edit.
   The Docker image holds no configuration folder ([configuration.md](configuration.md)): an instance builds `FROM`
   it and copies its own into `/app/config`, or mounts one there.
