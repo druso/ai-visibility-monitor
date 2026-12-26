@@ -10,7 +10,7 @@ from conftest import DATABASES, database
 from dashboard import definitions
 from dashboard.queries import metrics as m
 from mcpserver import tools
-from storage import config_tables, db
+from storage import config_tables, db, health
 from tasks import analyse
 
 # Windows of 2 weeks: previous 2026-10-12 .. 2026-10-25, current 2026-10-26 .. 2026-11-08; one run a week.
@@ -113,6 +113,36 @@ def test_an_unfinished_run_is_not_counted(con, open_run):
     assert changes(con) == only_prompts(4, p3=1)
 
 
+def test_a_run_in_which_nothing_came_back_is_not_counted_for_its_prompts_either(con):
+    for date, prompts in zip(DATES, (STEADY, (*STEADY, 3), (*STEADY, 3), (*STEADY, 3))):
+        add_run(con, date, prompts)
+    add_run(con, "2026-11-05", (*STEADY, 3), answers=dict.fromkeys(ENGINES, "failed"))
+    assert changes(con) == only_prompts(4, p3=3)
+
+
+def test_a_run_on_the_day_the_window_starts_is_in_it(con):
+    assert F.window.start == "2026-10-26"                   # a Monday
+    add_run(con, DATES[1])
+    add_run(con, F.window.start, (*STEADY, 3))
+    assert changes(con) == only_prompts(2, p3=1)
+
+
+@pytest.mark.parametrize("key", ["visibility", "headline_rate"])
+def test_whether_a_run_is_finished_is_asked_per_run_not_per_answer(con, key):
+    """Asked in the query that reads the answers, it takes about a second on a database without statistics."""
+    asked = []
+
+    class Recorded:
+        def execute(self, sql, params=()):
+            asked.append(sql)
+            return con.execute(sql, params)
+    for date in DATES:
+        add_run(con, date)
+    m.setup_changes(Recorded(), F, key, "orchard_hall")
+    rule = [sql for sql in asked if health.FINISHED in sql]
+    assert len(rule) == 1 and "prompts" not in rule[0] and "r.engine" not in rule[0]
+
+
 def test_a_window_without_a_counted_run_has_nothing_to_compare(con):
     assert changes(con) is None                             # no run at all
     add_run(con, DATES[2])
@@ -167,6 +197,8 @@ def test_the_sentence():
                                             "ChatGPT answered in 6 of 7 runs")
     assert said([(3, 2), (9, 4), *five]) == ("prompts #3, #14 to #18 were asked in 2 of 7 runs; "
                                              "prompt #9 was asked in 4 of 7 runs")
+    assert said([(1, 2), (2, 2), (7, 2)]) == "prompts #1, #2, #7 were asked in 2 of 7 runs"      # a range from three on
+    assert said([(1, 2), (2, 2), (3, 2)]) == "prompts #1 to #3 were asked in 2 of 7 runs"
     assert said([(3, 1)]) == "prompt #3 was asked in 1 of 7 runs"
     assert said(five, key="headline_rate") == "prompts #14 to #18 were analysed in 2 of 7 runs"
     assert said(engines=[("google_ai_mode", 6)]) == "Google AI Mode answered in 6 of 7 runs"
@@ -177,7 +209,8 @@ def test_the_sentence_stops_after_five_groups():
     assert said(counts).count("asked in") == 5 and "more" not in said(counts)
     text = said([*counts, (11, 6), (12, 6), (13, 7)], [("gemini", 6)], runs=8)
     assert text.count("asked in") == 5 and "#11" not in text
-    assert text.endswith("prompt #9 was asked in 5 of 8 runs; and 3 more; Gemini answered in 6 of 8 runs")
+    assert text.endswith("prompt #9 was asked in 5 of 8 runs; and 3 more prompts; Gemini answered in 6 of 8 runs")
+    assert said([*counts, (11, 6)]).endswith("; and 1 more prompt")
 
 
 # ---- Where it shows --------------------------------------------------------------------------------------------------

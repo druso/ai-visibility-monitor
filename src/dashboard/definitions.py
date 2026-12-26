@@ -124,10 +124,10 @@ TERMS = {
         f"significant that are not. And at p < {stats.ALPHA}, one test in {round(1 / stats.ALPHA)} shows an arrow by "
         "chance: the all-brands table therefore shows the arrow for us only. Share of voice and citation share get "
         "no arrow. When a prompt or an engine was in some of the two windows' finished runs but not in all, a line "
-        "under the Overview's tiles says so: part of a change can come from that. The line changes neither the figure "
-        "nor the arrow, and doesn't say how much of a change comes from it. It covers prompts, engines and, for the "
-        "headline rate, the prompts its analysis was on for; not a changed country, another number of answers per "
-        "prompt, an edited prompt text or a new version of an analysis."),
+        "under the Overview's tiles and under its brand table says so: part of a change can come from that. The line "
+        "changes neither the figure nor the arrow, and doesn't say how much of a change comes from it. It covers "
+        "prompts, engines and, for the headline rate, the prompts its analysis was on for; not a changed country, "
+        "another number of answers per prompt, an edited prompt text or a new version of an analysis."),
     "small_n": Definition(
         "Small sample",
         f"Fewer than {stats.MIN_N} answers: greyed out, no arrow.",
@@ -306,7 +306,7 @@ def setup_text(changes, key):
     verb = "analysed" if key == "headline_rate" else "asked"
     parts = [f"{_prompts(numbers)} {verb} in {k} of {runs} runs" for k, numbers in groups.items()]
     if more := sum(len(numbers) for numbers in list(groups.values())[MAX_PROMPT_GROUPS:]):
-        parts = [*parts[:MAX_PROMPT_GROUPS], f"and {more} more"]
+        parts = [*parts[:MAX_PROMPT_GROUPS], f"and {more} more prompt{'' if more == 1 else 's'}"]
     parts += [f"{ENGINE_NAMES.get(e['engine'], e['engine'])} answered in {e['runs']} of {runs} runs"
               for e in changes["engines"]]
     return (f"**Our own set-up changed between these two windows:** {'; '.join(parts)}. "
@@ -314,12 +314,12 @@ def setup_text(changes, key):
 
 
 def _prompts(numbers):
-    """'prompt #3 was', 'prompts #3, #14 to #18 were': neighbours as a range."""
+    """'prompt #3 was', 'prompts #3, #14 to #18 were': three neighbours or more as a range."""
     ranges = []
     for n in sorted(numbers):
         if ranges and n == ranges[-1][1] + 1:
             ranges[-1][1] = n
         else:
             ranges.append([n, n])
-    text = ", ".join(f"#{a}" if a == b else f"#{a} to #{b}" for a, b in ranges)
+    text = ", ".join(f"#{a} to #{b}" if b - a > 1 else f"#{a}, #{b}" if b > a else f"#{a}" for a, b in ranges)
     return f"prompt {text} was" if len(numbers) == 1 else f"prompts {text} were"

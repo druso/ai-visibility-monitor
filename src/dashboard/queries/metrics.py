@@ -552,9 +552,15 @@ def setup_changes(con, f, key, analysis=None):
     the metric's base set: every prompt for ai_answer_rate, else the non-branded ones; for headline_rate only prompts
     the analysis was on for by the run's date. In a run, a prompt was asked whatever came back; an engine needs one
     answer that came back. The sentence: definitions.setup_text()."""
-    sql, params = base_sql(f, None if key == "ai_answer_rate" else 0, None, start=f.previous().window.start)
-    sql = (f"SELECT b.run_id, b.run_date, b.number, b.engine, b.status FROM ({sql}) b JOIN runs u ON u.id = b.run_id "
-           f"WHERE {health.FINISHED}")
+    start = f.previous().window.start
+    # The finished runs first, by themselves: in the query below the rule would be checked once per answer.
+    finished = [r[0] for r in con.execute(
+        f"SELECT u.id FROM runs u WHERE u.provider = ? AND u.run_date >= ? AND u.run_date <= ? AND {health.FINISHED}",
+        (f.provider, start, f.window.end)).fetchall()]
+    sql, params = base_sql(f, None if key == "ai_answer_rate" else 0, None, start=start)
+    sql = (f"SELECT b.run_id, b.run_date, b.number, b.engine, b.status FROM ({sql}) b "
+           f"WHERE b.run_id IN ({_in(finished) or 'NULL'})")
+    params = [*params, *finished]
     if key == "headline_rate":
         sql, params = f"{sql} AND {SWITCHED_ON}", [*params, analysis]
     asked = frame(con, sql, params)

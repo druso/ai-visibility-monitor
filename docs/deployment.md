@@ -22,11 +22,12 @@ tags it. Instances pin a released tag, never a branch. When to release and what 
 **The version it runs.** The release workflow passes the tag to the build (`CORE_VERSION`), and the image keeps it as
 `GEO_CORE_VERSION`. An instance's image inherits it: its own `ARG CORE_VERSION` only picks the base image.
 `config.core_version()` reads it; without it, in a checkout, it is `git describe --tags --always`, else "unreleased" (an
-image built by hand, unless with `--build-arg CORE_VERSION=…`). It shows on the Pipeline page (the dashboard's, and the
-tick service's from its heartbeat, with a warning when the two services run different versions), in that page's tick
-check, in the MCP server's `get_overview` (`core_version`) and in that server's start-up line. A heartbeat written by a
-core that didn't record it reads "unknown". The commit shown next to it, "instance commit", is the one the platform
-built: the instance repository's, not the core's.
+image built by hand, unless with `--build-arg CORE_VERSION=…`). In a checkout that is the last tag among the commit's
+ancestors, so a branch that a release's merge never came back to shows an older one. It shows on the Pipeline page (the
+dashboard's, and the tick service's from its heartbeat, with a warning when the two services run different versions), in
+that page's tick check, in the MCP server's `get_overview` (`core_version`) and in that server's start-up line. A
+heartbeat written by a core that didn't record it reads "unknown". The commit shown next to it, "instance commit", is
+the one the platform built: the instance repository's, not the core's.
 
 **Version numbers** say what raising the pin asks of an instance: a **patch** (`v0.5.1`) has only fixes, nothing new to
 use and nothing to change; a **minor** (`v0.6.0`) has new features, or, below 1.0, something an instance must adapt to,

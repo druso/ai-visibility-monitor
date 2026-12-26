@@ -58,8 +58,9 @@ second brand's perspective: ask with `perspective: "Our brands"` or that brand);
   else the non-branded ones;
 - `text`: the sentence the dashboard's Overview shows, which Claude is told to say with the change.
 
-Null means that every prompt and engine was in every run, or that one window has no finished run to compare. It says
-that the set-up changed, not how much of a change comes from it. What counts:
+Null means that every prompt and engine was in every run, or that one window has no finished run to compare
+(none at all, or only one still being collected). It says that the set-up changed, not how much of a change comes from
+it. What counts:
 [development.md](development.md#dashboard).
 
 **The version.** `get_overview` gives `core_version`, the version of the core this server runs
