@@ -1,5 +1,5 @@
 """A collection run end to end (plan, submit, poll, store, extract, match brands) through each provider's adapter,
-with the connectors faked: no API calls. On a temporary SQLite database. Run with:  DATABASE_URL= .venv/bin/pytest"""
+with the connectors faked: no API calls. On a temporary SQLite database. Run with:  .venv/bin/pytest"""
 import argparse
 from types import SimpleNamespace
 

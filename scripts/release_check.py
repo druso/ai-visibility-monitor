@@ -23,6 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = f"geo-release-{os.getpid()}"   # this run's containers and images: NAME-0, NAME-1, ...
+# The names of the secrets: none reaches a check, not even of a commit whose own tests don't drop them
+SECRETS = re.findall(r"^(\w+)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.M)
 CORE_LIMIT_S = 600
 LIMIT_S = 300                         # every other command
 CLEANUP_LIMIT_S = 60
@@ -50,7 +52,8 @@ class Steps:
     def __init__(self, names):
         self.scratch = tempfile.mkdtemp(prefix="geo-release-")
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("GEO_", "PYTEST_")) and k not in ("TEST_DATABASE_URL", "NEUTRAL_WORDS")}
+                    if not k.startswith(("GEO_", "PYTEST_")) and k not in ("TEST_DATABASE_URL", "NEUTRAL_WORDS")
+                    and k.lower() not in map(str.lower, SECRETS)}
         self.env |= {"DATABASE_URL": "", "TMPDIR": self.scratch}
         self.cleaner = subprocess.Popen(["sh", "-c", CLEANER, self.scratch, *names], stdin=subprocess.PIPE, text=True,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -138,10 +141,13 @@ def core_tests(steps, core, container):
 
 
 def instance_tests(steps, core, folder):
-    """An instance's own tests against the core's code, writing nothing in its folder."""
+    """An instance's own tests against the core's code, writing nothing in its folder. Every secret is `off`, which its
+    .env can't override."""
+    off = {name: "off" for name in SECRETS if name != "DATABASE_URL"}   # that one is empty already: SQLite
     return pytest_result(*steps.run(*PYTEST, "instance_tests", cwd=folder, GEO_CORE_DIR=str(core),
                                     GEO_CONFIG_DIR=str(folder / "config"),
-                                    GEO_DATA_DIR=tempfile.mkdtemp(dir=steps.scratch), PYTHONDONTWRITEBYTECODE="1"))
+                                    GEO_DATA_DIR=tempfile.mkdtemp(dir=steps.scratch), PYTHONDONTWRITEBYTECODE="1",
+                                    **off))
 
 
 def image_tests(steps, folder, version, name):
@@ -205,7 +211,8 @@ def clone(steps, commit):
 
 def tag_message(steps, core):
     """A draft: the merges into develop since the highest version tag."""
-    tag = steps.git(core, "tag", "--list", "v[0-9]*", "--sort=-version:refname").partition("\n")[0]
+    tag = steps.git(core, "tag", "--list", "v[0-9]*", "--no-contains", "HEAD",
+                    "--sort=-version:refname").partition("\n")[0]
     merges = steps.git(core, "log", "--first-parent", "--merges", "--format=- %s", f"{tag}..HEAD" if tag else "HEAD")
     return (f"Release vX.Y.Z: <what is new, in one line>\n\nMerged since {tag or 'the start'}:\n{merges}\n\n"
             "To change in an instance: <what raising the pin asks, or nothing>")
@@ -262,7 +269,8 @@ def main(argv=None):
             print(f"core: {commit[:7]}", flush=True)
             checks = [("brand neutrality", partial(neutrality, steps, core, args.instances)),
                       ("core tests", partial(core_tests, steps, core, names[0])),
-                      *[(f"{folder.name} tests", partial(instance_tests, steps, core, folder)) for folder in args.instances]]
+                      *[(f"{folder.name} tests", partial(instance_tests, steps, core, folder))
+                        for folder in args.instances]]
         passed = run_checks(checks)
         changed = [folder.name for folder, state in states.items() if steps.state(folder) != state]
         if changed:

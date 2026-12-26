@@ -1,6 +1,6 @@
 """Text facts (analysis/text.py) on synthetic answers (tests/fixtures/answers, written in the engines' styles) and
 on edge cases. Expected values counted by hand.
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+Run with:  .venv/bin/pytest"""
 from pathlib import Path
 
 import pytest

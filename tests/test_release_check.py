@@ -99,12 +99,14 @@ def test_all_passed(core, instance, commands, capsys):
                            "TEST_DATABASE_URL": "postgresql://postgres:test@127.0.0.1:5999/geo_test"}
     options = instance_run[1]
     assert options["cwd"] == instance and options["GEO_CORE_DIR"] == str(checked)
+    assert options["AZURE_API_KEY"] == options["oxylab_key"] == "off" and "DATABASE_URL" not in options
     assert options["GEO_CONFIG_DIR"] == str(instance / "config")
     assert Path(options["GEO_DATA_DIR"]).name.startswith("tmp")
 
 
 def test_the_shell_s_settings_do_not_reach_the_commands(docker_log, tmp_path, monkeypatch):
-    for name in ("GEO_DB", "PYTEST_ADDOPTS", "TEST_DATABASE_URL", "DATABASE_URL", "NEUTRAL_WORDS"):
+    for name in ("GEO_DB", "PYTEST_ADDOPTS", "TEST_DATABASE_URL", "DATABASE_URL", "NEUTRAL_WORDS", "oxylab_key",
+                 "OXYLAB_KEY", "AZURE_API_KEY"):
         monkeypatch.setenv(name, "from the shell")
     with release_check.Steps([]) as steps:
         _, output = steps.run("env", cwd=tmp_path)

@@ -6,8 +6,9 @@
 .venv/bin/pytest            # SQLite only; the Postgres tests are skipped
 ```
 
-The tests need no keys and no network: the connectors are faked. `tests/conftest.py` drops every secret named in
-`.env.example`, those of the shell and those of the checkout's `.env`, so no test reaches a provider or a real database.
+The tests need no keys and no network: the connectors are faked. In the test process, `tests/conftest.py` drops every
+secret named in `.env.example`, the shell's and those of the checkout's `.env`, so no test reaches a provider or a
+real database.
 
 **On Postgres too.** A hosted instance usually runs on Postgres, which has code paths SQLite doesn't: the `PgConnection` wrapper,
 `schema_pg.sql`, `FOR UPDATE SKIP LOCKED` claims, the tick's advisory lock, `tsvector` search, and copying databases
@@ -65,15 +66,16 @@ to open one:
 - **Before the tag,** from a checkout of `develop`: [brand neutrality](#brand-neutrality), which fails without a word
   list, the core's tests in parallel on SQLite and on a throwaway Postgres it starts itself, then each instance's
   `instance_tests` against this code. It runs them in a temporary clone, without the checkout's `.env`. It doesn't
-  start unless the branch is `develop`, equal to `origin/develop`; with `--commit`, whatever the checkout is on, the
-  commit must be in `origin/develop`: for a release cut before its tip. It ends with the commit it checked and a draft of the tag's message: the merges since the highest version tag. For an
-  instance that must adapt to the release, pass the worktree of the branch that raises its pin.
+  start unless the branch is `develop`, equal to `origin/develop`, with nothing uncommitted; with `--commit`, whatever
+  the checkout is on, the commit must be in `origin/develop`: for a release cut before its tip. It ends with the
+  commit it checked and a draft of the tag's message: the merges since the highest version tag. For an instance that
+  must adapt to the release, pass the worktree of the branch that raises its pin.
 - **With `--image`,** each instance's image is built on that release and its tests run inside it. The instance's
   `Dockerfile` must take the version from `ARG CORE_VERSION` in its `FROM`. It warns when the `Dockerfile` pins another
   version, since that one is what gets deployed.
 - **In both,** it doesn't start if an instance's folder has uncommitted changes, and the result is void if one changes
   while it runs. A skipped or deselected test counts as a failure. The shell's `GEO_*`, `PYTEST_*`, database
-  and `NEUTRAL_WORDS` variables don't reach the checks.
+  and `NEUTRAL_WORDS` variables don't reach the checks, nor does any secret.
 - Every check runs even if one fails, with a line each and the output of those that failed; the exit code is 1 on any
   failure. A command that hangs is stopped at its time limit. However the script ends, Ctrl-C and `kill -9` included,
   the processes, containers, images and temporary files it made are removed.

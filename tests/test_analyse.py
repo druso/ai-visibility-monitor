@@ -1,5 +1,5 @@
 """The LLM analysis pipeline on the queue (tasks/analyse.py, tasks/llm.py) and its storage, with canned replies.
-On a temporary SQLite database. Run with:  DATABASE_URL= .venv/bin/pytest"""
+On a temporary SQLite database. Run with:  .venv/bin/pytest"""
 import pytest
 
 import config

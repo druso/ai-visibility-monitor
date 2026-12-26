@@ -1,6 +1,6 @@
 """A whole tick on fakes at the transport (requests, the Azure client, time.sleep), so the code runs down to its
 last line before the network: no transaction may be open while it waits, and another process can still start.
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+Run with:  .venv/bin/pytest"""
 import functools
 import io
 import json
