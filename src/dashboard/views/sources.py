@@ -16,6 +16,7 @@ ROLES_HELP = "Cited: a source mark or a link in the answer. Listed: a page the e
 SHARE_HELP = {"cited": "Share of the answers citing any source",
               "listed": "Share of the answers with any listed source"}
 
+
 def _us(f):
     return f.perspective or "one of our brands"
 

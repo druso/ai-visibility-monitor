@@ -1,9 +1,7 @@
 """Prompts: where we win and lose, prompt by prompt, and the answer inspector."""
 import html
-import json
 import re
 
-import pandas as pd
 import streamlit as st
 
 import config

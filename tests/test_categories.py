@@ -127,7 +127,7 @@ def test_the_figures_follow_the_declared_groups_and_roles(con):
     mix = sources.mix(con, F)
     assert set(mix["group"]) == {"ours", "competitor", "untracked brand site", "reseller", "commerce", "press",
                                  "community", "reference", "institution", "other"}
-    assert m.our_sites(con, F) == {"pedalwick.example"}
+    assert m.our_sites(con, F, [r[0] for r in con.execute("SELECT domain FROM domains")]) == {"pedalwick.example"}
     assert con.execute("SELECT cited_ours, cited_competitor, cited_third_party, cited_unclassified FROM answer_facts") \
         .fetchone()[:] == (1, 1, 9, 1)
 
@@ -292,7 +292,8 @@ def test_the_core_alone_declares_only_the_roles_and_works(tmp_path):
             "ct.save_label(con, 'x', 'pedalwick.example', 'official', 'Pedalwick')\n"
             "types = [r[0] for r in con.execute('SELECT type FROM domain_types')]\n"
             "print(json.dumps([sorted(config.DOMAIN_TYPES), sorted(types), sorted(config.ROLES), config.PAGE_WORDS, "
-            "config.type_groups(), sorted(m.our_sites(con, m.Filters('oxylabs', '2026-11-08'))), "
+            "config.type_groups(), sorted(m.our_sites(con, m.Filters('oxylabs', '2026-11-08'), "
+            "['pedalwick.example', 'other.example'])), "
             "domains.classify('town.gov', {}, [])[0], "
             "pages.page_type('https://a.example/products/x', None), pages.page_type('https://a.example/tours/x', None), "
             "pages.page_type('https://a.example/x', 'forum')]))")

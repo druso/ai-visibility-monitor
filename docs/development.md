@@ -253,8 +253,9 @@ place that knows the shape of its replies; what belongs to an engine whoever scr
 - Pure functions take plain values; only `light.py` and `domains.sync()` touch the database.
 - `analysis` may not import `scraping`: helpers both need (`in_domains()`) live in `common/`.
 - **The owner rule exists twice:** in `domains.owner()` and in SQL in the `source_details` view. A test checks they
-  agree; change both. `metrics.page_sites()` says it again for the pages that answers cite only through an alias; a test
-  holds it to the view too. It is the part that doesn't depend on whose figures "us" are (Dashboard, "Perspective").
+  agree; change both. `metrics.page_sites()` says it again for a page's main address, which answers may cite only
+  through an alias; a test holds it to the view too. It is the part that doesn't depend on whose figures "us" are
+  (Dashboard, "Perspective").
 - Incremental results must equal a full rebuild (tested): after storing answers and pages one by one,
   `rebuild.py light` changes no row.
 - **Brand patterns** are matched on `common.brands.squeeze(text)` (every run of whitespace as one space, offsets
@@ -459,7 +460,7 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   |---|---|---|
   | Is this brand us? | `is_ours(f, brand, kind)` | As one: any brand of kind `own` or `own_property`. Under a brand: that brand only |
   | Whose site is this source? | `site_owner(f, owner, brand)` | The view's `owner`; under a brand, an `ours` site of another of our brands is `our_other_brands` |
-  | Which domains are our sites? (organic results and links, which have no `owner`) | `our_sites(con, f)` | Domains whose type has the role `official` and whose brand is us |
+  | Which domains are our sites? (organic results and links, which have no `owner`) | `our_sites(con, f, domains)` | Those whose type has the role `official` and whose brand is us: as classified in `domains`, or, for a domain that isn't there, by its most specific label |
   | Does this prompt name us? | `branded_sql(f)` | As one: `prompts.branded`. Under a brand: the prompt is in `f.branded_ids` |
   | Which page versions name us? | `versions_naming_us(con, f)` | Mentions of a brand that is us, confirmed false matches left out |
   | What is a share of answers citing something out of? | `answers_citing(con, f, roles)` | The base set's answers with at least one source in these roles |
@@ -467,7 +468,8 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   The stored facts (`cites_ours`, `names_ours`, `ours_first`, `n_brands`) don't know the perspective: nothing in
   `dashboard/` or `mcpserver/` reads them (a test checks).
 - **Pages and domains:** a page counts once, under its main address (`COALESCE(alias_of, id)`); a domain counts as
-  cited, its subdomains apart.
+  cited, its subdomains apart. An action about a page takes its site from the main address too (`page_sites()`); a
+  reseller, and whether answers cite our sites, go by the address cited, as the citation figures do.
 - **Comparisons:** `metrics.compare()` lists every brand of either window in both. Share of voice and citation
   share have no interval or arrow (`metrics.NO_INTERVAL`).
 - **Actions:** one function per rule in `queries/actions.py` (`RULES`, with `STEPS`), texts in

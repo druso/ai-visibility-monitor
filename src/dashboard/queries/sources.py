@@ -186,15 +186,15 @@ def page_context(con, f, version_id):
                              "found_at_answer": checks.get((q["id"], applies["id"]))}
                             for q in quotes[c["id"]] if q["kind"] == "page"],
             "answer_quotes": [q["text"] for q in quotes[c["id"]] if q["kind"] == "answer"]})
-    links = json.loads(v["links"] or "[]")
-    ours, false = m.our_sites(con, f), m.page_false_matches(con, [version_id])
+    links = [(l, urls.domain(l["url"])) for l in json.loads(v["links"] or "[]")]
+    ours, false = m.our_sites(con, f, [d for _, d in links]), m.page_false_matches(con, [version_id])
     return {"page": dict(page), "version": {k: v[k] for k in v.keys() if k != "html_gz"},
             "versions": [dict(x) for x in versions],
             "brands": [dict(r) for r in con.execute(
                 "SELECT b.name, b.kind, m.first_pos, m.mention_count, m.snippet FROM page_mentions m "
                 "JOIN brands b ON b.id = m.brand_id WHERE m.version_id = ? ORDER BY m.first_pos", (version_id,))
                 if (version_id, r["name"]) not in false],
-            "links_to_us": [l for l in links if urls.in_domains(urls.domain(l["url"]), ours)],
+            "links_to_us": [l for l, d in links if d in ours],
             "sources": sources}
 
 

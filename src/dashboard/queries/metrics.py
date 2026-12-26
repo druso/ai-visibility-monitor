@@ -9,7 +9,7 @@ Base set: the responses of the provider, engines and prompt groups selected, of 
 window. "Answered" = status `done`.
 
 What depends on whose figures "us" are (Filters.perspective) has one function here, and every reader asks it:
-- is_ours(): is this brand us? - site_owner(): whose site is this source? - our_sites(): which domains are our sites?
+- is_ours(): is this brand us? - site_owner(): whose site is this source? - our_sites(): which domains are ours?
 - branded_sql(): does this prompt name us? - versions_naming_us(): which page versions name us?
 And answers_citing() is the base of every share of answers citing something.
 """
@@ -21,6 +21,7 @@ from datetime import timedelta
 import pandas as pd
 
 import config
+from common import urls
 from dashboard import stats
 from dashboard.queries import frame
 from storage import config_tables
@@ -257,29 +258,39 @@ def site_owner(f, owner, brand):
         OUR_OTHER_BRANDS if sister else owner
 
 
-def our_sites(con, f):
-    """The domains of our own sites: those labelled with, or classified as, a type of the role official and a brand
-    that is us. A labelled domain stands for its subdomains too (common.urls.in_domains())."""
-    types = config.types_with("official")
-    rows = con.execute("SELECT d.domain, b.name, b.kind FROM domains d JOIN brands b ON b.id = d.brand_id "
-                       f"WHERE d.type IN ({_in(types)}) UNION SELECT l.domain, b.name, b.kind FROM domain_labels l "
-                       f"JOIN brands b ON b.name = l.brand WHERE l.type IN ({_in(types)})", [*types, *types])
-    return {domain for domain, brand, kind in rows.fetchall() if is_ours(f, brand, kind)}
+def our_sites(con, f, domains):
+    """Which of these domains are our own sites: a type of the role official and a brand that is us. A domain is what
+    the table `domains` says, as for the owner of a source; one that isn't there (only linked to) is what its most
+    specific label says (common.urls.most_specific())."""
+    domains = sorted(set(domains))
+    known = {d: (t, b) for d, t, b in con.execute(
+        "SELECT d.domain, d.type, b.name FROM domains d LEFT JOIN brands b ON b.id = d.brand_id "
+        f"WHERE d.domain IN ({_in(domains) or 'NULL'})", domains).fetchall()}
+    labels = config_tables.labels(con)
+    kinds = {b["name"]: b["kind"] for b in config_tables.brands(con)}
+    out = set()
+    for d in domains:
+        type_, brand = known[d] if d in known else labels.get(urls.most_specific(d, labels), (None, None))
+        if config.role(type_) == "official" and brand in kinds and is_ours(f, brand, kinds[brand]):
+            out.add(d)
+    return out
 
 
 def page_sites(con, f, page_ids):
     """These pages with what source_details says of a cited one, for a main address that no answer cites itself:
-    page_id, url, domain, owner (site_owner()), group, page_type. A test holds the owner to the view's rule."""
+    page_id, url, domain, domain_role, domain_brand, owner (site_owner()), group, page_type. A test holds them to the
+    view's."""
     ids = sorted({int(i) for i in page_ids})
-    df = frame(con, "SELECT p.id AS page_id, p.url, p.domain, d.type, b.name AS brand, b.kind, pf.page_type "
+    df = frame(con, "SELECT p.id AS page_id, p.url, p.domain, d.type, b.name AS domain_brand, b.kind, pf.page_type "
                     "FROM pages p LEFT JOIN domains d ON d.domain = p.domain LEFT JOIN brands b ON b.id = d.brand_id "
                     f"LEFT JOIN page_facts pf ON pf.page_id = p.id WHERE p.id IN ({_in(ids) or 'NULL'})", ids)
-    owner = ["third_party" if config.role(t) != "official" or not isinstance(k, str) else
-             "ours" if k in config_tables.OWN_KINDS else k for t, k in zip(df["type"], df["kind"])]
-    df["owner"] = site_owner(f, pd.Series(owner, index=df.index, dtype=object), df["brand"])
-    df["group"] = [config.DOMAIN_TYPES.get(t or config.UNCLASSIFIED, {}).get("group", config.OTHER_GROUP)
-                   for t in df["type"]]
-    return df[["page_id", "url", "domain", "owner", "group", "page_type"]]
+    types = df["type"].fillna(config.UNCLASSIFIED)
+    df["domain_role"] = pd.Series([config.role(t) for t in types], index=df.index, dtype=object)
+    df["group"] = [config.DOMAIN_TYPES.get(t, {}).get("group", config.OTHER_GROUP) for t in types]
+    owner = ["third_party" if role != "official" or not isinstance(k, str) else
+             "ours" if k in config_tables.OWN_KINDS else k for role, k in zip(df["domain_role"], df["kind"])]
+    df["owner"] = site_owner(f, pd.Series(owner, index=df.index, dtype=object), df["domain_brand"])
+    return df[["page_id", "url", "domain", "domain_role", "domain_brand", "owner", "group", "page_type"]]
 
 
 def versions_naming_us(con, f, version_ids=None):

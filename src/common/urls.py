@@ -17,6 +17,11 @@ def in_domains(domain, names):
     return any(domain == n or domain.endswith("." + n) for n in names)
 
 
+def most_specific(domain, names):
+    """The one of these names that speaks for the domain: itself, else the nearest domain above it, else None."""
+    return max((n for n in names if in_domains(domain, [n])), key=len, default=None)
+
+
 # ---- URLs --------------------------------------------------------------------------------------------------------
 
 # Parameters that don't change the page: tracking tags, and a shop's state (which variant is picked, the country and

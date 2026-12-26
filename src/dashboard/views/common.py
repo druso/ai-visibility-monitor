@@ -81,8 +81,9 @@ def _options(con):
     return {"runs": [tuple(r) for r in runs], "groups": [tuple(g) for g in groups]}
 
 
-def _brand_slots(con):
-    """{brand: colour}: our brands and US slot 1; the 7 competitors most named over all data slots 2-8."""
+def _brand_slots(con, f):
+    """{brand: colour}: us (metrics.is_ours()) and US slot 1; the 7 competitors most named over all data slots 2-8;
+    under a brand, our other brands the colour of their sites."""
     rows = con.execute("SELECT b.name, b.kind, COUNT(m.response_id) AS n FROM brands b "
                        "LEFT JOIN mentions m ON m.brand_id = b.id GROUP BY b.name, b.kind "
                        "ORDER BY n DESC, b.name").fetchall()
@@ -91,12 +92,13 @@ def _brand_slots(con):
     for i, name in enumerate(comp[:7], 1):
         out[name] = PALETTE[i]
     for r in rows:
-        out.setdefault(r[0], PALETTE[0] if r[1] != "competitor" else OTHER)
+        out.setdefault(r[0], PALETTE[0] if m.is_ours(f, r[0], r[1]) else
+                       OTHER if r[1] == "competitor" else GROUP_COLORS[m.OUR_OTHER_BRANDS])
     return out
 
 
-def brand_scale(brands):
-    colors = q(_brand_slots)
+def brand_scale(f, brands):
+    colors = q(_brand_slots, f)
     return alt.Scale(domain=list(brands), range=[colors.get(b, OTHER) for b in brands])
 
 

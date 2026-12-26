@@ -248,9 +248,9 @@ RULES = {
         "Make our site the source",
         "A prompt × engine where answers name us but never cite our sites: make our page the one they cite.",
         "Fires for a non-branded prompt on one engine when at least `min_answers` of its window answers, and at "
-        "least half of them, name us, and none cites one of our sites (from a perspective: that brand's). Type: "
-        "refresh when a page of ours is cited for the same prompt on another engine (improve that page), else "
-        "publish. Brand gap 1. Verify with the domain citation rate on the prompt."),
+        "least half of them, name us, and none cites one of our sites (from a perspective: that brand's), by the "
+        "address cited. Type: refresh when a page of ours is cited for the same prompt on another engine (improve "
+        "that page), else publish. Brand gap 1. Verify with the domain citation rate on the prompt."),
     "strengthen_page": Definition(
         "Strengthen our page",
         "A page of ours the answers use that is weak: brand values missing, old, or no question headings.",

@@ -83,6 +83,7 @@ class Context:
         self.answers["weight"] = self.answers["prompt_id"].map(weights).fillna(1.0)
         self.texts = dict(con.execute("SELECT id, text FROM prompts").fetchall())
         self.uses = self._uses()
+        self.pages = self._pages()
         self.hits = m.hits(con, f)
         vids = sorted({int(v) for v in self.uses["version_id"].dropna()})
         self.named = m.page_mentions(con, vids).sort_values("first_pos", kind="stable")   # false matches left out
@@ -95,19 +96,30 @@ class Context:
             columns=["version_id", "record", "position", "field", "value"])
 
     def _uses(self):
-        """Cited sources of the window's answers, on the page they resolve to (an alias's target): response_id,
-        engine, page_id, url, domain, domain_role, domain_brand, owner (metrics.site_owner()), our_reseller (a site
-        reselling us), status, last_error, version_id, prompt_id, number."""
+        """Cited sources of the window's answers, with the page they resolve to (an alias's target): response_id,
+        engine, page_id, url, status, last_error, version_id, prompt_id, number; and the site as cited: domain,
+        domain_role, domain_brand, owner (metrics.site_owner()), our_reseller (a site reselling us)."""
         sql, params = m.base_sql(self.f, 0)
         u = frame(self.con,
                   "SELECT d.response_id, d.engine, t.id AS page_id, t.url, d.domain, d.domain_role, d.domain_brand, "
                   "d.owner, t.status, t.last_error, t.current_version_id AS version_id FROM source_details d "
                   "JOIN pages p ON p.id = d.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
                   f"WHERE d.role = 'cited' AND d.response_id IN (SELECT response_id FROM ({sql}) b)", params)
-        brand = u["domain_brand"]
-        u["owner"] = m.site_owner(self.f, u["owner"], brand)
-        u["our_reseller"] = (u["domain_role"] == "reseller") & m.is_ours(self.f, brand, brand.map(self.kinds))
+        u["owner"] = m.site_owner(self.f, u["owner"], u["domain_brand"])
+        u["our_reseller"] = self._resells_us(u)
         return u.merge(self.answers[["response_id", "prompt_id", "number"]], on="response_id")
+
+    def _pages(self):
+        """The same sources for the rules about a page: the site is the page's own (metrics.page_sites()), whatever
+        address was cited."""
+        site = ["domain", "domain_role", "domain_brand", "owner"]
+        p = self.uses.drop(columns=site).merge(
+            m.page_sites(self.con, self.f, self.uses["page_id"])[["page_id", *site]], on="page_id")
+        return p.assign(our_reseller=self._resells_us(p))
+
+    def _resells_us(self, u):
+        brand = u["domain_brand"]
+        return (u["domain_role"] == "reseller") & m.is_ours(self.f, brand, brand.map(self.kinds))
 
     def _analysis(self):
         """The analysis the page rules read (the main analysis, config_tables.main_analysis) and its report settings;
@@ -188,8 +200,8 @@ class Context:
     def third_party_pages(self, skip=()):
         """Third-party pages (not a reseller of ours, nor of a role in `skip`) used by ≥ min_answers answers,
         fetched."""
-        u = self.uses[(self.uses["owner"] == "third_party") & ~self.uses["domain_role"].isin(skip)
-                      & ~self.uses["our_reseller"]]
+        u = self.pages[(self.pages["owner"] == "third_party") & ~self.pages["domain_role"].isin(skip)
+                       & ~self.pages["our_reseller"]]
         g = self.by_page(u)
         return g[(g["answers"] >= self.s["min_answers"]) & g["version_id"].notna()]
 
@@ -267,7 +279,7 @@ def counter_risk(ctx):
 @rule("displace_competitor")
 def displace_competitor(ctx):
     first, named_us = ctx.first_named()
-    u = ctx.uses[ctx.uses["owner"] == "competitor"]
+    u = ctx.pages[ctx.pages["owner"] == "competitor"]
     u = u[[first.get(r) == b and r not in named_us for r, b in zip(u["response_id"], u["domain_brand"])]]
     out = []
     for _, p in ctx.by_page(u).iterrows():
@@ -284,8 +296,8 @@ def displace_competitor(ctx):
 @rule("own_the_source")
 def own_the_source(ctx):
     _, named_us = ctx.first_named()
-    ours = ctx.uses[ctx.uses["owner"] == "ours"]
-    cited = set(ours["response_id"])
+    cited = set(ctx.uses.loc[ctx.uses["owner"] == "ours", "response_id"])   # as cited: the domain citation rate's
+    ours = ctx.pages[ctx.pages["owner"] == "ours"]
     out = []
     a = ctx.answers.assign(named=ctx.answers["response_id"].isin(named_us),
                            cited=ctx.answers["response_id"].isin(cited))
@@ -310,7 +322,7 @@ def strengthen_page(ctx):
     st = (ctx.report or {}).get("stances")
     cutoff = (date.fromisoformat(ctx.f.window.end) - timedelta(days=round(ctx.s["stale_months"] * 30.44))).isoformat()
     out = []
-    for _, p in ctx.by_page(ctx.uses[ctx.uses["owner"] == "ours"]).iterrows():
+    for _, p in ctx.by_page(ctx.pages[ctx.pages["owner"] == "ours"]).iterrows():
         vid = p["version_id"]
         if pd.isna(vid) or int(vid) not in ctx.versions.index:
             continue
@@ -336,7 +348,7 @@ def strengthen_page(ctx):
 
 @rule("fix_broken_page")
 def fix_broken_page(ctx):
-    g = ctx.by_page(ctx.uses[ctx.uses["owner"] == "ours"])
+    g = ctx.by_page(ctx.pages[ctx.pages["owner"] == "ours"])
     return [ctx.page_action("fix_broken_page", p, f"Fix {p['url']}", 1.0,
                             f"Used by {_answers(p['answers'])}; our fetch got `{p['status']}`"
                             + (f" ({str(p['last_error'])[:120]})" if p["last_error"] else "") + ".", "refresh")

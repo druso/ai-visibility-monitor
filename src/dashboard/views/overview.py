@@ -101,7 +101,7 @@ def render(f):
         if trend.empty:
             st.info("No answers yet.")
         else:
-            c.trend_chart(trend, "brand", c.brand_scale(brands),
+            c.trend_chart(trend, "brand", c.brand_scale(f, brands),
                           f"Visibility, {f.weeks}-week rolling, 95% bands", notes, y_title="Visibility")
             st.caption("Each point is the window of " f"{f.weeks} weeks ending that week. Dashed lines: annotations "
                        "(engine changes, analysis versions); hover for the text.",

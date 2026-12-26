@@ -55,8 +55,9 @@ TOOLS = {
                    "by owner and type), gap_matrix (top third-party pages × the brands they name: here `limit` and "
                    "`total` count pages, each with a row per brand). Use get_page for one page.",
     "get_page": "One cited page: its URL, fetched text (cut at max_chars), brands it names, whether it names us "
-                "(facts: names_us, us_first), links to our sites, the answers citing it with quotes, and "
-                "its LLM results.",
+                "(facts: names_us, us_first, tracked_brands = how many tracked brands it names; the three are missing "
+                "for a page never fetched), links to our sites, the answers citing it with quotes, and its LLM "
+                "results.",
     "get_analysis": "An LLM analysis of the answers (default: the main analysis, named by get_overview). Without "
                     "`field`: its fields with kinds, values, explanation, evaluation and coverage. "
                     "With `field`: the share of analysed answers per value (k of n, interval) and, for lists, the "

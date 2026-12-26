@@ -83,7 +83,8 @@ def answer(con, f, response_id):
                                    "JOIN brands b ON b.id = m.brand_id WHERE m.response_id = ? ORDER BY m.first_pos",
                                    (response_id,))]
     sources = frame(con, "SELECT d.source_id, d.role, d.marked, d.linked, d.rank, d.url, d.domain, d.owner, "
-                         "d.domain_brand, d.type_group, d.page_type, d.page_id, s.title, s.source_name FROM source_details d "
+                         "d.domain_brand, d.type_group, d.page_type, d.page_id, s.title, s.source_name "
+                         "FROM source_details d "
                          "JOIN sources s ON s.id = d.source_id WHERE d.response_id = ? ORDER BY d.role, d.rank",
                     (response_id,))
     sources["owner"] = m.site_owner(f, sources["owner"], sources["domain_brand"])

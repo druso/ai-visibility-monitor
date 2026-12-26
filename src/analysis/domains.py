@@ -10,7 +10,7 @@ import re
 import unicodedata
 
 import config
-from common.urls import in_domains
+from common.urls import most_specific
 from storage import config_tables
 
 OWN_KINDS = config_tables.OWN_KINDS
@@ -40,7 +40,7 @@ def classify(domain, labels, brand_names):
     """(type, brand or None, type_source) for a domain: the most specific label, else a rule, else unclassified.
     type_source is 'csv' (a label, from the file or the app), 'rule:<name>' or None."""
     domain = domain.lower()
-    match = max((d for d in labels if in_domains(domain, [d])), key=len, default=None)
+    match = most_specific(domain, labels)
     if match:
         return (*labels[match], "csv")
     if _institution(domain):

@@ -22,7 +22,7 @@ def searches(con, f, top=None):
     df = frame(con, f"SELECT response_id, run_date, prompt_id, number, branded, status FROM ({base}) b", params)
     organic = frame(con, "SELECT response_id, rank, domain FROM organic_results "
                          f"WHERE response_id IN (SELECT response_id FROM ({base}) b)", params)
-    best = organic[organic["domain"].isin(m.our_sites(con, f))].groupby("response_id")["rank"].min()
+    best = organic[organic["domain"].isin(m.our_sites(con, f, organic["domain"]))].groupby("response_id")["rank"].min()
     cited = frame(con, "SELECT response_id, owner, domain_brand FROM source_details WHERE role = 'cited' "
                        f"AND response_id IN (SELECT response_id FROM ({base}) b)", params)
     ours = m.site_owner(f, cited["owner"], cited["domain_brand"]) == "ours"

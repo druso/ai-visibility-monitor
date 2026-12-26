@@ -34,7 +34,8 @@ BRAND_CONDITIONS = {"named": "names it", "first": "names it first", "not_named":
 
 def brand_answers(con, f, brand, condition="named", branded=0):
     """Answers (answered, of the base set) meeting the condition for a brand (or m.US): the answer columns, the
-    brands in order of first mention, the brand's position, and the text around its first match."""
+    brands in order of first mention, the brand's position, and the text around its first match (both empty
+    when it isn't named)."""
     ans, h = _answers(con, f, branded), m.hits(con, f, branded)
     hb = h[h["brand"] == brand]
     pos = hb.groupby("response_id")["first_pos"].min()
@@ -44,12 +45,11 @@ def brand_answers(con, f, brand, condition="named", branded=0):
     if out.empty:
         return pd.DataFrame(columns=[*ANSWER_COLS, "position", "brands", "snippet"])
     ids = out["response_id"].tolist()
-    ment = frame(con, "SELECT m.response_id, b.name, b.kind, m.first_pos, m.snippet FROM mentions m "
+    ment = frame(con, "SELECT m.response_id, b.name, m.first_pos, m.snippet FROM mentions m "
                       f"JOIN brands b ON b.id = m.brand_id WHERE m.response_id IN ({','.join('?' * len(ids))}) "
                       "ORDER BY m.response_id, m.first_pos", ids)
     order = ment.groupby("response_id")["name"].agg(" → ".join)
-    mine = ment[m.is_ours(f, ment["name"], ment["kind"])] if brand == m.US else ment[ment["name"] == brand]
-    snippet = mine.groupby("response_id")["snippet"].first()
+    snippet = ment.merge(hb[["response_id", "first_pos"]]).set_index("response_id")["snippet"]
     out["position"] = out["response_id"].map(pos)
     out["brands"] = out["response_id"].map(order).fillna("")
     out["snippet"] = out["response_id"].map(snippet).fillna("")

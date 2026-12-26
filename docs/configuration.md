@@ -22,7 +22,8 @@ folders are loaded at every start: a changed folder becomes a new version of its
 Every file is optional: an instance can start from an empty folder and be set up entirely in the dashboard.
 
 **Who "we" are comes from the configuration only.** Our brands are those of kind `own` or `own_property`; our sites
-are the domains labelled `official` with one of our brands as owner (subdomains included): they give "links to us"
+are the domains labelled `official` with one of our brands as owner (their subdomains too, but for one with a label of
+its own): they give "links to us"
 on a cited page and every "Our brands" figure. Read from one brand's perspective, "we" are that brand and its sites,
 and the sites of our other brands are shown as "our other brands": label each official site with the brand it belongs
 to. The code names no brand, site or place of any instance; an instance

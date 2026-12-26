@@ -18,7 +18,7 @@ from dashboard.queries import evidence as ev
 from dashboard.queries import metrics as m
 from dashboard.queries import ops, quality, seo
 from dashboard.queries import sources as qs
-from storage import db
+from storage import config_tables, db
 from tasks import analyse
 
 ROOT = Path(__file__).parent.parent
@@ -171,18 +171,10 @@ def test_site_owner(con, owner, brand, want):
 
 def test_our_sites(con):
     river, hall = {"rivercabins.example"}, {"orchardhall.com", "orchardhall.eu"}
-    assert m.our_sites(con, by(con, None)) == river | hall
-    assert m.our_sites(con, by(con, HALL)) == hall and m.our_sites(con, by(con, RIVER)) == river
-    assert m.our_sites(con, by(con, GATE)) == set()
-
-
-def test_a_page_has_the_owner_the_view_gives_it(con):
-    """metrics.page_sites() states the owner for pages no answer cites: the same as the view's for those cited."""
-    view = {r[0]: tuple(r)[1:] for r in con.execute(
-        "SELECT DISTINCT page_id, owner, type_group, page_type FROM source_details")}
-    sites = m.page_sites(con, F, view)
-    assert {r.page_id: (r.owner, r.group, r.page_type) for r in sites.itertuples()} == view
-    assert {"ours", "third_party"} == set(sites["owner"])
+    known = [*river, *hall, "cabin-resale.example", "rosewoodgardens.com", "guide.example"]
+    assert m.our_sites(con, by(con, None), known) == river | hall
+    assert m.our_sites(con, by(con, HALL), known) == hall and m.our_sites(con, by(con, RIVER), known) == river
+    assert m.our_sites(con, by(con, GATE), known) == set() == m.our_sites(con, F, [])
 
 
 @pytest.mark.parametrize("brand, named", [(None, {6}), (HALL, set()), (RIVER, {6}), (GATE, set())])
@@ -297,14 +289,14 @@ def test_actions_follow_the_brand(con):
     hall, stay, resale = "orchardhall.com", "rivercabins.example", "cabin-resale.example"
     one = fired(None)
     assert one == {("strengthen_page", hall), ("strengthen_page", stay), ("fix_broken_page", stay),
-                   ("reseller_cited", resale), ("get_onto_page", "walks-old.example")}
+                   ("reseller_cited", resale), ("get_onto_page", "walks.example")}
     # Under Orchard Hall, River Cabins' page is neither ours to strengthen or fix nor a page to get onto; its reseller
     # is a third party like any other; and prompt 4, which names us, cites none of our sites.
-    assert fired(HALL) == {("strengthen_page", hall), ("get_onto_page", "walks-old.example"),
+    assert fired(HALL) == {("strengthen_page", hall), ("get_onto_page", "walks.example"),
                            ("get_onto_page", resale), ("get_onto_page", "guide.example"),
                            ("own_the_source", "#4"), ("seo_gap", "#2")}
     assert fired(RIVER) == {("strengthen_page", stay), ("fix_broken_page", stay), ("reseller_cited", resale),
-                            ("get_onto_page", "walks-old.example"), ("seo_gap", "#2")}
+                            ("get_onto_page", "walks.example"), ("seo_gap", "#2")}
 
 
 def test_a_page_in_detail(con):
@@ -475,6 +467,27 @@ prompts.show_answer(f, common.q(answers.answer, f, 1), 'x')
 def test_the_group_of_our_other_brands_has_its_own_colour():
     from dashboard.views import common as c
     assert c.GROUP_COLORS[SISTER] not in (*c.PALETTE, c.OTHER) and c.GROUP_COLORS["competitor"] == c.PALETTE[1]
+
+
+def test_only_we_take_our_colour(con):
+    from dashboard.views import common as c
+
+    def colours(brand):
+        slots = c._brand_slots(con, by(con, brand))
+        return [slots[b] for b in (HALL, RIVER, "Rosewood Gardens")]
+    ours, sister, first = c.PALETTE[0], c.GROUP_COLORS[SISTER], c.PALETTE[1]
+    assert colours(None) == [ours, ours, first]
+    assert colours(HALL) == [ours, sister, first] and colours(RIVER) == [sister, ours, first]
+
+
+@pytest.mark.parametrize("brand, bold", [(None, {HALL, RIVER}), (HALL, {HALL}), (RIVER, {RIVER})])
+def test_an_answer_has_only_us_in_bold(con, monkeypatch, brand, bold):
+    from dashboard.views import prompts
+    monkeypatch.setattr(prompts, "_brand_patterns", lambda: [
+        (b["name"], b["kind"], b["patterns"]) for b in config_tables.brands(con)])
+    html = prompts.highlight(by(con, brand), "Orchard Hall, River Cabins, Rosewood Gardens.")
+    marks = dict((name, style) for style, name in re.findall(r'<mark style="([^"]*)" title="([^"]*)"', html))
+    assert set(marks) == {HALL, RIVER, "Rosewood Gardens"} and {b for b, s in marks.items() if s} == bold
 
 
 def test_no_reader_of_the_stored_flags_that_ignore_the_perspective():
