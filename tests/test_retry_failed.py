@@ -31,7 +31,7 @@ def the(con):
 
 
 def answers(con, n, date="2026-11-12", text=TEXT):
-    run = builders.run(con, date)
+    run = builders.collection(con, date)
     ids = [add_answer(con, run, i + 1, f"{text}\n\nItem {date} {i}.") for i in range(n)]
     switch_on(con, range(1, n + 1), "2026-11-10")
     return ids
@@ -73,7 +73,7 @@ def test_a_backfill_takes_new_failed_and_older_version_items_and_never_a_current
     con.execute("UPDATE jobs SET status = 'failed', attempts = 3, last_error = ? WHERE version = ? AND item_key = ?",
                 (llm.REJECTED + "the quote", d["version"], key(failed_now)))
     con.commit()
-    run = builders.run(con, "2026-10-26")
+    run = builders.collection(con, "2026-10-26")
     add_answer(con, run, 1, TEXT + "\n\nNever analysed.")
 
     expected = {ANSWER: {"new": 1, "failed": 1, "older": 1}, "analyse_page": ZERO}
@@ -124,7 +124,7 @@ def test_retry_queues_only_jobs_of_the_current_version_and_item_and_logs_them(co
     a, b, c = answers(con, 3)
     swept(con)
     fail_all(con)
-    con.execute("UPDATE responses SET answer_md = 'another text' WHERE id = ?", (b,))
+    builders.read(con, con.execute("SELECT reply_id FROM answers WHERE id = ?", (b,)).fetchone()[0], TEXT)   # b is replaced
     con.execute("UPDATE jobs SET version = 'gone' WHERE item_key LIKE ?", (f"orchard_hall:{c}:%",))
     con.commit()
     found = retries.failed_jobs(con)
@@ -144,7 +144,7 @@ def test_failed_page_analyses_are_listed_while_the_version_is_current(con):
     swept(con, "analyse_page")
     fail_all(con)
     assert [j["item"] for j in retries.failed_jobs(con)] == ["https://a.eu/x"]
-    con.execute("UPDATE pages SET current_version_id = ? WHERE url = 'https://a.eu/x'", (vid + 1,))
+    con.execute("UPDATE pages SET current_text_id = ? WHERE url = 'https://a.eu/x'", (vid + 1,))
     assert retries.failed_jobs(con) == []
 
 
@@ -183,7 +183,7 @@ def test_a_done_item_is_run_again_by_its_key_and_its_result_replaced(con, fake, 
     retry([key], False)
     assert [j["status"] for j in jobs(con)] == ["queued", "done"]
     assert jobqueue.work(con, ANSWER, mode="sync")["done"] == 1
-    results = [r[0] for r in con.execute("SELECT output FROM analysis_results ORDER BY response_id")]
+    results = [r[0] for r in con.execute("SELECT output FROM analysis_results ORDER BY answer_id")]
     assert len(results) == 2 and [json.loads(o)["false_matches"] for o in results] == [["Orchard Hall"], []]
 
 
@@ -274,7 +274,7 @@ def cli(tmp_path, monkeypatch):
 
 def test_cli_backfill_request_switch_and_retry(cli, capsys):
     con, run = cli
-    add_answer(con, builders.run(con, "2026-10-25"), 1, TEXT)
+    add_answer(con, builders.collection(con, "2026-10-25"), 1, TEXT)
     run("--switch", "on", "--prompts", "1")
     assert con.execute("SELECT editor FROM config_changes WHERE table_name = 'prompt_analyses'").fetchone()[0] == "cli"
 
@@ -312,6 +312,8 @@ def test_the_pipeline_page_retries_only_once_editing_is_unlocked(tmp_path, monke
     analyse.sync_definitions(c)
     answers(c, 1)
     swept(c)
+    latest = c.execute("SELECT MAX(id) FROM collections").fetchone()[0]
+    lost = builders.reply(c, latest, engine="gemini", status="failed", error="job faulted", attempts=5)
     fail_all(c, "reply rejected: the quote")
     st.cache_data.clear()
 
@@ -320,12 +322,15 @@ def test_the_pipeline_page_retries_only_once_editing_is_unlocked(tmp_path, monke
         pipeline.render()
     at = AppTest.from_function(page, default_timeout=30).run()
     assert not at.exception
-    button = next(b for b in at.button if b.label.startswith("Retry all jobs"))
-    assert button.disabled
+    assert [b.disabled for b in at.button if b.label.startswith("Retry all")] == [True, True]   # replies, then jobs
     at.session_state["editor"] = "Sam"
     at.run()
     next(b for b in at.button if b.label == "Retry all jobs (1)").click().run()
     assert not at.exception and "1 jobs queued" in at.success[-1].value
     assert [j["status"] for j in jobs(c)] == ["queued"]
-    assert c.execute("SELECT editor FROM config_changes WHERE table_name = 'jobs'").fetchone()[0] == "Sam"
+    next(b for b in at.button if b.label == "Retry all replies (1)").click().run()
+    assert not at.exception and "1 replies queued" in at.success[-1].value
+    assert tuple(c.execute("SELECT status, attempts FROM replies WHERE id = ?", (lost,)).fetchone()) == ("queued", 0)
+    assert {tuple(r) for r in c.execute("SELECT table_name, editor FROM config_changes WHERE editor = 'Sam'")} == {
+        ("jobs", "Sam"), ("replies", "Sam")}
     c.close()

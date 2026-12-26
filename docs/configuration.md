@@ -99,7 +99,7 @@ means is in the comments of `src/config.py`.
 - **`locations`** takes one country, as a list: `[GB]`. The engines answer as users there. More than one is refused: no
   figure tells countries apart, so they would be added up. Changing it later mixes both countries in one trend.
 - **`schedule.collect_every_s`**, the seconds between collections until an interval is set in the app (Configuration ›
-  Schedule), must be whole days, 1 to 60 (86400 to 5184000), as there: a provider has one run per day.
+  Schedule), must be whole days, 1 to 60 (86400 to 5184000), as there.
 - **`tasks.<task>.backoff_s`**: the seconds a job waits after its first failed try, doubled after each further one (1800
   for the LLM tasks: [llm_analysis.md](llm_analysis.md#on-the-queue)); **`max_attempts`**: its tries, the first included.
 
@@ -117,7 +117,7 @@ tasks:
     sync_models: [gpt-4.1-mini-eu]
 
 scraper:
-  since: "2026-01-15"             # only pages cited by answers from runs on or after this date
+  since: "2026-01-15"             # only pages cited by answers of collections on or after this date
   domain_routes:                  # sites known to refuse a direct request: the route to start with
     hard-to-read.example: oxylabs_js    # direct, oxylabs or oxylabs_js (with JavaScript); direct without Oxylabs
 ```
@@ -201,8 +201,8 @@ answers cite (`scraper`), and it looks up the Google redirects AI Mode gives as 
 | `obey_robots` | `true`: what a site's robots.txt disallows is left alone, on either route. `false`: robots.txt is not read | `true` |
 
 **With the defaults, AI Mode answers lack the sources Google gives as redirects**, since its robots.txt disallows
-those links: they are kept as `pending`, the tick's summary counts them, and they are looked up once `obey_robots` is
-off for `redirects`. Whether to do that is the instance's decision:
+those links: the answers are read without them, and Source health says "not looked up". With `obey_robots` off for
+`redirects` they are looked up, from the next collection on. Whether to do that is the instance's decision:
 
 ```yaml
 redirects:

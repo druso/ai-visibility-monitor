@@ -811,7 +811,7 @@ def prompt_problems(text, weight):
 
 
 def add_prompt(con, editor, text, group_code, group_name, intent=None, weight=1.0, analyses=()):
-    """A new prompt (collected from the next run), with the analyses switched on from today. The text is never
+    """A new prompt (asked from the next collection on), with the analyses switched on from today. The text is never
     edited afterwards: a reworded prompt is a new row. Returns its id."""
     text = (text or "").strip()
     if problems := prompt_problems(text, weight):
@@ -926,7 +926,7 @@ def save_analysis(con, editor, name, version, cfg, prompt, schema):
 # An analysis with a false_match_field only flags brands it thinks the text search mistook (an alert, Data quality).
 # A person confirms a flag here; only confirmed ones change the figures.
 
-ITEM_TABLES = {"answer": ("mentions", "response_id"), "page": ("page_mentions", "version_id")}
+ITEM_TABLES = {"answer": ("mentions", "answer_id"), "page": ("page_mentions", "text_id")}
 
 
 def trigger_brands(cfg):
@@ -948,7 +948,7 @@ def confirmed_false_matches(con, item_type, item_id):
 
 
 def confirm_false_match(con, editor, item_type, item_id, brand, confirmed=True):
-    """Confirm (or withdraw) that `brand`, found by the text search in this answer or page version, is not that brand.
+    """Confirm (or withdraw) that `brand`, found by the text search in this answer or page text, is not that brand.
     Logged; the item's analysis results get their status again. Returns True if something changed."""
     if item_type not in ITEM_TABLES:
         raise ConfigError(f"unknown item type {item_type!r}")

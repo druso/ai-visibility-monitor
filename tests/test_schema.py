@@ -48,8 +48,8 @@ def differences(lite, pg):
     """What one file defines and the other doesn't, but for Postgres's search column and its index: SQLite has the table
     answers_fts instead."""
     (lite, lite_indexes, lite_views), (pg, pg_indexes, pg_views) = parse(lite), parse(pg)
-    pg["responses"] = [part for part in pg["responses"] if not part.startswith("answer_tsv ")]
-    pg_indexes.pop("ix_responses_answer_tsv")
+    pg["answers"] = [part for part in pg["answers"] if not part.startswith("answer_tsv ")]
+    pg_indexes.pop("ix_answers_answer_tsv")
     out = [(t, lite.get(t), pg.get(t)) for t in {**lite, **pg} if lite.get(t) != pg.get(t)]
     out += [(i, lite_indexes.get(i), pg_indexes.get(i)) for i in {**lite_indexes, **pg_indexes}
             if lite_indexes.get(i) != pg_indexes.get(i)]
@@ -61,14 +61,15 @@ def test_both_schemas_define_the_same():
     assert differences(LITE, PG) == []
     tables, indexes, views = parse(LITE)
     assert len(tables) == LITE.count("CREATE TABLE") and len(indexes) == LITE.count("INDEX IF NOT EXISTS")
-    assert views == ["source_details"]
+    assert views == ["current_answers", "source_details"]
 
 
 @pytest.mark.parametrize("written, instead", [
-    ("status       text NOT NULL DEFAULT 'running'", "status       text NOT NULL DEFAULT 'done'"),
+    ("NOT NULL DEFAULT 'queued'\n", "NOT NULL DEFAULT 'pending'\n"),
+    ("CHECK (status IN ('queued', 'pending', 'received', ", "CHECK (status IN ('queued', 'pending', "),
     ("attempts      integer NOT NULL DEFAULT 0", "attempts      integer DEFAULT 0"),
     ("raw_json      bytea", "raw_json      text"),
-    ("UNIQUE (run_id, prompt_id, engine, location, sample_no)", "UNIQUE (run_id, prompt_id, engine)"),
+    ("UNIQUE (collection_id, prompt_id, engine, location, sample_no)", "UNIQUE (collection_id, prompt_id, engine)"),
     ("CHECK (kind IN ('page', 'answer'))", "CHECK (kind IN ('page'))"),
     ("REFERENCES pages(id),\n    url ", "REFERENCES pages(id) ON DELETE CASCADE,\n    url "),
     ("ON jobs(task, status)", "ON jobs(task)"),
@@ -78,17 +79,27 @@ def test_a_difference_between_the_schemas_is_found(written, instead):
     assert written in PG and len(differences(LITE, PG.replace(written, instead, 1))) == 1
 
 
-def test_the_view_is_the_same_sql_in_both():
+@pytest.mark.parametrize("name", ["current_answers", "source_details"])
+def test_a_view_is_the_same_sql_in_both(name):
     def view(sql):
-        return " ".join(sql.split("CREATE VIEW source_details AS", 1)[1].split(";", 1)[0].split())
+        return " ".join(sql.split(f"CREATE VIEW {name} AS", 1)[1].split(";", 1)[0].split())
     assert view(LITE) == view(PG)
+
+
+def test_a_replys_answer_is_found_without_reading_the_raw_replies(tmp_path):
+    """SQLite reads a row up to the column it wants, so a column after the raw replies costs their whole size."""
+    columns = [c.split()[0] for c in parse(LITE)[0]["replies"]]
+    assert columns.index("answer_id") < columns.index("raw_json")
+    with database("sqlite", tmp_path / "t.db") as con:
+        plan = [r[3] for r in con.execute("EXPLAIN QUERY PLAN SELECT * FROM current_answers WHERE answer_id = 1")]
+    assert any("ix_replies_answer" in step for step in plan), plan
 
 
 def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", s) for s in (LITE, PG))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (5, "ef2958970265")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (6, "0957b6c79c86")
 
 
 def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():
@@ -134,14 +145,15 @@ def test_an_older_image_leaves_a_newer_database_alone(con, capsys):
     assert not db._has_table(con, "source_details")
 
 
-@pytest.mark.parametrize("version", [None, 4])
-def test_a_database_of_an_earlier_release_is_refused_with_the_way_out(con, version):
-    """Known by a column every earlier release had, whatever its version says."""
-    con.execute("ALTER TABLE responses ADD COLUMN answer_text text")
+@pytest.mark.parametrize("column", ["answer_text", "answer_md"])
+@pytest.mark.parametrize("version", [None, 4, 5])
+def test_a_database_of_an_earlier_release_is_refused_with_the_way_out(con, version, column):
+    """Known by a table every earlier release had, whatever its columns were and whatever its version says."""
+    con.execute(f"CREATE TABLE responses (id INTEGER PRIMARY KEY, {column} TEXT)")
     con.execute("DROP VIEW source_details")
-    con.execute("DELETE FROM schema_version" if version is None else "UPDATE schema_version SET version = 4")
+    con.execute("DELETE FROM schema_version" if version is None else f"UPDATE schema_version SET version = {version}")
     con.commit()
-    with pytest.raises(SystemExit, match="export.py replay"):
+    with pytest.raises(SystemExit, match="scripts/load_export.py"):
         db.ensure_schema(con, "test")
     assert db.schema_version(con) == (version or 0) and not db._has_table(con, "source_details")   # left as it was
 
@@ -153,7 +165,7 @@ def test_the_dashboard_says_the_way_out_of_an_earlier_releases_database(tmp_path
     monkeypatch.setattr(config, "DATABASE_URL", "")
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "geo.db")
     con = db.connect()
-    con.execute("ALTER TABLE responses ADD COLUMN answer_text text")
+    con.execute("CREATE TABLE responses (id INTEGER PRIMARY KEY, answer_text TEXT)")
     con.execute("DELETE FROM schema_version")
     con.commit()
     con.close()
@@ -163,4 +175,4 @@ def test_the_dashboard_says_the_way_out_of_an_earlier_releases_database(tmp_path
         at = AppTest.from_file(str(config.ROOT / "src" / "app.py"), default_timeout=20).run()
     finally:
         st.cache_resource.clear()
-    assert not at.exception and "export.py replay" in at.error[0].value
+    assert not at.exception and "scripts/load_export.py" in at.error[0].value

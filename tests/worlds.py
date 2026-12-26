@@ -90,7 +90,7 @@ def build(c, w):
     db.seed(c)
     analyse.sync_definitions(c, w.folder / "analyses")
     assert not c.execute("SELECT SUM(branded) FROM prompts WHERE number IN (1, 2, 3)").fetchone()[0]
-    run = builders.run(c)
+    run = builders.collection(c)
     gone, about, visit = f"{w.our_site}/gone", f"{w.our_site}/about", f"{w.rival_site}/visit"
     pages = {u: builders.page(c, u, t, status=s) for u, t, s in (
         ("guide.example/rival", f"# A guide\n\n{w.rival} is lovely.", "ok"),
@@ -131,9 +131,9 @@ def build(c, w):
                                              for record, position, field, value in rows], **item)
 
     field, good, weak = w.headline
-    result([("", 0, field, weak), *w.risks], version_id=builders.current(c, pages["blog.example/weak"]))
-    result([("", 0, field, good)], version_id=builders.current(c, pages["blog.example/key"]))
-    result([("", 0, field, good), *w.stances], version_id=builders.current(c, pages[about]))
+    result([("", 0, field, weak), *w.risks], text_id=builders.current(c, pages["blog.example/weak"]))
+    result([("", 0, field, good)], text_id=builders.current(c, pages["blog.example/key"]))
+    result([("", 0, field, good), *w.stances], text_id=builders.current(c, pages[about]))
     result([("", 0, field, good), *w.risks, *w.stances], answer_id=a["2c1"])
     c.commit()
     analysis.apply_config(c)

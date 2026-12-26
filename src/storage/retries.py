@@ -1,16 +1,16 @@
-"""Trying failed work again, by hand (llm_analysis.py --retry, a backfill, the Pipeline page): failed queue jobs and
-pages whose automatic retries are used up. Only queues: the tick does the work. A requeued job keeps its row, with its
-attempts starting over, and its last_error, so a rejected reply's reason reaches the next attempt (tasks/llm.py).
-Results are replaced when a new reply is stored."""
+"""Trying failed work again, by hand (llm_analysis.py --retry, a backfill, the Pipeline page): failed queue jobs,
+pages whose automatic retries are used up and failed replies. Only queues: the tick does the work. A requeued job keeps
+its row, with its attempts starting over, and its last_error, so a rejected reply's reason reaches the next attempt
+(tasks/llm.py). Results are replaced when a new reply is stored."""
 from datetime import datetime, timezone
 
 import config
 from storage import config_tables
 
 ITEM_TASKS = {"answer": "analyse_answer", "page": "analyse_page"}   # the LLM tasks, by the item they analyse
-# The answer part of an answer job's key: what the prompt gets of the answer that re-extraction can change (question
-# and engine are fixed per response). md5() is Postgres's; storage.db registers it on SQLite.
-ANSWER_HASH = "substr(md5(coalesce(r.answer_md, '')), 1, 16)"
+# The answer part of an answer job's key: what the prompt gets of the answer besides its question and engine. md5() is
+# Postgres's; storage.db registers it on SQLite.
+ANSWER_HASH = "substr(md5(coalesce(a.answer_md, '')), 1, 16)"
 
 
 def _now():
@@ -23,8 +23,8 @@ def _marks(values):
 
 def llm_jobs(con, statuses=("failed",)):
     """The LLM jobs in these statuses that can run again: of their analysis's current version, on an item that is
-    still what their key names (the answer's text, the page's current version). A job of an older version, text or
-    page version is left to the sweep and to a backfill. Oldest change first: {id, task, analysis, item, key, status,
+    still what their key names (an answer that counts, the page's current text). A job of an older version, answer or
+    page text is left to the sweep and to a backfill. Oldest change first: {id, task, analysis, item, key, status,
     attempts, reason, at}."""
     current = {(r["name"], r["version"]) for r in
                con.execute("SELECT name, version FROM analyses WHERE is_current = 1")}
@@ -34,11 +34,11 @@ def llm_jobs(con, statuses=("failed",)):
             if (j["item_key"].split(":")[0], j["version"]) in current]
     answers = [int(j["item_key"].split(":")[1]) for j in jobs if j["task"] == ITEM_TASKS["answer"]]
     hashes = {r[0]: r[1] for r in con.execute(
-        f"SELECT r.id, {ANSWER_HASH} FROM responses r WHERE r.id IN ({_marks(answers)})", answers)}
-    versions = [int(j["item_key"].split(":")[2]) for j in jobs if j["task"] == ITEM_TASKS["page"]]
+        f"SELECT a.answer_id, {ANSWER_HASH} FROM current_answers a WHERE a.answer_id IN ({_marks(answers)})", answers)}
+    texts = [int(j["item_key"].split(":")[2]) for j in jobs if j["task"] == ITEM_TASKS["page"]]
     urls = {r[0]: r[1] for r in con.execute(
-        "SELECT v.id, p.url FROM page_versions v JOIN pages p ON p.current_version_id = v.id "
-        f"WHERE p.alias_of IS NULL AND v.id IN ({_marks(versions)})", versions)}
+        "SELECT v.id, p.url FROM page_texts v JOIN pages p ON p.current_text_id = v.id "
+        f"WHERE p.alias_of IS NULL AND v.id IN ({_marks(texts)})", texts)}
     out = []
     for j in jobs:
         analysis, item_id, rest = j["item_key"].split(":", 2)
@@ -103,8 +103,8 @@ EXHAUSTED = "p.status IN ('failed', 'blocked') AND p.next_fetch IS NULL AND p.al
 def exhausted_pages(con):
     """The pages of the scrape list whose automatic retries are used up: {id, url, status, attempts, reason, at}."""
     cited = ("EXISTS (SELECT 1 FROM sources s JOIN pages a ON a.id = s.page_id "
-             "JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
-             "WHERE COALESCE(a.alias_of, a.id) = p.id AND s.role = 'cited' AND u.run_date >= ?)")
+             "JOIN current_answers c ON c.answer_id = s.answer_id "
+             "WHERE COALESCE(a.alias_of, a.id) = p.id AND s.role = 'cited' AND c.collected_on >= ?)")
     return [dict(r) for r in con.execute(
         "SELECT p.id, p.url, p.status, p.attempts, p.last_error AS reason, p.last_fetched AS at FROM pages p "
         f"WHERE {EXHAUSTED} AND {cited} ORDER BY p.last_fetched, p.id", (config.SCRAPER["since"],))]
@@ -123,5 +123,41 @@ def retry_pages(con, editor, ids):
         config_tables.log(con, editor, "pages", row["url"], {"status": row["status"], "attempts": row["attempts"]},
                           {"next_fetch": due})
         n += 1
+    con.commit()
+    return n
+
+
+def failed_replies(con):
+    """The failed replies of each provider's latest collection: {id, provider, collected_on, engine, prompt, attempts,
+    reason, at}. An older collection buys nothing more: an answer bought today would be dated then."""
+    return [dict(r) for r in con.execute(
+        "SELECT r.id, c.provider, substr(c.due_at, 1, 10) AS collected_on, r.engine, p.text AS prompt, r.attempts, "
+        "r.error AS reason, r.submitted_at AS at FROM replies r JOIN collections c ON c.id = r.collection_id "
+        "JOIN prompts p ON p.id = r.prompt_id WHERE r.status = 'failed' "
+        "AND c.id IN (SELECT MAX(id) FROM collections GROUP BY provider) ORDER BY c.provider, r.id")]
+
+
+def retry_replies(con, editor, ids):
+    """Queue failed replies again, their attempts starting over: the next tick sends them. Refuses all of them
+    (ConfigError) when one is of a collection that isn't its provider's latest. Its collection stays ended, and the new
+    answer joins its figures; if the next one opens meanwhile, it isn't sent (replies.fail_unsent()). Logged in
+    config_changes. Commits. Returns how many."""
+    rows = con.execute(
+        "SELECT r.id, r.attempts, r.error, c.id AS collection_id, c.provider, substr(c.due_at, 1, 10) AS collected_on, "
+        "(SELECT MAX(x.id) FROM collections x WHERE x.provider = c.provider) AS latest FROM replies r "
+        "JOIN collections c ON c.id = r.collection_id "
+        f"WHERE r.status = 'failed' AND r.id IN ({_marks(ids)})", [int(i) for i in ids]).fetchall()
+    if old := next((r for r in rows if r["collection_id"] != r["latest"]), None):
+        raise config_tables.ConfigError(
+            f"Reply {old['id']} is of the {old['provider']} collection of {old['collected_on']}, and a later one has "
+            "started: an answer bought now would be dated then. Nothing was queued.")
+    n = 0
+    for r in rows:
+        if not con.execute("UPDATE replies SET status = 'queued', attempts = 0 WHERE id = ? AND status = 'failed'",
+                           (r["id"],)).rowcount:
+            continue   # someone else queued it since it was read above
+        n += 1
+        config_tables.log(con, editor, "replies", r["id"], {"status": "failed", "attempts": r["attempts"],
+                                                            "error": r["error"]}, {"status": "queued"})
     con.commit()
     return n

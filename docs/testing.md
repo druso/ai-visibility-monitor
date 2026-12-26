@@ -19,27 +19,25 @@ docker run -d --name geo-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=geo_te
 TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_test .venv/bin/pytest
 ```
 
-- Each test run creates its own database next to the one named in the URL (`geo_test_<pid>`), wipes it
-  (`DROP SCHEMA public CASCADE`) before each test that uses it, and drops it at the end; a run that died leaves its
-  database to the next run, which drops it. So several runs at once (worktrees) don't clash. The user needs the
-  right to create databases and roles (a role belongs to the whole server: a test that makes one gives it a name of its
-  own and drops it, even when it fails). `tests/conftest.py` refuses a host other than `localhost` / `127.0.0.1` /
-  `::1` / `postgres` (a container reached by its service name; CI connects on `localhost:5432`), and a database name without
-  `test`.
+- Each test run creates its own database next to the one named in the URL (`geo_test_<pid>`), wipes it (`DROP SCHEMA
+  public CASCADE`) before each test that uses it, and drops it at the end; a run that died leaves its database to the
+  next run, which drops it. So several runs at once (worktrees) don't clash. The user needs the right to create
+  databases and roles (a role belongs to the whole server: a test that makes one gives it a name of its own and drops
+  it, even when it fails). `tests/conftest.py` refuses a host other than `localhost` / `127.0.0.1` / `::1` / `postgres`
+  (a container reached by its service name; CI connects on `localhost:5432`), and a database name without `test`.
 - **In parallel:** add `-n 4` (pytest-xdist; about half the CPUs). Each worker is a process of its own, so it gets its
   own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
-  `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_health.py`, `test_objects.py`, `test_sites.py`,
-  `test_perspective.py`, `test_own_sites.py`, `test_setup_changes.py`: collection end to end, the LLM queue and its
-  batches, every dashboard
-  metric and search, the recorded costs and the Azure limit, source health per engine, products, ads and places, videos
-  and threads, the figures under one brand's perspective, what changed in our own set-up),
-  plus `test_schema.py` (what a start does at each schema
-  version), `test_transactions.py` (a whole tick, below) and `test_postgres.py` (the schema applied twice, next to a
-  held table and by four processes at once, claims that skip locked rows, the advisory lock, SQLite → Postgres → SQLite
-  copies with every table and row).
-- To run another test module on both databases, give its database fixture `params=DATABASES` and open the
-  connection with `conftest.database(request.param, path)`.
+  `test_current_answers.py`, `test_load_export.py`, `test_metrics.py`, `test_redirects.py`, `test_spend.py`,
+  `test_health.py`, `test_objects.py`, `test_sites.py`, `test_perspective.py`, `test_own_sites.py`,
+  `test_setup_changes.py`: collection end to end, the LLM queue and its batches, every dashboard metric and search, the
+  recorded costs and the Azure limit, source health per engine, products, ads and places, videos and threads, the
+  figures under one brand's perspective, what changed in our own set-up), plus `test_schema.py` (what a start does at
+  each schema version), `test_transactions.py` (a whole tick, below) and `test_postgres.py` (the schema applied twice,
+  next to a held table and by four processes at once, claims that skip locked rows, the advisory lock, SQLite → Postgres
+  → SQLite copies with every table and row).
+- To run another test module on both databases, give its database fixture `params=DATABASES` and open the connection
+  with `conftest.database(request.param, path)`.
 
 ## No transaction while waiting
 
@@ -101,13 +99,14 @@ only the structure the parser reads (for an Oxylabs Google reply, the markdown a
 AI Overview fragments). No fixture comes from an instance's collected data: when a new reply shape needs a test, write
 a small reply of that shape.
 
-**Rows put into a database by hand** come from `tests/builders.py`, one function per row (`run`, `answer`, `page`,
-`version`, `source`, `organic`, `job`, `result`): the test names what it is about and the builder fills in the rest, so
-a change to a table is one change there. What a reply or a fetch would make goes through the code that stores it.
+**Rows put into a database by hand** come from `tests/builders.py`, one function per row (`collection`, `reply`,
+`answer`, `page`, `version`, `source`, `organic`, `job`, `result`): the test names what it is about and the builder
+fills in the rest, so a change to a table is one change there. What a reply or a fetch would make goes through the code
+that stores it.
 
 **A new instance's first screens** are tested by `tests/test_empty_states.py`: every dashboard page (with and
-without a perspective) and every MCP tool on a database with the test configuration and a run whose jobs are all
-still queued, but no answers, pages or analysis results, with and without an analysis loaded. Each shows an empty
+without a perspective) and every MCP tool on a database with the test configuration and a collection whose questions are
+all still queued, but no answers, pages or analysis results, with and without an analysis loaded. Each shows an empty
 state or a one-line reason, never an exception. A new page or tool belongs in its lists.
 
 **An instance's own configuration** is not tested here: `src/check_config.py` says whether it is valid
@@ -150,12 +149,17 @@ Some tests read files rather than run code, or hold every module of a kind to on
 - `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns (order,
   type, `NOT NULL`, default), keys, checks, indexes and views, but for the search index; neither changes without a new
   `db.SCHEMA_VERSION`; the schema can be applied again, and a database of an earlier release is refused.
-- `tests/test_categories.py`: no list of site types and no word of one industry in the code, the schemas and the analysis
-  template; the core works with nothing declared, and with a second made-up industry's types and words.
-- `tests/test_contract.py`: what every parser guarantees, over a reply per provider and engine; a new one adds its reply.
-- `tests/test_layout.py`: imports go one way between packages ([development.md](development.md#code-layout)).
-- `tests/test_docs.py`: every relative link and anchor in the tracked Markdown resolves, and no tracked file points
-  at local, untracked notes (everything needed is in these docs and the README).
+- `tests/test_categories.py`: no list of site types and no word of one industry in the code, the schemas and the
+  analysis template; the core works with nothing declared, and with a second made-up industry's types and words.
+- `tests/test_contract.py`: what every parser guarantees, over a reply per provider and engine; a new one adds its
+  reply.
+- `tests/test_layout.py`: imports go one way between packages ([development.md](development.md#code-layout)); replies,
+  answers and their parts are written by the few modules named there and read through `current_answers`
+  ([development.md](development.md#database-code)); no statement names a table or a column that is gone.
+- `tests/test_current_answers.py`: every figure of the dashboard stays the same when the stored replies are read again,
+  while a collection is under way and when a reply can't be read, and follows the new reading when it differs.
+- `tests/test_docs.py`: every relative link and anchor in the tracked Markdown resolves, and no tracked file points at
+  local, untracked notes (everything needed is in these docs and the README).
 
 ## Brand neutrality
 

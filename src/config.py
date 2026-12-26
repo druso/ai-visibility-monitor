@@ -39,7 +39,7 @@ def locate(environ, root):
 
 # CONFIG_DIR: the instance's configuration folder, what it tracks and how (docs/configuration.md). Every file in it is
 # optional: without seeds the tables start empty and are filled in the dashboard's Configuration page.
-# DATA_DIR (git-ignored): database, logs, raw responses. ENV_FILES: the .env files secret() reads, in order.
+# DATA_DIR (git-ignored): database, logs. ENV_FILES: the .env files secret() reads, in order.
 CONFIG_DIR, INSTANCE_DIR, DATA_DIR, DB_PATH, ENV_FILES = locate(os.environ, ROOT)
 PROMPTS_FILE = CONFIG_DIR / "prompts.csv"              # seed of prompts
 DOMAIN_TYPES_FILE = CONFIG_DIR / "domain_types.csv"    # seed of domain_labels: domain types and owners
@@ -112,9 +112,10 @@ DATABASE_URL = (os.environ["DATABASE_URL"].strip() or None) if "DATABASE_URL" in
 
 LOCATIONS = ["US"]  # the country the engines answer from, one code: no figure tells two countries apart
 SAMPLES_PER_PROMPT = 1
-MAX_ATTEMPTS = 5    # per collection job, the first included: collect.py --retry-failed stops after this
-POLL_ERROR_GRACE_S = 2 * 3600   # a collection job whose polls keep failing (network, HTTP 5xx) this long after it was
-                                 # submitted is failed as 'unanswered', so --retry-failed sends it again
+MAX_ATTEMPTS = 5    # per reply, the first included; then it is failed
+POLL_ERROR_GRACE_S = 2 * 3600   # a reply whose polls keep failing (network, HTTP 5xx) this long after it was sent counts
+                                 # as a failed attempt, and is sent again
+REPLY_WAIT_S = 24 * 3600        # so does one the provider hasn't given by then, whatever the polls say
 
 ENGINES = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode"]   # Perplexity isn't collected: docs/providers.md
 
@@ -124,13 +125,13 @@ ENGINES = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode"]   # Perp
 PERSPECTIVE = None
 
 # Scraping providers that collect the answers. Collection (collect.py, the tick) runs every provider here whose key is
-# set, each as its own run per day, so the dashboard can switch between them. What they spend is recorded, never
+# set, each its own collection, so the dashboard can switch between them. What they spend is recorded, never
 # limited: a used-up account waits for a new key (storage/alerts.py). Endpoints and datasets: connectors/<provider>.py.
 PROVIDERS = ["oxylabs", "brightdata"]
 
 # What each request costs, in the provider's unit (connectors/<provider>.py UNIT: Oxylabs USD, Bright Data credits).
-# Their replies carry no cost, so it is recorded from here when the reply arrives (responses.cost, jobs.cost of
-# fetch_page, source_redirects.cost); a changed price counts from then on. Oxylabs: list prices for ChatGPT, Gemini
+# Their replies carry no cost, so it is recorded from here when the reply arrives (replies.cost, jobs.cost of
+# fetch_page, reply_redirects.cost); a changed price counts from then on. Oxylabs: list prices for ChatGPT, Gemini
 # and AI Overview; AI Mode assumed to cost the same as ChatGPT; page prices are estimates (docs/providers.md, "Prices").
 PROVIDER_PRICES = {
     "oxylabs": {"chatgpt": 0.0015, "gemini": 0.0015, "google_ai_overview": 0.00135, "google_ai_mode": 0.0015,
@@ -186,15 +187,16 @@ def type_groups():
 
 # ---- Tick (src/tick.py, a cron service every 15 minutes) ---------------------------------------------------------------
 # The on/off switch is in the database (setting `scheduler`, storage/config_tables.py), started and paused from the
-# dashboard's Pipeline page. Off (the seed), a tick records its heartbeat and re-derives past data after a code change
+# dashboard's Pipeline page. Off (the seed), a tick records its heartbeat and brings past data up to date after a code change
 # (collection/derived.py), nothing else: no collection, no queue work, no API spend. `tick.py --force` ignores it.
 
 # A tick starts a collection when its slot is due: the last slot + collect_every_s, less tick.SLACK (at once if there
-# has been none; docs/deployment.md, "The tick"). Every tick retries the latest run's failed jobs (up to MAX_ATTEMPTS).
+# has been none; docs/deployment.md, "The tick"). What failed is sent again
+# by the next tick, up to MAX_ATTEMPTS.
 SCHEDULE = {
     "collect_every_s": 7 * 24 * 3600,     # weekly: the default; the app's setting `schedule` (Configuration › Schedule)
 }
-COLLECT_EVERY_DAYS = (1, 60)   # the interval's range, in whole days, here and in the app: a run is known by its date
+COLLECT_EVERY_DAYS = (1, 60)   # the interval's range, in whole days, here and in the app
 
 TICK = {
     "time_budget_s": 600,     # stop claiming queue jobs after this; the next tick carries on
@@ -271,21 +273,20 @@ REDIRECTS = {
     "obey_robots": True,
 }
 
-# Source health per engine (src/storage/health.py): a run whose answers lose their sources against the engine's own
-# earlier runs. Core constants, not settings.
+# Source health per engine (src/storage/health.py): a collection whose answers lose their sources against the engine's
+# own earlier ones, or whose replies can't be read. Core constants, not settings.
 SOURCE_HEALTH = {
-    "baseline_runs": 4,     # earlier runs whose median is the baseline
-    "min_runs": 2,          # baseline runs needed to judge a fall (a run with no sources needs one)
-    "min_answers": 10,      # done answers a run needs to be judged, or to count in a baseline
+    "baseline_runs": 4,     # earlier collections whose median is the baseline
+    "min_runs": 2,          # of them, needed to judge a fall (one with no sources needs one)
+    "min_answers": 10,      # answers a collection needs to be judged, or to count in a baseline
     "fall": 0.65,           # flagged under this share of the baseline (with sources, or sources per answer)
     "min_share": 0.2,       # judged only if it usually cites in at least this share of answers
-    "pending_grace_h": 48,  # a run with Google redirects still pending waits this long after it finished to be judged
 }
 
 # The page scraper (src/tasks/fetch_page.py, src/scraping/). The scrape list is pages cited (not only listed)
-# in answers from runs on or after `since`, minus aliases and skipped hosts (less what a site method reads).
+# in answers of collections on or after `since`, minus aliases and skipped hosts (less what a site method reads).
 SCRAPER = {
-    "since": "1970-01-01",                # ISO date: only answers from runs on or after it (default: all)
+    "since": "1970-01-01",                # ISO date: only answers collected on or after it (default: all)
     # No scheduled refetch: a fetched page is done; refetch by hand (scraper.py --refetch-page,
     # --versions to compare). A scheduled refetch of a dynamic page would make a new version and a new LLM analysis.
     "retry_after_days": [1, 3, 7],        # failed / blocked pages; then given up

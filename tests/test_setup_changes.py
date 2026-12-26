@@ -1,5 +1,5 @@
 """What we changed ourselves between two compared windows (metrics.setup_changes(), definitions.setup_text()): which
-runs count, which prompts and engines are reported, the sentence, the Overview page and the MCP server's get_metric.
+collections count, which prompts and engines are reported, the sentence, the Overview page and the MCP server's get_metric.
 Run with: .venv/bin/pytest"""
 import json
 
@@ -12,14 +12,14 @@ from analysis import mentions
 from dashboard import definitions
 from dashboard.queries import metrics as m
 from mcpserver import tools
-from storage import config_tables, db, health
+from storage import config_tables, db
 from tasks import analyse
 
-# Windows of 2 weeks: previous 2026-10-12 .. 2026-10-25, current 2026-10-26 .. 2026-11-08; one run a week.
+# Windows of 2 weeks: previous 2026-10-12 .. 2026-10-25, current 2026-10-26 .. 2026-11-08; one collection a week.
 F = m.Filters("oxylabs", "2026-11-08", 2)
 DATES = ["2026-10-13", "2026-10-20", "2026-10-27", "2026-11-03"]
 ENGINES = ("chatgpt", "gemini")
-STEADY = (1, 2, 7)      # prompts asked in every run: two non-branded, one naming Orchard Hall
+STEADY = (1, 2, 7)      # prompts asked in every collection: two non-branded, one naming Orchard Hall
 HALL, GATE = "Orchard Hall", "The Gatehouse"      # prompt 11 names The Gatehouse only
 
 
@@ -33,126 +33,116 @@ def con(request, tmp_path):
         yield c
 
 
-def add_run(con, date, prompts=STEADY, status="done", answers=None):
-    """A run asking these prompts (numbers) on both engines, each answer `done` unless `answers` says otherwise:
-    {(number, engine) or engine: status}."""
-    run = builders.run(con, date, status=status)
+def collect(con, date, prompts=STEADY, answers=None, **more):
+    """A collection asking these prompts (numbers) on both engines, each answered unless `answers` says otherwise:
+    {(number, engine) or engine: "no_answer" or the state of a reply without an answer}."""
+    collection = builders.collection(con, date, **more)
     for number in prompts:
         for engine in ENGINES:
-            came = (answers or {}).get((number, engine)) or (answers or {}).get(engine) or "done"
-            builders.answer(con, run, number, engine, status=came)
+            came = (answers or {}).get((number, engine)) or (answers or {}).get(engine)
+            if came in (None, "no_answer"):
+                builders.answer(con, collection, number, engine, has_answer=int(came is None))
+            else:
+                builders.reply(con, collection, number, engine, came)
     con.commit()
-    return run
+    return collection
+
+
+def fail(con, collection, where="1 = 1"):
+    con.execute(f"UPDATE replies SET status = 'failed', answer_id = NULL WHERE collection_id = ? AND {where}",
+                (collection,))
 
 
 def changes(con, key="visibility", f=F):
     return m.setup_changes(con, f, key, "orchard_hall" if key == "headline_rate" else None)
 
 
-def only_prompts(runs, **counts):
-    return {"runs": runs, "prompts": [{"number": int(k[1:]), "runs": n} for k, n in counts.items()], "engines": []}
+def only_prompts(total, **counts):
+    return {"collections": total, "prompts": [{"number": int(k[1:]), "collections": n} for k, n in counts.items()], "engines": []}
 
 
 # ---- Which prompts and engines ---------------------------------------------------------------------------------------
 
-def test_a_prompt_added_midway_is_reported_with_its_runs(con):
+def test_a_prompt_added_midway_is_reported_with_its_collections(con):
     for date, prompts in zip(DATES, (STEADY, STEADY, STEADY, (*STEADY, 3))):
-        add_run(con, date, prompts)
+        collect(con, date, prompts)
     assert changes(con) == only_prompts(4, p3=1)
     for key in m.METRICS:
         assert changes(con, key) == only_prompts(4, p3=1), key
 
 
-def test_nothing_is_said_when_everything_was_in_every_run(con):
+def test_nothing_is_said_when_everything_was_in_every_collection(con):
     for date in DATES:
-        add_run(con, date)
+        collect(con, date)
     assert [changes(con, key) for key in m.METRICS] == [None] * len(m.METRICS)
 
 
-def test_a_failed_answer_is_no_change_and_an_engine_that_failed_for_a_run_is(con):
+def test_a_failed_answer_is_no_change_and_an_engine_that_failed_for_a_collection_is(con):
     for date in DATES[:3]:
-        add_run(con, date)
-    last = add_run(con, DATES[3], answers={(1, "gemini"): "failed", (2, "gemini"): "no_answer"})
+        collect(con, date)
+    last = collect(con, DATES[3], answers={(1, "gemini"): "failed", (2, "gemini"): "no_answer"})
     assert changes(con) is None
-    con.execute("UPDATE responses SET status = 'failed' WHERE run_id = ? AND prompt_id = (SELECT id FROM prompts "
-                "WHERE number = 1)", (last,))
+    fail(con, last, "prompt_id = (SELECT id FROM prompts WHERE number = 1)")
     assert changes(con) is None                             # prompt 1 was asked, and prompt 2 brought Gemini back
-    con.execute("UPDATE responses SET status = 'failed' WHERE run_id = ? AND engine = 'gemini'", (last,))
-    assert changes(con) == {"runs": 4, "prompts": [], "engines": [{"engine": "gemini", "runs": 3}]}
+    fail(con, last, "engine = 'gemini'")
+    assert changes(con) == {"collections": 4, "prompts": [], "engines": [{"engine": "gemini", "collections": 3}]}
     assert changes(con, f=m.Filters("oxylabs", F.end, 2, engines=("chatgpt",))) is None     # not among the chosen
-    con.execute("UPDATE responses SET status = 'failed' WHERE run_id = ?", (last,))
-    assert changes(con) is None                             # nothing came back: the run doesn't count
+    fail(con, last)
+    assert changes(con) is None                             # nothing came back: the collection doesn't count
 
 
-def test_a_prompt_switched_off_or_out_of_the_groups_is_no_change(con):
+def test_a_prompt_switched_off_is_a_change_and_one_out_of_the_groups_is_not(con):
+    """The answers to a prompt switched off since stay in the figures."""
     for date, prompts in zip(DATES, ((*STEADY, 3, 5), (*STEADY, 3), STEADY, STEADY)):
-        add_run(con, date, prompts)
+        collect(con, date, prompts)
     con.execute("UPDATE prompts SET active = 0 WHERE number = 3")
-    assert changes(con) == only_prompts(4, p5=1)
-    assert changes(con, f=m.Filters("oxylabs", F.end, 2, groups=("A",))) is None            # 5 is in group B
+    assert changes(con) == only_prompts(4, p3=2, p5=1)
+    assert changes(con, f=m.Filters("oxylabs", F.end, 2, groups=("A",))) == only_prompts(4, p3=2)   # 5 is in group B
 
 
-# ---- Which runs ------------------------------------------------------------------------------------------------------
+# ---- Which collections ------------------------------------------------------------------------------------------------------
 
-def test_two_runs_on_one_day_are_two(con):
-    add_run(con, DATES[0])
-    add_run(con, DATES[2])
-    add_run(con, DATES[2], prompts=(1, 7))                  # a run by hand, for a few prompts only
+def test_two_collections_on_one_day_are_two(con):
+    collect(con, DATES[0])
+    collect(con, DATES[2])
+    collect(con, DATES[2], prompts=(1, 7), kind="manual")   # by hand, for a few prompts only
     assert changes(con) == only_prompts(3, p2=2)
 
 
-@pytest.mark.parametrize("open_run", [{"status": "running"}, {"answers": {(1, "gemini"): "queued"}},
-                                      {"status": "partial", "answers": {(1, "gemini"): "pending"}}])
-def test_an_unfinished_run_is_not_counted(con, open_run):
+@pytest.mark.parametrize("still", ["queued", "pending", "received"])
+def test_a_collection_under_way_is_not_counted(con, still):
     for date in DATES[:3]:
-        add_run(con, date)
-    late = add_run(con, DATES[3], (*STEADY, 3), **open_run)
+        collect(con, date)
+    late = collect(con, DATES[3], (*STEADY, 3), {(1, "gemini"): still}, ended_at=None)
     assert changes(con) is None
-    con.execute("UPDATE runs SET status = 'done' WHERE id = ?", (late,))
-    con.execute("UPDATE responses SET status = 'done' WHERE run_id = ?", (late,))
+    con.execute("UPDATE collections SET ended_at = ? WHERE id = ?", (DATES[3], late))
     assert changes(con) == only_prompts(4, p3=1)
 
 
-def test_a_run_in_which_nothing_came_back_is_not_counted_for_its_prompts_either(con):
+def test_a_collection_in_which_nothing_came_back_is_not_counted_for_its_prompts_either(con):
     for date, prompts in zip(DATES, (STEADY, (*STEADY, 3), (*STEADY, 3), (*STEADY, 3))):
-        add_run(con, date, prompts)
-    add_run(con, "2026-11-05", (*STEADY, 3), answers=dict.fromkeys(ENGINES, "failed"))
+        collect(con, date, prompts)
+    collect(con, "2026-11-05", (*STEADY, 3), answers=dict.fromkeys(ENGINES, "failed"))
     assert changes(con) == only_prompts(4, p3=3)
 
 
-def test_a_run_on_the_day_the_window_starts_is_in_it(con):
+def test_a_collection_on_the_day_the_window_starts_is_in_it(con):
     assert F.window.start == "2026-10-26"                   # a Monday
-    add_run(con, DATES[1])
-    add_run(con, F.window.start, (*STEADY, 3))
+    collect(con, DATES[1])
+    collect(con, F.window.start, (*STEADY, 3))
     assert changes(con) == only_prompts(2, p3=1)
 
 
-@pytest.mark.parametrize("key", ["visibility", "headline_rate"])
-def test_whether_a_run_is_finished_is_asked_per_run_not_per_answer(con, key):
-    """Asked in the query that reads the answers, it takes about a second on a database without statistics."""
-    asked = []
-
-    class Recorded:
-        def execute(self, sql, params=()):
-            asked.append(sql)
-            return con.execute(sql, params)
-    for date in DATES:
-        add_run(con, date)
-    m.setup_changes(Recorded(), F, key, "orchard_hall")
-    rule = [sql for sql in asked if health.FINISHED in sql]
-    assert len(rule) == 1 and "prompts" not in rule[0] and "r.engine" not in rule[0]
-
-
-def test_a_window_without_a_counted_run_has_nothing_to_compare(con):
-    assert changes(con) is None                             # no run at all
-    add_run(con, DATES[2])
-    add_run(con, DATES[3], (*STEADY, 3))
+def test_a_window_without_a_counted_collection_has_nothing_to_compare(con):
+    assert changes(con) is None                             # no collection at all
+    collect(con, DATES[2])
+    collect(con, DATES[3], (*STEADY, 3))
     assert changes(con) is None                             # none in the previous window
-    add_run(con, "2026-10-11")                              # the day before it starts
+    collect(con, "2026-10-11")                              # the day before it starts
     assert changes(con) is None
-    first = add_run(con, DATES[0], status="running")
+    first = collect(con, DATES[0], ended_at=None)
     assert changes(con) is None
-    con.execute("UPDATE runs SET status = 'done' WHERE id = ?", (first,))
+    con.execute("UPDATE collections SET ended_at = ? WHERE id = ?", (DATES[0], first))
     assert changes(con) == only_prompts(3, p3=1)
     assert changes(con, f=m.Filters("oxylabs", "2026-11-22", 2)) is None                    # none in the current one
 
@@ -161,7 +151,7 @@ def test_a_window_without_a_counted_run_has_nothing_to_compare(con):
 
 def test_a_new_branded_prompt_shows_where_branded_prompts_count(con):
     for date, prompts in zip(DATES, (STEADY, STEADY, STEADY, (*STEADY, 11))):
-        add_run(con, date, prompts)
+        collect(con, date, prompts)
     new = only_prompts(4, p11=1)
     assert changes(con, "ai_answer_rate") == new and changes(con) is None
     hall, gate = m.with_perspective(con, F, HALL), m.with_perspective(con, F, GATE)
@@ -171,9 +161,9 @@ def test_a_new_branded_prompt_shows_where_branded_prompts_count(con):
 
 def test_an_analysis_switched_on_midway_shows_for_the_headline_only(con):
     for date in DATES:
-        add_run(con, date)
+        collect(con, date)
     con.execute("UPDATE prompt_analyses SET since = ? WHERE prompt_id = (SELECT id FROM prompts WHERE number = 2)",
-                (DATES[2],))                                # the run of that day included
+                (DATES[2],))                                # the collection of that day included
     assert changes(con, "headline_rate") == only_prompts(4, p2=2)
     assert [k for k in m.METRICS if changes(con, k)] == ["headline_rate"]
     con.execute("UPDATE prompt_analyses SET since = ?", (DATES[2],))
@@ -182,9 +172,9 @@ def test_an_analysis_switched_on_midway_shows_for_the_headline_only(con):
 
 # ---- The sentence ----------------------------------------------------------------------------------------------------
 
-def said(prompts=(), engines=(), key="visibility", runs=7):
-    text = definitions.setup_text({"runs": runs, "prompts": [{"number": n, "runs": r} for n, r in prompts],
-                                   "engines": [{"engine": e, "runs": r} for e, r in engines]}, key)
+def said(prompts=(), engines=(), key="visibility", total=7):
+    text = definitions.setup_text({"collections": total, "prompts": [{"number": n, "collections": r} for n, r in prompts],
+                                   "engines": [{"engine": e, "collections": r} for e, r in engines]}, key)
     start, end = "**Our own set-up changed between these two windows:** ", ". Part of a change can come from that."
     assert text.startswith(start) and text.endswith(end)
     return text[len(start):-len(end)]
@@ -193,23 +183,23 @@ def said(prompts=(), engines=(), key="visibility", runs=7):
 def test_the_sentence():
     five = [(n, 2) for n in range(14, 19)]
     assert definitions.setup_text(None, "visibility") is None
-    assert said(five, [("chatgpt", 6)]) == ("prompts #14 to #18 were asked in 2 of 7 runs; "
-                                            "ChatGPT answered in 6 of 7 runs")
-    assert said([(3, 2), (9, 4), *five]) == ("prompts #3, #14 to #18 were asked in 2 of 7 runs; "
-                                             "prompt #9 was asked in 4 of 7 runs")
-    assert said([(1, 2), (2, 2), (7, 2)]) == "prompts #1, #2, #7 were asked in 2 of 7 runs"      # a range from three on
-    assert said([(1, 2), (2, 2), (3, 2)]) == "prompts #1 to #3 were asked in 2 of 7 runs"
-    assert said([(3, 1)]) == "prompt #3 was asked in 1 of 7 runs"
-    assert said(five, key="headline_rate") == "prompts #14 to #18 were analysed in 2 of 7 runs"
-    assert said(engines=[("google_ai_mode", 6)]) == "Google AI Mode answered in 6 of 7 runs"
+    assert said(five, [("chatgpt", 6)]) == ("prompts #14 to #18 were asked in 2 of 7 collections; "
+                                            "ChatGPT answered in 6 of 7 collections")
+    assert said([(3, 2), (9, 4), *five]) == ("prompts #3, #14 to #18 were asked in 2 of 7 collections; "
+                                             "prompt #9 was asked in 4 of 7 collections")
+    assert said([(1, 2), (2, 2), (7, 2)]) == "prompts #1, #2, #7 were asked in 2 of 7 collections"      # a range from three on
+    assert said([(1, 2), (2, 2), (3, 2)]) == "prompts #1 to #3 were asked in 2 of 7 collections"
+    assert said([(3, 1)]) == "prompt #3 was asked in 1 of 7 collections"
+    assert said(five, key="headline_rate") == "prompts #14 to #18 were analysed in 2 of 7 collections"
+    assert said(engines=[("google_ai_mode", 6)]) == "Google AI Mode answered in 6 of 7 collections"
 
 
 def test_the_sentence_stops_after_five_groups():
     counts = [(1, 1), (3, 2), (5, 3), (7, 4), (9, 5)]
     assert said(counts).count("asked in") == 5 and "more" not in said(counts)
-    text = said([*counts, (11, 6), (12, 6), (13, 7)], [("gemini", 6)], runs=8)
+    text = said([*counts, (11, 6), (12, 6), (13, 7)], [("gemini", 6)], total=8)
     assert text.count("asked in") == 5 and "#11" not in text
-    assert text.endswith("prompt #9 was asked in 5 of 8 runs; and 3 more prompts; Gemini answered in 6 of 8 runs")
+    assert text.endswith("prompt #9 was asked in 5 of 8 collections; and 3 more prompts; Gemini answered in 6 of 8 collections")
     assert said([*counts, (11, 6)]).endswith("; and 1 more prompt")
 
 
@@ -217,17 +207,16 @@ def test_the_sentence_stops_after_five_groups():
 
 def test_get_metric_gives_it_in_mode_compare_only(con):
     for date, prompts in zip(DATES, (STEADY, STEADY, STEADY, (*STEADY, 3))):
-        add_run(con, date, prompts)
+        collect(con, date, prompts)
     ask = dict(end=F.end, weeks=2)
     got = tools.get_metric(con, "visibility", **ask)["setup_changes"]
     assert got == {**only_prompts(4, p3=1), "text": definitions.setup_text(changes(con), "visibility")}
     assert json.loads(json.dumps(got)) == got
     head = tools.get_metric(con, "headline_rate", **ask)["setup_changes"]
-    assert "prompt #3 was analysed in 1 of 4 runs" in head["text"]
+    assert "prompt #3 was analysed in 1 of 4 collections" in head["text"]
     for mode in ("window", "trend"):
         assert "setup_changes" not in tools.get_metric(con, "visibility", mode=mode, **ask)
-    con.execute("UPDATE prompts SET active = 0 WHERE number = 3")
-    assert tools.get_metric(con, "visibility", **ask)["setup_changes"] is None
+    assert tools.get_metric(con, "visibility", end=DATES[1], weeks=1)["setup_changes"] is None
 
 
 def lines(tmp_path, monkeypatch, perspective=None):
@@ -256,10 +245,10 @@ def lines(tmp_path, monkeypatch, perspective=None):
 
 def test_the_overview_says_it_under_the_tiles_and_the_table(con, tmp_path, monkeypatch):
     for date in DATES[:3]:
-        add_run(con, date)
-    last = add_run(con, DATES[3])
-    answer = con.execute("SELECT MIN(id) FROM responses WHERE run_id = ?", (last,)).fetchone()[0]
-    con.execute("UPDATE responses SET answer_md = ? WHERE id = ?", (HALL, answer))
+        collect(con, date)
+    last = collect(con, DATES[3])
+    answer = con.execute("SELECT MIN(answer_id) FROM replies WHERE collection_id = ?", (last,)).fetchone()[0]
+    con.execute("UPDATE answers SET answer_md = ? WHERE id = ?", (HALL, answer))
     mentions.mentions(con, [answer])   # the table needs a brand
     con.commit()
     assert lines(tmp_path, monkeypatch) == []
@@ -278,5 +267,5 @@ def test_the_overview_says_it_under_the_tiles_and_the_table(con, tmp_path, monke
     assert lines(tmp_path, monkeypatch) == [
         everywhere, f"{label}: " + definitions.setup_text(changes(con, "headline_rate"), "headline_rate"),
         "AI answer rate: " + definitions.setup_text(changes(con, "ai_answer_rate"), "ai_answer_rate"), everywhere]
-    assert "prompts #3, #8 were asked in 1 of 4 runs" in lines(tmp_path, monkeypatch)[2]
+    assert "prompts #3, #8 were asked in 1 of 4 collections" in lines(tmp_path, monkeypatch)[2]
     assert lines(tmp_path, monkeypatch, GATE)[0].count("#3, #8") == 1          # 8 names another of our brands

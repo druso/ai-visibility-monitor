@@ -42,78 +42,81 @@ def page_facts(con, page_ids=None):
     for i in range(0, len(ids), BATCH):
         chunk = ids[i:i + BATCH]
         rows = con.execute(
-            "SELECT p.id, p.url, d.type AS domain_type, t.current_version_id AS version_id FROM pages p "
+            "SELECT p.id, p.url, d.type AS domain_type, t.current_text_id AS text_id FROM pages p "
             "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) LEFT JOIN domains d ON d.domain = p.domain "
             f"WHERE p.id IN ({_in(chunk)})", chunk).fetchall()
-        vids = [r["version_id"] for r in rows if r["version_id"]]
+        vids = [r["text_id"] for r in rows if r["text_id"]]
         versions = {v["id"]: v for v in con.execute(
-            "SELECT id, title, meta_types, published, text_md FROM page_versions "
+            "SELECT id, title, meta_types, published, text_md FROM page_texts "
             f"WHERE id IN ({_in(vids)})", vids)} if vids else {}
         out = []
         for r in rows:
-            v = versions.get(r["version_id"])
+            v = versions.get(r["text_id"])
             facts, content = dict.fromkeys(text.FIELDS), None
             if v is not None:
                 facts = text.text_facts(v["text_md"])
                 content = {"title": v["title"], "meta_types": json.loads(v["meta_types"] or "[]"),
                            "published": v["published"], "words": facts["words"],
                            "heading_brands": len(brand_mentions(text.heading_text(v["text_md"]), brands))}
-            out.append((r["id"], {"version_id": r["version_id"], **facts,
+            out.append((r["id"], {"text_id": r["text_id"], **facts,
                                   "page_type": pages.page_type(r["url"], r["domain_type"], content)[0]}))
-        _upsert(con, "page_facts", "page_id", ("version_id", "page_type", *text.FIELDS), out)
+        _upsert(con, "page_facts", "page_id", ("text_id", "page_type", *text.FIELDS), out)
     return len(ids)
 
 
 # ---- Answers -------------------------------------------------------------------------------------------------------
 
-def answer_facts(con, response_ids=None):
-    """(Re)write answer_facts for these answers, or all; answers not `done` get no row. The caller commits."""
-    if response_ids is None:
+def answer_facts(con, answer_ids=None):
+    """(Re)write answer_facts for these answers, or all that count; one without an answer in the reply gets no row. The
+    caller commits."""
+    if answer_ids is None:
         con.execute("DELETE FROM answer_facts")
-        ids = [r[0] for r in con.execute("SELECT id FROM responses WHERE status = 'done' ORDER BY id")]
+        ids = [r[0] for r in con.execute("SELECT answer_id FROM current_answers WHERE has_answer = 1 "
+                                         "ORDER BY answer_id")]
     else:
-        ids = list(response_ids)
+        ids = list(answer_ids)
         if ids:
-            con.execute(f"DELETE FROM answer_facts WHERE response_id IN ({_in(ids)})", ids)
+            con.execute(f"DELETE FROM answer_facts WHERE answer_id IN ({_in(ids)})", ids)
     n = 0
     for i in range(0, len(ids), BATCH):
         chunk = ids[i:i + BATCH]
-        out = [(a["id"], {"words": text.words(a["answer_md"]), "n_cited": a["n_cited"]}) for a in con.execute(
-            "SELECT r.id, r.answer_md, COUNT(s.id) AS n_cited FROM responses r "
-            "LEFT JOIN sources s ON s.response_id = r.id AND s.role = 'cited' "
-            f"WHERE r.status = 'done' AND r.id IN ({_in(chunk)}) GROUP BY r.id", chunk)]
-        _upsert(con, "answer_facts", "response_id", ("words", "n_cited"), out)
+        out = [(a["answer_id"], {"words": text.words(a["answer_md"]), "n_cited": a["n_cited"]}) for a in con.execute(
+            "SELECT a.answer_id, a.answer_md, COUNT(s.id) AS n_cited FROM current_answers a "
+            "LEFT JOIN sources s ON s.answer_id = a.answer_id AND s.role = 'cited' "
+            f"WHERE a.has_answer = 1 AND a.answer_id IN ({_in(chunk)}) GROUP BY a.answer_id, a.answer_md", chunk)]
+        _upsert(con, "answer_facts", "answer_id", ("words", "n_cited"), out)
         n += len(out)
     return n
 
 
 # ---- Sources -------------------------------------------------------------------------------------------------------
 
-def _days(run_date, published):
+def _days(collected_on, published):
     try:
-        d = (date.fromisoformat(run_date[:10]) - date.fromisoformat(published[:10])).days
+        d = (date.fromisoformat(collected_on[:10]) - date.fromisoformat(published[:10])).days
     except (TypeError, ValueError):
         return None
-    return d if d >= 0 else None     # a page version dated after the answer tells nothing about its age then
+    return d if d >= 0 else None     # a page dated after the answer tells nothing about its age then
 
 
-def source_facts(con, response_ids=None, page_ids=None):
-    """(Re)write source_facts for the sources of these answers, of these pages, or all. The caller commits."""
+def source_facts(con, answer_ids=None, page_ids=None):
+    """(Re)write source_facts for the sources of these answers, of these pages, or all, of the answers that count. The
+    caller commits."""
     where, args = "", []
-    if response_ids is not None:
-        args = list(response_ids)
-        where = f"WHERE s.response_id IN ({_in(args)})"
+    if answer_ids is not None:
+        args = list(answer_ids)
+        where = f"WHERE s.answer_id IN ({_in(args)})"
     elif page_ids is not None:
         args = list(page_ids)
         where = f"WHERE s.page_id IN ({_in(args)})"
-    if (response_ids is not None or page_ids is not None) and not args:
+    if (answer_ids is not None or page_ids is not None) and not args:
         return 0
     rows = con.execute(
-        "SELECT s.id, u.run_date, v.published FROM sources s "
-        "JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id JOIN pages p ON p.id = s.page_id "
-        "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) LEFT JOIN page_versions v ON v.id = t.current_version_id "
+        "SELECT s.id, a.collected_on, v.published FROM sources s "
+        "JOIN current_answers a ON a.answer_id = s.answer_id JOIN pages p ON p.id = s.page_id "
+        "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) LEFT JOIN page_texts v ON v.id = t.current_text_id "
         f"{where}", args).fetchall()
-    out = [(r["id"], {"age_days": _days(r["run_date"], r["published"])}) for r in rows]
+    out = [(r["id"], {"age_days": _days(r["collected_on"], r["published"])}) for r in rows]
     for i in range(0, len(out), 1000):
         _upsert(con, "source_facts", "source_id", ("age_days",), out[i:i + 1000])
     return len(out)
@@ -130,22 +133,22 @@ def page(con, page_id):
     source_facts(con, page_ids=ids)
 
 
-def answer(con, response_id):
+def answer(con, answer_id):
     """After an answer was extracted (and its mentions matched): the domains of its pages, organic results, offers, ads
     and places, facts for its pages that have none yet, its answer facts and its source facts. The caller commits."""
-    page_ids = [r[0] for r in con.execute("SELECT DISTINCT page_id FROM sources WHERE response_id = ?", (response_id,))]
+    page_ids = [r[0] for r in con.execute("SELECT DISTINCT page_id FROM sources WHERE answer_id = ?", (answer_id,))]
     domains.sync(con, [r[0] for r in con.execute(
-        "SELECT p.domain FROM sources s JOIN pages p ON p.id = s.page_id WHERE s.response_id = ? "
-        "UNION SELECT domain FROM organic_results WHERE response_id = ? "
-        "UNION SELECT o.domain FROM offers o JOIN products p ON p.id = o.product_id WHERE p.response_id = ? "
-        "UNION SELECT domain FROM ads WHERE response_id = ? UNION SELECT domain FROM places WHERE response_id = ?",
-        (response_id,) * 5)])
+        "SELECT p.domain FROM sources s JOIN pages p ON p.id = s.page_id WHERE s.answer_id = ? "
+        "UNION SELECT domain FROM organic_results WHERE answer_id = ? "
+        "UNION SELECT o.domain FROM offers o JOIN products p ON p.id = o.product_id WHERE p.answer_id = ? "
+        "UNION SELECT domain FROM ads WHERE answer_id = ? UNION SELECT domain FROM places WHERE answer_id = ?",
+        (answer_id,) * 5)])
     if page_ids:
         have = {r[0] for r in con.execute(f"SELECT page_id FROM page_facts WHERE page_id IN ({_in(page_ids)})",
                                           page_ids)}
         page_facts(con, [p for p in page_ids if p not in have])
-    answer_facts(con, [response_id])
-    source_facts(con, response_ids=[response_id])
+    answer_facts(con, [answer_id])
+    source_facts(con, answer_ids=[answer_id])
 
 
 def rebuild(con):

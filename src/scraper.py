@@ -1,7 +1,7 @@
 """Fetch the pages AI answers cite, extract their main text, and keep each distinct version.
 
 Queue task `fetch_page` (jobqueue.py, worked by tick.py): one job per page and due date. The scrape list is the
-`pages` cited (not only listed) by answers from runs on or after SCRAPER["since"],
+`pages` cited (not only listed) by answers collected on or after SCRAPER["since"],
 minus aliases; a page is due when new, when made due by hand (--refetch, --refetch-page, --retry-skipped), when a
 failed or blocked fetch's retry is due, or when an earlier run had no Oxylabs requests left for it (there is no
 scheduled refetch). Each claimed group is fetched in parallel
@@ -74,7 +74,7 @@ def print_status(con):
     for r in con.execute("SELECT COALESCE(status, 'not fetched') s, COUNT(*) n FROM pages GROUP BY 1 ORDER BY 2 DESC"):
         print(f"  {r['s']}: {r['n']}")
     v = con.execute("SELECT COUNT(*) n, COUNT(DISTINCT page_id) p, "
-                    "SUM(CASE WHEN word_count >= ? THEN 1 ELSE 0 END) usable FROM page_versions",
+                    "SUM(CASE WHEN word_count >= ? THEN 1 ELSE 0 END) usable FROM page_texts",
                     (cfg()["min_words"],)).fetchone()
     print(f"  {v['n']} versions of {v['p']} pages, {v['usable'] or 0} with ≥{cfg()['min_words']} words; "
           f"Oxylabs spend ${spend.jobs_this_month(con, llm=False):.3f} this month")
@@ -105,17 +105,17 @@ def page_ids(con, refs):
 def print_versions(con, ref):
     pid = page_ids(con, [ref])[0]
     page = con.execute("SELECT COALESCE(alias_of, id) AS id FROM pages WHERE id = ?", (pid,)).fetchone()
-    p = con.execute("SELECT id, url, status, current_version_id FROM pages WHERE id = ?", (page["id"],)).fetchone()
+    p = con.execute("SELECT id, url, status, current_text_id FROM pages WHERE id = ?", (page["id"],)).fetchone()
     print(f"Page {p['id']} {p['url']} ({p['status']})")
-    vs = con.execute("SELECT id, fetched_at, route, word_count, text_md FROM page_versions WHERE page_id = ? "
+    vs = con.execute("SELECT id, fetched_at, route, word_count, text_md FROM page_texts WHERE page_id = ? "
                      "ORDER BY id", (p["id"],)).fetchall()
     prev = None
     for v in vs:
         brands = [r[0] for r in con.execute("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id "
-                                            "WHERE m.version_id = ? ORDER BY m.first_pos", (v["id"],))]
-        analysed = [r[0] for r in con.execute("SELECT DISTINCT analysis FROM analysis_results WHERE version_id = ?",
+                                            "WHERE m.text_id = ? ORDER BY m.first_pos", (v["id"],))]
+        analysed = [r[0] for r in con.execute("SELECT DISTINCT analysis FROM analysis_results WHERE text_id = ?",
                                               (v["id"],))]
-        print(f"\nVersion {v['id']}{' (current)' if v['id'] == p['current_version_id'] else ''}: {v['fetched_at']}, "
+        print(f"\nVersion {v['id']}{' (current)' if v['id'] == p['current_text_id'] else ''}: {v['fetched_at']}, "
               f"{v['route']}, {v['word_count']} words; brands {brands or 'none'}; analysed by {analysed or 'none'}")
         if prev:
             d = diff.compare(prev["text"], v["text_md"])

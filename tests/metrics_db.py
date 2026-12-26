@@ -10,7 +10,7 @@ from tasks import analyse
 #   A2 gemini   done       "Rosewood Gardens, then Orchard Hall"  cites guide.example/x (a page naming Orchard Hall)
 #   A3 chatgpt  done       "Hidden Garden"                 no sources
 #   A6 gemini   done       "Orchard Hall Nightclub, Ohio"   orchard_hall analysis: false match on Orchard Hall
-#   A4 aio      no_answer
+#   A4 aio      no AI Overview shown
 #   A5 chatgpt  failed
 #   B1 chatgpt  done (branded prompt) "Orchard Hall"
 #   X1 chatgpt  done 2026-11-09 (next week, outside) "Orchard Hall"
@@ -26,16 +26,18 @@ def build(path):
     branded = c.execute("SELECT MIN(number) FROM prompts WHERE branded = 1").fetchone()[0]
     assert not c.execute("SELECT branded FROM prompts WHERE number = 1").fetchone()[0]
 
-    def answer(run, prompt, engine, status, text=None):
-        return builders.answer(c, run, prompt, engine, text, status=status)
+    def answer(collection, prompt, engine, status, text=None):
+        if status == "failed":
+            return builders.reply(c, collection, prompt, engine, "failed", error="boom")
+        return builders.answer(c, collection, prompt, engine, text, has_answer=int(status == "done"))
 
-    r, x = builders.run(c), builders.run(c, "2026-11-09")
+    r, x = builders.collection(c), builders.collection(c, "2026-11-09")
     ids = {
         "A1": answer(r, 1, "chatgpt", "done", "Visit the Orchard Hall, then Rosewood Gardens."),
         "A2": answer(r, 1, "gemini", "done", "Rosewood Gardens is calmer; the Orchard Hall is bigger."),
         "A3": answer(r, 1, "chatgpt", "done", "The Hidden Garden is old."),
         "A6": answer(r, 1, "gemini", "done", "The Orchard Hall Nightclub in Ohio is lovely."),
-        "A4": answer(r, 1, "google_ai_overview", "no_answer"),
+        "A4": answer(r, 1, "google_ai_overview", "no answer"),
         "A5": answer(r, 1, "chatgpt", "failed"),
         "B1": answer(r, branded, "chatgpt", "done", "The Orchard Hall is in Marlow."),
         "X1": answer(x, 1, "chatgpt", "done", "The Orchard Hall."),
@@ -59,7 +61,7 @@ def build(path):
     c.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) "
               "VALUES ('answer', ?, 'Orchard Hall', 'test', '2026-11-14')", (ids["A6"],))   # confirmed by hand
     # The SQLite search index (extraction fills it in the app); Postgres derives answer_tsv itself.
-    c.execute("INSERT INTO answers_fts (answer_md, response_id) SELECT answer_md, id FROM responses "
+    c.execute("INSERT INTO answers_fts (answer_md, answer_id) SELECT answer_md, id FROM answers "
               "WHERE answer_md != ''")
     c.commit()
     analysis.apply_config(c)

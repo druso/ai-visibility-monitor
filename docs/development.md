@@ -12,19 +12,20 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 `jobqueue.py` (the queue), `instance.py` (a configuration folder as a whole: its check, and
 [what an instance's own tests may use](testing.md#an-instances-own-tests)) and one package per layer. `scripts/`
 holds the maintainer's tools, which are not in the image: `release_check.py`
-([testing.md](testing.md#before-and-after-a-release)) and `check_neutral.py`
-([testing.md](testing.md#brand-neutrality)).
+([testing.md](testing.md#before-and-after-a-release)), `check_neutral.py`
+([testing.md](testing.md#brand-neutrality)) and `load_export.py` ([Loading an older
+export](#loading-an-older-export)).
 
 | Package | What it holds |
 |---|---|
 | `connectors/` | One module per external service: `oxylabs` (AI-engine jobs and page scrapes), `brightdata`, `azure_openai`, `web` (the direct route: SSRF guard, robots.txt, throttle), `retry`. Auth, endpoints, retries, prices; no database. |
-| `collection/` | Collection runs (`runs.py`: plan, submit, poll, store), one adapter per provider, `derived.py` (re-derivation after a version change), `redirects.py` (Google's source redirects). |
-| `extraction/` | Raw reply → answer, sources, quotes, organic results, products, ads, places, search queries (`store.py`), through one parser per provider (`parsers/`, each with its extractor versions); what a parser returns is `model.py`. |
-| `analysis/` | Rebuildable analyses of extracted data: brand mentions, the brands of products, ads and places, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
+| `collection/` | Collections and their replies (`replies.py`: open, send, poll, store, end), one adapter per provider, `reading.py` (a stored reply → an answer with its analyses), `redirects.py` (Google's source redirects), `derived.py` (what is rebuilt when a rule changes). |
+| `extraction/` | Raw reply → answer, sources, quotes, organic results, products, ads, places, search queries (`store.py`), through one parser per provider (`parsers/`, each with its version per engine); what a parser returns is `model.py`. |
+| `analysis/` | Rebuildable analyses of the answers that count: brand mentions, the brands of products, ads and places, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`), configuration tables, failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables, failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -57,7 +58,7 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
   `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `dashboard/queries/`, `stats.py` and
   `definitions.py` never import Streamlit. When it fails, move the code to the right layer; don't widen the rule.
 - **Adding a provider** = a connector, a collection adapter and a parser, one line in each of
-  `connectors.PROVIDERS`, `collection.runs.PROVIDERS` and `extraction.parsers.PARSERS`, its name in
+  `connectors.PROVIDERS`, `collection.replies.PROVIDERS` and `extraction.parsers.PARSERS`, its name in
   `config.PROVIDERS` and its prices in `config.PROVIDER_PRICES`. **Adding an engine** = its name in `config.ENGINES` (a provider collects only the engines in
   both that list and its connector's `ENGINES`); per provider, its endpoint or dataset and payload in the connector's
   `ENGINES` and its price in `config.PROVIDER_PRICES`, its branch in the provider's parser (`parse()`) with an entry in that module's
@@ -75,11 +76,11 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
   - Our tunable choices: `config.py` (`ENGINES`, `LOCATIONS`, `MAX_ATTEMPTS`, `SCHEDULE`, `TICK`, `TASKS`,
     `SCRAPER`, `LLM_MODELS`, `LLM_BATCH`), and the prices (`PROVIDER_PRICES`, `LLM_PRICES`), which change without the
     code.
-  - Constants of one stage: that module (`POLL_EVERY_S`, `POLL_TIMEOUT_S` in `collection/runs.py`, `BATCH` in
+  - Constants of one stage: that module (`POLL_EVERY_S`, `POLL_TIMEOUT_S` in `collection/replies.py`, `BATCH` in
     `collection/brightdata.py`, each task's `TASK` and `VERSION`, the parsers' `VERSION`s).
 - **Terms** are defined in [database.md](database.md#concepts) and used in that sense everywhere: a *source* is any
   use of a page, *cited* only the role `cited`; a *mention* is a tracked brand named in a text, never a link.
-  `page_versions.links` are a page's outbound links, not sources.
+  `page_texts.links` are a page's outbound links, not sources.
 - **Nothing brand- or industry-specific in code or views.** The brands, prompts and labels are configuration; one
   deployment tracks one brand set. **The core has no list of categories,** not even a neutral one: site types, their groups
   and an industry's words are declared by the instance ([configuration.md](configuration.md#site-types)). Code that treats
@@ -109,15 +110,22 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
 
 - **One code path for both engines** (`storage/db.py`): `DATABASE_URL` set → Postgres through `PgConnection`, which
   takes SQLite-style SQL (`?` placeholders, rewritten to `%s`; a literal `%` is escaped for you); otherwise SQLite at
-  `config.DB_PATH`, created if missing. `DATABASE_URL=` (empty) forces SQLite.
-  The data folder is the instance folder's `data/` when `GEO_CONFIG_DIR` names one, else the checkout's `data/`;
-  `GEO_DATA_DIR` / `GEO_DB` override the data folder and the SQLite path
-  ([configuration.md](configuration.md#several-instances-on-one-checkout)).
-- **SQL both accept:** `?` placeholders, `ON CONFLICT`, `RETURNING`, `md5()` (registered on SQLite). No
-  `INSERT OR IGNORE`, no `lastrowid`, no SQLite date functions (compute dates in Python).
-- **Never `INSERT OR REPLACE`:** it deletes and re-inserts, giving a new id and breaking references. Upsert with
-  `ON CONFLICT … DO UPDATE … RETURNING id`, then delete the rows whose id wasn't returned.
-- `db.savepoint(con)` runs a block whose writes are rolled back alone if it raises (used for per-item guards).
+  `config.DB_PATH`, created if missing. `DATABASE_URL=` (empty) forces SQLite. The data folder is the instance folder's
+  `data/` when `GEO_CONFIG_DIR` names one, else the checkout's `data/`; `GEO_DATA_DIR` / `GEO_DB` override the data
+  folder and the SQLite path ([configuration.md](configuration.md#several-instances-on-one-checkout)).
+- **SQL both accept:** `?` placeholders, `ON CONFLICT`, `RETURNING`, `md5()` (registered on SQLite). No `INSERT OR
+  IGNORE`, no `lastrowid`, no SQLite date functions (compute dates in Python).
+- **Never `INSERT OR REPLACE`:** it deletes and re-inserts, giving a new id and breaking references. Upsert with `ON
+  CONFLICT … DO UPDATE … RETURNING id`.
+- **Replies and answers are never rewritten.** What a provider sent (`replies.raw_json`) is stored once; an answer and
+  its parts are inserted once, by `extraction/store.py` alone, and a new reading is a new answer. `tests/test_layout.py`
+  fails on a statement that changes or deletes them, and names the modules that may write each of these tables.
+- **Read answers through `current_answers`** ([database.md](database.md#tables)), never `answers` or `replies` joined by
+  hand: it holds the answer that counts of each reply. A figure adds `ended_at IS NOT NULL`. The same test names the few
+  modules that read the tables themselves; those that need every question, whatever became of it, take
+  `storage.health.QUESTIONS`.
+- `db.savepoint(con)` runs a block whose writes are rolled back alone if it raises (used for per-item guards). It raises
+  `db.TransactionLost` instead when the whole transaction is gone (a dropped connection).
   `db.pipeline(con)` batches many writes into few round trips on Postgres.
 - **No transaction is open while the code waits** on anything outside the database: a provider, a page, an LLM, a pool
   of calls, a pause. On Postgres any `SELECT` opens one, and it keeps its locks until the next commit: a slow provider
@@ -135,51 +143,67 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
     after `LOCK_TRIES` tries it raises `SchemaBusy` with nothing changed
     ([deployment.md](deployment.md#upgrading-the-schema)). On SQLite in steps, each safe to run again;
   - higher (an older version of the code, after a newer one): it leaves the database alone and prints a line.
-- **After any change to `schema.sql` or `schema_pg.sql`,** raise `SCHEMA_VERSION`, or a database that has the current one
-  never gets it. `tests/test_schema.py` pins the version next to a hash of both files, and checks that the two define
-  the same. Both files and [database.md](database.md) change together, and applying a file again must be harmless.
-- **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version` and `domain_types`: a copy
-  gets its own, the latter from the configuration it is opened with).
+- **After any change to `schema.sql` or `schema_pg.sql`,** raise `SCHEMA_VERSION`, or a database that has the current
+  one never gets it. `tests/test_schema.py` pins the version next to a hash of both files, and checks that the two
+  define the same. Both files and [database.md](database.md) change together, and applying a file again must be
+  harmless.
+- **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version` and `domain_types`: a
+  copy gets its own, the latter from the configuration it is opened with).
 - **No migrations.** Applying the schema adds the tables, views and indexes a database lacks (`CREATE … IF NOT EXISTS`)
   and never changes a table it has. A release that changes one starts from an empty database: an older one is refused
-  before anything is written to it, and [its export replayed](#replaying-old-data). `db.ensure_schema()` knows it by its
-  shape, a column every earlier release had, not by its version, which may have been deleted to
-  [apply the schema again](deployment.md#upgrading-the-schema). So a change to an existing table also makes that check
-  tell the table of before apart.
+  before anything is written to it, and [its export loaded](#loading-an-older-export). `db.ensure_schema()` knows it by
+  the table `responses`, which every earlier release had, not by its version, which may have been deleted to [apply the
+  schema again](deployment.md#upgrading-the-schema). So a change to an existing table also makes that check tell the
+  table of before apart.
 - A view the Postgres schema recreates loses its grants: re-grant it in `schema_pg.sql`
   ([mcp.md](mcp.md#the-database-roles)).
 - Values from a DataFrame row are numpy types: cast them (`int()`, `float()`) before passing them as SQL parameters.
 
 ## Collection
 
-`collection/runs.py`, CLI `collect.py`; the tick calls the same functions ([deployment.md](deployment.md#the-tick)).
+`collection/replies.py`, CLI `collect.py`; the tick calls the same functions ([deployment.md](deployment.md#the-tick)).
+What each state of a reply means: [database.md](database.md#reply).
 
-- **One run per provider per day.** A finished day is skipped, an interrupted one resumed, and a day's run lacking
-  jobs for newly added engines or prompts is topped up. A provider without a key is skipped.
-- **Polling:** up to `POLL_TIMEOUT_S` (4 h) per call, every `POLL_EVERY_S`; every call also polls pending jobs of
-  earlier runs. A job that answers "still running" has no limit. Only poll *errors* have a grace period: a job whose
-  polls keep failing (network, 429/5xx) for `config.POLL_ERROR_GRACE_S` (2 h) after submission is failed
-  `unanswered: …` and sent again by the retry.
-- **`--retry-failed`** re-queues the failed jobs of each provider's latest run (any date) while
-  `responses.attempts < config.MAX_ATTEMPTS`, resumes that run, and never starts a new one. It skips a failed response
-  that has a reply (error `parse: …`): that one is re-extracted after a parser fix, never bought again.
-- **Adapters** (`collection/oxylabs.py`, `collection/brightdata.py`) give each provider the same shape:
-  `submit(rows) -> [(response_id, request_id, error)]` and `fetch(request_id, rows) -> None` while running, else
-  `[(response_id, raw reply, error)]`. Oxylabs: one job per row, 8 in parallel. Bright Data: one snapshot per engine
-  per `BATCH` prompts.
-- **Failures stay with their item:** `store_result()` commits the raw reply before extracting, so a parser exception
-  fails only that answer (`parse: …`). An unreachable provider leaves rows `queued`/`pending` without using an
-  attempt. A rejected key or a used-up quota: the first submit goes alone, so the others aren't sent; the provider is
-  skipped for the rest of the tick, its rows untouched, and `storage/alerts.py` records it (with its reason, "key
-  rejected" or "quota used up") for the Pipeline page until a call works. Each tick then sends one request.
+- **Opening** (`open_collections()`): one collection per provider with a key, with a `queued` reply per prompt × engine
+  × location × sample. The provider's earlier collections give up what they still wait for (`close_older()`). The tick
+  opens `scheduled` ones, for a slot; `collect.py` a `manual` one, dated now, so on a scheduled day both are made and
+  both count. The same provider, kind and time is never opened twice.
+- **Sending** (`submit_queued()`): what is `queued` in the provider's latest collection, for the first time or again. A
+  question of an older one, queued by hand while the next collection opened, isn't sent: every poll fails such ones
+  (`fail_unsent()`).
+- **Polling** (`poll_pending()`): every reply under way, whatever its collection, every `POLL_EVERY_S`; the tick for
+  `TICK["collect_poll_s"]`, `collect.py` for up to `POLL_TIMEOUT_S` (4 h). Two limits: polls that keep failing (network,
+  429/5xx) for `config.POLL_ERROR_GRACE_S` (2 h) after it was sent, and `config.REPLY_WAIT_S` (24 h) for any reply, also
+  when its provider can't be polled (`expire()`). Past either, the attempt has failed.
+- **Trying again** needs no command: a failed attempt puts the reply back to `queued` while `attempts <
+  config.MAX_ATTEMPTS` and its collection is the provider's latest. `collect.py` sends it again itself, else the next
+  tick does; `collect.py --resume` works on what is under way without opening a collection.
+- **Adapters** (`collection/oxylabs.py`, `collection/brightdata.py`) give each provider the same shape: `submit(rows) ->
+  [(reply_id, request_id, error)]` and `fetch(request_id, rows) -> None` while running, else `[(reply_id, raw reply,
+  error)]`. Oxylabs: one job per row, 8 in parallel. Bright Data: one snapshot per engine per `BATCH` prompts.
+- **Stored, then read.** `received()` commits the raw reply before anything reads it, so a killed process or a parser
+  that fails never loses it or buys it again. `reading.read()` is the one place collection calls extraction and
+  analysis: `extract()`, then brand matches and light analyses for that answer, in one savepoint. A reply the parser
+  can't read (`extraction.Unreadable`) is `unreadable`, and the others go on.
+- **An error that isn't the reply's** (a deadlock, a brand deleted since the brands were loaded, a bug after the parser)
+  leaves it `received`, with the reason in `error` and nothing of the answer, and the tick ends as an error.
+  `read_received()`, at the start of every tick, reads it again, and what a killed process left. The provider's next
+  collection is the last try (`read_last()`): what still fails then is `unreadable`, so its collection can end. A reply
+  that had been read before keeps its answer. After `db.TransactionLost` nothing is marked: the error ends the process,
+  and the next tick reads the reply.
+- **Ending** (`end()`): run after every step that can finish a reply; it sets `ended_at` once none is `queued`,
+  `pending` or `received`. Figures and LLM analyses take a collection from then on.
+- **An unreachable provider** leaves rows `queued`/`pending` without using an attempt. A rejected key or a used-up
+  quota: the first submit goes alone, so the others aren't sent; the provider is skipped for the rest of the tick, its
+  rows untouched, and `storage/alerts.py` records it (with its reason, "key rejected" or "quota used up") for the
+  Pipeline page until a call works. Each tick then sends one request.
 - **Giving up on Oxylabs for this tick:** after `GIVE_UP_AFTER` (8) submits in a row refused as unreachable or failing,
   each after its own retries, the rest aren't sent: they stay `queued` without using an attempt, and the next tick sends
   them. An accepted submit starts the count again. So an outage costs a tick a few minutes, whatever the number of rows.
-- `store_result()` is the one place collection calls extraction and analysis: `extract()`, then brand matches and light
-  analyses for that answer.
-- **Costs:** `storage.spend.charge()` adds each finished attempt's price to `responses.cost`. An adapter's `fetch()`
+- **Costs:** `storage.spend.charge()` adds each finished attempt's price to `replies.cost`. An adapter's `fetch()`
   returns the raw reply together with an error when the reply was delivered, so paid, but must be collected again; no
-  reply means nothing to pay. What is recorded: [deployment.md](deployment.md#spending).
+  reply means nothing to pay. On the last attempt such a reply is stored and read for what it holds. What is recorded:
+  [deployment.md](deployment.md#spending).
 
 ## Connectors
 
@@ -201,44 +225,47 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
 `extraction/`: `parsers.parse(provider, engine, raw)` returns an `Answer` (`model.py`): the text, the model, and typed
 lists of what the reply holds. One module per provider (`parsers/oxylabs.py`, `parsers/brightdata.py`), pure, the only
 place that knows the shape of its replies; what belongs to an engine whoever scrapes it is in `parsers/google.py` and
-`parsers/chatgpt.py`, helpers in `parsers/common.py`. `store.py` stores an `Answer` and knows no provider.
+`parsers/chatgpt.py`, helpers in `parsers/common.py`. `extraction.read()` raises `Unreadable` for a reply without the
+text it should have: only an AI Overview can have none, when the page's organic results came with the reply. `store.py`
+stores an `Answer` and knows no provider.
 
-- **A parser says what it can't tell.** `COVERS` declares, per engine, the objects its replies hold and the date of
-  the first reply known to hold them (none: only documented); `Answer.not_told` lists those one reply couldn't tell. A
-  role is never guessed: when a reply doesn't settle it, the sources have role NULL and `cited` is in `not_told`.
-- **`COVERS` is the truth, the `coverage` table its copy,** for SQL. `store.write_coverage()` rewrites it at the start of
-  `extract_all()`, which every rebuild, restore and replay goes through; the declarations are part of
-  `collection.derived.code_version()`, so a change to one alone makes the next tick rebuild.
-- **Extraction is not analysis.** `store.extract()` runs once per answer: it merges the uses of a page (`url_key`)
-  into one row of `sources`, with its `quotes`, adds new pages to `pages` (never deleted or rewritten: the
-  scraper's state hangs off it), and writes Google organic results to `organic_results` (SEO, never in `sources`).
-  Products, offers, ads, places and search queries go to their own tables, numbered in the reply's order; their URLs
-  add no page.
-  `analysis/` never writes extracted rows.
-- **Rows keep their ids:** every row is upserted on its natural key. `extracted_hash` is the first 16 hex characters
-  of the sha1 of the canonical JSON of the whole extraction; an unchanged re-extraction only updates
-  `extractor_version` and writes nothing else.
+- **A parser says what it can't tell.** `COVERS` declares, per engine, the objects its replies hold and the date of the
+  first reply known to hold them (none: only documented); `Answer.not_told` lists those one reply couldn't tell. A role
+  is never guessed: when a reply doesn't settle it, the sources have role NULL and `cited` is in `not_told`.
+- **`COVERS` is the truth, the `coverage` table its copy,** for SQL. `store.write_coverage()` makes it equal at the
+  start of every process that reads replies or shows figures (the tick, the app, `collect.py`, `rebuild.py`).
+- **Extraction is not analysis.** `store.extract()` writes a new answer: it merges the uses of a page (`url_key`) into
+  one row of `sources`, with its `quotes`, adds new pages to `pages` (never deleted or rewritten: the scraper's state
+  hangs off it), and writes Google organic results to `organic_results` (SEO, never in `sources`). Products, offers,
+  ads, places and search queries go to their own tables, numbered in the reply's order; their URLs add no page. Then
+  `replies.answer_id` names it. `analysis/` never writes extracted rows.
 - **Google's source redirects** (`google.com/goto`, [providers.md](providers.md#ai-mode)) need a request, which
-  extraction never makes. The parsers return them as they are; `extract()` swaps each for its page as far as
-  `source_redirects` knows it, and records the others there as `pending`. `collection/redirects.py` `resolve()`, called
-  by the tick (up to `TICK["redirects_s"]`) and by `collect.py`, looks them up, newest answers first: a direct GET that
-  reads only `Location`, and Oxylabs' page endpoint, in the order `REDIRECTS["proxy"]`
-  gives; nothing while `REDIRECTS["obey_robots"]` is on, since Google's robots.txt disallows them
-  ([configuration.md](configuration.md#proxy-and-robotstxt)). An answer's redirects are all looked up first, then stored
-  in one transaction with the answer extracted again, its brand matches and light analyses. One attempt per call,
-  `MAX_ATTEMPTS` in all, then `failed`. When no route can be used, it stops without using an attempt.
+  extraction never makes. The parsers return them as they are; `extract()` records new ones in `reply_redirects` as
+  `pending` and writes no answer: the reply waits as `received`. `collection/redirects.py` `resolve()`, called by the
+  tick (up to `TICK["redirects_s"]`) and by `collect.py`, looks them up, newest replies first: a direct GET that reads
+  only `Location`, and Oxylabs' page endpoint, in the order `REDIRECTS["proxy"]` gives. One attempt per call,
+  `MAX_ATTEMPTS` in all, then `failed`. Once a reply's redirects are all looked up it is read, once, with the pages they
+  lead to. When no route can be used, it stops without using an attempt, and they wait for the next call.
+- **A redirect not looked up is `given_up`,** and its reply read without that source: at once while
+  `REDIRECTS["obey_robots"]` is on, since Google's robots.txt disallows them
+  ([configuration.md](configuration.md#proxy-and-robotstxt)), else when the provider's next collection starts. A reply
+  that arrives after that start has no such moment to wait for: its redirects are given up as soon as no route can be
+  used, and a lookup that fails keeps its `MAX_ATTEMPTS`, one per tick. When every page a reply cites is a redirect
+  without a page, `not_told` says that it doesn't tell its cited pages, so it is in no citation figure instead of
+  counting as an answer that cites nothing.
 - **After changing a parser,** bump its engine's number in that parser module's `VERSION` (for `google.py` and
   `chatgpt.py`: their engines' numbers in every provider's module; for `common.py`, `model.py` and `store.by_page()`:
-  `parsers/common.py`'s `VERSION`). `extractor_version` is `c<common>.e<engine>`. Then:
-  1. `python src/rebuild.py extract --dry-run`: re-extracts the stale answers and rolls back, printing how many are
-     unchanged, changed and failed, sources added and removed, and analysed answers that would be analysed again;
-  2. `python src/rebuild.py extract` (or let the tick do it: `collection/derived.py`). Only that version's answers
-     are re-read; those whose answer text changed are analysed again by the LLM analyses (a sources-only change
-     isn't). One answer that fails is marked `parse: …` and the others go on.
-- **Parser bugs are the biggest accuracy risk:** keep fixtures per engine (`tests/fixtures/`) and bump the version
-  with every fix.
-- **`url_key()`** (`common/urls.py`) must stay stable ([database.md](database.md#tables)). It raises `ValueError` on an unreadable URL (bad port, broken IPv6 brackets); the parsers drop such
-  URLs.
+  `parsers/common.py`'s `VERSION`). `parser_version()` is `c<common>.e<engine>`. New replies are read with it; the
+  stored ones stay as they were read until you ask, never by the tick:
+  1. `python src/rebuild.py extract --dry-run`: reads again the replies another version read, and the unreadable ones,
+     and rolls back, printing how many texts would change and how many sources are added and removed;
+  2. `python src/rebuild.py extract` writes a new answer for each, which counts from then on (`--all`: every reply). The
+     earlier answers stay, with their LLM results, and count no more: the analyses read the new ones, which costs a
+     request each. A reply the new parser can't read keeps the answer it had.
+- **Parser bugs are the biggest accuracy risk:** keep fixtures per engine (`tests/fixtures/`) and bump the version with
+  every fix.
+- **`url_key()`** (`common/urls.py`) must stay stable ([database.md](database.md#tables)). It raises `ValueError` on an
+  unreadable URL (bad port, broken IPv6 brackets); the parsers drop such URLs.
 - Provider-specific reply quirks are in [providers.md](providers.md); how Google answer text is read in
   [database.md](database.md#google-answer-text-oxylabs).
 
@@ -247,7 +274,7 @@ place that knows the shape of its replies; what belongs to an engine whoever scr
 `analysis/light.py` (`domains.py`, `pages.py`, `text.py`); what they compute is in
 [database.md](database.md#light-analyses).
 
-- **Where they run:** `light.answer()` from `collection.runs.store_result()`, `light.page()` after each page fetch,
+- **Where they run:** `light.answer()` from `collection.reading.read()`, `light.page()` after each page fetch,
   `light.rebuild()` in full (`rebuild.py light`, the tick after a version change, `apply_config()`).
 - **Version** = `light.VERSION` + a hash of the `brands` and `domain_labels` tables and of the declared types and
   words. Bump `VERSION` after changing a
@@ -309,55 +336,55 @@ there). The module docstring describes the cycle; the rules a task must respect:
 Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/`, the direct route in
 `connectors/web.py`, settings in `config.SCRAPER`, CLI `scraper.py`.
 
-- **The scrape list:** pages with role `cited` (not only `listed`) in answers from runs on or after
-  `SCRAPER["since"]`, not aliases (an alias's citations count for the page it points to). A new kind of page to fetch
-  is its own explicit rule there. One job per page and due date (`<page id>:<next_fetch>`, or `<page id>:new` without
-  one), ordered round-robin by domain (`scatter()`).
+- **The scrape list:** pages with role `cited` (not only `listed`) in answers that count, of collections on or after
+  `SCRAPER["since"]`, not aliases (an alias's citations count for the page it points to). A new kind of page to fetch is
+  its own explicit rule there. One job per page and due date (`<page id>:<next_fetch>`, or `<page id>:new` without one),
+  ordered round-robin by domain (`scatter()`).
 - **A fetched page is done:** nothing refetches on a schedule. `refetch()` (`scraper.py --refetch-page <id or url>`)
-  makes it due; unchanged text reuses the version, changed text is a new version,
-  analysed again. `scraper.py --versions <page>` prints a page's versions and how each differs from the previous.
+  makes it due; unchanged text reuses the version, changed text is a new version, analysed again. `scraper.py --versions
+  <page>` prints a page's versions and how each differs from the previous.
 - **An alias refetched by hand** asks for its own address, not its target's: `leave_target()` makes it a page of its own
   again (with the text it had itself, if any), and the fetch decides: an alias again if it still leads there, `gone`, or
   a page with its own text. One that no answer cites stays an alias, since it isn't on the scrape list. An address of a
   video or thread refetches the page that holds the text.
 - **Per page:** its site's method, if one reads it ([below](#site-methods)). Otherwise: skip rules (social hosts in
   `skip_hosts`, PDFs and other files, `skipped:*`) → SSRF check → robots.txt → routes.
-- **Routes** escalate `direct` → `oxylabs` → `oxylabs_js` (`SCRAPER["proxy"]`: `never` keeps only `direct`, `first`
-  puts it last). The site's own status decides on each of them, before anything of the page is read, so an error page
-  is never stored nor makes an alias: 401/403/429 or a challenge page is blocked, any other error failed → the next
-  route; 404/410 → `gone`. An Oxylabs reply that names no status is judged by its text, and `http_status` stays NULL.
-  Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no route does better;
-  a 404/410 there is `gone` all the same. A domain where direct was blocked twice starts at the route that worked
+- **Routes** escalate `direct` → `oxylabs` → `oxylabs_js` (`SCRAPER["proxy"]`: `never` keeps only `direct`, `first` puts
+  it last). The site's own status decides on each of them, before anything of the page is read, so an error page is
+  never stored nor makes an alias: 401/403/429 or a challenge page is blocked, any other error failed → the next route;
+  404/410 → `gone`. An Oxylabs reply that names no status is judged by its text, and `http_status` stays NULL. Thin text
+  (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no route does better; a 404/410
+  there is `gone` all the same. A domain where direct was blocked twice starts at the route that worked
   (`domains.route`); `SCRAPER["domain_routes"]` presets some, and an instance adds its own.
-- **Routes that can't be used** (no Oxylabs key, `--direct-only`, `proxy: never`, a `max_oxylabs_per_run` of 0) aren't in
-  the list (`routes()`), and a site that would start at one starts at the first there is: every page has a route.
+- **Routes that can't be used** (no Oxylabs key, `--direct-only`, `proxy: never`, a `max_oxylabs_per_run` of 0) aren't
+  in the list (`routes()`), and a site that would start at one starts at the first there is: every page has a route.
 - **Put off:** Oxylabs routes run within the run's allowance (`max_oxylabs_per_run`). When it is used up before a route
   a page still needed, the page is *deferred*, also after a refused direct request: it keeps its status (NULL if it was
-  never fetched), uses no attempt and is due for the next run. A thin text already in hand is stored instead. A page that
-  had a whole run's allowance to itself isn't put off, since no later run has more for it. When Oxylabs refuses the
+  never fetched), uses no attempt and is due for the next run. A thin text already in hand is stored instead. A page
+  that had a whole run's allowance to itself isn't put off, since no later run has more for it. When Oxylabs refuses the
   account, the pages it refused or kept from a route give their jobs back, unless another route reads them.
-- **Challenge pages** count as blocked: on an error status, a challenge pattern anywhere in the page's start; on a
-  200, only in its `<title>` (real pages mention captchas).
-- **Retries:** a failed or blocked page is retried by the sweep after 1, 3, 7 days (`retry_after_days`), then given
-  up. A failed name lookup is such a failure, on the page's address or on a redirect's, and no other route is asked for
-  it. The Pipeline page lists those given up and makes them due for one more fetch. Fetch errors are stored on the
-  page and never raise. Queue retries (`max_attempts` 2) are only for crashes.
+- **Challenge pages** count as blocked: on an error status, a challenge pattern anywhere in the page's start; on a 200,
+  only in its `<title>` (real pages mention captchas).
+- **Retries:** a failed or blocked page is retried by the sweep after 1, 3, 7 days (`retry_after_days`), then given up.
+  A failed name lookup is such a failure, on the page's address or on a redirect's, and no other route is asked for it.
+  The Pipeline page lists those given up and makes them due for one more fetch. Fetch errors are stored on the page and
+  never raise. Queue retries (`max_attempts` 2) are only for crashes.
 - **Direct route limits:** 15 s timeout, ≤5 redirects followed by hand, 4 tries (network errors, 5xx, 429/503 with
-  `Retry-After` up to 60 s, longer gives up), 5 MB (`skipped:too_large`), browser-like headers from a small pool of
-  user agents, at least 1.5 s between requests to one host (slot reserved under a lock), 5 workers, 40 pages per claim.
+  `Retry-After` up to 60 s, longer gives up), 5 MB (`skipped:too_large`), browser-like headers from a small pool of user
+  agents, at least 1.5 s between requests to one host (slot reserved under a lock), 5 workers, 40 pages per claim.
 - **SSRF guard** (`web.unsafe()`): the URLs come from AI answers and the cron service shares a private network with
   Postgres. http/https only, ports 80/443, no credentials, no `localhost`/`*.internal`/`*.local`, and no loopback,
-  private, link-local, CGNAT, multicast or ULA address: `unsafe`, so the page is `skipped:unsafe`, for good. A name
-  that can't be looked up is `unresolved`, a failure to retry. Checked on every redirect hop and on every route (so all
-  routes refuse the same URLs); the connection goes to the checked IP (SNI and certificate checked against the
-  host). Keep it that way.
+  private, link-local, CGNAT, multicast or ULA address: `unsafe`, so the page is `skipped:unsafe`, for good. A name that
+  can't be looked up is `unresolved`, a failure to retry. Checked on every redirect hop and on every route (so all
+  routes refuse the same URLs); the connection goes to the checked IP (SNI and certificate checked against the host).
+  Keep it that way.
 - **robots.txt** is obeyed on every route unless `SCRAPER["obey_robots"]` is off: `*` rules, cached per host. A
   disallowed page is `skipped:robots` and never goes through Oxylabs either (so Reddit is skipped, unless its site
   method is on).
-- **Aliases:** a redirect, or a `rel=canonical` on the same domain, makes the page an alias of the target page
-  (created if new), which gets the content. A canonical that switches the path's language segment (`/en/` → `/it/`)
-  or points to another domain is ignored. If the target is an alias itself, the page it points to is taken; the
-  aliases of a page that becomes one follow it.
+- **Aliases:** a redirect, or a `rel=canonical` on the same domain, makes the page an alias of the target page (created
+  if new), which gets the content. A canonical that switches the path's language segment (`/en/` → `/it/`) or points to
+  another domain is ignored. If the target is an alias itself, the page it points to is taken; the aliases of a page
+  that becomes one follow it.
 - **Extraction** (`scraping/extract.py`): trafilatura's main text as Markdown (tables kept), run in recall mode and in
   its default mode, the longer kept (recall mode alone can settle on one block, such as a customer review on a shop's
   product page, and miss the copy default mode finds), falling back to the page's visible text under `min_words`;
@@ -365,24 +392,23 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
   version only when it changes).
 - **Thin pages:** fetched, but under `min_words` words even rendered (a bot or paywall page, a page built in the
   browser): page analyses skip them, and the Pipeline page lists them, most cited first.
-- **After changing the extraction,** bump `scraping/extract.py`'s `VERSION` (recorded per version as
-  `extractor_version`). `python src/rebuild.py pages --dry-run` reads the stored pages of the stale versions and rolls
-  back, printing how many changed, are no longer (or now) thin, and already had an LLM analysis of the old text; then
-  `python src/rebuild.py pages` (all in one go, committed every 50 pages), or let the tick do it: it checks
+- **After changing the extraction,** bump `scraping/extract.py`'s `VERSION` (recorded per text as
+  `page_texts.extractor_version`). `python src/rebuild.py pages --dry-run` reads the stored pages of the stale versions
+  and rolls back, printing how many changed, are no longer (or now) thin, and already had an LLM analysis of the old
+  text; then `python src/rebuild.py pages` (all in one go, committed every 50 pages), or let the tick do it: it checks
   `reextract_due()` every tick, paused too, and reads for up to `TICK["pages_reextract_s"]` (180 s); the
   `extractor_version` stamp keeps what is done, so the next tick carries on. A page takes about 0.2 s to read again
   (both modes, measured on 200 stored pages, database writes not included), so ~3,000 stored pages take about 10
-  minutes: four ticks or a few more, about an hour at the 15-minute cron. Each version is read again in place: same
-  id, date and route, new text, hash, metadata, mentions, quote checks and page facts, since the page didn't change,
-  only the reading of it. Only current versions keep their HTML or JSON; older ones keep their text. LLM analyses of a
+  minutes: four ticks or a few more, about an hour at the 15-minute cron. Each version is read again in place: same id,
+  date and route, new text, hash, metadata, mentions, quote checks and page facts, since the page didn't change, only
+  the reading of it. Only current versions keep their HTML or JSON; older ones keep their text. LLM analyses of a
   re-read version are not redone.
-- **No headless browser:** `oxylabs_js` covers JavaScript pages and challenges; Chromium would add ~400 MB to the
-  image.
+- **No headless browser:** `oxylabs_js` covers JavaScript pages and challenges; Chromium would add ~400 MB to the image.
 - **Workers never touch the database** (SQLite connections are per thread): `scraping.fetch.fetch_page()` returns an
   outcome, `store()` writes it in the main thread, then runs the quote checks and the page's light analyses.
 - **Bump `tasks.fetch_page.VERSION` after fixing a fetch bug:** the sweep counts only this version's jobs, so pages
-  whose job the bug failed are queued again. A change to what `store()` keeps needs no bump: pages fetched before
-  keep NULL in the new field, so rules reading it must accept NULL.
+  whose job the bug failed are queued again. A change to what `store()` keeps needs no bump: pages fetched before keep
+  NULL in the new field, so rules reading it must accept NULL.
 
 ### Site methods
 
@@ -414,7 +440,7 @@ and replies: [providers.md](providers.md#pages).
 - **No Reddit user is stored:** `without_users()` blanks the fields that name one, crossposts included, and cuts
   `u/name` and Reddit addresses that name a user (their page, a message to them; also inside another site's URL) out of
   every text, before the reply is stored. A name written without `u/` stays.
-- **What is stored** in `page_versions.html_gz` is the reply as JSON: for YouTube both replies of the provider, for
+- **What is stored** in `page_texts.html_gz` is the reply as JSON: for YouTube both replies of the provider, for
   Reddit the site's own JSON without its users. `reextract()` reads it with the route's method, on or off. A change to
   a method's reading bumps `scraping/extract.py`'s `VERSION`, like any extraction rule.
 - **Page analyses** count the citations of such a page's aliases, since answers may never cite the clean address
@@ -465,38 +491,39 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   | Whose site is this source? | `site_owner(f, owner, brand)` | The view's `owner`; under a brand, an `ours` site of another of our brands is `our_other_brands` |
   | Which domains are our sites? (organic results and links, which have no `owner`) | `our_sites(con, f, domains)` | Those whose type has the role `official` and whose brand is us: as classified in `domains`, or, for a domain that isn't there, by its most specific label |
   | Does this prompt name us? | `branded_sql(f)` | As one: `prompts.branded`. Under a brand: the prompt is in `f.branded_ids` |
-  | Which page versions name us? | `versions_naming_us(con, f)` | Mentions of a brand that is us, confirmed false matches left out |
+  | Which page texts name us? | `versions_naming_us(con, f)` | Mentions of a brand that is us, confirmed false matches left out |
   | What is a share of answers citing something out of? | `answers_citing(con, f, roles)` | The base set's answers with at least one source in these roles |
 - **Pages and domains:** a page counts once, under its main address (`COALESCE(alias_of, id)`); a domain counts as
   cited, its subdomains apart. An action about a page takes its site from the main address too (`page_sites()`); a
   reseller, and whether answers cite our sites, go by the address cited, as the citation figures do.
-- **Comparisons:** `metrics.compare()` lists every brand of either window in both. Share of voice and citation
-  share have no interval or arrow (`metrics.NO_INTERVAL`).
+- **Comparisons:** `metrics.compare()` lists every brand of either window in both. Share of voice and citation share
+  have no interval or arrow (`metrics.NO_INTERVAL`).
 - **What we changed between the two windows:** `metrics.setup_changes(con, f, key, analysis)` gives the numbers,
   `definitions.setup_text()` the sentence, for the Overview page and the MCP server alike.
-  - It counts runs, not dates: two runs on one day are two.
-  - A run counts, from the start of the previous window to the end of the current one, when it is finished
-    (`storage.health.FINISHED`: not `running`, no answer `queued` or `pending`) and at least one answer came back
-    (`done` or `no_answer`) in the metric's base set.
-  - The base set is the metric's own: the chosen provider, engines and prompt groups, active prompts; all of them for
+  - It counts collections, not dates: two on one day are two.
+  - A collection counts, from the start of the previous window to the end of the current one, when it has ended and at
+    least one answer came back in the metric's base set (for the AI answer rate, also one that says Google showed no AI
+    Overview).
+  - The base set is the metric's own: the chosen provider, engines and prompt groups; every prompt asked for
     `ai_answer_rate`, the non-branded ones as seen from the chosen brand for the others, and for `headline_rate` only
-    those the analysis was on for by the run's date (`prompt_analyses.since`).
-  - In a run, a prompt was asked whatever came back; an engine was there if at least one of its answers came back, so
-    one that failed for a whole run is reported and one failed answer isn't.
-  - Reported: each prompt or engine in some of the counted runs but not in all. None when there is none, or when a
-    window has no counted run. A prompt switched off leaves both windows, so it isn't a
-    change; a run of a few prompts only (`collect.py --prompts`) counts, so the others are reported.
-- **Actions:** one function per rule in `queries/actions.py` (`RULES`, with `STEPS`), texts in
-  `definitions.RULES`, levers in `config_tables.ACTION_DEFAULTS`: a test checks all four agree. What a rule looks
-  for in an LLM analysis comes from the main analysis's report settings and schema, never from a name in the code
+    those the analysis was on for by the collection's date (`prompt_analyses.since`). Prompts switched off since count:
+    their answers are in the figures.
+  - In a collection, a prompt was asked whatever came back; an engine was there if at least one of its answers came
+    back, so one that failed for a whole collection is reported and one failed answer isn't.
+  - Reported: each prompt or engine in some of the counted collections but not in all. None when there is none, or when
+    a window has no counted collection. A collection of a few prompts only (`collect.py --prompts`) counts, so the
+    others are reported.
+- **Actions:** one function per rule in `queries/actions.py` (`RULES`, with `STEPS`), texts in `definitions.RULES`,
+  levers in `config_tables.ACTION_DEFAULTS`: a test checks all four agree. What a rule looks for in an LLM analysis
+  comes from the main analysis's report settings and schema, never from a name in the code
   ([llm_analysis.md](llm_analysis.md#what-the-core-reads-in-an-analysis)). `rules_off(con, f)` lists the rules that are
   off and why: nothing declared, a lever of 0, or an analysis that doesn't read pages or isn't about the perspective's
   brand. The Actions and Methodology pages and the MCP server's `get_actions` say it; a new rule that can be off adds
   its reason there.
-- **Examples:** `views/examples.py` and `queries/evidence.py` list the items behind a figure; other pages open it
-  preset with `common.examples_button()`.
-- **Display gotchas:** a delta leads with its sign (`views.common.delta_text()`): Streamlit colours only a leading
-  `-`. Brand colours are fixed per brand (ours first, then the most named competitors), never by rank. Altair bars on a
+- **Examples:** `views/examples.py` and `queries/evidence.py` list the items behind a figure; other pages open it preset
+  with `common.examples_button()`.
+- **Display gotchas:** a delta leads with its sign (`views.common.delta_text()`): Streamlit colours only a leading `-`.
+  Brand colours are fixed per brand (ours first, then the most named competitors), never by rank. Altair bars on a
   categorical axis need `height=alt.Step(n)`: a fixed height is ignored.
 
 ## Logs
@@ -523,12 +550,14 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 - `mcp` is pinned exactly (v2 API, `MCPServer`, not FastMCP).
 - Large results fill the caller's context: lower `tools.MAX_LIMIT` rather than add tools.
 
-## Replaying old data
+## Loading an older export
 
-`python src/export.py replay <zip>` loads an export of any age (its prompts, runs and raw responses) into an empty database and extracts it with today's parsers: the way to test new
-code on old data, and to open a database whose schema is too old. Use a scratch folder
-(`DATABASE_URL= GEO_DATA_DIR=<scratch dir> python src/export.py replay <zip>`) or an empty test Postgres, never
-production. Export, restore and `to-postgres`: [deployment.md](deployment.md#logs-and-backups).
+`python scripts/load_export.py <zip>` loads an export made by a release with the tables of before (`runs`, `responses`)
+into an empty database: its prompts, collections, raw replies and resolved redirects, with their ids, read with today's
+parsers. Pages' texts and LLM results stay behind. It is the way on from a database whose schema is too old, and to test
+new code on old data. Use a scratch folder (`DATABASE_URL= GEO_DATA_DIR=<scratch dir> python scripts/load_export.py
+<zip>`) or an empty Postgres. An export with today's schema goes through `export.py restore`; that, `export` and
+`to-postgres`: [deployment.md](deployment.md#logs-and-backups).
 
 ## Documentation
 

@@ -1,7 +1,7 @@
 """Fetch the pages AI answers cite, extract their main text, and keep each distinct version.
 
 Queue task `fetch_page` (jobqueue.py, worked by tick.py): one job per page and due date. The scrape list is the
-`pages` cited (not only listed) by answers from runs on or after SCRAPER["since"],
+`pages` cited (not only listed) by answers collected on or after SCRAPER["since"],
 minus aliases; a page is due when new, when a failed or blocked fetch's retry is due, when an earlier run had no
 Oxylabs requests left for it, or when made due by hand (refetch(): scraper.py --refetch / --refetch-page;
 retry_skipped(): --retry-skipped). A fetched page is done: nothing refetches it on a schedule (each refetch of a
@@ -73,14 +73,14 @@ def refetch(con, page_ids=None):
 def leave_target(con, page):
     """Make an alias a page of its own again, due now, with the text it had itself, if any: what was derived from its
     target's goes. One that no answer cites stays an alias, since nothing would fetch it. Returns whether it left."""
-    if not con.execute("SELECT 1 FROM sources s JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
-                       "WHERE s.page_id = ? AND s.role = 'cited' AND u.run_date >= ? LIMIT 1",
+    if not con.execute("SELECT 1 FROM sources s JOIN current_answers c ON c.answer_id = s.answer_id "
+                       "WHERE s.page_id = ? AND s.role = 'cited' AND c.collected_on >= ? LIMIT 1",
                        (page["id"], cfg()["since"])).fetchone():
         return False
     con.execute("UPDATE pages SET alias_of = NULL, status = ?, next_fetch = ? WHERE id = ?",
-                ("ok" if page["current_version_id"] else None, now(), page["id"]))
+                ("ok" if page["current_text_id"] else None, now(), page["id"]))
     con.execute("DELETE FROM quote_checks WHERE quote_id IN (SELECT q.id FROM quotes q JOIN sources s "
-                "ON s.id = q.source_id WHERE s.page_id = ?) AND version_id IN (SELECT id FROM page_versions "
+                "ON s.id = q.source_id WHERE s.page_id = ?) AND text_id IN (SELECT id FROM page_texts "
                 "WHERE page_id = ?)", (page["id"], page["alias_of"]))
     quotes.check_quotes(con, [page["id"]])
     light.page(con, page["id"])
@@ -137,33 +137,33 @@ def store(con, page, out):
                             "last_fetched = ?, next_fetch = NULL, attempts = 0, last_error = NULL WHERE id = ?",
                             (target["id"], out["route"], out["http_status"], ts, page["id"]))
                 con.execute("UPDATE pages SET alias_of = ? WHERE alias_of = ?", (target["id"], page["id"]))
-                if target["current_version_id"]:
+                if target["current_text_id"]:
                     # The page it points to is already fetched: done. Another version of a dynamic page fetched
                     # minutes later would only queue a second analysis of near-identical text.
                     quotes.check_quotes(con, [target["id"]])
                     light.page(con, target["id"])
                     return
         ex = out["extracted"]
-        row = con.execute("SELECT id FROM page_versions WHERE page_id = ? AND content_hash = ?",
+        row = con.execute("SELECT id FROM page_texts WHERE page_id = ? AND content_hash = ?",
                           (target["id"], ex["content_hash"])).fetchone()
         if row:
-            version_id = row["id"]
+            text_id = row["id"]
         else:
-            version_id = con.execute(
-                "INSERT INTO page_versions (page_id, fetched_at, content_hash, final_url, title, description, "
+            text_id = con.execute(
+                "INSERT INTO page_texts (page_id, fetched_at, content_hash, final_url, title, description, "
                 "site_name, lang, published, modified, word_count, text_md, links, meta_types, html_gz, route, "
                 "location, extractor_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
                 (target["id"], ts, ex["content_hash"], out["final_url"], ex["title"], ex["description"],
                  ex["site_name"], ex["lang"], ex["published"], ex["modified"], ex["word_count"], ex["text_md"],
                  json.dumps(ex["links"], ensure_ascii=False), json.dumps(ex.get("meta_types") or []),
                  gzip.compress(out["body"]), out["route"], out["location"], extract.VERSION)).fetchone()[0]
-            add_mentions(con, version_id, ex["mentions"])
+            add_mentions(con, text_id, ex["mentions"])
         # The raw page is kept for the current version only.
-        con.execute("UPDATE page_versions SET html_gz = NULL WHERE page_id = ? AND id != ? AND html_gz IS NOT NULL",
-                    (target["id"], version_id))
+        con.execute("UPDATE page_texts SET html_gz = NULL WHERE page_id = ? AND id != ? AND html_gz IS NOT NULL",
+                    (target["id"], text_id))
         con.execute("UPDATE pages SET status = 'ok', route = ?, http_status = ?, last_fetched = ?, next_fetch = NULL, "
-                    "attempts = 0, last_error = NULL, current_version_id = ? WHERE id = ?",
-                    (out["route"], out["http_status"], ts, version_id, target["id"]))
+                    "attempts = 0, last_error = NULL, current_text_id = ? WHERE id = ?",
+                    (out["route"], out["http_status"], ts, text_id, target["id"]))
         quotes.check_quotes(con, [target["id"]])
         light.page(con, target["id"])   # its facts, and those of pages that are aliases of it (this one included)
         if out["tried"][:1] == ["direct"] and out["route"] != "direct":
@@ -187,11 +187,11 @@ def store(con, page, out):
                     (status, out["route"], out["http_status"], ts, out["error"], page["id"]))
 
 
-def add_mentions(con, version_id, found):
+def add_mentions(con, text_id, found):
     """A page version's brand mentions (common.brands.brand_mentions() of its text)."""
     con.executemany(
-        "INSERT INTO page_mentions (version_id, brand_id, first_pos, mention_count, snippet) VALUES (?,?,?,?,?)",
-        [(version_id, h["brand_id"], h["first_pos"], h["count"], h["snippet"]) for h in found])
+        "INSERT INTO page_mentions (text_id, brand_id, first_pos, mention_count, snippet) VALUES (?,?,?,?,?)",
+        [(text_id, h["brand_id"], h["first_pos"], h["count"], h["snippet"]) for h in found])
 
 
 STALE = "html_gz IS NOT NULL AND (extractor_version IS NULL OR extractor_version != ?)"
@@ -199,7 +199,7 @@ STALE = "html_gz IS NOT NULL AND (extractor_version IS NULL OR extractor_version
 
 def reextract_due(con):
     """Whether a stored page version was read by older extraction rules (scraping/extract.py VERSION)."""
-    return con.execute(f"SELECT 1 FROM page_versions WHERE {STALE} LIMIT 1", (extract.VERSION,)).fetchone() is not None
+    return con.execute(f"SELECT 1 FROM page_texts WHERE {STALE} LIMIT 1", (extract.VERSION,)).fetchone() is not None
 
 
 def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
@@ -214,7 +214,7 @@ def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
     Returns counts ("left": versions not reached)."""
     brands = load_brands(con)
     where = "html_gz IS NOT NULL" if everything else STALE
-    ids = [r[0] for r in con.execute(f"SELECT id FROM page_versions WHERE {where} ORDER BY id",
+    ids = [r[0] for r in con.execute(f"SELECT id FROM page_texts WHERE {where} ORDER BY id",
                                      () if everything else (extract.VERSION,))]
     counts = Counter()
     min_words = cfg()["min_words"]
@@ -226,7 +226,7 @@ def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
                 counts["left"] = len(ids) - n
                 break
         v = con.execute("SELECT v.id, v.page_id, v.route, v.final_url, v.content_hash, v.word_count, v.html_gz, p.url "
-                        "FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = ?", (vid,)).fetchone()
+                        "FROM page_texts v JOIN pages p ON p.id = v.page_id WHERE v.id = ?", (vid,)).fetchone()
         try:
             body, method = gzip.decompress(v["html_gz"]), sites.by_route(v["route"])
             ex = sites.read(method, body, brands) if method else extract.extract(body, v["final_url"] or v["url"],
@@ -237,11 +237,11 @@ def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
             continue
         counts["read"] += 1
         if ex["content_hash"] == v["content_hash"]:
-            con.execute("UPDATE page_versions SET extractor_version = ? WHERE id = ?", (extract.VERSION, vid))
+            con.execute("UPDATE page_texts SET extractor_version = ? WHERE id = ?", (extract.VERSION, vid))
             continue
-        if con.execute("SELECT 1 FROM page_versions WHERE page_id = ? AND content_hash = ? AND id != ?",
+        if con.execute("SELECT 1 FROM page_texts WHERE page_id = ? AND content_hash = ? AND id != ?",
                        (v["page_id"], ex["content_hash"], vid)).fetchone():
-            con.execute("UPDATE page_versions SET extractor_version = ? WHERE id = ?", (extract.VERSION, vid))
+            con.execute("UPDATE page_texts SET extractor_version = ? WHERE id = ?", (extract.VERSION, vid))
             counts["kept (text of an older version)"] += 1
             continue
         counts["changed"] += 1
@@ -249,18 +249,18 @@ def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
             counts["no longer thin"] += 1
         elif ex["word_count"] < min_words <= v["word_count"]:
             counts["now thin"] += 1
-        if con.execute("SELECT 1 FROM analysis_results WHERE version_id = ?", (vid,)).fetchone():
+        if con.execute("SELECT 1 FROM analysis_results WHERE text_id = ?", (vid,)).fetchone():
             counts["changed with an LLM analysis of the old text"] += 1
-        con.execute("UPDATE page_versions SET content_hash = ?, title = ?, description = ?, site_name = ?, lang = ?, "
+        con.execute("UPDATE page_texts SET content_hash = ?, title = ?, description = ?, site_name = ?, lang = ?, "
                     "published = ?, modified = ?, word_count = ?, text_md = ?, links = ?, meta_types = ?, "
                     "extractor_version = ? WHERE id = ?",
                     (ex["content_hash"], ex["title"], ex["description"], ex["site_name"], ex["lang"],
                      ex["published"], ex["modified"], ex["word_count"], ex["text_md"],
                      json.dumps(ex["links"], ensure_ascii=False), json.dumps(ex.get("meta_types") or []),
                      extract.VERSION, vid))
-        con.execute("DELETE FROM page_mentions WHERE version_id = ?", (vid,))
+        con.execute("DELETE FROM page_mentions WHERE text_id = ?", (vid,))
         add_mentions(con, vid, ex["mentions"])
-        con.execute("DELETE FROM quote_checks WHERE version_id = ?", (vid,))
+        con.execute("DELETE FROM quote_checks WHERE text_id = ?", (vid,))
         quotes.check_quotes(con, [v["page_id"]])
         light.page(con, v["page_id"])
     (con.rollback if dry_run else con.commit)()
@@ -276,20 +276,21 @@ def learn_route(con, domain, route):
 
 
 def scrape_list(con, due_only=True):
-    """Pages on the scrape list: cited (not only listed), themselves or through an alias, in answers from runs since
-    SCRAPER["since"], not aliases. With due_only, only those to fetch now. Each row has its site method's Hit (or
-    None), its skip reason (or None), the answers and engines using it, and its job key (page id and due date)."""
+    """Pages on the scrape list: cited (not only listed), themselves or through an alias, in answers collected since
+    SCRAPER["since"] (a collection under way included), not aliases. With due_only, only those to fetch now. Each row has
+    its site method's Hit (or None), its skip reason (or None), the answers and engines using it, and its job key (page
+    id and due date)."""
     rows = con.execute(
         "SELECT p.id, p.url, p.url_key, p.domain, p.status, p.next_fetch, p.last_fetched, "
-        "COUNT(DISTINCT s.response_id) AS answers, MAX(u.run_date) AS last_used "
+        "COUNT(DISTINCT s.answer_id) AS answers, MAX(c.collected_on) AS last_used "
         "FROM sources s JOIN pages a ON a.id = s.page_id JOIN pages p ON p.id = COALESCE(a.alias_of, a.id) "
-        "JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
-        "WHERE s.role = 'cited' AND u.run_date >= ? AND p.alias_of IS NULL "
+        "JOIN current_answers c ON c.answer_id = s.answer_id "
+        "WHERE s.role = 'cited' AND c.collected_on >= ? AND p.alias_of IS NULL "
         "GROUP BY p.id, p.url, p.url_key, p.domain, p.status, p.next_fetch, p.last_fetched ORDER BY p.id",
         (cfg()["since"],)).fetchall()
     engines = defaultdict(set)
-    for r in con.execute("SELECT DISTINCT COALESCE(p.alias_of, p.id) AS page_id, r.engine FROM sources s "
-                         "JOIN pages p ON p.id = s.page_id JOIN responses r ON r.id = s.response_id "
+    for r in con.execute("SELECT DISTINCT COALESCE(p.alias_of, p.id) AS page_id, c.engine FROM sources s "
+                         "JOIN pages p ON p.id = s.page_id JOIN current_answers c ON c.answer_id = s.answer_id "
                          "WHERE s.role = 'cited'"):
         engines[r["page_id"]].add(r["engine"])
     t, methods = now(), sites.active()
@@ -359,7 +360,7 @@ def one_read(con, pages, ids, ctx):
         main = main_page(con, hit)
         if main and main["id"] == i and main["status"] == "ok" and not main["next_fetch"]:   # set: refetched by hand
             done[i] = None
-        elif main and main["id"] != i and main["current_version_id"]:
+        elif main and main["id"] != i and main["current_text_id"]:
             done[i] = {"page_id": i, "status": "ok", "route": None, "http_status": None, "error": None, "cost": 0.0,
                        "final_url": main["url_key"], "extracted": {}, "body": None, "tried": [], "location": None}
         elif hit.address in ctx.unread:
@@ -381,7 +382,7 @@ def retry_skipped(con, dry_run=False):
         c = counts.setdefault(m.route, {"pages": 0, "reads": 0, "requests": 0, "cost": 0.0})
         c["pages"] += 1
         main = main_page(con, r["hit"])
-        if r["hit"].address not in reads and not (main and main["current_version_id"]):
+        if r["hit"].address not in reads and not (main and main["current_text_id"]):
             reads.add(r["hit"].address)
             c["reads"] += 1
             c["requests"] += m.requests

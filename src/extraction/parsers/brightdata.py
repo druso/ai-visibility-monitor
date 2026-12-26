@@ -7,7 +7,7 @@ from common.urls import domain
 from extraction.model import CITED, LISTED, Answer
 from extraction.parsers import chatgpt, common
 
-# Bump an engine's number after changing its parser: its answers are then re-extracted (extraction/__init__.py).
+# Bump an engine's number after changing its parser: extraction/__init__.py.
 VERSION = {"chatgpt": 2, "gemini": 2, "google_ai_overview": 1, "google_ai_mode": 1}
 
 # From Bright Data's documentation: no reply has been read with these.

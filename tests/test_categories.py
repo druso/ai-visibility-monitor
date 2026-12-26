@@ -57,7 +57,7 @@ SITES = ["pedalwick.example", "cogsworthy.example", "sprocket.example", "pedalwi
 
 def cited(con, answers=2):
     """`answers` answers, each citing a fetched page of every one of SITES."""
-    run = builders.run(con)
+    run = builders.collection(con)
     ids = [builders.answer(con, run, text="A bicycle.") for _ in range(answers)]
     for site in SITES:
         page = builders.page(con, f"{site}/x", "About bicycles.")
@@ -111,7 +111,7 @@ def test_the_actions_ask_for_roles(con):
 
 def test_our_rank_in_the_organic_results_is_found_by_role(con):
     rid = cited(con)[0]
-    con.execute("UPDATE responses SET engine = 'google_ai_overview' WHERE id = ?", (rid,))
+    con.execute("UPDATE replies SET engine = 'google_ai_overview' WHERE answer_id = ?", (rid,))
     builders.organic(con, rid, 3, "pedalwick.example/x")
     con.commit()
     assert seo.searches(con, F)["best_rank"].tolist() == [3]

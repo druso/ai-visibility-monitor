@@ -61,7 +61,7 @@ def page_detail(f, page_id):
             st.json(r["output"], expanded=1)
     srcs = pd.DataFrame(ctx["sources"])
     if len(srcs):
-        st.markdown(f"Used by **{srcs['response_id'].nunique()}** answers ({', '.join(sorted(srcs['engine'].unique()))})")
+        st.markdown(f"Used by **{srcs['answer_id'].nunique()}** answers ({', '.join(sorted(srcs['engine'].unique()))})")
         passages = pd.DataFrame([{"passage quoted by the engine": q["quote"], "on this version": q["found"],
                                   "on the version the engine saw": q["found_at_answer"]}
                                  for s in ctx["sources"] for q in s["page_quotes"]]).drop_duplicates()
@@ -71,7 +71,7 @@ def page_detail(f, page_id):
                               for s in ctx["sources"] for q in s["answer_quotes"]]).drop_duplicates()
         if len(backs):
             st.dataframe(backs, hide_index=True, width="stretch")
-        st.dataframe(srcs[["run_date", "provider", "engine", "prompt_number", "prompt", "role", "linked", "rank"]],
+        st.dataframe(srcs[["collected_on", "provider", "engine", "prompt_number", "prompt", "role", "linked", "rank"]],
                      hide_index=True, width="stretch")
     with st.expander("Page text"):
         st.markdown(ctx["version"]["text_md"] or "_no text extracted_")

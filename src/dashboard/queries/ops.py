@@ -1,5 +1,5 @@
 """Operations: is the pipeline ready and running. The database check, the tick service's heartbeat, the readiness
-checklist the Pipeline page gates its Start button on, collection runs, queue jobs, Azure batches, run logs. No
+checklist the Pipeline page gates its Start button on, collections, queue jobs, Azure batches, run logs. No
 Streamlit."""
 import json
 import time
@@ -35,8 +35,7 @@ def database(con):
             "analysed": one("SELECT COUNT(*) FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
                             "WHERE p.active = 1"),
             "running": one("SELECT COUNT(DISTINCT pa.analysis) FROM prompt_analyses pa JOIN analyses a "
-                           "ON a.name = pa.analysis AND a.is_current = 1"),
-            "responses": one("SELECT COUNT(*) FROM responses")}
+                           "ON a.name = pa.analysis AND a.is_current = 1")}
 
 
 def _age(iso):
@@ -122,10 +121,10 @@ def checks(con):
                              f"{v['error']}" for p, v in rejected.items())
                    or "no provider is refusing our calls or out of reach"},
         # Not required: an engine losing its sources is a data problem, not a reason to stop (storage/health.py).
-        {"check": "Every engine's latest run has its usual sources", "required": False,
+        {"check": "Every engine's latest collection has its usual sources", "required": False,
          "ok": not (flagged := health.alerts(con)),
          "detail": "; ".join(health.describe(r) for r in flagged) or
-                   "no engine's latest finished run lost its sources (Source health, below)"},
+                   "no engine's latest ended collection lost its sources (Source health, below)"},
     ]
     return out
 
@@ -144,39 +143,43 @@ def status(con):
             "next_collection": nxt, "heartbeat": config_tables.heartbeat(con), "rejected_keys": alerts.rejected_keys(con)}
 
 
-def runs(con, limit=10):
-    """The latest runs, with how many answers each asked for and how many of them stand as failed now."""
-    return frame(con, "SELECT u.id, u.run_date, u.provider, u.status, u.started_at, u.finished_at, "
-                      "COUNT(r.id) AS n_jobs, COUNT(CASE WHEN r.status = 'failed' THEN 1 END) AS n_failed "
-                      "FROM runs u LEFT JOIN responses r ON r.run_id = u.id "
-                      "GROUP BY u.id ORDER BY u.id DESC LIMIT ?", (limit,))
+def collections(con, limit=10):
+    """The latest collections (ended_at None: under way), with how many replies each asked for and what became of them
+    so far: read, unreadable, failed; the rest is still open."""
+    return frame(con, "SELECT c.id, substr(c.due_at, 1, 10) AS collected_on, c.provider, c.kind, c.started_at, "
+                      "c.ended_at, COUNT(r.id) AS replies, "
+                      + ", ".join(f"COUNT(CASE WHEN r.status = '{s}' THEN 1 END) AS n_{s}"
+                                  for s in ("read", "unreadable", "failed"))
+                      + " FROM collections c LEFT JOIN replies r ON r.collection_id = c.id "
+                        "GROUP BY c.id, c.due_at, c.provider, c.kind, c.started_at, c.ended_at "
+                        "ORDER BY c.id DESC LIMIT ?", (limit,))
 
 
 def source_health_alerts(con):
-    """The engines whose latest finished run is flagged: [{"line", "state"}], the line naming the Google
+    """The engines whose latest ended collection is flagged: [{"line", "state"}], the line naming the Google
     redirects of those answers never looked up or failed (the likely cause)."""
     return [{"line": health.describe(row), "state": row["state"]} for row in health.alerts(con)]
 
 
 def source_health(con, last=8):
-    """Source health of the last `last` finished runs of each provider and engine, newest first: run, date, provider,
-    engine, answers, no_answer, failed, share citing a source, cited sources per answer, their baselines, state, the
-    answers whose roles are unknown, and the Google redirects still pending or failed."""
+    """Source health of the last `last` ended collections of each provider and engine, newest first: collection, date,
+    provider, engine, answers, no_answer, unreadable, failed, share citing a source, cited sources per answer, their
+    baselines, state, the answers whose roles are unknown, and the Google redirects never looked up or failed."""
     rows = health.history(con)
     if not rows:
         return pd.DataFrame()
-    df = pd.DataFrame(rows).sort_values(["provider", "engine", "run_date", "run_id"])
-    df = df.groupby(["provider", "engine"]).tail(last).sort_values(["run_date", "run_id", "engine"],
+    df = pd.DataFrame(rows).sort_values(["provider", "engine", "collected_on", "collection_id"])
+    df = df.groupby(["provider", "engine"]).tail(last).sort_values(["collected_on", "collection_id", "engine"],
                                                                     ascending=[False, False, True])
-    return df[["run_id", "run_date", "provider", "engine", "state", "answers", "no_answer", "failed", "share",
-               "per_answer", "base_share", "base_per_answer", "roles_unknown", "redirects_pending", "redirects_failed"]
-              ].reset_index(drop=True)
+    return df[["collection_id", "collected_on", "provider", "engine", "state", "answers", "no_answer", "unreadable",
+               "failed", "share", "per_answer", "base_share", "base_per_answer", "roles_unknown", "redirects_given_up",
+               "redirects_failed"]].reset_index(drop=True)
 
 
-def responses(con, run_id):
-    """A run's answers by engine and status."""
-    return frame(con, "SELECT engine, status, COUNT(*) AS n FROM responses WHERE run_id = ? GROUP BY engine, status",
-                 (run_id,))
+def replies(con, collection_id):
+    """A collection's replies by engine and state."""
+    return frame(con, "SELECT engine, status, COUNT(*) AS n FROM replies WHERE collection_id = ? "
+                      "GROUP BY engine, status", (collection_id,))
 
 
 def unpriced_models(con):
@@ -201,23 +204,25 @@ def azure_month(con):
 
 def costs(con):
     """What was spent, as (per month, per collection), newest first: a column per service and unit, e.g. "oxylabs USD"
-    (answers, page fetches, redirect lookups), "azure USD". An answer counts under its own collection and, per month, on
-    the day it arrived; everything else on its day, so per collection it goes to the latest one started by then."""
+    (replies, page fetches, redirect lookups), "azure USD". A reply counts under its own collection and, per month, on
+    the day it arrived (sent, if it never did); everything else on its day, so per collection it goes to the latest one
+    due by then."""
     parts = [frame(con, sql) for sql in (
-        "SELECT u.run_date AS collection, substr(r.completed_at, 1, 10) AS day, u.provider AS service, "
-        "r.cost_unit AS unit, SUM(r.cost) AS cost FROM responses r JOIN runs u ON u.id = r.run_id WHERE r.cost > 0 "
+        "SELECT substr(c.due_at, 1, 10) AS collection, substr(COALESCE(r.received_at, r.submitted_at), 1, 10) AS day, "
+        "c.provider AS service, r.cost_unit AS unit, SUM(r.cost) AS cost FROM replies r "
+        "JOIN collections c ON c.id = r.collection_id WHERE r.cost > 0 "
         "GROUP BY 1, 2, 3, 4",
         f"SELECT substr(updated_at, 1, 10) AS day, CASE WHEN {spend.LLM_JOB} THEN 'azure' ELSE 'oxylabs' END AS service, "
         "'USD' AS unit, SUM(cost) AS cost FROM jobs WHERE cost > 0 GROUP BY 1, 2",
         "SELECT substr(checked_at, 1, 10) AS day, 'oxylabs' AS service, 'USD' AS unit, SUM(cost) AS cost "
-        "FROM source_redirects WHERE cost > 0 GROUP BY 1")]
+        "FROM reply_redirects WHERE cost > 0 GROUP BY 1")]
     parts = [p for p in parts if len(p)]
     if not parts:
         return pd.DataFrame(), pd.DataFrame()
     df = pd.concat(parts, ignore_index=True)
     if "collection" not in df:
         df["collection"] = None
-    dates = [r[0] for r in con.execute("SELECT DISTINCT run_date FROM runs ORDER BY run_date DESC")]
+    dates = [r[0] for r in con.execute("SELECT DISTINCT substr(due_at, 1, 10) FROM collections ORDER BY 1 DESC")]
     df["collection"] = [c if isinstance(c, str) else next((d for d in dates if d <= day), "before the first")
                         for c, day in zip(df["collection"], df["day"])]
     df["month"], df["what"] = df["day"].str[:7], df["service"] + " " + df["unit"]
@@ -255,9 +260,10 @@ def thin_pages(con):
     extraction and the rendered route couldn't get, or videos without subtitles, most cited first (aliases' answers
     included). html_kb: the stored page, gzipped."""
     return frame(con, "SELECT p.url, v.route, v.word_count AS words, LENGTH(v.html_gz) / 1024 AS html_kb, "
-                      "(SELECT COUNT(DISTINCT s.response_id) FROM sources s JOIN pages a ON a.id = s.page_id "
+                      "(SELECT COUNT(DISTINCT s.answer_id) FROM sources s JOIN current_answers x "
+                      " ON x.answer_id = s.answer_id JOIN pages a ON a.id = s.page_id "
                       " WHERE s.role = 'cited' AND COALESCE(a.alias_of, a.id) = p.id) AS answers "
-                      "FROM pages p JOIN page_versions v ON v.id = p.current_version_id "
+                      "FROM pages p JOIN page_texts v ON v.id = p.current_text_id "
                       "WHERE p.status = 'ok' AND v.word_count < ? ORDER BY answers DESC, p.url",
                  (config.SCRAPER["min_words"],))
 
@@ -275,13 +281,15 @@ def log_text(con, log_id):
 def project(con, f=None):
     """What the landing page says about the setup and the data, as one or, with filters, from their perspective: prompts
     (active, non-branded), our brands (ours: us; our_other_brands: the rest, under a brand) and the
-    competitors, engines and providers with answers, collections, answers, pages fetched, LLM results."""
+    competitors, engines and providers with answers, ended collections and their answers, pages fetched, LLM results."""
     one = lambda sql: con.execute(sql).fetchone()[0]   # noqa: E731
     names_us, ids = m.branded_sql(f) if f else ("p.branded", [])
     brands = config_tables.brands(con)
     own = [b["name"] for b in sorted(brands, key=lambda b: (b["kind"] != "own", b["name"]))   # main first
            if b["kind"] in config_tables.OWN_KINDS]
     ours = [f.perspective] if f and f.perspective else own
+    n, first, last = con.execute("SELECT COUNT(*), MIN(due_at), MAX(due_at) FROM collections "
+                                 "WHERE ended_at IS NOT NULL").fetchone()
     return {
         "prompts": one("SELECT COUNT(*) FROM prompts WHERE active = 1"),
         "non_branded": con.execute(f"SELECT COUNT(*) FROM prompts p WHERE p.active = 1 AND {names_us} = 0",
@@ -289,14 +297,12 @@ def project(con, f=None):
         "ours": ours,
         "our_other_brands": [b for b in own if b not in ours],
         "competitors": sum(b["kind"] == "competitor" for b in brands),
-        "engines": [r[0] for r in con.execute("SELECT DISTINCT engine FROM responses ORDER BY engine")],
-        "providers": [r[0] for r in con.execute("SELECT DISTINCT provider FROM runs ORDER BY provider")],
-        "runs": one("SELECT COUNT(*) FROM runs"),
-        "first_run": one("SELECT MIN(run_date) FROM runs"),
-        "last_run": one("SELECT MAX(run_date) FROM runs"),
-        "answers": one("SELECT COUNT(*) FROM responses WHERE status = 'done'"),
+        "engines": [r[0] for r in con.execute("SELECT DISTINCT engine FROM current_answers ORDER BY engine")],
+        "providers": [r[0] for r in con.execute("SELECT DISTINCT provider FROM collections ORDER BY provider")],
+        "collections": n, "first_collected": first and first[:10], "last_collected": last and last[:10],
+        "answers": one("SELECT COUNT(*) FROM current_answers WHERE has_answer = 1 AND ended_at IS NOT NULL"),
         "pages": one("SELECT COUNT(*) FROM pages"),
-        "fetched": one("SELECT COUNT(*) FROM pages WHERE current_version_id IS NOT NULL"),
+        "fetched": one("SELECT COUNT(*) FROM pages WHERE current_text_id IS NOT NULL"),
         "analysed": one("SELECT COUNT(*) FROM analysis_results"),
         "analyses": [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")],
     }

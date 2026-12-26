@@ -5,11 +5,10 @@ cited pages, one job per analysis × item. docs/llm_analysis.md has the whole pi
   version becomes the current one); the sweep and the jobs read the table, so a version saved by the app is used too.
 - Sweep: for each current analysis whose `applies_to` has the item type, the items its trigger selects (and its
   stopper doesn't), of prompts that have it switched on (prompt_analyses), from the day it was switched on, with no
-  job yet. Answers wait until their run has nothing queued or pending (one batch per collection). backfill() queues,
-  on purpose, earlier items with no result of the current version. Job keys: `<analysis>:<response id>:<answer hash>`
-  (ANSWER_HASH, of answer_md: an answer is analysed again when its text changes, not when only its sources do),
-  `<analysis>:<page id>:<version id>` (a page is analysed again when its text changes). The job's version is the
-  analysis's.
+  job yet. Answers wait until their collection has ended (one batch per collection). backfill() queues,
+  on purpose, earlier items with no result of the current version. Job keys: `<analysis>:<answer id>:<answer hash>`
+  (ANSWER_HASH, of answer_md), `<analysis>:<page id>:<text id>` (a page is analysed again when its text changes). The
+  job's version is the analysis's.
 - Request: the analysis's prompt and message templates filled from the item's context (contexts()).
 - Check: the quotes (`quote_fields`) are the content's own words.
 - Store: analysis_results (status `false_match` when every trigger brand found is a false match confirmed by hand) and
@@ -93,45 +92,44 @@ def current(con, item_type=None):
 # ---- Items -------------------------------------------------------------------------------------------------------
 
 def parse_key(key, item_type):
-    """(analysis, item id) from a job key: the response id of `<analysis>:<response id>:<answer hash>`, the
-    version id of `<analysis>:<page id>:<version id>`."""
+    """(analysis, item id) from a job key: the answer id of `<analysis>:<answer id>:<answer hash>`, the text
+    id of `<analysis>:<page id>:<text id>`."""
     name, item, rest = key.split(":", 2)
     return name, int(item if item_type == "answer" else rest)
 
 
 def _answer_sql(d, scope, scope_params, todo):
-    """The answers (id, k: job key) of `scope` the analysis's trigger selects and whose key passes todo(key) -> an
-    SQL condition, its parameters appended by the caller."""
+    """The answers that count (id, k: job key) of the ended collections, in `scope`, that the analysis's trigger selects
+    and whose key passes todo(key) -> an SQL condition, its parameters appended by the caller."""
     name = d["name"]
-    key = f"'{name}:' || r.id || ':' || {ANSWER_HASH}"
+    key = f"'{name}:' || a.answer_id || ':' || {ANSWER_HASH}"
     where, params = triggers.where(d["config"]["trigger"], d["config"].get("stopper"), "answer")
-    sql = (f"SELECT r.id, {key} AS k FROM responses r JOIN runs u ON u.id = r.run_id "
-           "WHERE r.status = 'done' AND r.extracted_hash IS NOT NULL "
-           "AND NOT EXISTS (SELECT 1 FROM responses x WHERE x.run_id = r.run_id AND x.status IN ('queued', 'pending')) "
-           f"AND {scope} AND ({where}) AND {todo(key)} ORDER BY r.id")
+    sql = (f"SELECT a.answer_id AS id, {key} AS k FROM current_answers a WHERE a.has_answer = 1 "
+           f"AND a.ended_at IS NOT NULL AND {scope} AND ({where}) AND {todo(key)} ORDER BY a.answer_id")
     return sql, [*scope_params, *params]
 
 
 def _page_sql(d, answer_scope, scope_params, todo):
-    """_answer_sql() for the current page versions cited by answers of `answer_scope` (id: the version's)."""
+    """_answer_sql() for the current page texts cited by such answers, of ended collections, in `answer_scope` (id: the
+    text's)."""
     name = d["name"]
     key = f"'{name}:' || p.id || ':' || v.id"
     where, params = triggers.where(d["config"]["trigger"], d["config"].get("stopper"), "page")
     # A video or thread is kept under its clean address, which answers may cite only through its aliases.
     routes = [m.route for m in sites.METHODS.values()]
-    cited = ("EXISTS (SELECT 1 FROM {} JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
-             f"WHERE {{}} = p.id AND s.role = 'cited' AND {answer_scope})")
-    sql = (f"SELECT v.id, {key} AS k FROM pages p JOIN page_versions v ON v.id = p.current_version_id "
+    cited = ("EXISTS (SELECT 1 FROM {} JOIN current_answers a ON a.answer_id = s.answer_id "
+             f"WHERE {{}} = p.id AND s.role = 'cited' AND a.ended_at IS NOT NULL AND {answer_scope})")
+    sql = (f"SELECT v.id, {key} AS k FROM pages p JOIN page_texts v ON v.id = p.current_text_id "
            "WHERE p.alias_of IS NULL AND v.word_count >= ? "
            f"AND ({cited.format('sources s', 's.page_id')} OR (v.route IN ({','.join('?' * len(routes))}) AND "
-           f"{cited.format('pages a JOIN sources s ON s.page_id = a.id', 'a.alias_of')})) "
+           f"{cited.format('pages o JOIN sources s ON s.page_id = o.id', 'o.alias_of')})) "
            f"AND ({where}) AND {todo(key)} ORDER BY v.id")
     return sql, [config.SCRAPER["min_words"], *scope_params, *routes, *scope_params, *params]
 
 
 # Switched on for the answer's prompt, from that day.
-SWITCHED_ON = ("EXISTS (SELECT 1 FROM prompt_analyses pa WHERE pa.prompt_id = r.prompt_id AND pa.analysis = ? "
-               "AND u.run_date >= pa.since)")
+SWITCHED_ON = ("EXISTS (SELECT 1 FROM prompt_analyses pa WHERE pa.prompt_id = a.prompt_id AND pa.analysis = ? "
+               "AND a.collected_on >= pa.since)")
 
 
 def items(con, item_type, d, reanalyse):
@@ -143,21 +141,21 @@ def items(con, item_type, d, reanalyse):
 
 
 def backfill_items(con, item_type, d, date_from=None, date_to=None, prompt_ids=None):
-    """The earlier items a backfill takes: those the analysis's trigger selects, from runs dated date_from..date_to
+    """The earlier items a backfill takes: those the analysis's trigger selects, collected date_from..date_to
     (inclusive; None = open), of the given prompts (default: those that have the analysis switched on, whatever the
     date), with no job of the current version that is queued, running, waiting or done. Their job keys by kind:
     {"new": [...], "failed": [...] (the job failed), "older": [...] (only results of an older version)}."""
     if prompt_ids is None:
-        scope = "EXISTS (SELECT 1 FROM prompt_analyses pa WHERE pa.prompt_id = r.prompt_id AND pa.analysis = ?)"
+        scope = "EXISTS (SELECT 1 FROM prompt_analyses pa WHERE pa.prompt_id = a.prompt_id AND pa.analysis = ?)"
         params = [d["name"]]
     else:
-        scope = f"r.prompt_id IN ({','.join('?' * len(prompt_ids)) or 'NULL'})"
+        scope = f"a.prompt_id IN ({','.join('?' * len(prompt_ids)) or 'NULL'})"
         params = list(prompt_ids)
     if date_from:
-        scope += " AND u.run_date >= ?"
+        scope += " AND a.collected_on >= ?"
         params.append(date_from)
     if date_to:
-        scope += " AND u.run_date <= ?"
+        scope += " AND a.collected_on <= ?"
         params.append(date_to)
     task, name, version = ITEM_TASKS[item_type], d["name"], d["version"]
     build = _answer_sql if item_type == "answer" else _page_sql
@@ -166,7 +164,7 @@ def backfill_items(con, item_type, d, date_from=None, date_to=None, prompt_ids=N
     failed = defaultdict(set)   # job key -> the versions it failed under
     for j in con.execute("SELECT item_key, version FROM jobs WHERE task = ? AND status = 'failed'", (task,)):
         failed[j["item_key"]].add(j["version"])
-    col = "response_id" if item_type == "answer" else "version_id"
+    col = "answer_id" if item_type == "answer" else "text_id"
     older = {r[0] for r in con.execute(f"SELECT {col} FROM analysis_results WHERE analysis = ? AND version != ?",
                                        (name, version))}
     out = {kind: [] for kind in BACKFILL_KINDS}
@@ -208,10 +206,10 @@ def kinds(counts):
 
 def brands_found(con, item_type, item_id):
     if item_type == "answer":
-        sql = ("SELECT b.name FROM mentions m JOIN brands b ON b.id = m.brand_id WHERE m.response_id = ? "
+        sql = ("SELECT b.name FROM mentions m JOIN brands b ON b.id = m.brand_id WHERE m.answer_id = ? "
                "ORDER BY m.first_pos")
     else:
-        sql = ("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id WHERE m.version_id = ? "
+        sql = ("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id WHERE m.text_id = ? "
                "ORDER BY m.first_pos")
     return [r[0] for r in con.execute(sql, (item_id,))]
 
@@ -229,19 +227,19 @@ def context(con, item_type, item_id):
     """The template variables of an item (templates.VARIABLES)."""
     found = brands_found(con, item_type, item_id)
     if item_type == "answer":
-        r = con.execute("SELECT r.answer_md, r.engine, u.provider, u.run_date, p.text FROM responses r "
-                        "JOIN runs u ON u.id = r.run_id JOIN prompts p ON p.id = r.prompt_id WHERE r.id = ?",
+        r = con.execute("SELECT a.answer_md, a.engine, a.provider, a.collected_on, p.text FROM current_answers a "
+                        "JOIN prompts p ON p.id = a.prompt_id WHERE a.answer_id = ?",
                         (item_id,)).fetchone()
         if not r:
-            raise ValueError(f"answer {item_id} not found")
+            raise ValueError(f"answer {item_id} not found, or another reading of its reply counts now")
         ctx = {"content": r["answer_md"] or "", "question": r["text"], "engine": r["engine"],
-               "provider": r["provider"], "run_date": r["run_date"]}
+               "provider": r["provider"], "run_date": r["collected_on"]}
     else:
-        r = con.execute("SELECT v.text_md, v.title, v.published, p.url, p.domain, d.type FROM page_versions v "
+        r = con.execute("SELECT v.text_md, v.title, v.published, p.url, p.domain, d.type FROM page_texts v "
                         "JOIN pages p ON p.id = v.page_id LEFT JOIN domains d ON d.domain = p.domain WHERE v.id = ?",
                         (item_id,)).fetchone()
         if not r:
-            raise ValueError(f"page version {item_id} not found")
+            raise ValueError(f"page text {item_id} not found")
         ctx = {"content": cut(r["text_md"] or ""), "url": r["url"], "title": r["title"] or "",
                "published": r["published"] or "no date", "domain": r["domain"],
                "domain_type": r["type"] or "unclassified"}
@@ -273,7 +271,7 @@ def status(con, d, item_type, item_id, found):
 
 def store(con, job, data, req, model):
     d, item_type, item_id = req["analysis"], req["item_type"], req["item_id"]
-    col = "response_id" if item_type == "answer" else "version_id"
+    col = "answer_id" if item_type == "answer" else "text_id"
     con.execute(f"DELETE FROM analysis_results WHERE analysis = ? AND {col} = ?", (d["name"], item_id))
     result_id = con.execute(
         f"INSERT INTO analysis_results (analysis, version, item_type, {col}, job_id, model, status, output) "

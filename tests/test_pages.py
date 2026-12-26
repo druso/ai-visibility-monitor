@@ -121,7 +121,7 @@ def test_page_facts_of_a_fetched_listing(con):
                    {"title": "Valdoria's gardens", "text_md": text})
     light.page(con, pid)
     f = facts(con, pid)
-    assert f == {"page_id": pid, "version_id": builders.current(con, pid), "page_type": "listing",   # by its headings
+    assert f == {"page_id": pid, "text_id": builders.current(con, pid), "page_type": "listing",   # by its headings
                  "words": 22, "question_headings": 1}
     assert con.execute("SELECT type FROM domains WHERE domain = 'a.eu'").fetchone()[0] == "unclassified"
 
@@ -130,7 +130,7 @@ def test_page_facts_without_a_version_use_the_url_only(con):
     pid = add_page(con, "https://valdoriabus.example/tours/orchard-hall", "valdoriabus.example")
     light.page(con, pid)
     f = facts(con, pid)
-    assert f == {"page_id": pid, "version_id": None, "page_type": "product", "words": None, "question_headings": None}
+    assert f == {"page_id": pid, "text_id": None, "page_type": "product", "words": None, "question_headings": None}
 
 
 def test_an_alias_page_gets_its_targets_facts(con):
@@ -139,7 +139,7 @@ def test_an_alias_page_gets_its_targets_facts(con):
     alias = add_page(con, "https://orchardhall.eu/x", "orchardhall.eu", alias_of=target)
     light.page(con, target)
     fa, ft = facts(con, alias), facts(con, target)
-    assert fa["version_id"] == ft["version_id"] and fa["words"] == ft["words"] == 5
+    assert fa["text_id"] == ft["text_id"] and fa["words"] == ft["words"] == 5
     assert (fa["page_type"], ft["page_type"]) == ("other", "home")   # each from its own URL
 
 

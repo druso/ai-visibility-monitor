@@ -31,7 +31,7 @@ def seed(con):
     con.execute("UPDATE prompt_analyses SET since = '2026-01-01'")
     prompt = con.execute("SELECT p.number FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
                          "WHERE p.branded = 0 AND pa.analysis = 'orchard_hall' ORDER BY p.number").fetchone()[0]
-    run = builders.run(con)
+    run = builders.collection(con)
     pages, versions = {}, {}
     for domain in (CITED, LISTED, UNKNOWN, PLAIN):
         pages[domain] = builders.page(con, f"{domain}/gardens", status="ok")
@@ -50,7 +50,7 @@ def seed(con):
         builders.organic(con, rid, 1, "organic.example")
     job = builders.job(con, "other", status="done")
     for vid in versions.values():
-        builders.result(con, "orchard_hall", job, version_id=vid)
+        builders.result(con, "orchard_hall", job, text_id=vid)
     con.commit()
     analysis.apply_config(con)
     return Seeded(con, answers, pages, versions)
@@ -78,7 +78,7 @@ def test_the_actions_read_cited_pages(db_):
 
     def backed(**subject):
         df = actions.evidence(db_.con, ids, **subject)
-        return set(df.loc[df["url"].notna(), "response_id"])
+        return set(df.loc[df["url"].notna(), "answer_id"])
     assert backed(domain=CITED) == backed(page_id=db_.pages[CITED]) == {db_.answers["a"]}
     for other in (LISTED, UNKNOWN):
         assert backed(domain=other) == backed(page_id=db_.pages[other]) == set()

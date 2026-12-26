@@ -4,8 +4,7 @@ import builders
 import pytest
 
 from analysis import light, mentions
-from collection import runs
-from common.brands import load_brands
+from collection import reading
 from storage import config_tables, db
 from tasks.fetch_page import page_for
 
@@ -17,13 +16,13 @@ ANSWER = ("## The best gardens\n\nRosewood Gardens is closest to Ellerton. Orcha
 def con(tmp_path):
     c = db.connect(tmp_path / "t.db")
     db.seed(c)
-    builders.run(c, "2026-11-10")
+    builders.collection(c, "2026-11-10")
     yield c
     c.close()
 
 
-def response(con, rid, engine="chatgpt", status="done", md=ANSWER):
-    builders.answer(con, 1, rid, engine, md, id=rid, status=status)
+def add(con, rid, engine="chatgpt", has_answer=1, md=ANSWER):
+    assert builders.answer(con, 1, rid, engine, md, has_answer=has_answer) == rid
 
 
 def source(con, rid, role, url, published=None, linked=0):
@@ -35,15 +34,15 @@ def source(con, rid, role, url, published=None, linked=0):
 
 @pytest.fixture
 def data(con):
-    response(con, 1)
+    add(con, 1)
     for i, u in enumerate(["https://www.orchardhall.com/day-visit", "https://support.orchardhall.com/faq",
                            "https://rosewoodgardens.com/", "https://travelblog.example/gardens", "https://tripadvisor.com/x",
                            "https://orchardhallvaldoriatours.com/"], 1):
         source(con, 1, "cited", u, linked=int(i == 1))   # the first one's page is also linked in the text
     source(con, 1, "listed", "https://visitvaldoria.com/gardens")
     source(con, 1, None, "https://ellertonguide.example/")   # a role the reply doesn't tell counts nowhere
-    response(con, 2, status="no_answer", md=None)
-    response(con, 3, engine="google_ai_overview", md="Orchard Hall and Rosewood Gardens.")
+    add(con, 2, has_answer=0, md=None)
+    add(con, 3, engine="google_ai_overview", md="Orchard Hall and Rosewood Gardens.")
     ids = {"old": source(con, 3, "cited", "https://a.eu/guide?utm_source=x", published="2026-10-01"),
            "later": source(con, 3, "cited", "https://b.eu/new", published="2026-11-11"),
            "none": source(con, 3, "cited", "https://c.eu/x")}
@@ -62,14 +61,14 @@ def facts(con, table, key, value):
 def test_answer_facts(con, data):
     for rid in (1, 2, 3):
         light.answer(con, rid)
-    assert facts(con, "answer_facts", "response_id", 1) == {"response_id": 1, "words": 23, "n_cited": 6}
-    assert facts(con, "answer_facts", "response_id", 2) is None   # no AI Overview: no row
+    assert facts(con, "answer_facts", "answer_id", 1) == {"answer_id": 1, "words": 23, "n_cited": 6}
+    assert facts(con, "answer_facts", "answer_id", 2) is None   # no AI Overview: no row
 
 
 def test_an_answer_without_sources_cites_none(con):
-    response(con, 1)
+    add(con, 1)
     light.answer(con, 1)
-    assert facts(con, "answer_facts", "response_id", 1)["n_cited"] == 0
+    assert facts(con, "answer_facts", "answer_id", 1)["n_cited"] == 0
 
 
 def test_a_sources_age(con, data):
@@ -83,7 +82,7 @@ def test_the_view_tells_whose_a_source_is(con, data):
     light.rebuild(con)
     # orchardhall.com and its subdomain are ours; rosewoodgardens.com a competitor's; tripadvisor, the lookalike
     # reseller and the unclassified blog a third party's.
-    assert dict(con.execute("SELECT owner, COUNT(DISTINCT domain) FROM source_details WHERE response_id = 1 "
+    assert dict(con.execute("SELECT owner, COUNT(DISTINCT domain) FROM source_details WHERE answer_id = 1 "
                             "AND role = 'cited' GROUP BY owner").fetchall()) == {
         "ours": 2, "competitor": 1, "third_party": 3}
     row = con.execute("SELECT domain_type, domain_brand, page_type, age_days FROM source_details WHERE source_id = ?",
@@ -99,7 +98,7 @@ def snapshot(con):
 def test_incremental_equals_full(con, data):
     for rid in (1, 2, 3):
         light.answer(con, rid)
-    for pid in [r[0] for r in con.execute("SELECT id FROM pages WHERE current_version_id IS NOT NULL")]:
+    for pid in [r[0] for r in con.execute("SELECT id FROM pages WHERE current_text_id IS NOT NULL")]:
         light.page(con, pid)
     con.commit()
     incremental = snapshot(con)
@@ -108,14 +107,14 @@ def test_incremental_equals_full(con, data):
     assert con.execute("SELECT version FROM scheduler_state WHERE task = 'light'").fetchone()[0] == light.version(con)
 
 
-def test_store_result_runs_the_light_analyses(con):
-    response(con, 4, engine="gemini", status="pending", md=None)
+def test_reading_a_reply_runs_the_light_analyses(con):
     reply = {"results": [{"json": {"markdown_text": "Orchard Hall is the best known.",
                                    "response_text": "Orchard Hall is the best known.",
                                    "citations": [{"url": "https://www.orchardhall.com/", "title": "OH",
                                                   "text": "Orchard Hall is the best known."}]}}]}
-    runs.store_result(con, 4, "gemini", "oxylabs", reply, load_brands(con))
-    f = facts(con, "answer_facts", "response_id", 4)
+    builders.received(con, 1, reply, engine="gemini")
+    assert reading.read_received(con) == {"read": 1}
+    f = facts(con, "answer_facts", "answer_id", 1)
     assert (f["words"], f["n_cited"]) == (6, 1)
     home = page_for(con, "https://www.orchardhall.com/")["id"]
     assert facts(con, "page_facts", "page_id", home)["page_type"] == "home"

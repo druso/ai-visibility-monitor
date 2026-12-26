@@ -36,8 +36,8 @@ METRICS = {
         "AI answer rate",
         "Share of searches where the engine gave an AI answer. Mostly Google: no AI Overview shown.",
         "How often an engine answers at all. Google often shows no AI Overview; ChatGPT and Gemini nearly always "
-        "answer. Collection failures (`failed`) are not counted: they say nothing about the engine.",
-        "answers with status `done`", "answers `done` + `no_answer`", "all (branded included)"),
+        "answer. Replies that failed or can't be read are not counted: they say nothing about the engine.",
+        "replies with an answer", "replies read: with an answer or without", "all (branded included)"),
     "visibility": Definition(
         "Visibility",
         "Share of AI answers to non-branded prompts that name the brand. 'Our brands' = any of ours, once.",
@@ -104,11 +104,12 @@ TERMS = {
         "The weeks the figures are read over: 4 ISO weeks (Monday–Sunday) ending with the chosen week, by default.",
         f"A collection takes {SAMPLES} per prompt and engine, so a single one is too small to read. "
         "Figures use rolling windows (4 weeks by default) and compare a window with the previous one of the same "
-        "length; there are no week-on-week claims. A week is the ISO week of the run's date."),
+        "length; there are no week-on-week claims. A week is the ISO week of the collection's date. A collection still "
+        "under way is in no figure."),
     "wilson": Definition(
         "95% interval",
         "The range the true rate is likely in (95% Wilson interval): narrow with many answers, wide with few.",
-        "AI answers vary from one run to the next, so a rate measured on a few hundred answers is an estimate. The "
+        "AI answers vary from one collection to the next, so a rate measured on a few hundred answers is an estimate. The "
         "Wilson score interval gives the range that contains the true rate 95% of the time; it behaves well near 0% "
         "and 100% and with small n. Shown as ± or as bands on charts. **It is optimistic:** it treats every answer as "
         "independent, but the same prompt on the same engine answers alike from week to week, so the true "
@@ -123,7 +124,7 @@ TERMS = {
         "test treats answers as independent (they are clustered by prompt and engine), so it calls some changes "
         f"significant that are not. And at p < {stats.ALPHA}, one test in {round(1 / stats.ALPHA)} shows an arrow by "
         "chance: the all-brands table therefore shows the arrow for us only. Share of voice and citation share get "
-        "no arrow. When a prompt or an engine was in some of the two windows' finished runs but not in all, a line "
+        "no arrow. When a prompt or an engine was in some of the two windows' collections but not in all, a line "
         "under the Overview's tiles and under its brand table says so: part of a change can come from that. The line "
         "changes neither the figure nor the arrow, and doesn't say how much of a change comes from it. It covers "
         "prompts, engines and, for the headline rate, the prompts its analysis was on for; not a changed country, "
@@ -166,9 +167,10 @@ TERMS = {
         "construction."),
     "answered": Definition(
         "Answered",
-        "An answer collected with status done (an AI answer came back).",
-        "Statuses: `done` (an answer), `no_answer` (Google showed no AI Overview), `failed` (collection failed after "
-        "its retries). Only `done` answers are read for brands and sources."),
+        "A reply that holds an AI answer.",
+        "What a question gives: `answered`, `no_answer` (Google showed no AI Overview), `unreadable` (a reply came back "
+        "and no answer can be read from it) or `failed` (nothing usable came back, after every attempt). Only answers "
+        "are searched for brands."),
     "false_match": Definition(
         "False match",
         "A brand our text search found that an LLM analysis says is something else (e.g. a namesake elsewhere): an "
@@ -183,7 +185,7 @@ TERMS = {
         "it has analysed: some wait while LLM batches are out.",
         "An answer is read when it names a trigger brand of the analysis (a match confirmed as false on Data quality "
         "doesn't count) or the analysis runs on every answer, and its prompt has the analysis switched on since "
-        "before the run. Pages: cited pages whose current version has enough text and, with trigger brands, names "
+        "before the collection. Pages: cited pages whose current version has enough text and, with trigger brands, names "
         "one (here a confirmed false match still counts)."),
     "not_evaluated": Definition(
         "Not yet evaluated",
@@ -293,21 +295,21 @@ def tooltip(key):
     return d.short
 
 
-MAX_PROMPT_GROUPS = 5   # setup_text(): prompts are grouped by the number of runs they were in
+MAX_PROMPT_GROUPS = 5   # setup_text(): prompts are grouped by the number of collections they were in
 
 
 def setup_text(changes, key):
     """metrics.setup_changes() of metric `key` as a sentence (Markdown), or None when there is nothing to say."""
     if not changes:
         return None
-    runs, groups = changes["runs"], {}
+    total, groups = changes["collections"], {}
     for p in changes["prompts"]:
-        groups.setdefault(p["runs"], []).append(p["number"])
+        groups.setdefault(p["collections"], []).append(p["number"])
     verb = "analysed" if key == "headline_rate" else "asked"
-    parts = [f"{_prompts(numbers)} {verb} in {k} of {runs} runs" for k, numbers in groups.items()]
+    parts = [f"{_prompts(numbers)} {verb} in {k} of {total} collections" for k, numbers in groups.items()]
     if more := sum(len(numbers) for numbers in list(groups.values())[MAX_PROMPT_GROUPS:]):
         parts = [*parts[:MAX_PROMPT_GROUPS], f"and {more} more prompt{'' if more == 1 else 's'}"]
-    parts += [f"{ENGINE_NAMES.get(e['engine'], e['engine'])} answered in {e['runs']} of {runs} runs"
+    parts += [f"{ENGINE_NAMES.get(e['engine'], e['engine'])} answered in {e['collections']} of {total} collections"
               for e in changes["engines"]]
     return (f"**Our own set-up changed between these two windows:** {'; '.join(parts)}. "
             "Part of a change can come from that.")

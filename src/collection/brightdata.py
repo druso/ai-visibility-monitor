@@ -1,5 +1,5 @@
 """Collection through Bright Data: one job (snapshot) per engine and BATCH prompts (connectors/brightdata.py); each
-input carries its response id as `index`, to match the records back."""
+input carries its reply id as `index`, to match the records back."""
 from collections import defaultdict
 
 from connectors import brightdata, retry
@@ -8,7 +8,7 @@ BATCH = 10      # prompts per Bright Data job: a job returns only when all its r
 
 
 def submit(rows):
-    """Start the jobs for rows ({id, engine, text, location}). Returns [(response id, snapshot id, error)], the
+    """Start the jobs for rows ({id, engine, text, location}). Returns [(reply id, snapshot id, error)], the
     error being the exception. Once the key is rejected or the quota used up, the remaining jobs aren't sent (same
     KeyRejected or QuotaExceeded)."""
     by_engine = defaultdict(list)
@@ -30,7 +30,7 @@ def submit(rows):
 
 
 def fetch(request_id, rows):
-    """None while the snapshot is being built, else [(response id, record or None, error or None)] for every row
+    """None while the snapshot is being built, else [(reply id, record or None, error or None)] for every row
     of the job. Raises on failure."""
     data = brightdata.fetch(request_id)
     if data is None:
@@ -49,7 +49,7 @@ def fetch(request_id, rows):
 
 
 def match_records(records, rows, prompt_field):
-    """Pair each record with its response row: by the `index` we sent, else by prompt and country."""
+    """Pair each record with its reply row: by the `index` we sent, else by prompt and country."""
     by_id = {r["id"]: r for r in rows}
     out, unmatched = {}, []
     for rec in records:

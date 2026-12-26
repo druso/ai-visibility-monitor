@@ -135,8 +135,8 @@ def test_the_source_to_own_goes_by_the_site_as_cited(fresh):
     con = fresh
     main = add_page(con, "orchardhall.com/cabins", "# Cabins\n\nRosewood Gardens.")
     short = add_page(con, "short.example/1", main=main)
-    con.execute("UPDATE responses SET engine = 'gemini' WHERE id = 9")
-    con.execute("DELETE FROM sources WHERE response_id IN (8, 9)")
+    con.execute("UPDATE replies SET engine = 'gemini' WHERE answer_id = 9")
+    con.execute("DELETE FROM sources WHERE answer_id IN (8, 9)")
     builders.source(con, 8, short)
     builders.source(con, 9, short)
     config_tables.set_setting(con, "Tester", "actions", {"min_answers": 1})
@@ -157,7 +157,7 @@ def test_the_text_of_a_named_brand_is_the_one_counted(fresh):
                 "VALUES ('answer', 1, 'Orchard Hall', 'test', '2026-11-14')")
 
     def said(f, brand, condition="named"):
-        return ev.brand_answers(con, f, brand, condition).set_index("response_id")["snippet"].to_dict()
+        return ev.brand_answers(con, f, brand, condition).set_index("answer_id")["snippet"].to_dict()
     assert said(F, m.US)[1] == "of River Cabins" and said(F, m.US)[8] == "of Orchard Hall"
     assert said(by(con, HALL), HALL) == {8: "of Orchard Hall", 9: "of Orchard Hall"}
     assert said(by(con, HALL), HALL, "not_named")[1] == ""

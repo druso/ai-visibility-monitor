@@ -3,10 +3,10 @@
 An analysis's `trigger` is `always` or a mapping of conditions that must all hold; its optional `stopper` a mapping
 of which any one stops it. Each condition kind is one entry in KINDS: a validator of its value (raises ValueError) and
 a builder of an SQL boolean expression on the item, for each item type. The item's row is aliased ITEM_ALIAS[item
-type]: `r` (responses) for answers, `v` (page_versions) for pages. Builders return (sql, params) with `?`
+type]: `a` (current_answers) for answers, `v` (page_texts) for pages. Builders return (sql, params) with `?`
 placeholders. Adding a kind: one function pair here and a test.
 """
-ITEM_ALIAS = {"answer": "r", "page": "v"}
+ITEM_ALIAS = {"answer": "a", "page": "v"}
 
 KINDS = {}   # kind -> {"check": (value, known) -> None, "sql": (value, item_type) -> (sql, params)}
 # `known` = {"brands": the tracked brand names, or None to skip that check}: passed in by the caller, which reads them
@@ -36,10 +36,10 @@ def _brands_sql(value, item_type):
     names = ",".join("?" * len(value))
     if item_type == "answer":
         sql = ("EXISTS (SELECT 1 FROM mentions m JOIN brands b ON b.id = m.brand_id "
-               f"WHERE m.response_id = r.id AND b.name IN ({names}))")
+               f"WHERE m.answer_id = a.answer_id AND b.name IN ({names}))")
     else:
         sql = ("EXISTS (SELECT 1 FROM page_mentions m JOIN brands b ON b.id = m.brand_id "
-               f"WHERE m.version_id = v.id AND b.name IN ({names}))")
+               f"WHERE m.text_id = v.id AND b.name IN ({names}))")
     return sql, list(value)
 
 

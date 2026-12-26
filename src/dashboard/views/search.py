@@ -25,4 +25,4 @@ def render(f):
     if len(hits):
         st.dataframe(hits.groupby("engine").size().rename("answers").to_frame().T, width="stretch")
         for _, h in hits.head(100).iterrows():
-            st.markdown(f"**{h['run_date']} · {h['engine']} · #{h['number']}** {h['prompt']}  \n…{h['snippet']}…")
+            st.markdown(f"**{h['collected_on']} · {h['engine']} · #{h['number']}** {h['prompt']}  \n…{h['snippet']}…")

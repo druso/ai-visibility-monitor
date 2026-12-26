@@ -90,7 +90,7 @@ def test_a_database_copies_both_ways_whole(pg_url, tmp_path):
         z.extract("geo.db", tmp_path / "out")
     snap = sqlite3.connect(tmp_path / "out" / "geo.db")
     assert counts(snap) == expected
-    assert snap.execute("SELECT COUNT(*) FROM answers_fts").fetchone()[0] == expected["responses"] - 2   # 2 empty
+    assert snap.execute("SELECT COUNT(*) FROM answers_fts").fetchone()[0] == expected["answers"] - 1   # one without a text
     snap.close()
 
 
@@ -151,7 +151,7 @@ def test_the_lock_limit_ends_with_the_schema(pg_url):
 def test_a_start_on_a_current_database_needs_no_table_lock(pg_url, monkeypatch):
     """The strongest lock another session can hold on a table doesn't stop a start: it reads the version only."""
     a = db.connect()
-    a.execute("LOCK TABLE prompts, responses, page_versions, sources IN ACCESS EXCLUSIVE MODE")
+    a.execute("LOCK TABLE prompts, replies, page_texts, sources IN ACCESS EXCLUSIVE MODE")
     monkeypatch.setattr(db, "_apply_postgres", lambda con: pytest.fail("applied"))
     db._schema_done.discard(pg_url)
     b = db.connect()

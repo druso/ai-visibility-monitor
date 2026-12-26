@@ -4,11 +4,11 @@ import re
 from urllib.parse import unquote
 
 from common.urls import domain, url_key
-from extraction.model import ANSWER, CITED, LISTED, RESULTS_PAGE, Ad, Answer, Place, Product
+from extraction.model import ANSWER, CITED, LISTED, RESULTS_PAGE, Ad, Answer, Place, Product, Unreadable
 from extraction.parsers import chatgpt, common, google
 
-# Bump an engine's number after changing its parser: its answers are then re-extracted (extraction/__init__.py).
-VERSION = {"chatgpt": 4, "gemini": 4, "google_ai_overview": 5, "google_ai_mode": 7}
+# Bump an engine's number after changing its parser: extraction/__init__.py.
+VERSION = {"chatgpt": 4, "gemini": 4, "google_ai_overview": 6, "google_ai_mode": 7}
 
 FIRST = "2026-11-11"   # the first reply read
 # Oxylabs leaves an empty field out, so a reply without one doesn't tell "none" from "not provided": these dates do.
@@ -23,7 +23,7 @@ TRUNCATED = "AI Overview truncated"
 
 
 def incomplete(engine, resp):
-    """Why a finished reply should be collected again instead of stored, or None (database.md, "Google answer text"): an
+    """Why a finished reply should be collected again while attempts are left, or None (database.md, "Google answer text"): an
     AI Overview Google had started but not loaded when Oxylabs captured the page (its json then shows no overview), or
     one Google showed only part of (it stops on a title)."""
     if engine != "google_ai_overview":
@@ -322,6 +322,8 @@ def _ai_overview(j, page):
         text = "\n".join(_flatten_text(aio)) if aio else ""
         used = common.collect_links(aio, common.MARKED)
     md = google.answer_md(page)
+    if not (md or text).strip() and google.unloaded(page):   # not "no AI Overview": Google had one
+        raise Unreadable(UNLOADED)
     serp = j.get("results") if isinstance(j.get("results"), dict) else {}
     return Answer(md or text, sources=common.usable(used),
                   organic=common.organic(serp.get("organic")), products=_popular_products(serp), ads=_paid(serp))

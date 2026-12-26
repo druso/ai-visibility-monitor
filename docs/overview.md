@@ -41,25 +41,26 @@ Paths without `src/` are packages in `src/` ([development.md](development.md#cod
 ### 1. Collect
 
 Once a week by default, each active prompt is asked once, from the United States by default (`locations` in
-`settings.yaml`), on ChatGPT (with web search), Gemini, Google AI Overviews and Google AI Mode. The answers come
-through a scraping service rather than the engines' APIs, so they are what a real user sees, with web search and
-citations. **Oxylabs** is the main route; **Bright Data** is the alternative ([providers.md](providers.md#which-provider)).
-Each provider runs as its own collection; a provider without a key is
-skipped.
+`settings.yaml`), on ChatGPT (with web search), Gemini, Google AI Overviews and Google AI Mode. The answers come through
+a scraping service rather than the engines' APIs, so they are what a real user sees, with web search and citations.
+**Oxylabs** is the main route; **Bright Data** is the alternative ([providers.md](providers.md#which-provider)). Each
+provider has its own **collection**; a provider without a key is skipped. A question is asked again when the provider
+fails, up to a few times, and given up after a day without a reply; the collection ends when every question has, and
+only then does it count in the figures ([database.md](database.md#reply)).
 
 ### 2. Parse
 
-`extraction/` **extracts** each provider's raw reply once, when it arrives: the answer text (with full-text search), the
-**sources** of each answer, for Google searches the **organic results**, and the **products** with their offers,
-**ads**, **places** and search queries the reply gives. Every source and quote is a row with its own id, so analyses can
-point at them. A parser fix is a new extractor version: only the answers it parsed are re-read, rows are updated in
-place and their ids kept. Then `analysis/` matches the **brand mentions** in order of appearance (your own brands and
-your competitors, as name patterns in the `brands` table, which `brands.json` only seeds), and runs the **light
-analyses** (`analysis/light.py`, no LLM): each source's domain type and owner (yours, a competitor's, a third party's;
-from the `domain_labels` table, seeded from `domain_types.csv`, plus rules), each page's type (home, product, listing,
-article, …), and a few counts per answer and page (words, question headings, pages cited, page age). Fetched pages get
-theirs after each fetch. All of it can be rebuilt at any time, e.g. after adding a brand or labelling domains
-([database.md](database.md#light-analyses)).
+`extraction/` **extracts** each provider's raw reply, which is stored whole and never changes, into an **answer**: the
+text (with full-text search), the **sources** of each answer, for Google searches the **organic results**, and the
+**products** with their offers, **ads**, **places** and search queries the reply gives. Every source and quote is a row
+with its own id, so analyses can point at them, and never changes. After a parser fix the stored replies can be read
+again, by hand: each gives a new answer, which counts from then on, and the earlier one stays. Then `analysis/` matches
+the **brand mentions** in order of appearance (your own brands and your competitors, as name patterns in the `brands`
+table, which `brands.json` only seeds), and runs the **light analyses** (`analysis/light.py`, no LLM): each source's
+domain type and owner (yours, a competitor's, a third party's; from the `domain_labels` table, seeded from
+`domain_types.csv`, plus rules), each page's type (home, product, listing, article, …), and a few counts per answer and
+page (words, question headings, pages cited, page age). Fetched pages get theirs after each fetch. All of it can be
+rebuilt at any time, e.g. after adding a brand or labelling domains ([database.md](database.md#light-analyses)).
 
 Sources are kept per page, not per URL: the variants of one URL share a `url_key` and are one page (`pages`, only ever
 added to; [database.md](database.md#tables)). Each answer × page row (`sources`) says how the answer used the page,
@@ -72,14 +73,14 @@ source or a mention.
 
 ### 3. LLM analysis of answers
 
-Each **analysis** is a folder of the configuration folder's `analyses/` (a YAML with its trigger and models, a
-prompt, a JSON schema), switched on per prompt in the database. The queue task `analyse_answer` sends each new answer
-its trigger selects (for example, answers naming your brand) to Azure OpenAI, in a batch once its collection run is
-complete or through the sync pool, and stores the checked reply in `analysis_results` and, flattened,
-`analysis_fields`. What an analysis asks is up to its prompt and schema: typically prominence, sentiment, risks and
-how the answer presents your brand's values, with quotes, plus flags on the text search's false matches. Two
-analyses can run side by side on the same prompts (e.g. a new model next to the current one), and one of them is the
-**main analysis** the dashboard reads by default. Details: [llm_analysis.md](llm_analysis.md).
+Each **analysis** is a folder of the configuration folder's `analyses/` (a YAML with its trigger and models, a prompt, a
+JSON schema), switched on per prompt in the database. The queue task `analyse_answer` sends each new answer its trigger
+selects (for example, answers naming your brand) to Azure OpenAI, in a batch once its collection has ended or through
+the sync pool, and stores the checked reply in `analysis_results` and, flattened, `analysis_fields`. What an analysis
+asks is up to its prompt and schema: typically prominence, sentiment, risks and how the answer presents your brand's
+values, with quotes, plus flags on the text search's false matches. Two analyses can run side by side on the same
+prompts (e.g. a new model next to the current one), and one of them is the **main analysis** the dashboard reads by
+default. Details: [llm_analysis.md](llm_analysis.md).
 
 ### 4. Cited pages
 
@@ -97,7 +98,7 @@ Details: [development.md](development.md#page-scraper).
 
 ### 5. LLM analysis of pages
 
-The queue task `analyse_page` runs the same analyses on the current version of each page that a switched-on prompt's
+The queue task `analyse_page` runs the same analyses on the current text of each page that a switched-on prompt's
 answers cite (analysed again when its text changes). [llm_analysis.md](llm_analysis.md).
 
 ### 6. Database and dashboard
@@ -106,10 +107,10 @@ Postgres when `DATABASE_URL` is set (the deployed setup), otherwise SQLite in `d
 (local development). The tables, their columns and example queries are in [database.md](database.md).
 
 The dashboard (`src/app.py`, `dashboard/`) reads every figure over a window of ISO weeks: a week is the Monday–Sunday
-week of the collection run's date, the window is 4 weeks by default, and the previous window, the one changes are
+week of the collection's date, the window is 4 weeks by default, and the previous window, the one changes are
 measured against, has the same length just before it. Figures come with 95% intervals and a change arrow only when a
 change is significant (neither on the two share metrics; their caveats on the Methodology page). When a prompt or an
-engine was in only some of the two windows' finished runs, a line on the Overview page says so, with how many: part of
+engine was in only some of the two windows' collections, a line on the Overview page says so, with how many: part of
 a change can come from our own set-up. It hides and corrects nothing. The sidebar picks the
 provider (one at a time: providers are never mixed in a figure), engines, prompt groups and window, and sets the
 **perspective**: your own brands as one, or one of them; it opens on the instance's default perspective
@@ -126,52 +127,48 @@ The share of answers citing a site is out of the answers that cite any source. A
 subdomains apart; a page counts once, under its main address, when several addresses lead to it.
 
 - **Start here:** a landing page ("About this project": the aim, how it works, live counts, a map of the pages).
-- **Analysis:** **Overview** (KPI strip, what changed in our own set-up, visibility trend with bands,
-  engine × prompt group), **Prompts** (prompt ×
-  engine grid and the answer inspector), **Perception** (an LLM analysis's report settings: headline, also
-  per prompt, tone, risks, strengths, stances; answers and, when the analysis reads them, cited pages; the brand
-  description on branded prompts), **Analysis explorer** (any analysis field by field, from its schema, on non-branded
-  or branded prompts), **Sources** (owner and site-type mix, top domains and pages, gap matrix, page
-  detail), **SEO vs AI**, **Examples** (the raw answers, pages and quotes behind a figure, the figure week by week,
-  CSV; the other pages link to it preset) and **Search**. Each LLM field is explained from its analysis's
-  `explain.yaml`.
-- **Act:** **Actions** ranks what to do next by fixed rules (`dashboard/queries/actions.py`: pages to get onto, risks
-  to counter, your pages to fix or strengthen, prompts where your site should be the source…), each with its
-  evidence, a suggested step and the figure that would show it worked, and the rules that are off with the reason. Actions are deterministic: SQL rules plus a
-  score, no LLM call. They are computed for the selected window each time, no status is stored, and an action's id (a
-  hash of its rule and subject) stays the same across windows.
-- **Operations:** **Pipeline** (the core's version, checks, start or pause, runs, source health per engine, costs,
-  queue, batches, logs, a
-  download of the logs), **Data
-  quality** (what may skew the figures), **Compare analyses** (two LLM analyses of the same items: agreement per
-  field, the disagreements with both quotes, cost per item) and **Configuration**: brands (new or changed patterns are
-  tested on the latest 500 answers and 500 page versions before saving, showing every text that gains or loses a
-  match), brand candidates (brands the main LLM analysis found that no tracked brand matches, with a button to add
-  one), prompts, analyses (and which one is the main analysis), domain labels, action settings, the collection
-  schedule (Configuration › Schedule), annotations, downloads of the seed files and the change log. Editing needs a
-  name and `admin_password`.
+- **Analysis:** **Overview** (KPI strip, what changed in our own set-up, visibility trend with bands, engine × prompt
+  group), **Prompts** (prompt × engine grid and the answer inspector), **Perception** (an LLM analysis's report
+  settings: headline, also per prompt, tone, risks, strengths, stances; answers and, when the analysis reads them, cited
+  pages; the brand description on branded prompts), **Analysis explorer** (any analysis field by field, from its schema,
+  on non-branded or branded prompts), **Sources** (owner and site-type mix, top domains and pages, gap matrix, page
+  detail), **SEO vs AI**, **Examples** (the raw answers, pages and quotes behind a figure, the figure week by week, CSV;
+  the other pages link to it preset) and **Search**. Each LLM field is explained from its analysis's `explain.yaml`.
+- **Act:** **Actions** ranks what to do next by fixed rules (`dashboard/queries/actions.py`: pages to get onto, risks to
+  counter, your pages to fix or strengthen, prompts where your site should be the source…), each with its evidence, a
+  suggested step and the figure that would show it worked, and the rules that are off with the reason. Actions are
+  deterministic: SQL rules plus a score, no LLM call. They are computed for the selected window each time, no status is
+  stored, and an action's id (a hash of its rule and subject) stays the same across windows.
+- **Operations:** **Pipeline** (the core's version, checks, start or pause, collections, source health per engine,
+  costs, queue, batches, logs, a download of the logs), **Data quality** (what may skew the figures), **Compare
+  analyses** (two LLM analyses of the same items: agreement per field, the disagreements with both quotes, cost per
+  item) and **Configuration**: brands (new or changed patterns are tested on the latest 500 answers and 500 page texts
+  before saving, showing every text that gains or loses a match), brand candidates (brands the main LLM analysis found
+  that no tracked brand matches, with a button to add one), prompts, analyses (and which one is the main analysis),
+  domain labels, action settings, the collection schedule (Configuration › Schedule), annotations, downloads of the seed
+  files and the change log. Editing needs a name and `admin_password`.
 - **About:** **Methodology**, every definition (the same texts as the tooltips). The metric definitions live in one
   place, `src/dashboard/definitions.py`, which feeds both: read them on the Methodology page.
 
 ## Running it
 
 The pipeline runs in **ticks**: `src/tick.py`, started every 15 minutes by a cron service from the same image as the
-dashboard, does one pass and exits, so nothing has to stay on. A tick starts a collection when its slot comes round
-(the interval is set in Configuration › Schedule, weekly by default), otherwise retries failed answers; polls pending
-answers; works the **job queue** (`src/jobqueue.py`, table `jobs`: page fetches and LLM analyses, with retries;
-Azure can have a monthly limit); and, while LLM batches are out at Azure or sync LLM jobs are queued, stays up to about 50
-minutes to collect them and send the next ones. After a deploy that changes a parser or an analysis rule, the next
-tick re-derives past data. The pipeline is started and paused on the dashboard's **Pipeline** page. Details:
-[deployment.md](deployment.md#the-tick); costs and the Azure limit: [deployment.md](deployment.md#spending); setup and commands:
-the [README](../README.md).
+dashboard, does one pass and exits, so nothing has to stay on. A tick opens a collection when its slot comes round (the
+interval is set in Configuration › Schedule, weekly by default); sends the questions waiting, for the first time or
+again; stores and reads the replies that are ready; works the **job queue** (`src/jobqueue.py`, table `jobs`: page
+fetches and LLM analyses, with retries; Azure can have a monthly limit); and, while LLM batches are out at Azure or sync
+LLM jobs are queued, stays up to about 50 minutes to collect them and send the next ones. After a deploy that changes an
+analysis rule, the next tick applies it to past data. The pipeline is started and paused on the dashboard's **Pipeline**
+page. Details: [deployment.md](deployment.md#the-tick); costs and the Azure limit:
+[deployment.md](deployment.md#spending); setup and commands: the [README](../README.md).
 
-**Failures** stay with the item that caused them and are visible on its row (`responses.error`, `jobs.last_error`)
-and in the tick's log. An answer the parser can't read keeps its raw reply and is re-extracted after the fix, never
-bought again. A job or page that used up its attempts is listed on the Pipeline page and tried again only by hand. An
-unreachable provider, a rejected key or a used-up quota leaves the work for a later tick (the
-Pipeline page shows the last two as alerts, and Azure out of reach). An engine whose answers keep arriving without their sources is flagged
-by **source health** against its own earlier runs, on the Pipeline, Overview and Sources pages and in the MCP server's
-`get_overview` ([deployment.md](deployment.md#the-tick)). The rules:
+**Failures** stay with the item that caused them and are visible on its row (`replies.error`, `jobs.last_error`) and in
+the tick's log. A reply the parser can't read is kept, and read after the fix, never bought again. A reply, job or page
+that used up its attempts is listed on the Pipeline page and tried again only by hand. An unreachable provider, a
+rejected key or a used-up quota leaves the work for a later tick (the Pipeline page shows the last two as alerts, and
+Azure out of reach). An engine whose answers keep arriving without their sources, or can't be read, is flagged by
+**source health** against its own earlier collections, on the Pipeline, Overview and Sources pages and in the MCP
+server's `get_overview` ([deployment.md](deployment.md#the-tick)). The rules:
 [development.md](development.md#collection), [development.md](development.md#job-queue).
 
 ## Code layout

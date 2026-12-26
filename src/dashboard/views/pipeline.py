@@ -1,4 +1,4 @@
-"""Pipeline: is everything connected, start or pause the pipeline, and follow what it does (runs, queue, Azure
+"""Pipeline: is everything connected, start or pause the pipeline, and follow what it does (collections, queue, Azure
 batches, logs), with the full export."""
 import pandas as pd
 import streamlit as st
@@ -6,7 +6,7 @@ import streamlit as st
 import config
 from dashboard.queries import ops
 from dashboard.views import common as c
-from storage import alerts, config_tables, db, export, retries
+from storage import alerts, config_tables, db, export, health, retries
 
 
 def _fresh(fn, *args):
@@ -19,7 +19,8 @@ def _fresh(fn, *args):
 
 
 def _retry_table(rows, columns, key, editor, action, what):
-    """Rows to pick from and a button that queues them (all of them when none is picked), as the editor."""
+    """Rows to pick from and a button that queues them (all of them when none is picked), as the editor. A ConfigError
+    of the action (a later collection has started since) is shown."""
     event = st.dataframe(pd.DataFrame(rows)[columns], hide_index=True, width="stretch", on_select="rerun",
                          selection_mode="multi-row", key=key,
                          column_config={"reason": st.column_config.TextColumn(width="large")})
@@ -29,6 +30,9 @@ def _retry_table(rows, columns, key, editor, action, what):
         con = db.connect()
         try:
             n = action(con, editor, picked or [r["id"] for r in rows])
+        except config_tables.ConfigError as e:
+            st.error(str(e))
+            return
         finally:
             con.close()
         st.session_state["retried"] = f"{n} {what} queued: the next tick of a running pipeline does the work."
@@ -39,9 +43,15 @@ def _failed(editor):
     st.subheader("Failed work")
     if done := st.session_state.pop("retried", None):
         st.success(done)
-    jobs, pages = _fresh(retries.failed_jobs), _fresh(retries.exhausted_pages)
-    if not jobs and not pages:
+    replies, jobs, pages = _fresh(retries.failed_replies), _fresh(retries.failed_jobs), _fresh(retries.exhausted_pages)
+    if not replies and not jobs and not pages:
         st.caption("Nothing to retry.")
+    if replies:
+        st.caption("Questions of the latest collection that got no usable reply in any attempt, or were never sent. A "
+                   "retry starts their attempts over and costs like a new request; the answer joins the collection's "
+                   "figures. An older collection buys nothing more.")
+        _retry_table(replies, ["provider", "collected_on", "engine", "prompt", "attempts", "reason", "at"],
+                     "failed_replies", editor, retries.retry_replies, "replies")
     if jobs:
         st.caption("Jobs that used up their attempts, or were refused by the content filter. Nothing tries them again "
                    "by itself. A retry starts their attempts over and tells the model why a reply was rejected.")
@@ -83,9 +93,8 @@ def render(f=None):
                      "untouched, and each tick tries again; fix the key (Railway variables) and it carries on.",
                      icon=":material/key_off:")
     for a in _fresh(ops.source_health_alerts):
-        (st.error if a["state"] == "no sources" else st.warning)(
-            f"**Source health: {a['line']}.** Its citation figures lack those sources. See Source health "
-            "below.", icon=":material/link_off:")
+        (st.error if a["state"] in ("no sources", health.UNREADABLE) else st.warning)(
+            f"**Source health: {a['line']}.** See Source health below.", icon=":material/link_off:")
     cols = st.columns(3)
     cols[0].metric("Collection slot", (state["last_collection"] or "none yet")[:16],
                    help="The time of the last scheduled collection's slot: the first one's start, moved forward by "
@@ -137,21 +146,23 @@ def render(f=None):
         st.caption(f"Collection every {state['collect_every_days']} days (Configuration › Schedule); ticks every 15 minutes on "
                    "the Railway cron service. Changes are logged (Configuration › Change log).")
 
-    st.subheader("Collection runs")
-    runs = _fresh(ops.runs)
-    if runs.empty:
-        st.caption("No run yet.")
+    st.subheader("Collections")
+    collections = _fresh(ops.collections)
+    if collections.empty:
+        st.caption("No collection yet.")
     else:
-        st.dataframe(runs, hide_index=True, width="stretch")
-        latest = int(runs.iloc[0]["id"])
-        by = _fresh(ops.responses, latest)
-        st.caption(f"Run {latest}: answers by engine and status")
+        if line := _fresh(health.under_way_line):
+            st.caption(f":material/hourglass_top: {line}")
+        st.dataframe(collections, hide_index=True, width="stretch")
+        latest = int(collections.iloc[0]["id"])
+        by = _fresh(ops.replies, latest)
+        st.caption(f"Collection {latest}: replies by engine and state")
         st.dataframe(by.pivot_table(index="engine", columns="status", values="n", fill_value=0), width="stretch")
 
     st.subheader("Source health")
     sh = _fresh(ops.source_health)
     if sh.empty:
-        st.caption("No finished run yet.")
+        st.caption("No collection has ended yet.")
     else:
         pct = st.column_config.NumberColumn(format="percent")
         st.dataframe(sh, hide_index=True, width="stretch", column_config={
@@ -159,13 +170,12 @@ def render(f=None):
             "per_answer": st.column_config.NumberColumn("sources per answer", format="%.1f"),
             "base_per_answer": st.column_config.NumberColumn(format="%.1f")})
         rule = config.SOURCE_HEALTH
-        st.caption(f"Per finished run and engine, over its answered prompts: the share of answers citing a source and "
+        st.caption(f"Per ended collection and engine, over its answers: the share of answers citing a source and "
                    f"cited sources per answer, against the median of the engine's previous {rule['baseline_runs']} "
-                   f"unflagged runs. Flagged under {rule['fall']:.0%} of it (from {rule['min_runs']} earlier runs), "
-                   f"or with no source at all, or when a reply doesn't tell which pages it cites (roles "
-                   f"unknown); runs with fewer than {rule['min_answers']} answers aren't judged, nor, "
-                   f"for {rule['pending_grace_h']} hours after the run, those with Google redirects still to look "
-                   "up (sources pending).")
+                   f"unflagged collections. Flagged under {rule['fall']:.0%} of it (from {rule['min_runs']} earlier "
+                   "ones), with no source at all, when more than a third of the replies can't be read, or when an "
+                   "answer doesn't tell which pages it cites (roles unknown). Fewer than "
+                   f"{rule['min_answers']} answers aren't judged, nor sources the settings forbid looking up.")
 
     st.subheader("Costs")
     azure = _fresh(ops.azure_month)
@@ -185,7 +195,7 @@ def render(f=None):
                 k: st.column_config.NumberColumn(format="$%.3f" if k.endswith("USD") else "%d") for k in table})
         st.caption("Estimates: the configured price of each request (Oxylabs, Bright Data) and of Azure's token counts, "
                    "recorded as the replies arrive. Page fetches and LLM work count under the latest collection "
-                   "started by then.")
+                   "due by then.")
 
     st.subheader("Queue")
     jobs, spent = _fresh(ops.jobs)

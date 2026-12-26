@@ -255,10 +255,10 @@ def test_flatten_numbers_booleans_and_lists_inside_objects():
 def test_trigger_sql():
     assert triggers.where("always", None, "answer") == ("1 = 1", [])
     sql, params = triggers.where({"brands": ["Orchard Hall"]}, {"brands": ["The Gatehouse", "Linden Hotel"]}, "answer")
-    assert "m.response_id = r.id" in sql and "NOT (" in sql
+    assert "m.answer_id = a.answer_id" in sql and "NOT (" in sql
     assert params == ["Orchard Hall", "The Gatehouse", "Linden Hotel"]
     sql, params = triggers.where({"brands": ["Orchard Hall"]}, None, "page")
-    assert "page_mentions" in sql and "m.version_id = v.id" in sql and params == ["Orchard Hall"]
+    assert "page_mentions" in sql and "m.text_id = v.id" in sql and params == ["Orchard Hall"]
     assert set(triggers.ITEM_ALIAS) == set(templates.VARIABLES) == set(definitions.ITEM_TYPES)
 
 

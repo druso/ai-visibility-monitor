@@ -47,8 +47,8 @@ def path(tmp_path_factory):
     c.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) SELECT id, ?, '2026-01-01' FROM prompts",
               (NAME,))
     ct.set_setting(c, "test", f"report.{NAME}", REPORT)
-    run, a1 = c.execute("SELECT run_id, id FROM responses WHERE answer_md LIKE 'Visit the Orchard%'").fetchone()
-    b1 = c.execute("SELECT id FROM responses WHERE answer_md LIKE 'The Orchard Hall is in%'").fetchone()[0]
+    collection, a1 = c.execute("SELECT collection_id, answer_id FROM current_answers WHERE answer_md LIKE 'Visit the Orchard%'").fetchone()
+    b1 = c.execute("SELECT id FROM answers WHERE answer_md LIKE 'The Orchard Hall is in%'").fetchone()[0]
     job = c.execute("SELECT id FROM jobs").fetchone()[0]
 
     def result(resp, verdict, entries=(), theme="visits"):
@@ -59,9 +59,9 @@ def path(tmp_path_factory):
 
     result(a1, "recommended")
     result(b1, "recommended", [("strengths", "strength", "roses", "the roses are a joy")], theme="families")
-    result(builders.answer(c, run, 7, "gemini", "Orchard Hall is lovely but dear."), "mixed",
+    result(builders.answer(c, collection, 7, "gemini", "Orchard Hall is lovely but dear."), "mixed",
            [("objections", "objection", "price", "but dear"), ("strengths", "strength", "tea_room", "lovely")])
-    result(builders.answer(c, run, 8, "gemini", "Orchard Hall costs 20 crowns."), "mixed")
+    result(builders.answer(c, collection, 8, "gemini", "Orchard Hall costs 20 crowns."), "mixed")
     c.commit()
     apply_config(c)   # the new answers' brand mentions
     c.close()

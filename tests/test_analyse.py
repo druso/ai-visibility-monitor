@@ -76,8 +76,8 @@ def con(request, tmp_path):
         yield c
 
 
-def add_answer(con, run, prompt_number, text, status="done", engine="google_ai_overview"):
-    rid = builders.answer(con, run, prompt_number, engine, text, status=status)
+def add_answer(con, run, prompt_number, text, engine="google_ai_overview"):
+    rid = builders.answer(con, run, prompt_number, engine, text)
     con.commit()
     return rid
 
@@ -118,7 +118,7 @@ def fake(monkeypatch):
 
 
 def test_sweep_follows_trigger_switch_and_its_date(con):
-    old, new = builders.run(con, "2026-11-01"), builders.run(con, "2026-11-12")
+    old, new = builders.collection(con, "2026-11-01"), builders.collection(con, "2026-11-12")
     a = add_answer(con, new, 1, TEXT)                     # Orchard Hall, prompt switched on, after the switch
     add_answer(con, new, 2, OTHER)                        # no Orchard Hall: not triggered
     add_answer(con, new, 3, TEXT)                         # prompt 3 not switched on
@@ -129,14 +129,26 @@ def test_sweep_follows_trigger_switch_and_its_date(con):
     assert v == analyse.definition(con, "orchard_hall")["version"]
 
 
-def test_answers_wait_for_their_run(con):
-    run = builders.run(con, "2026-11-12")
-    add_answer(con, run, 1, TEXT)
-    pending = add_answer(con, run, 2, TEXT, status="pending")
+def test_answers_wait_for_the_end_of_their_collection(con):
+    run = builders.collection(con, "2026-11-12", ended_at=None)
+    for prompt in (1, 2):
+        add_answer(con, run, prompt, TEXT)
     switch_on(con, [1, 2], "2026-11-10")
     assert swept(con) == []
-    con.execute("UPDATE responses SET status = 'done' WHERE id = ?", (pending,))
+    con.execute("UPDATE collections SET ended_at = '2026-11-12T02:00:00+00:00'")
     assert len(swept(con)) == 2
+
+
+def test_a_cited_page_waits_for_the_end_of_the_collection_too(con):
+    """For the sweep and for a backfill; it is fetched meanwhile (test_scraper.py)."""
+    run = builders.collection(con, "2026-11-12", ended_at=None)
+    add_page(con, "https://guide.example/a", TEXT, add_answer(con, run, 1, OTHER))
+    switch_on(con, [1], "2026-11-10")
+    definition = analyse.definition(con, "orchard_hall")
+    pages = lambda: analyse.backfill(con, definition, "2026-10-01", dry_run=True)["analyse_page"]["new"]   # noqa: E731
+    assert swept(con, "analyse_page") == [] and pages() == 0
+    con.execute("UPDATE collections SET ended_at = '2026-11-12T02:00:00+00:00'")
+    assert pages() == 1 and len(swept(con, "analyse_page")) == 1
 
 
 def test_stopper_vetoes(con, tmp_path):
@@ -146,7 +158,7 @@ def test_stopper_vetoes(con, tmp_path):
         "#   brands: [The Gatehouse]", "  brands: [Rosewood Gardens]")
     (folder / "analysis.yaml").write_text(text)
     assert analyse.sync_definitions(con, tmp_path / "analyses") == {"orchard_hall": "new"}
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)                         # names Rosewood Gardens too: stopped
     only = add_answer(con, run, 2, "The Orchard Hall is near the station.")
     switch_on(con, [1, 2], "2026-11-10")
@@ -154,7 +166,7 @@ def test_stopper_vetoes(con, tmp_path):
 
 
 def test_backfill_takes_earlier_items_once(con):
-    old, new = builders.run(con, "2026-10-25"), builders.run(con, "2026-11-12")
+    old, new = builders.collection(con, "2026-10-25"), builders.collection(con, "2026-11-12")
     a_old = add_answer(con, old, 1, TEXT)
     a_new = add_answer(con, new, 1, TEXT)
     add_answer(con, old, 3, TEXT)                         # prompt 3 not switched on
@@ -179,16 +191,12 @@ def test_switch_on_and_off(con):
     assert config_tables.switch_analysis(con, "tests", "orchard_hall", pids[:1], False) == 1
 
 
-def test_an_answer_is_analysed_again_when_its_text_changes_not_its_sources(con):
-    run = builders.run(con, "2026-11-12")
-    a = add_answer(con, run, 1, TEXT)
+def test_only_the_answer_that_counts_is_analysed(con):
+    run = builders.collection(con, "2026-11-12")
+    old = add_answer(con, run, 1, TEXT)
+    new = builders.read(con, 1, TEXT + " More.")   # the reply read again
     switch_on(con, [1], "2026-11-10")
-    h1 = analyse.answer_hash(TEXT)
-    assert swept(con) == [f"orchard_hall:{a}:{h1}"]
-    con.execute("UPDATE responses SET extracted_hash = 'h2'")       # re-extracted, only the sources changed
-    assert swept(con) == [f"orchard_hall:{a}:{h1}"]
-    con.execute("UPDATE responses SET extracted_hash = 'h3', answer_md = ?", (TEXT + " More.",))
-    assert swept(con) == sorted([f"orchard_hall:{a}:{h1}", f"orchard_hall:{a}:{analyse.answer_hash(TEXT + ' More.')}"])
+    assert old != new and swept(con) == [f"orchard_hall:{new}:{analyse.answer_hash(TEXT + ' More.')}"]
 
 
 def test_sql_md5_matches_python(con):
@@ -196,7 +204,7 @@ def test_sql_md5_matches_python(con):
 
 
 def test_pages_cited_by_switched_on_prompts(con):
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     a = add_answer(con, run, 1, OTHER)                   # the citing answer needs no Orchard Hall itself
     b = add_answer(con, run, 3, OTHER)                   # prompt 3 not switched on
     switch_on(con, [1], "2026-11-10")
@@ -207,28 +215,28 @@ def test_pages_cited_by_switched_on_prompts(con):
     add_page(con, "https://a.eu/4", OTHER + " More words here." * 20, a)  # no Orchard Hall
     add_page(con, "https://a.eu/5", long_text, a, role="listed")  # only listed
     add_page(con, "https://a.eu/6", long_text, a, alias_of=1)           # an alias
-    page1 = con.execute("SELECT page_id FROM page_versions WHERE id = ?", (v1,)).fetchone()[0]
+    page1 = con.execute("SELECT page_id FROM page_texts WHERE id = ?", (v1,)).fetchone()[0]
     assert swept(con, "analyse_page") == [f"orchard_hall:{page1}:{v1}"]
 
 
 def test_a_video_is_analysed_when_only_its_aliases_are_cited(con):
     """Its text is kept under the clean address, cited or not. A redirect's target still has to be cited itself."""
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     a, b = (add_answer(con, run, n, OTHER) for n in (1, 3))
     switch_on(con, [1], "2026-11-10")
     text = TEXT + "\n\n" + "More words here. " * 20
     keys = []
     for i, (route, answer) in enumerate((("oxylabs_youtube", a), ("oxylabs_youtube", b), ("direct", a))):
         vid = add_page(con, f"https://a.eu/{i}", text, a, role="listed")
-        page = con.execute("SELECT page_id FROM page_versions WHERE id = ?", (vid,)).fetchone()[0]
-        con.execute("UPDATE page_versions SET route = ? WHERE id = ?", (route, vid))
+        page = con.execute("SELECT page_id FROM page_texts WHERE id = ?", (vid,)).fetchone()[0]
+        con.execute("UPDATE page_texts SET route = ? WHERE id = ?", (route, vid))
         add_page(con, f"https://a.eu/{i}?t=10", text, answer, alias_of=page)
         keys.append(f"orchard_hall:{page}:{vid}")
     assert swept(con, "analyse_page") == keys[:1]
 
 
 def test_contexts(con):
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     a = add_answer(con, run, 1, TEXT)
     ctx = analyse.context(con, "answer", a)
     assert ctx["brands_found_list"] == ["Orchard Hall", "Rosewood Gardens", "Ashby Botanic Park"]
@@ -244,13 +252,13 @@ def test_contexts(con):
 
 
 def test_good_reply_is_stored_and_flattened(con, fake):
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     a = add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     swept(con)
     assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 1
     r = con.execute("SELECT * FROM analysis_results").fetchone()
-    assert (r["analysis"], r["item_type"], r["response_id"], r["status"], r["model"]) == \
+    assert (r["analysis"], r["item_type"], r["answer_id"], r["status"], r["model"]) == \
            ("orchard_hall", "answer", a, "ok", "gpt-4.1-mini-global-standard")
     assert json.loads(r["output"]) == REPLY
     fields = {(f["record"], f["position"], f["field"], f["n"]): f["value"]
@@ -265,10 +273,9 @@ def test_good_reply_is_stored_and_flattened(con, fake):
     body = fake.bodies[0]
     assert body["response_format"]["json_schema"]["strict"] is True
     assert body["messages"][1]["content"].endswith("List in `missed_brands` any other brands the content names.\n")
-    # Analysed again (reanalyse after a re-extraction): the row is replaced, not added.
-    con.execute("UPDATE responses SET extracted_hash = 'h2'")
-    swept(con)
-    jobqueue.work(con, "analyse_answer", mode="sync")
+    # Analysed again: the row is replaced, not added.
+    assert retries.requeue(con, [job["id"]])
+    assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 1
     assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 1
     assert con.execute("SELECT COUNT(DISTINCT result_id) FROM analysis_fields").fetchone()[0] == 1
 
@@ -277,7 +284,7 @@ def test_failed_quote_requeues_with_the_reply_kept(con, fake):
     bad = copy.deepcopy(REPLY)
     bad["values"]["nature"]["quote"] = "It was built by monks in the year 900 as a royal herb garden."
     fake.reply = lambda body: bad if len(body["messages"]) == 2 else REPLY   # fixed once the reason is fed back
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     swept(con)
@@ -298,7 +305,7 @@ def test_failed_quote_requeues_with_the_reply_kept(con, fake):
 
 
 def test_a_request_error_is_not_fed_back_as_a_rejected_reply(con, fake):
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     swept(con)
@@ -317,7 +324,7 @@ def test_a_request_error_is_not_fed_back_as_a_rejected_reply(con, fake):
 
 def test_a_false_match_flag_is_an_alert_until_confirmed(con, fake):
     fake.reply = lambda body: {**REPLY, "false_matches": ["Orchard Hall"]}
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     rid = add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     swept(con)
@@ -340,14 +347,14 @@ def test_result_status_needs_every_trigger_brand_found_confirmed():
 
 
 def test_batch_submit_poll_collect(con, fake):
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     add_answer(con, run, 2, TEXT)
     switch_on(con, [1, 2], "2026-11-10")
     long_text = TEXT + "\n\n" + "More words here. " * 20
     first = add_page(con, "https://a.eu/1", "An older text of the page.", 1)
     # Its text changed: a second version, so the page id (1) and the version id (2) differ.
-    page = con.execute("SELECT page_id FROM page_versions WHERE id = ?", (first,)).fetchone()[0]
+    page = con.execute("SELECT page_id FROM page_texts WHERE id = ?", (first,)).fetchone()[0]
     vid = builders.version(con, page, long_text, fetched_at="2026-11-12")
     con.commit()
     swept(con)
@@ -369,12 +376,12 @@ def test_batch_submit_poll_collect(con, fake):
     assert jobqueue.work(con, "analyse_page", mode="batch")["submitted"] == 1
     assert jobqueue.work(con, "analyse_page", mode="batch")["done"] == 1
     r = con.execute("SELECT * FROM analysis_results WHERE item_type = 'page'").fetchone()
-    page = con.execute("SELECT page_id FROM page_versions WHERE id = ?", (vid,)).fetchone()[0]
-    assert page != vid and r["version_id"] == vid and r["response_id"] is None
+    page = con.execute("SELECT page_id FROM page_texts WHERE id = ?", (vid,)).fetchone()[0]
+    assert page != vid and r["text_id"] == vid and r["answer_id"] is None
 
 
 def test_new_version_skips_queued_jobs_of_the_old_one(con, tmp_path):
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     old = analyse.definition(con, "orchard_hall")["version"]
@@ -409,7 +416,7 @@ def small_limit(monkeypatch):
 
 
 def answers(con, n):
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     for i in range(n):
         add_answer(con, run, 1 + i % 2, TEXT, engine=["google_ai_overview", "chatgpt", "gemini"][i // 2])
     switch_on(con, [1, 2], "2026-11-10")
@@ -514,7 +521,7 @@ def test_refused_batch_is_halved_and_sent_again_at_once(con, fake):
 def test_a_reply_with_a_broken_escape_is_repaired_before_it_is_stored(con, fake):
     """A page reply held "Mus\\u0000e9e" (meant \\u00e9); Postgres refuses the NUL, which would crash the tick."""
     fake.reply = lambda body: {**REPLY, "missed_brands": ["Mus\x00e9e Rodin", "Schlossgarten K\x00f6ln", "x\x00"]}
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     switch_on(con, [1], "2026-11-10")
     swept(con)
@@ -542,7 +549,7 @@ def test_a_poll_timeout_leaves_the_batch_waiting_and_the_task_going(con, fake):
     answers(con, 2)
     fake.status = "in_progress"
     assert jobqueue.work(con, "analyse_answer", mode="batch")["submitted"] == 2
-    run = builders.run(con, "2026-11-13")
+    run = builders.collection(con, "2026-11-13")
     add_answer(con, run, 1, TEXT, engine="gemini")
     swept(con)
     fake.batches.retrieve = lambda batch_id: (_ for _ in ()).throw(azure_error(openai.APITimeoutError))
@@ -624,7 +631,7 @@ def test_one_item_prints_the_reply_and_its_status(con, monkeypatch, capsys):
         external("azure call")
         return REPLY
     monkeypatch.setattr(azure_openai, "client", lambda: FakeAzure(reply))
-    rid = add_answer(con, builders.run(con, "2026-11-10"), 1, TEXT)
+    rid = add_answer(con, builders.collection(con, "2026-11-10"), 1, TEXT)
     llm_analysis.one_item(con, analyse.definition(con, "orchard_hall"), f"a{rid}")
     out = capsys.readouterr().out
     assert "Status if stored: ok" in out and "Tokens: 100 input, 50 output." in out
@@ -711,7 +718,7 @@ def switch_all(con, numbers, analyses=("orchard_hall",)):
 
 def item_answers(con, n, analyses=("orchard_hall",)):
     """n answers, one per prompt, each text its own ("Item <i>."), switched on for the analyses and swept."""
-    run = builders.run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     for i in range(n):
         add_answer(con, run, i + 1, TEXT + f"\n\nItem {i}.")
     switch_all(con, range(1, n + 1), analyses)
@@ -945,10 +952,10 @@ def test_a_batch_analysis_and_a_sync_analysis_in_one_task(con, sync_fake, tmp_pa
     assert jobs == {("orchard_hall", "waiting", "gpt-4.1-mini-global-batch"), ("orchard_hall_luna", "done", LUNA)}
     lines = gzip.decompress(con.execute("SELECT input_gz FROM llm_batches").fetchone()[0]).decode()
     assert lines.count("custom_id") == 2 and LUNA not in lines
-    req = analyse.build_request(con, luna, "answer", con.execute("SELECT id FROM responses").fetchone()[0])
+    req = analyse.build_request(con, luna, "answer", con.execute("SELECT id FROM answers").fetchone()[0])
     assert req["models"] == {"sync": [LUNA]}
     # --sync runs the batch analysis's queued jobs through the pool too.
-    run = builders.run(con, "2026-11-13")
+    run = builders.collection(con, "2026-11-13")
     add_answer(con, run, 1, TEXT + "\n\nItem 9.", engine="gemini")
     swept(con)
     assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 2

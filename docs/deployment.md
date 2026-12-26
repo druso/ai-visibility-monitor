@@ -81,8 +81,8 @@ itself for a moment, so on Postgres:
 
 1. Pause the pipeline on the Pipeline page and let the running tick end.
 2. Deploy every service, the ticker included, so none keeps running the older code.
-3. Start the pipeline again. After a parser change its first tick reads every stored answer again, which can take several
-   minutes; until then the dashboard shows the figures as they were extracted before.
+3. Start the pipeline again. A parser change alone moves no figure: the stored replies are read again only by hand
+   ([development.md](development.md#extraction)).
 
 - **`SchemaBusy`:** a process that finds a table held by another session waits up to 3 s for that lock, then lets go of
   all it has, pauses and tries again, 10 times in all (about a minute, or more), then stops with this error and nothing
@@ -93,8 +93,9 @@ itself for a moment, so on Postgres:
   `SELECT pid, state, xact_start, left(query, 80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
 - **A release that changes a table starts from an empty database:** nothing migrates one. A process that finds a
   database an earlier release made stops before it writes anything and says the way out: export it with the release that
-  made it (`export.py export`), then load that into an empty database with `export.py replay`, which brings the prompts,
-  the runs and the raw answers ([development.md](development.md#replaying-old-data)). The release's notes say so.
+  made it (`export.py export`), then load that into an empty database with `python scripts/load_export.py <zip>` from a
+  checkout, which brings the prompts, the collections and the raw replies
+  ([development.md](development.md#loading-an-older-export)). The release's notes say so.
 - **Going back to an earlier release:** its code leaves a database with a newer schema as it is and says so in its
   output; whether it can work with that schema, the release's notes say. When it can't, going back is starting the old
   release on the database it had: so keep that one, or a backup of it ([Logs and backups](#logs-and-backups)), until the
@@ -191,53 +192,55 @@ switched on for an active prompt, the Azure settings. The other checks only warn
 as ours or a competitor's), no LLM analysis is loaded and switched on for a prompt (an instance may run without one:
 collection and the text-search figures only), Azure has no monthly
 limit or a model in use has no price ([Spending](#spending)), a provider rejected its key or used up its quota, an
-engine's latest run lost its sources (source health, below). So the pipeline can't be started on SQLite (a local database): a local
-tick runs only with `tick.py --force`.
+engine's latest collection lost its sources or can't be read (source health, below). So the pipeline can't be started on
+SQLite (a local database): a local tick runs only with `tick.py --force`.
 
 **Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, core version, commit, service,
 database, which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then loads
-the analyses' definitions (step 5 below), queues nothing and exits, unless a deploy changed a parser or rule, or rows
-lack a cost: then it re-derives past data (below) and fills the costs
-([Spending](#spending)), which calls no API. `tick.py --force` runs a full tick while paused (and spends money);
-`tick.py --dry-run` shows what is due and what would be queued: like any start it creates the schema and seeds empty
-configuration tables, but it calls no API and writes nothing else.
+the analyses' definitions (step 6 below), queues nothing and exits, unless a deploy changed a rule of the analyses, or
+rows lack a cost: then it brings past data up to date (below) and fills the costs ([Spending](#spending)), which calls
+no API. `tick.py --force` runs a full tick while paused (and spends money); `tick.py --dry-run` shows what is due and
+what would be queued: like any start it creates the schema and seeds empty configuration tables, but it calls no API and
+writes nothing else.
 
 **A running tick**, in order:
 
-1. **Collection.** Starts one when its slot is due (below), for every provider with a key. Otherwise
-   re-submits the failed jobs of each provider's latest run that have attempts left (`config.MAX_ATTEMPTS`).
-2. **Polls** the pending collection jobs for up to `TICK["collect_poll_s"]` and stores the answers that are ready;
-   later ticks fetch the rest. Every run the tick started, retried or polled is then finished (`runs.finish_run()`):
-   `partial` while any of its jobs is failed, pending or queued, else `done`, with its count of failed jobs; later
-   ticks update it as they poll the rest. The summary then names each engine whose latest finished run lost its
-   sources (source health, under Alerts).
-3. **Re-derives** past data when a deploy changed the code that derives it (`collection/derived.py`: a hash of every
-   extractor version and declared coverage, `light.VERSION` and `mentions.VERSION`, in `scheduler_state` row `rebuild`): re-extracts the
-   answers an older parser read, rebuilds brand matches and the light analyses, checks new quotes. Otherwise, when the
-   configuration changed in the app (brands, domain labels, active prompts), rebuilds mentions and the light analyses.
-   Stored pages that older extraction rules read (`page_versions.extractor_version`) are read again from what is stored
-   of them, paused too, for up to `TICK["pages_reextract_s"]` (180 s), committed every 50 pages; later ticks carry on
+1. **Reads** the replies that are stored and not read yet, because the last tick was killed or met an error. While such
+   an error lasts (a deadlock, not a reply the parser can't read), each tick ends as an error naming "reading replies"
+   ([development.md](development.md#collection)).
+2. **Opens a collection** when its slot is due (below), for every provider with a key. From then on the provider's
+   earlier one sends nothing more ([database.md](database.md#reply)).
+3. **Sends** what is queued, for the first time or again, **polls** every reply under way for up to
+   `TICK["collect_poll_s"]`, and stores and reads those that are ready; later ticks get the rest.
+4. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s), and reads each reply once its own are
+   done ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
+   ([configuration.md](configuration.md#proxy-and-robotstxt)). Then every collection with nothing left to wait for ends,
+   and only then is it in the figures. The summary names each engine whose latest ended collection lost its sources or
+   can't be read (source health, under Alerts).
+5. **Rebuilds** what is derived from the answers when a deploy changed a rule (`collection/derived.py`: a hash of
+   `urls.VERSION`, `light.VERSION` and `mentions.VERSION`, in `scheduler_state` row `rebuild`): brand matches and the
+   light analyses, and new quotes are checked. Otherwise, when the configuration changed in the app (brands, domain
+   labels, active prompts), rebuilds mentions and the light analyses. It never reads replies again. Stored pages that
+   older extraction rules read (`page_texts.extractor_version`) are read again from what is stored of them, paused too,
+   for up to `TICK["pages_reextract_s"]` (180 s), committed every 50 pages; later ticks carry on
    ([development.md](development.md#page-scraper)).
-4. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s) and extracts those answers again with
-   the pages they lead to ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
-   ([configuration.md](configuration.md#proxy-and-robotstxt)).
-5. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version;
-   a line names an analysis in use whose folder is gone or holds an earlier version, and nothing changes for it)
-   and queues the backfills asked for in the app or with `--backfill --request`.
-6. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as
-   batches until `TICK["time_budget_s"]`. The LLM tasks come first; their sync analyses (a pool of parallel requests)
-   get at most `TICK["llm_sync_s"]` (180 s) each, so a sync backlog leaves `fetch_page` its share of the time. Each
-   task runs in its own `try`: a crash is rolled back and printed, the next task still runs, and the tick ends as an
-   error naming it.
-7. **Drains the LLM queue.** While Azure batches are out or sync LLM jobs are queued, it stays (`drain_llm()`), up to
+6. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version; a
+   line names an analysis in use whose folder is gone or holds an earlier version, and nothing changes for it) and
+   queues the backfills asked for in the app or with `--backfill --request`.
+7. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as batches
+   until `TICK["time_budget_s"]`. The LLM tasks come first; their sync analyses (a pool of parallel requests) get at
+   most `TICK["llm_sync_s"]` (180 s) each, so a sync backlog leaves `fetch_page` its share of the time. Each task runs
+   in its own `try`: a crash is rolled back and printed, the next task still runs, and the tick ends as an error naming
+   it.
+8. **Drains the LLM queue.** While Azure batches are out or sync LLM jobs are queued, it stays (`drain_llm()`), up to
    `TICK["llm_drain_s"]`, in rounds: a round runs the sync jobs until the next batch check is due
-   (`TICK["llm_poll_s"]`), then collects the finished batches and sends the next jobs that fit; with only batches
-   out, it waits `TICK["llm_poll_s"]` first. A round that moved no job on (none finished, failed, was queued again or
-   sent: a wait before the next try, a rate limit, the monthly limit, a configuration stop, Azure out of reach) is
-   followed by a wait too, or ends the drain when no batch is out. The drain is longer than the cron interval
-   on purpose: Azure's enqueued-token limit lets only about one batch out at a time
-   ([llm_analysis.md](llm_analysis.md#on-the-queue)), so without the drain a run's batches would go out one per tick;
-   and a week of sync analysis at ~500 prompts takes one or two drains. The cron's runs are skipped meanwhile.
+   (`TICK["llm_poll_s"]`), then collects the finished batches and sends the next jobs that fit; with only batches out,
+   it waits `TICK["llm_poll_s"]` first. A round that moved no job on (none finished, failed, was queued again or sent: a
+   wait before the next try, a rate limit, the monthly limit, a configuration stop, Azure out of reach) is followed by a
+   wait too, or ends the drain when no batch is out. The drain is longer than the cron interval on purpose: Azure's
+   enqueued-token limit lets only about one batch out at a time ([llm_analysis.md](llm_analysis.md#on-the-queue)), so
+   without the drain a collection's batches would go out one per tick; and a week of sync analysis at ~500 prompts takes
+   one or two drains. The cron's runs are skipped meanwhile.
 
 **The collection slot.** The interval is set in the app (Configuration › Schedule, setting `schedule`; default
 `config.SCHEDULE`, weekly). The current slot is `scheduler_state` row `collect`.
@@ -247,10 +250,10 @@ configuration tables, but it calls no API and writes nothing else.
 - When one starts, the slot moves forward by whole intervals (`next_slot()`): to the latest slot + k × interval not
   after now + 10 minutes. It never moves to the actual start time, so the weekday and hour hold, a late tick only
   shortens the next interval, and slots missed while paused are skipped, not caught up.
-- The slot is used only once a run exists for the day: started now, or run by hand earlier that day (a run by hand on
-  the slot day makes the tick start nothing, and leaving the slot due would buy a second run the next day). A
-  collection that couldn't start (no key, key rejected, quota used up) leaves the slot due, and the next tick tries
-  again.
+- The slot is used only once a collection stands for it. One that couldn't open (no key) leaves the slot due, and the
+  next tick tries again. With a rejected key or a used-up quota it opens, and its questions wait until the key works or
+  the next collection starts.
+- A collection by hand (`collect.py`) doesn't use the slot: on a scheduled day both are made, and both count.
 - A failure stays with the item that caused it; an unreachable provider, a rejected key or a used-up quota leaves the work for a
   later tick ([development.md](development.md#collection), [development.md](development.md#job-queue)).
 
@@ -258,42 +261,48 @@ configuration tables, but it calls no API and writes nothing else.
 the SQLite file locally); a second tick, or `collect.py` (which takes the same lock), exits at once.
 
 **Records.** Each tick is a row in `logs`: start, end, status, a summary line and its whole output ([Logs and
-backups](#logs-and-backups)). The Pipeline page shows the core's version, the checks, the next collection, runs, source
-health per engine, costs, the queue, the thin pages, the failed work (with a retry for each, behind the admin password
-like start and pause), Azure batches and the logs.
+backups](#logs-and-backups)). The Pipeline page shows the core's version, the checks, the next collection, the
+collections, source health per engine, costs, the queue, the thin pages, the failed work (with a retry for each, behind
+the admin password like start and pause), Azure batches and the logs.
 
 **Alerts.** Above them, the Pipeline page shows an alert per provider whose calls don't work. Red when it refuses the
 account (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"
 (Oxylabs' HTTP 429 `QUOTA_EXCEEDED`, Bright Data's HTTP 402: the plan must renew or be raised;
-[providers.md](providers.md#retries)). The provider's work waits untouched, each tick sends one request to try
-again, and the first call that works clears the alert. Amber for Azure: "azure can't be reached", since when and when it
-was last met: a run of an LLM task met lost connections, timeouts or HTTP 5xx and not one call that worked. It clears at
+[providers.md](providers.md#retries)). The provider's work waits untouched, each tick sends one request to try again,
+and the first call that works clears the alert. Amber for Azure: "azure can't be reached", since when and when it was
+last met: one pass of an LLM task met lost connections, timeouts or HTTP 5xx and not one call that worked. It clears at
 the next call that works. Queued work is tried again by itself ([llm_analysis.md](llm_analysis.md#on-the-queue)); work
 whose tries ran out must be queued again under Failed work, and with nothing else queued the alert stays until then. The
 tick's summary line and the page's checks name them all.
 
-**Source health.** An engine can keep answering while its answers stop carrying their sources (a provider changes the
-shape of its reply, a parser no longer finds them): every run looks healthy, and only that engine's citation figures
-fall. `storage/health.py` judges each finished run (no job pending or queued) per engine, over its answered prompts: the
-share of answers citing a source and cited sources per answer, against the median of the same provider and engine's
-previous runs (up to 4, each with at least 10 answers, leaving out runs flagged themselves, so a loss that lasts stays
-flagged). An answer whose reply doesn't tell which pages it cites is in no citation figure and isn't counted here
-either. It flags **no sources** (none at all, red), **sources fell** (either figure under 0.65 × its median, once 2
-earlier runs exist; amber) or, when neither applies, **roles unknown** (at least one such answer: it never happens while
-the provider keeps the shape of its reply; amber). Every flagged line says how many of those answers there are; the
-answer itself, on the Prompts page, shows its sources under a label of their own. A run with fewer than 10 answers isn't
-judged, and an engine that cites in under 20% of its answers isn't either. A run whose engine still has Google redirects
-`pending` waits 48 hours from its finish (`runs.finished_at`, else its run date) as **sources pending**: its sources
-arrive as the tick looks them up, after the answers, and it stays out of the baselines. After that it is judged with
-them missing, since redirects no route resolves stay pending for good (`obey_robots`, Google refusing, no Oxylabs);
-failed redirects count as lost sources at once. The thresholds are `config.SOURCE_HEALTH`. Nothing is stored: a run
-repaired by re-extraction stops being flagged by itself. Where it shows: a banner per flagged engine on the Pipeline
-page (naming its Google redirects never looked up or failed, a usual cause:
-[configuration.md](configuration.md#proxy-and-robotstxt)), a warning check, the **Source health** table of the last 8
-runs per engine (with redirects pending and failed), the tick's summary, a note on the Overview and Sources pages when a
-flagged run falls in the window, and the MCP server's `get_overview` ([mcp.md](mcp.md#using-it-each-person-once)). When
-it fires: open a few of the run's answers for that engine (Explorer), compare with the provider's raw reply, and check
-the redirects and the parser ([development.md](development.md#extraction)).
+**Source health.** An engine can keep answering while its answers stop carrying their sources, or can't be read any more
+(a provider changes the shape of its reply, a parser no longer finds them): every collection looks healthy, and only
+that engine's figures fall. `storage/health.py` judges each ended collection per engine, over the answers whose reply
+tells which pages it cites (the others are in no citation figure): the share citing a source and cited sources per
+answer, against the median of the same provider and engine's previous collections (up to 4, each with at least 10 such
+answers, leaving out those flagged themselves, so a loss that lasts stays flagged, and those not looked up). The state
+is the first that holds:
+
+| State | When | Flagged |
+|---|---|---|
+| unreadable | of at least 10 replies, more than a third can't be read | red |
+| not looked up | the settings forbid looking up its Google redirects (`obey_robots`) | no |
+| no sources | none of the answers cites a source | red |
+| sources fell | either figure is under 0.65 × its median, once 2 earlier collections exist | amber |
+| roles unknown | at least one answer doesn't tell which pages it cites: it never happens while the provider keeps the shape of its reply and the redirects are resolved | amber |
+
+Every flagged line says how many answers don't tell; the answer itself, on the Prompts page, shows its sources under a
+label of their own. Fewer than 10 answers aren't judged, nor is an engine that cites in under 20% of its answers.
+Redirects that failed count as lost sources. The thresholds are `config.SOURCE_HEALTH`. Nothing is stored: a collection
+whose replies are read again by a repaired parser stops being flagged by itself.
+
+Where it shows: a banner per flagged engine on the Pipeline page (naming its Google redirects never looked up or failed,
+a usual cause: [configuration.md](configuration.md#proxy-and-robotstxt)), a warning check, the **Source health** table
+of the last 8 collections per engine, the tick's summary, a note on the Overview and Sources pages when a flagged
+collection falls in the window, and the MCP server's `get_overview` ([mcp.md](mcp.md#using-it-each-person-once)). When
+it fires: open a few of the collection's answers for that engine (Explorer), compare with the provider's raw reply, and
+check the redirects and the parser ([development.md](development.md#extraction)). After fixing the parser, `python
+src/rebuild.py extract` reads the stored replies again.
 
 ## Spending
 
@@ -305,8 +314,8 @@ wait until a new key is set (Alerts, above). Azure alone can have a limit.
 
 | What | Where | How |
 |---|---|---|
-| Answers (Oxylabs, Bright Data) | `responses.cost`, `cost_unit` | the engine's price in `provider_prices`, per delivered reply: one that must be collected again counts, a failed job doesn't |
-| Page fetches and redirect lookups (Oxylabs) | `jobs.cost` of `fetch_page`, `source_redirects.cost` | the page prices in `provider_prices` |
+| Answers (Oxylabs, Bright Data) | `replies.cost`, `cost_unit` | the engine's price in `provider_prices`, per delivered reply: one that must be collected again counts, a failed job doesn't |
+| Page fetches and redirect lookups (Oxylabs) | `jobs.cost` of `fetch_page`, `reply_redirects.cost` | the page prices in `provider_prices` |
 | LLM analyses (Azure) | `jobs.cost` | Azure's token counts × `llm_prices` |
 
 The providers' replies carry no cost, so these are estimates, as good as the prices
@@ -323,25 +332,25 @@ Cached input tokens are counted in full, so the figure is slightly above the bil
 
 `SCRAPER["max_oxylabs_per_run"]` caps the page requests of one tick: a guard against a runaway bug, not a budget.
 
-**Cost of a weekly run**, for example 50 prompts × 4 engines, one sample, one analysis:
+**Cost of a weekly collection**, for example 50 prompts × 4 engines, one sample, one analysis:
 
-| | Per run | Per month |
+| | Per collection | Per month |
 |---|---|---|
 | Oxylabs, answers (200 jobs) | ~$0.29 | ~$1.30 |
 | Oxylabs, page fetches (blocked or JavaScript pages only; the direct route is free) | up to ~$0.23 when every page is new, less after | ≤ $1 |
 | Azure, answer analyses (gpt-4.1-mini batch) | ~370K tokens, ~$0.10 | |
 | Azure, page analyses | up to ~1.7M tokens, ~$0.45, when every page is new | |
 
-Roughly $3–4 a month in all, plus the hosting. Bright Data, when used: 200 credits a run.
+Roughly $3–4 a month in all, plus the hosting. Bright Data, when used: 200 credits a collection.
 
 ## Deploy checks
 
-After a deploy, check the tick log on the Pipeline page (or the platform's logs): the first tick after a parser or
-rule change shows `rebuilt (…)` in its summary with no `failed`. Then, read-only, on `RAILWAY_DB`:
+After a deploy, check the tick log on the Pipeline page (or the platform's logs): the first tick after a rule
+change shows `rebuilt (…)` in its summary. Then, read-only, on `RAILWAY_DB`:
 
 ```sql
--- collection: status and error prefix (parse:, unanswered:, submit:)
-SELECT status, split_part(error, ':', 1) AS kind, COUNT(*) FROM responses GROUP BY 1, 2 ORDER BY 1, 2;
+-- replies: status and error prefix (parse:, unanswered:, submit:)
+SELECT status, split_part(error, ':', 1) AS kind, COUNT(*) FROM replies GROUP BY 1, 2 ORDER BY 1, 2;
 -- queue: failed jobs by stage (fetch:, store:, request:, or a refused reply)
 SELECT task, split_part(last_error, ':', 1) AS kind, COUNT(*) FROM jobs WHERE status = 'failed' GROUP BY 1, 2;
 -- Azure batches gone (their jobs were released)
@@ -351,7 +360,7 @@ SELECT task, last_started, version FROM scheduler_state;
 ```
 
 The Pipeline page should show "Next collection" one interval after the slot, no rejected key or used-up quota and,
-after a parser change, no engine flagged in Source health.
+after the first collection with a changed parser, no engine flagged in Source health.
 
 The failure paths for a provider outage, a rejected key, a used-up quota, a page that crashes the fetch and a batch that crashes or
 disappears are covered by tests only ([testing.md](testing.md)): check them on a deploy that changes them, and if one
@@ -362,12 +371,12 @@ fires in production, read its tick log first.
 **Logs.** The tick and the CLI scripts copy everything they print into a `logs` row
 ([development.md](development.md#logs)); deployed, it also goes to the service's log stream. Every Azure batch is an
 `llm_batches` row with its request and result lines. The Pipeline page's **Download the logs** is a zip of both
-(`logs/runs/`, `batches/`), not the database. It carries no keys (the heartbeat records only which keys a service
-sees), so the app password is enough to download it. A few months of weekly runs make about 10 MB zipped. To read it
+(`logs/runs/`, `batches/`), not the database. It carries no keys (the heartbeat records only which keys a service sees),
+so the app password is enough to download it. A few months of weekly collections make about 10 MB zipped. To read it
 locally, unzip it anywhere outside `data/`.
 
 **Back up the database.** If it is lost, what can't be rebuilt is lost with it: the raw replies, the fetched page
-versions, the LLM results, the configuration and its change log.
+texts, the LLM results, the configuration and its change log.
 
 - **The platform's backups**, where the plan offers them (on Railway, the Postgres service › Backups, on its Pro
   plan): restoring stages a new volume from the backup, then Postgres redeploys.
@@ -385,24 +394,24 @@ versions, the LLM results, the configuration and its change log.
    recreate the MCP roles ([mcp.md](mcp.md#the-database-roles)), redeploy, and check the Pipeline page.
 
 `export.py restore <zip>` overwrites a local SQLite database instead (the current one archived to `data/archive/`) and
-needs an export with today's schema. `export.py replay` loads an export of any age into an empty database, for testing
-new code on old data ([development.md](development.md#replaying-old-data)).
+needs an export with today's schema. `scripts/load_export.py` loads one an earlier release made into an empty database
+([development.md](development.md#loading-an-older-export)).
 
 ## Known limits
 
-- **One sample a week** by default. Each prompt is asked once per engine per run, so one answer changing flips that
-  prompt; read trends over a window of weeks, with their intervals (the dashboard's Methodology page).
+- **One sample a week** by default. Each prompt is asked once per engine per collection, so one answer changing flips
+  that prompt; read trends over a window of weeks, with their intervals (the dashboard's Methodology page).
 - **One country** per instance (default the United States): no figure, filter or trend tells countries apart, so
   `locations` takes one ([configuration.md](configuration.md)).
 - **Scale.** Fine at tens of prompts × 4 engines weekly. Growing by orders of magnitude would need:
-  - **Cost:** Oxylabs charges about $0.0015 per answer at list price, so cost grows linearly with prompts × engines
-    × samples.
-  - **Storage:** raw replies average about 36 KB on json output (ChatGPT ~78 KB, Gemini ~24 KB, AI Overview ~5 KB);
-    the markdown the Google engines also request adds to theirs. At thousands of prompts, raw replies belong in
-    object storage or are kept for a set time only.
-  - **Polling:** one GET per pending job every 15 s (`collection/runs.py`) doesn't scale to thousands of jobs: use
+  - **Cost:** Oxylabs charges about $0.0015 per answer at list price, so cost grows linearly with prompts × engines ×
+    samples.
+  - **Storage:** raw replies average about 36 KB on json output (ChatGPT ~78 KB, Gemini ~24 KB, AI Overview ~5 KB); the
+    markdown the Google engines also request adds to theirs. At thousands of prompts, raw replies belong in object
+    storage or are kept for a set time only.
+  - **Polling:** one GET per pending job every 15 s (`collection/replies.py`) doesn't scale to thousands of jobs: use
     Oxylabs' callback or delivery to storage.
-  - **Bright Data** needs a paid plan beyond its free tier, and its Google dataset (about one search at a time,
-    ~3.5 min each) is far too slow for volume.
+  - **Bright Data** needs a paid plan beyond its free tier, and its Google dataset (about one search at a time, ~3.5 min
+    each) is far too slow for volume.
   - **Azure:** the enqueued-token limit caps how many tokens are analysed an hour
     ([llm_analysis.md](llm_analysis.md#on-the-queue)).

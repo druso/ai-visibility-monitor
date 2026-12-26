@@ -2,7 +2,8 @@
 about, fills in the rest and returns the row's id. Any other column goes by its name (`error="boom"`). None commits.
 
 A row that a real reply or fetch would make goes through the code that stores it instead (extraction/store.py,
-collection/runs.py, tasks/fetch_page.py). `FakeAzure` stands for the OpenAI client."""
+collection/reading.py, tasks/fetch_page.py). `FakeAzure` stands for the OpenAI client."""
+import gzip
 import hashlib
 import json
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from conftest import external
 from analysis import mentions
 from common import urls
 
-DATE = "2026-11-02"      # a Monday: the run's day, when a test names none
+DATE = "2026-11-02"      # a Monday: the collection's day, when a test names none
 FETCHED = "2026-11-03"
 
 
@@ -21,20 +22,43 @@ def _insert(con, table, row):
                        list(row.values())).fetchone()[0]
 
 
-def run(con, date=DATE, **more):
-    """A finished collection of that day."""
-    return _insert(con, "runs", {"run_date": date, "provider": "oxylabs", "started_at": f"{date}T00:00:00+00:00",
-                                 "status": "done", **more})
+def collection(con, date=DATE, **more):
+    """An ended scheduled collection of that day, an hour after the last one of the day; ended_at=None: one under
+    way."""
+    row = {"provider": "oxylabs", **more}
+    hour = con.execute("SELECT COUNT(*) FROM collections WHERE provider = ? AND substr(due_at, 1, 10) = ?",
+                       (row["provider"], date)).fetchone()[0]
+    start = f"{date}T{hour:02}:00:00+00:00"
+    return _insert(con, "collections", {"due_at": start, "kind": "scheduled", "started_at": start,
+                                        "ended_at": f"{date}T{hour:02}:30:00+00:00", **row})
 
 
-def answer(con, run_id, prompt=1, engine="chatgpt", text=None, **more):
-    """One engine's answer to a prompt (its number): the next sample of it in the run, with the brands it names."""
+def reply(con, collection_id, prompt=1, engine="chatgpt", status="queued", **more):
+    """One question of a collection, to a prompt (its number) on an engine: the next sample of it."""
     prompt_id = con.execute("SELECT id FROM prompts WHERE number = ?", (prompt,)).fetchone()[0]
-    sample = con.execute("SELECT COALESCE(MAX(sample_no), 0) + 1 FROM responses WHERE run_id = ? AND prompt_id = ? "
-                         "AND engine = ?", (run_id, prompt_id, engine)).fetchone()[0]
-    answer_id = _insert(con, "responses", {
-        "run_id": run_id, "prompt_id": prompt_id, "engine": engine, "location": "US", "sample_no": sample,
-        "status": "done", "answer_md": text, "extracted_hash": "h" if text else None, **more})
+    sample = con.execute("SELECT COALESCE(MAX(sample_no), 0) + 1 FROM replies WHERE collection_id = ? "
+                         "AND prompt_id = ? AND engine = ?", (collection_id, prompt_id, engine)).fetchone()[0]
+    return _insert(con, "replies", {"collection_id": collection_id, "prompt_id": prompt_id, "engine": engine,
+                                    "location": "US", "sample_no": sample, "status": status, **more})
+
+
+def answer(con, collection_id, prompt=1, engine="chatgpt", text=None, has_answer=1, model=None, not_told=None, **more):
+    """The answer read from one reply (reply(), read()), with the brands it names. more: the reply's columns."""
+    return read(con, reply(con, collection_id, prompt, engine, **more), text, has_answer=has_answer, model=model,
+                not_told=not_told)
+
+
+def received(con, collection_id, raw, prompt=1, engine="chatgpt", **more):
+    """A stored reply still to be read (collection/reading.py): what the provider sent."""
+    return reply(con, collection_id, prompt, engine, "received", received_at=f"{DATE}T00:20:00+00:00",
+                 raw_json=gzip.compress(json.dumps(raw).encode()), **more)
+
+
+def read(con, reply_id, text=None, **more):
+    """An answer read from a reply, the one that counts from now on; an earlier one stays beside it."""
+    answer_id = _insert(con, "answers", {"reply_id": reply_id, "parser_version": "v", "has_answer": 1,
+                                         "extracted_at": f"{DATE}T00:30:00+00:00", "answer_md": text, **more})
+    con.execute("UPDATE replies SET status = 'read', answer_id = ? WHERE id = ?", (answer_id, reply_id))
     if text:
         mentions.mentions(con, [answer_id])
     return answer_id
@@ -52,34 +76,34 @@ def page(con, url, text=None, links=(), **more):
 
 def version(con, page_id, text, links=(), **more):
     """A text of a page, its current one from now on, with the brands it names and its links (addresses)."""
-    version_id = _insert(con, "page_versions", {
+    text_id = _insert(con, "page_texts", {
         "page_id": page_id, "fetched_at": FETCHED, "content_hash": hashlib.sha256(text.encode()).hexdigest(),
         "word_count": len(text.split()), "text_md": text, "links": json.dumps([{"url": u, "text": ""} for u in links]),
         "route": "direct", **more})
-    con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (version_id, page_id))
-    mentions.page_mentions(con, [version_id])
-    return version_id
+    con.execute("UPDATE pages SET current_text_id = ? WHERE id = ?", (text_id, page_id))
+    mentions.page_mentions(con, [text_id])
+    return text_id
 
 
 def current(con, page_id):
     """The id of the page's current version."""
-    return con.execute("SELECT current_version_id FROM pages WHERE id = ?", (page_id,)).fetchone()[0]
+    return con.execute("SELECT current_text_id FROM pages WHERE id = ?", (page_id,)).fetchone()[0]
 
 
 def source(con, answer_id, page_id, role="cited", url=None, **more):
     """An answer's use of a page, ranked after those it has in that role; `url`: the address as the engine gave it."""
     same = "role IS NULL" if role is None else "role = ?"
-    rank = con.execute(f"SELECT COUNT(*) + 1 FROM sources WHERE response_id = ? AND {same}",
+    rank = con.execute(f"SELECT COUNT(*) + 1 FROM sources WHERE answer_id = ? AND {same}",
                        [answer_id] if role is None else [answer_id, role]).fetchone()[0]
     url = url or con.execute("SELECT url FROM pages WHERE id = ?", (page_id,)).fetchone()[0]
-    return _insert(con, "sources", {"response_id": answer_id, "page_id": page_id, "url": url, "role": role,
+    return _insert(con, "sources", {"answer_id": answer_id, "page_id": page_id, "url": url, "role": role,
                                     "rank": rank, **more})
 
 
 def organic(con, answer_id, rank, url, **more):
     """One of Google's results around an answer."""
     url = url if "://" in url else f"https://{url}"
-    return _insert(con, "organic_results", {"response_id": answer_id, "rank": rank, "url": url,
+    return _insert(con, "organic_results", {"answer_id": answer_id, "rank": rank, "url": url,
                                             "url_key": urls.url_key(url), "domain": urls.domain(url), **more})
 
 
@@ -89,12 +113,12 @@ def job(con, task="analyse_answer", key=None, version="v", status="queued", **mo
     return _insert(con, "jobs", {"task": task, "item_key": key, "version": version, "status": status, **more})
 
 
-def result(con, analysis, job_id, fields=(), answer_id=None, version_id=None, output=None, **more):
+def result(con, analysis, job_id, fields=(), answer_id=None, text_id=None, output=None, **more):
     """An analysis's reply about an answer or a page version. fields: what the dashboard reads of it, as (record,
     position, field, n, value)."""
     result_id = _insert(con, "analysis_results", {
         "analysis": analysis, "version": "v", "item_type": "answer" if answer_id else "page",
-        "response_id": answer_id, "version_id": version_id, "job_id": job_id, "model": "m", "status": "ok",
+        "answer_id": answer_id, "text_id": text_id, "job_id": job_id, "model": "m", "status": "ok",
         "output": json.dumps(output or {}), **more})
     result_fields(con, result_id, fields)
     return result_id

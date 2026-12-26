@@ -80,8 +80,8 @@ image `FROM` this one that copies it to `/app/config`: [configuration.md](docs/c
 ```bash
 .venv/bin/streamlit run src/app.py             # dashboard on http://localhost:8501
 .venv/bin/python src/tick.py --dry-run         # what the next tick would do; no API calls (deployment.md, "The tick")
-.venv/bin/python src/collect.py --dry-run      # what a collection would do and cost; without it, collect today
-.venv/bin/python src/rebuild.py                # re-derive past data after a parser or rule change (development.md)
+.venv/bin/python src/collect.py --dry-run      # what a collection would do and cost; without it, collect now
+.venv/bin/python src/rebuild.py                # rebuild the analyses after a rule change (development.md)
 .venv/bin/python src/check_config.py           # is the configuration folder valid? every problem (configuration.md)
 .venv/bin/python src/labels.py --dry-run       # what domain_types.csv would add to the labels (configuration.md)
 .venv/bin/python src/llm_analysis.py --status  # LLM analyses: queue, tokens, batches (llm_analysis.md)

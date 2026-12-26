@@ -30,7 +30,7 @@ def apply_config(con):
     prompts.branded, the light analyses (domains included); then record the configuration version. The LLM sweep picks
     up items a new brand now triggers. Commits. Returns counts."""
     version = config_tables.config_version(con)
-    counts = {"answers": mentions.mentions(con), "page_versions": mentions.page_mentions(con),
+    counts = {"answers": mentions.mentions(con), "page_texts": mentions.page_mentions(con),
               "products_ads_places": mentions.object_brands(con),
               "branded_changed": config_tables.recompute_branded(con)}
     con.commit()

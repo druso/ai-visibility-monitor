@@ -44,11 +44,11 @@ def common_items(con, f, a, b, item_type="answer", engine=None):
     ids = [int(i) for i in both.index]
     marks = ",".join("?" * len(ids))
     if item_type == "answer":
-        info = frame(con, "SELECT r.id AS item_id, r.engine, r.engine || ' #' || p.number || ' ' || p.text AS item, "
-                          "NULL AS page_id FROM responses r JOIN prompts p ON p.id = r.prompt_id "
-                          f"WHERE r.id IN ({marks})", ids)
+        info = frame(con, "SELECT r.answer_id AS item_id, r.engine, r.engine || ' #' || p.number || ' ' || p.text AS item, "
+                          "NULL AS page_id FROM current_answers r JOIN prompts p ON p.id = r.prompt_id "
+                          f"WHERE r.answer_id IN ({marks})", ids)
     else:
-        info = frame(con, "SELECT v.id AS item_id, NULL AS engine, p.url AS item, p.id AS page_id FROM page_versions v "
+        info = frame(con, "SELECT v.id AS item_id, NULL AS engine, p.url AS item, p.id AS page_id FROM page_texts v "
                           f"JOIN pages p ON p.id = v.page_id WHERE v.id IN ({marks})", ids)
     both = both.map(json.loads).rename_axis("item_id").reset_index()
     both["item_id"] = both["item_id"].astype(int)

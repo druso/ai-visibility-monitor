@@ -16,7 +16,7 @@ def render(f):
     st.caption(f"{f.window.label} · {f.provider} · what may skew the figures, to check before reading them.")
 
     st.subheader("Answers per engine")
-    st.caption("Of the window's answers (all prompts): by status, and of the answered ones those without any cited "
+    st.caption("Of the window's questions (all prompts): what became of them, and of the answered ones those without any cited "
                "source, without any tracked brand, and under 40 words. Many short Google AI Overviews mean answers "
                "cut to their first sentence.")
     st.dataframe(c.q(qq.answers_by_engine, f), hide_index=True, width="stretch")

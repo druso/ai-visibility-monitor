@@ -16,13 +16,13 @@ ENGINE_NAMES = {"chatgpt": "ChatGPT", "gemini": "Gemini", "google_ai_overview": 
 
 def evidence(f, a):
     """The answers behind an action, selectable to read one; the page or domain's links."""
-    df = c.q(qa.evidence, tuple(a["response_ids"]), None if pd.isna(a["page_id"]) else int(a["page_id"]),
+    df = c.q(qa.evidence, tuple(a["answer_ids"]), None if pd.isna(a["page_id"]) else int(a["page_id"]),
              None if pd.isna(a["domain"]) else a["domain"])
-    cols = ["run_date", "engine", "number", "prompt", "brands"] + (["backs"] if "backs" in df else [])
+    cols = ["collected_on", "engine", "number", "prompt", "brands"] + (["backs"] if "backs" in df else [])
     event = st.dataframe(
         df[cols], hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
         key=f"ev_{a['id']}",
-        column_config={"run_date": st.column_config.TextColumn("date"),
+        column_config={"collected_on": st.column_config.TextColumn("date"),
                        "number": st.column_config.NumberColumn("#", width="small"),
                        "prompt": st.column_config.TextColumn(width="medium"),
                        "brands": st.column_config.TextColumn("brands named, in order", width="medium"),
@@ -30,7 +30,7 @@ def evidence(f, a):
     rows = event.selection.rows if event and event.selection else []
     if rows:
         r = df.iloc[rows[0]]
-        show_answer(f, c.q(qans.answer, f, int(r["response_id"])), f"#{r['number']} {r['prompt']}")
+        show_answer(f, c.q(qans.answer, f, int(r["answer_id"])), f"#{r['number']} {r['prompt']}")
     if a["subject"] == "page":
         c.examples_button("All answers citing this page, and their share over time",
                           {"kind": "citation", "scope": "page", "page_id": int(a["page_id"]),
@@ -100,7 +100,7 @@ def render(f):
     sel = df[df["type"].isin(types or df["type"]) & df["rule"].isin(rules or df["rule"])]
     counts = sel["rule"].value_counts()
     st.caption(f"**{len(sel)} actions**: " + ", ".join(f"{definitions.RULES[k].name} {n}" for k, n in counts.items()))
-    st.download_button("Download CSV", sel.drop(columns=["response_ids"]).to_csv(index=False).encode(),
+    st.download_button("Download CSV", sel.drop(columns=["answer_ids"]).to_csv(index=False).encode(),
                        file_name="actions.csv", mime="text/csv", icon=":material/download:")
     for _, a in sel.head(show).iterrows():
         card(f, a)
