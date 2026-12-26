@@ -1,7 +1,7 @@
 """LLM analysis results, read field by field from the analysis's schema (Analysis explorer) or through its report
 settings (Perception). Only results with status `ok` count; items are restricted to the window:
 - answers: the base set's answered answers (non-branded by default, branded=1 for the branded ones; never pooled);
-- pages: the current version of the pages those answers cite.
+- pages: the texts those answers' citations were read with.
 Every rate is k items of n analysed items, with its Wilson interval. No Streamlit.
 
 The fields and their kinds (enum, occurrence, stances, strings) are llm/flatten.py's.
@@ -43,9 +43,7 @@ def items_sql(f, analysis, item_type, versions, branded):
         scope = f"ar.answer_id IN (SELECT answer_id FROM ({base}) b)"
         item = "ar.answer_id"
     else:
-        scope = ("ar.text_id IN (SELECT t.current_text_id FROM sources s JOIN pages p ON p.id = s.page_id "
-                 "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.role = 'cited' "
-                 f"AND s.answer_id IN (SELECT answer_id FROM ({base}) b))")
+        scope = f"ar.text_id IN ({m.CITED_TEXTS.format(answers=base)})"
         item = "ar.text_id"
     sql = (f"SELECT ar.id AS result_id, {item} AS item_id FROM analysis_results ar WHERE ar.analysis = ? "
            f"AND ar.item_type = ? AND ar.status = 'ok' AND {scope}")
@@ -153,21 +151,20 @@ def evaluated(con, analysis, field):
 
 
 def page_coverage(con, f, analysis):
-    """{'analysed': window pages with a result (any status), 'eligible': window pages fetched with enough words and
-    naming a trigger brand}."""
+    """{'analysed': the window's page texts with a result, 'eligible': those with enough words and naming a trigger
+    brand}."""
     row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
     trigger = json.loads(row[0])["trigger"] if row else "always"
     base, params = m.base_sql(f, 0)
-    used = ("SELECT DISTINCT t.current_text_id AS vid FROM sources s JOIN pages p ON p.id = s.page_id "
-            "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.role = 'cited' "
-            f"AND t.current_text_id IS NOT NULL AND s.answer_id IN (SELECT answer_id FROM ({base}) b)")
+    used = m.CITED_TEXTS.format(answers=base)
     cond, extra = "", []
     if isinstance(trigger, dict) and trigger.get("brands"):
         cond = (" AND EXISTS (SELECT 1 FROM page_mentions pm JOIN brands br ON br.id = pm.brand_id WHERE "
-                f"pm.text_id = u.vid AND br.name IN ({','.join('?' * len(trigger['brands']))}))")
+                f"pm.text_id = u.text_id AND br.name IN ({','.join('?' * len(trigger['brands']))}))")
         extra = list(trigger["brands"])
-    eligible = con.execute(f"SELECT COUNT(*) FROM ({used}) u JOIN page_texts v ON v.id = u.vid "
+    eligible = con.execute(f"SELECT COUNT(*) FROM ({used}) u JOIN page_texts v ON v.id = u.text_id "
                            f"WHERE v.word_count >= ?{cond}", [*params, config.SCRAPER["min_words"], *extra]).fetchone()[0]
-    done = con.execute(f"SELECT COUNT(*) FROM ({used}) u JOIN analysis_results ar ON ar.text_id = u.vid "
-                       "AND ar.analysis = ? AND ar.item_type = 'page'", [*params, analysis]).fetchone()[0]
+    done = con.execute(f"SELECT COUNT(*) FROM ({used}) u JOIN analysis_results ar ON ar.text_id = u.text_id "
+                       "AND ar.analysis = ? AND ar.item_type = 'page' AND ar.status = 'ok'",
+                       [*params, analysis]).fetchone()[0]
     return {"analysed": done, "eligible": eligible}

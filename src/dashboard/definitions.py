@@ -43,15 +43,15 @@ METRICS = {
         "Share of AI answers to non-branded prompts that name the brand. 'Our brands' = any of ours, once.",
         "The headline presence figure. An answer counts for a brand when our text search finds the brand in it and "
         "the match wasn't confirmed by hand as a false one (e.g. another business with the same name; an LLM "
-        "analysis's flag alone changes nothing). For 'Our brands' an answer counts when any of our brands is named "
-        "and at least one of those matches is not a confirmed false match. Prompts naming one of our brands are left "
+        "analysis's flag alone changes nothing). For 'Our brands' an answer counts when any of our brands is named. "
+        "Prompts naming one of our brands are left "
         "out: they would name us by construction.",
         "answered answers naming the brand (confirmed false matches excluded)", "answered answers", NON_BRANDED),
     "first_mention": Definition(
         "First-mention rate",
         "Share of AI answers to non-branded prompts where the brand is the first tracked brand named.",
         "Order matters in AI answers: the first brand named is the one readers see first. Positions come from the "
-        "text search (first match in the answer), before confirmed false matches are removed.",
+        "text search (first match in the answer), confirmed false matches left out.",
         "answered answers whose first tracked brand is the brand", "answered answers", NON_BRANDED),
     "share_of_voice": Definition(
         "Share of voice",
@@ -91,9 +91,9 @@ METRICS = {
         "Brand-supporting citation rate",
         "Share of answers that cite a page naming one of our brands.",
         "Whether the pages engines rely on talk about us, whoever owns them. A cited page counts when "
-        "its current fetched version names one of our brands (from a perspective: that brand), a match confirmed as "
-        "false on Data quality left out. Pages not fetched yet never count, so the figure reads low until the scraper "
-        "has fetched the cited pages.",
+        "the text it was read with (the page as fetched for that answer) names one of our brands (from a perspective: "
+        "that brand), a match confirmed as false on Data quality left out. Pages not fetched yet never count, so the "
+        "figure reads low until the scraper has fetched the cited pages.",
         "answers citing a page that names one of our brands",
         "answers citing any page", NON_BRANDED),
 }
@@ -177,16 +177,16 @@ TERMS = {
         "alert to review on Data quality. Only a confirmed one leaves the figures.",
         "Analyses with a false-match field flag the brands found by the text search that they think are not the brand "
         "meant. A flag changes nothing by itself; once confirmed by hand (Data quality), the brand is left out of that "
-        "answer's or page's mentions (visibility, pages naming us, the gap matrix, the action rules) and the item out "
-        "of the analysis's figures. An answer also leaves the analysis's coverage; a page stays in it."),
+        "answer's or page's mentions (visibility, pages naming us, the gap matrix, the action rules), the brands after "
+        "it move up, and the item leaves the analysis's figures and coverage."),
     "coverage": Definition(
         "Coverage",
         "Which answers the analysis reads (those naming its brand, or all when it runs on every answer) and how many "
         "it has analysed: some wait while LLM batches are out.",
         "An answer is read when it names a trigger brand of the analysis (a match confirmed as false on Data quality "
         "doesn't count) or the analysis runs on every answer, and its prompt has the analysis switched on since "
-        "before the collection. Pages: cited pages whose current version has enough text and, with trigger brands, names "
-        "one (here a confirmed false match still counts)."),
+        "before the collection. Pages: the texts the citations were read with that are long enough and, with trigger "
+        "brands, name one."),
     "not_evaluated": Definition(
         "Not yet evaluated",
         "This LLM field hasn't been checked on the eval cases for the analysis's current version: read with care.",
@@ -229,7 +229,7 @@ RULES = {
         "A third-party page the answers use that doesn't name us: get us onto it (PR, partnership, an update request).",
         "Fires for a third-party page (not a site of our other brands, not a reseller of ours, not an institution "
         "such as a government office) cited by at least `min_answers` of the window's non-branded answers, fetched, "
-        "whose current version names none of our brands (from the perspective: that brand). Brand gap: 1 + 0.1 per "
+        "whose text names none of our brands (from the perspective: that brand). Brand gap: 1 + 0.1 per "
         f"competitor the page names (max {actions.MAX_COMPETITORS_GAP}); {actions.NO_BRAND_GAP} when it names no "
         "tracked brand (it may be off-topic). Type: earned. Verify with the brand-supporting citation rate on the "
         "target prompts."),

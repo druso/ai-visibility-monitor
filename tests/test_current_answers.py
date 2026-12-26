@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from chatgpt_reply import Cite, reply
 
-import analysis
+from analysis import light
 from collection import reading
 from conftest import DATABASES, database
 from dashboard.queries import answers, evidence, metrics, quality, seo, sources
@@ -27,7 +27,7 @@ def con(request, tmp_path):
         db.seed(c)
         for date in ("2026-10-28", "2026-11-04", "2026-11-11"):
             collect(c, date)
-        analysis.apply_config(c)
+        light.rebuild(c)
         yield c
 
 
@@ -77,7 +77,7 @@ def test_a_replay_moves_no_figure(con):
                                  for t in ("answers", "sources", "organic_results", "quotes")}
     counts = {t: len(rows) for t, rows in old.items()}
     assert reading.read_again(con, everything=True) == {"read": 27}
-    analysis.apply_config(con)
+    light.rebuild(con)
     assert figures(con) == before
     for t, rows in old.items():
         now = [tuple(r) for r in con.execute(f"SELECT * FROM {t} ORDER BY id")]
@@ -132,5 +132,5 @@ def test_a_prompt_switched_off_keeps_its_answers(con):
     before = figures(con)
     con.execute("UPDATE prompts SET active = 0 WHERE number = 2")
     con.commit()
-    analysis.apply_config(con)
+    light.rebuild(con)
     assert figures(con) == before

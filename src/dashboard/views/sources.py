@@ -62,8 +62,8 @@ def page_detail(f, page_id):
     srcs = pd.DataFrame(ctx["sources"])
     if len(srcs):
         st.markdown(f"Used by **{srcs['answer_id'].nunique()}** answers ({', '.join(sorted(srcs['engine'].unique()))})")
-        passages = pd.DataFrame([{"passage quoted by the engine": q["quote"], "on this version": q["found"],
-                                  "on the version the engine saw": q["found_at_answer"]}
+        passages = pd.DataFrame([{"passage quoted by the engine": q["quote"],
+                                  "found on the page": q["found_at_answer"]}
                                  for s in ctx["sources"] for q in s["page_quotes"]]).drop_duplicates()
         if len(passages):
             st.dataframe(passages, hide_index=True, width="stretch")
@@ -131,8 +131,8 @@ def render(f):
                                  "url": st.column_config.LinkColumn(width="medium"),
                                  "age_days": st.column_config.NumberColumn("age (days)", help="From the page's "
                                                                            "published date to the latest answer"),
-                                 "names_us": st.column_config.CheckboxColumn("names us", help="Its current fetched "
-                                                                             f"version names {_us(f)}"),
+                                 "names_us": st.column_config.CheckboxColumn("names us", help="Its text, as "
+                                                                             f"the answers read it, names {_us(f)}"),
                                  "headline": st.column_config.TextColumn("our prominence", help="The page analysis's "
                                                                          "headline field")})
     rows = event.selection.rows if event and event.selection else []

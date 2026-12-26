@@ -76,6 +76,8 @@ def page(module, title, icon, needs_data=True):
             st.title(title)
             st.error(str(filters), icon=":material/error:")
             return
+        if needs_data:
+            common.light_versions_note(filters)
         module.render(filters if not isinstance(filters, Exception) else None)
     path = module.__name__.rsplit(".", 1)[-1]
     common.PAGES[path] = st.Page(run, title=title, icon=icon, url_path=path, default=module is home)

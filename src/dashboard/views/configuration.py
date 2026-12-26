@@ -21,7 +21,6 @@ from storage import config_tables, db
 SECTIONS = ["Brands", "Prompts", "Analyses", "Domain labels", "Actions", "Schedule", "Annotations", "Downloads",
             "Change log"]
 NEW = "+ new brand"
-REBUILT = "Mentions, page mentions, branded prompts and light analyses are rebuilt by the next tick (within the hour)."
 
 
 def _fresh(fn, *args, **kw):
@@ -48,6 +47,13 @@ def _write(fn, *args, **kw):
     st.session_state["cfg_saved"] = "Saved (any change is logged: Change log)."
     st.rerun()
     return out
+
+
+def _applies_note():
+    """What an edit of the brands or labels changes: the answers read from now on."""
+    n = _fresh(qc.earlier_settings)
+    st.caption("Applies to new answers." + (f" {n:,} past answer{'s were' if n > 1 else ' was'} read with earlier "
+                                            "settings." if n else ""))
 
 
 def _initial(key, **default):
@@ -123,7 +129,7 @@ def brands(editor):
         sure = b3.checkbox("Delete this brand", key=f"cfg_b_del_{k}")
         if sure and b3.button("Confirm delete", icon=":material/delete:", key="cfg_b_delete"):
             _write(config_tables.delete_brand, sel)
-    st.caption(REBUILT + " Changing our brands' patterns also recomputes which prompts are branded.")
+    _applies_note()
     result = st.session_state.get("cfg_b_result")
     if result and result[0] == k:
         r = result[1]
@@ -165,7 +171,7 @@ EDITABLE = ["group_code", "group_name", "intent", "weight", "active", "external_
 def prompts(editor):
     df = _fresh(qc.prompts)
     st.markdown("A prompt's text is never edited (a reworded prompt is a new row: its history would mix two "
-                "questions). Switch one off instead; `branded` follows our brands' patterns.")
+                "questions). Switch one off instead; `branded` follows our brands' patterns as they are today.")
     show = df.assign(active=df["active"].astype(bool))
     cfg = {"id": None, "number": st.column_config.NumberColumn("#", width="small", disabled=True),
            "text": st.column_config.TextColumn(width="large", disabled=True),
@@ -368,7 +374,7 @@ def labels(editor):
             note = cols[3].text_input("Note")
             if st.form_submit_button("Save the label", type="primary"):
                 _write(config_tables.save_label, domain, type_, brand or None, note or None)
-        st.caption("Site shares and owners are rebuilt by the next tick.")
+        _applies_note()
     st.markdown("**Labels**")
     lab = c.q(qc.labels)
     find = st.text_input("Filter", key="cfg_l_find", placeholder="domain, type or brand")

@@ -10,10 +10,11 @@ collections in the window that have ended: one under way is in no figure. "Answe
 off since keeps its answers.
 
 What depends on whose figures "us" are (Filters.perspective) has one function here, and every reader asks it:
-- is_ours(): is this brand us? - site_owner(): whose site is this source? - our_sites(): which domains are ours?
-- branded_sql(): does this prompt name us? - versions_naming_us(): which page versions name us?
-And answers_citing() is the base of every share of answers citing something.
-"""
+- is_ours(): is this brand us? - site_owner(): whose site is this source? - our_sites(): which linked domains are ours?
+- branded_sql(): did this answer's question name us? - versions_naming_us(): which page versions name us?
+A brand's kind and a site's type are the record's own: what they were when the answer or the page text was analysed
+(docs/database.md, "Light analysis"). A brand is shown under its name and kind of today. And answers_citing() is the
+base of every share of answers citing something."""
 import inspect
 import json
 from dataclasses import dataclass, field, replace
@@ -25,7 +26,7 @@ import config
 from common import urls
 from dashboard import stats
 from dashboard.queries import frame
-from storage import config_tables, health
+from storage import config_tables, false_matches, health
 
 US = "Our brands"                      # the row standing for all our brands as one
 OUR_OTHER_BRANDS = "our_other_brands"  # under one brand, the owner of our other brands' sites (site_owner())
@@ -57,15 +58,14 @@ def _no_interval(df):
 class Filters:
     """The sidebar's filters. engines / groups None = all. The window is `weeks` ISO weeks ending with `end`'s week.
     perspective: whose figures "us" are: None = our brands as one (US), or one brand's name (with_perspective()):
-    "us" is then that brand, the non-branded prompts are those not naming it (branded_ids: the ids of those naming
-    it), and share of voice sets it against the competitors only."""
+    "us" is then that brand, the non-branded prompts are those not naming it, and share of voice sets it against the
+    competitors only."""
     provider: str
     end: str
     weeks: int = 4
     engines: tuple = None
     groups: tuple = None
     perspective: str = None
-    branded_ids: tuple = None
     window: stats.Window = field(init=False, compare=False)
 
     def __post_init__(self):
@@ -88,15 +88,10 @@ def us(f):
 
 def with_perspective(con, f, brand=None):
     """The filters seen from one of our brands (None = our brands as one): the prompts naming that brand become its
-    branded prompts."""
-    if not brand:
-        return replace(f, perspective=None, branded_ids=None)
-    pats = next((b["patterns"] for b in config_tables.brands(con) if b["name"] == brand), None)
-    if pats is None:
+    branded prompts (branded_sql())."""
+    if brand and brand not in config_tables.brand_names(con):
         raise ValueError(f"no brand named {brand!r}")
-    ids = tuple(r[0] for r in con.execute("SELECT id, text FROM prompts ORDER BY id").fetchall()
-                if config_tables.names_own_brand(r[1], pats))
-    return replace(f, perspective=brand, branded_ids=ids)
+    return replace(f, perspective=brand or None)
 
 
 def perspective_options(con):
@@ -113,46 +108,46 @@ def perspective_options(con):
     return options, default
 
 
-def branded_sql(f):
-    """(SQL expression, params): 1 when a prompt (alias p) names us, else 0: prompts.branded, or under a brand its own
-    branded prompts."""
-    if f.branded_ids is None:
-        return "p.branded", []
-    if not f.branded_ids:
-        return "0", []
-    return f"CASE WHEN p.id IN ({_in(f.branded_ids)}) THEN 1 ELSE 0 END", list(f.branded_ids)
+def branded_sql(f, answer="a.answer_id"):
+    """(SQL expression, params): 1 when the question of an answer (its id) named us when it was asked, else 0. A prompt
+    shown without an answer: config_tables.prompts_naming()."""
+    us_, params = ("q.brand_id = (SELECT id FROM brands WHERE name = ?)", [f.perspective]) if f.perspective else \
+        (f"q.kind IN ({_in(config_tables.OWN_KINDS)})", list(config_tables.OWN_KINDS))
+    return f"CASE WHEN EXISTS (SELECT 1 FROM question_brands q WHERE q.answer_id = {answer} AND {us_}) " \
+           "THEN 1 ELSE 0 END", params
 
 
 def base_sql(f, branded=None, answered=True, start=None):
     """(sql, params) selecting the base set's answers: answer_id, collection_id, collected_on, engine, has_answer,
-    prompt columns (branded: names us, branded_sql()). branded: 0, 1 or None (both); answered False: also the searches
-    Google showed no AI Overview for; start overrides the window's start (trends read earlier weeks)."""
-    columns = "a.answer_id, a.collection_id, a.collected_on, a.engine, a.has_answer, a.prompt_id"
-    return _window_sql(f, "current_answers", columns,
-                       " AND a.ended_at IS NOT NULL" + (" AND a.has_answer = 1" if answered else ""), branded, start)
+    prompt columns (branded: its question names us, branded_sql()). branded: 0, 1 or None (both); answered False: also
+    the searches Google showed no AI Overview for; start overrides the window's start (trends read earlier weeks)."""
+    names_us, us_ = branded_sql(f)
+    sql, params = _window_sql(
+        f, "current_answers", "a.answer_id, a.collection_id, a.collected_on, a.engine, a.has_answer, a.prompt_id, "
+                              f"{names_us} AS branded", start)
+    sql += " AND a.ended_at IS NOT NULL" + (" AND a.has_answer = 1" if answered else "")
+    if branded is not None:
+        sql += f" AND {names_us} = ?"
+        params += [*us_, branded]
+    return sql, [*us_, *params]
 
 
-def questions_sql(f, branded=None, start=None):
+def questions_sql(f, start=None):
     """(sql, params) selecting every question asked in the window, whatever came back, collections under way included:
-    the columns of health.QUESTIONS and base_sql()'s prompt columns."""
-    return _window_sql(f, f"({health.QUESTIONS})", "a.*", "", branded, start)
+    the columns of health.QUESTIONS and base_sql()'s prompt columns, but branded."""
+    return _window_sql(f, f"({health.QUESTIONS})", "a.*", start)
 
 
-def _window_sql(f, table, columns, only, branded, start):
-    names_us, ids = branded_sql(f)
-    sql = (f"SELECT {columns}, p.number, p.group_code, {names_us} AS branded "
-           f"FROM {table} a JOIN prompts p ON p.id = a.prompt_id "
-           f"WHERE a.provider = ? AND a.collected_on >= ? AND a.collected_on <= ?{only}")
-    params = [*ids, f.provider, start or f.window.start, f.window.end]
+def _window_sql(f, table, columns, start):
+    sql = (f"SELECT {columns}, p.number, p.group_code FROM {table} a JOIN prompts p ON p.id = a.prompt_id "
+           "WHERE a.provider = ? AND a.collected_on >= ? AND a.collected_on <= ?")
+    params = [f.provider, start or f.window.start, f.window.end]
     if f.engines is not None:
         sql += f" AND a.engine IN ({_in(f.engines) or 'NULL'})"
         params += list(f.engines)
     if f.groups is not None:
         sql += f" AND p.group_code IN ({_in(f.groups) or 'NULL'})"
         params += list(f.groups)
-    if branded is not None:
-        sql += f" AND {names_us} = ?"
-        params += [*ids, branded]
     return sql, params
 
 
@@ -185,18 +180,15 @@ def _count(df, flag, by, n_col=None):
     return stats.add_wilson(out)
 
 
-# ---- Brands in answers, false matches removed ----------------------------------------------------------------------
+def light_versions(con, f):
+    """How many versions of the light analysis the window's answers were read with (docs/database.md, "Light
+    analysis"): with more than one, brands, labels or rules changed in between."""
+    sql, params = base_sql(f, None, answered=False)
+    return con.execute("SELECT COUNT(DISTINCT light_version) FROM answer_light WHERE answer_id IN "
+                       f"(SELECT answer_id FROM ({sql}) b)", params).fetchone()[0]
 
-def false_matches(con, f, start=None):
-    """{(answer id, brand name)}: false matches confirmed by hand (Data quality; table confirmed_false_matches) in
-    the base set's answers (old names mapped to the brand's current name through the change log). The analyses' own
-    flags are only alerts and change no figure."""
-    sql, params = base_sql(f, None, start=start)
-    rows = con.execute("SELECT item_id, brand FROM confirmed_false_matches WHERE item_type = 'answer' "
-                       f"AND item_id IN (SELECT answer_id FROM ({sql}) b)", params).fetchall()
-    renamed = config_tables.renamed_brands(con)
-    return {(r[0], renamed.get(r[1], r[1])) for r in rows}
 
+# ---- Brands in answers and pages -----------------------------------------------------------------------------------
 
 def false_match_source(con):
     """(analysis, its false_match_field) of the main analysis (config_tables.main_analysis), or None: only the main
@@ -222,31 +214,14 @@ def flagged_false_matches(con, f, start=None):
     return {(r[0], renamed.get(r[1], r[1])) for r in rows}
 
 
-def page_false_matches(con, text_ids):
-    """{(page version id, brand name)}: false matches confirmed by hand on these page versions (old names mapped to
-    the brand's current name)."""
-    vids = sorted({int(v) for v in text_ids})
-    if not vids:
-        return set()
-    rows = con.execute(f"SELECT item_id, brand FROM confirmed_false_matches WHERE item_type = 'page' "
-                       f"AND item_id IN ({_in(vids)})", vids).fetchall()
-    renamed = config_tables.renamed_brands(con)
-    return {(r[0], renamed.get(r[1], r[1])) for r in rows}
-
-
 def page_mentions(con, text_ids):
-    """Tracked brands named in these page versions, minus confirmed false matches: text_id, brand, kind,
-    first_pos (ordered by version, then position)."""
+    """Tracked brands named in these page versions: text_id, brand, kind, first_pos (ordered by version, then
+    position)."""
     vids = sorted({int(v) for v in text_ids})
     if not vids:
         return pd.DataFrame(columns=["text_id", "brand", "kind", "first_pos"])
-    df = frame(con, "SELECT m.text_id, b.name AS brand, b.kind, m.first_pos FROM page_mentions m JOIN brands b "
-                    f"ON b.id = m.brand_id WHERE m.text_id IN ({_in(vids)}) ORDER BY m.text_id, m.first_pos",
-               vids)
-    fm = page_false_matches(con, vids)
-    if fm and not df.empty:
-        df = df[[(v, b) not in fm for v, b in zip(df["text_id"], df["brand"])]].reset_index(drop=True)
-    return df
+    return frame(con, "SELECT m.text_id, b.name AS brand, m.kind, m.first_pos FROM page_mentions m JOIN brands b "
+                      f"ON b.id = m.brand_id WHERE m.text_id IN ({_in(vids)}) ORDER BY m.text_id, m.first_pos", vids)
 
 
 def is_ours(f, brand, kind):
@@ -268,61 +243,69 @@ def site_owner(f, owner, brand):
 
 
 def our_sites(con, f, domains):
-    """Which of these domains are our own sites: a type of the role official and a brand that is us. A domain is what
-    the table `domains` says, as for the owner of a source; one that isn't there (only linked to) is what its most
-    specific label says (common.urls.most_specific())."""
-    domains = sorted(set(domains))
-    known = {d: (t, b) for d, t, b in con.execute(
-        "SELECT d.domain, d.type, b.name FROM domains d LEFT JOIN brands b ON b.id = d.brand_id "
-        f"WHERE d.domain IN ({_in(domains) or 'NULL'})", domains).fetchall()}
-    labels = config_tables.labels(con)
-    kinds = {b["name"]: b["kind"] for b in config_tables.brands(con)}
+    """Which of these domains, only linked to, are our own sites: by today's labels, the most specific one of each
+    (common.urls.most_specific()), a type of the role official and a brand that is us. A site an answer has is what it
+    was then (source_details, answer_sites)."""
+    labels, kinds = config_tables.labels(con), config_tables.brand_kinds(con)
     out = set()
-    for d in domains:
-        type_, brand = known[d] if d in known else labels.get(urls.most_specific(d, labels), (None, None))
+    for d in set(domains):
+        type_, brand = labels.get(urls.most_specific(d, labels), (None, None))
         if config.role(type_) == "official" and brand in kinds and is_ours(f, brand, kinds[brand]):
             out.add(d)
     return out
 
 
-def page_sites(con, f, page_ids):
-    """These pages with what source_details says of a cited one, for a main address that no answer cites itself:
-    page_id, url, domain, domain_role, domain_brand, owner (site_owner()), group, page_type. A test holds them to the
-    view's."""
-    ids = sorted({int(i) for i in page_ids})
-    df = frame(con, "SELECT p.id AS page_id, p.url, p.domain, d.type, b.name AS domain_brand, b.kind, pf.page_type "
-                    "FROM pages p LEFT JOIN domains d ON d.domain = p.domain LEFT JOIN brands b ON b.id = d.brand_id "
-                    f"LEFT JOIN page_facts pf ON pf.page_id = p.id WHERE p.id IN ({_in(ids) or 'NULL'})", ids)
-    types = df["type"].fillna(config.UNCLASSIFIED)
-    df["domain_role"] = pd.Series([config.role(t) for t in types], index=df.index, dtype=object)
-    df["group"] = [config.DOMAIN_TYPES.get(t, {}).get("group", config.OTHER_GROUP) for t in types]
-    owner = ["third_party" if role != "official" or not isinstance(k, str) else
-             "ours" if k in config_tables.OWN_KINDS else k for role, k in zip(df["domain_role"], df["kind"])]
-    df["owner"] = site_owner(f, pd.Series(owner, index=df.index, dtype=object), df["domain_brand"])
-    return df[["page_id", "url", "domain", "domain_role", "domain_brand", "owner", "group", "page_type"]]
+# What an answer says of a site (alias w, of answer_sites), in source_details' words but for the owner.
+SITE = "w.site_role AS domain_role, b.name AS domain_brand, w.brand_kind, COALESCE(g.type_group, 'other') AS type_group"
+SITE_NAMES = "LEFT JOIN brands b ON b.id = w.brand_id LEFT JOIN domain_types g ON g.type = w.site_type"
 
 
-def versions_naming_us(con, f, text_ids=None):
-    """The page versions (of these, or all) whose tracked brands include us (the perspective's brand, or any of
-    ours), confirmed false matches left out."""
-    if text_ids is None:
-        text_ids = [r[0] for r in con.execute("SELECT DISTINCT text_id FROM page_mentions").fetchall()]
+def with_owner(f, sites):
+    """Rows of SITE with their `owner`: the view's rule, then site_owner()'s."""
+    owner = ["third_party" if role != "official" or not isinstance(kind, str) else
+             "ours" if kind in config_tables.OWN_KINDS else kind
+             for role, kind in zip(sites["domain_role"], sites["brand_kind"])]
+    return sites.assign(owner=site_owner(f, pd.Series(owner, index=sites.index, dtype=object), sites["domain_brand"]))
+
+
+def page_sites(con, f, roles=("cited",)):
+    """The pages the window's answered non-branded answers use in these roles, each once, under its main address:
+    page_id, url, domain, domain_role, domain_brand, brand_kind, type_group, owner (with_owner()), as the main address's
+    site was for the latest of these answers; and text_id, page_type: as the latest answer with a text read the page. A
+    test holds the sites to source_details'."""
+    sql, params = base_sql(f, 0)
+    df = frame(con, f"SELECT t.id AS page_id, t.url, t.domain, {SITE}, l.text_id, l.page_type FROM ({sql}) a "
+                    "JOIN sources s ON s.answer_id = a.answer_id JOIN pages p ON p.id = s.page_id "
+                    "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) JOIN source_light l ON l.source_id = s.id "
+                    f"LEFT JOIN answer_sites w ON w.answer_id = s.answer_id AND w.domain = t.domain {SITE_NAMES} "
+                    f"WHERE s.role IN ({_in(roles)}) ORDER BY t.id, a.collected_on DESC, a.answer_id DESC, s.id",
+               [*params, *roles])
+    read = df[df["text_id"].notna()].drop_duplicates("page_id").set_index("page_id")
+    df = with_owner(f, df.drop_duplicates("page_id").reset_index(drop=True))
+    df["text_id"] = df["page_id"].map(read["text_id"]).astype("Int64")
+    df["page_type"] = df["page_id"].map(read["page_type"]).fillna(df["page_type"])
+    return df
+
+
+# The page texts the citations of these answers (the SQL of base_sql()) were read with.
+CITED_TEXTS = ("SELECT DISTINCT l.text_id FROM sources s JOIN source_light l ON l.source_id = s.id "
+               "WHERE s.role = 'cited' AND l.text_id IS NOT NULL AND s.answer_id IN (SELECT answer_id FROM ({answers}) b)")
+
+
+def versions_naming_us(con, f, text_ids):
+    """The page versions, of these, whose tracked brands include us (the perspective's brand, or any of ours)."""
     pm = page_mentions(con, text_ids)
     return set(pm.loc[is_ours(f, pm["brand"], pm["kind"]), "text_id"]) if len(pm) else set()
 
 
 def hits(con, f, branded=0, start=None):
-    """Tracked brands named in the base set's answered answers, minus false matches: answer_id, brand, kind,
-    first_pos; plus one row per answer naming any of our brands, brand = US (first_pos: the first of ours). From a
-    brand's perspective there are no US rows: that brand's rows get kind `us` (share of voice counts it and the
-    competitors)."""
+    """Tracked brands named in the base set's answered answers: answer_id, brand, kind, first_pos; plus
+    one row per answer naming any of our brands, brand = US (first_pos: the first of ours). From a brand's perspective
+    there are no US rows: that brand's rows get kind `us` (share of voice counts it and the competitors)."""
     sql, params = base_sql(f, branded, start=start)
-    df = frame(con, "SELECT m.answer_id, b.name AS brand, b.kind, m.first_pos FROM mentions m "
+    df = frame(con, "SELECT m.answer_id, b.name AS brand, m.kind, m.first_pos FROM mentions m "
                     f"JOIN brands b ON b.id = m.brand_id WHERE m.answer_id IN (SELECT answer_id FROM ({sql}) b)",
                params)
-    fm = false_matches(con, f, start)
-    if fm and not df.empty:
-        df = df[[(r, b) not in fm for r, b in zip(df["answer_id"], df["brand"])]]
     if f.perspective:
         return df.assign(kind=df["kind"].where(df["brand"] != f.perspective, "us"))
     ours = df[df["kind"].isin(config_tables.OWN_KINDS)]
@@ -359,7 +342,7 @@ def ai_answer_rate(con, f, by=()):
 
 @metric("visibility")
 def visibility(con, f, by=(), brands=None):
-    """Per brand (US = all ours): answered non-branded answers naming it (false matches excluded) of the answered."""
+    """Per brand (US = all ours): answered non-branded answers naming it of the answered."""
     ans, h = answers(con, f), hits(con, f)
     return _count(_brand_flags(ans, h, _brands(h, brands, us(f)), "named"), "flag", ["brand", *by])
 
@@ -381,14 +364,15 @@ def _our_other_brands(con, f):
 def share_of_voice(con, f, by=(), brands=None):
     """Per brand: answers naming it ÷ (answers naming us, as one brand, + Σ over competitors of answers naming each),
     over answered non-branded answers. From a brand's perspective our other brands are not among the units, so they
-    get no row (they would read above 100%)."""
+    get no row (they would read above 100%), unless they were a competitor then."""
     ans, h = answers(con, f), hits(con, f)
     by = list(by)
     h = h.merge(ans[["answer_id", *by]], on="answer_id")
     units = h[h["kind"].isin(("us", "competitor"))]
     if f.perspective:
         h = units
-        brands = None if brands is None else [b for b in brands if b not in _our_other_brands(con, f)]
+        left_out = _our_other_brands(con, f) - set(units["brand"])
+        brands = None if brands is None else [b for b in brands if b not in left_out]
     named = h.groupby(["brand", *by]).size().rename("k").reset_index()
     if brands is not None or by and len(named):   # those asked for, or named at all, in every group: 0 if not named
         groups = ans[by].drop_duplicates() if by else pd.DataFrame(index=[0])
@@ -409,7 +393,7 @@ def share_of_voice(con, f, by=(), brands=None):
 def analysis_about(con, analysis):
     """The brands an analysis is about (its trigger brands); [] = any (`trigger: always`)."""
     row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
-    return config_tables.trigger_brands(json.loads(row[0])) if row else []
+    return false_matches.trigger_brands(json.loads(row[0])) if row else []
 
 
 def analysis_applies(con, f, analysis):
@@ -461,17 +445,15 @@ SWITCHED_ON = ("EXISTS (SELECT 1 FROM prompt_analyses pa WHERE pa.prompt_id = b.
 def coverage(con, f, analysis, branded=0):
     """{'answers': the base set's answered answers, 'analysed': answers with a result (any status), 'ok': of them
     status ok, 'eligible': answers of prompts with the analysis switched on, collected on or after `since`, naming a
-    trigger brand that is not a confirmed false match} over the base set."""
+    trigger brand} over the base set."""
     row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
     trigger = json.loads(row[0])["trigger"] if row else "always"
     sql, params = base_sql(f, branded)
     switched = f"SELECT b.answer_id FROM ({sql}) b WHERE {SWITCHED_ON}"
     if isinstance(trigger, dict) and trigger.get("brands"):
-        found = con.execute(f"SELECT m.answer_id, br.name FROM mentions m JOIN brands br ON br.id = m.brand_id "
-                            f"WHERE br.name IN ({_in(trigger['brands'])}) AND m.answer_id IN ({switched})",
-                            [*trigger["brands"], *params, analysis]).fetchall()
-        fm = false_matches(con, f)
-        eligible = len({r for r, b in found if (r, b) not in fm})
+        eligible = con.execute("SELECT COUNT(DISTINCT m.answer_id) FROM mentions m JOIN brands br ON br.id = m.brand_id "
+                               f"WHERE br.name IN ({_in(trigger['brands'])}) AND m.answer_id IN ({switched})",
+                               [*trigger["brands"], *params, analysis]).fetchone()[0]
     else:
         eligible = con.execute(f"SELECT COUNT(*) FROM ({switched}) e", [*params, analysis]).fetchone()[0]
     done = _analysed(con, f, analysis, branded)
@@ -510,12 +492,11 @@ def citation_share(con, f, by=()):
 
 @metric("brand_supporting_citation_rate")
 def brand_supporting_citation_rate(con, f, by=()):
-    """Answered non-branded answers citing a page whose current version names us (one of our brands; from a perspective,
-    that brand; confirmed false matches left out), of those citing any page."""
+    """Answered non-branded answers citing a page whose text, the one read for that answer, names us (one of our brands;
+    from a perspective, that brand), of those citing any page."""
     sql, params = base_sql(f, 0)
-    src = frame(con, "SELECT DISTINCT s.answer_id, pf.text_id FROM sources s LEFT JOIN page_facts pf "
-                     "ON pf.page_id = s.page_id WHERE s.role = 'cited' "
-                     f"AND s.answer_id IN (SELECT answer_id FROM ({sql}) b)", params)
+    src = frame(con, "SELECT DISTINCT s.answer_id, l.text_id FROM sources s JOIN source_light l ON l.source_id = s.id "
+                     f"WHERE s.role = 'cited' AND s.answer_id IN (SELECT answer_id FROM ({sql}) b)", params)
     naming = versions_naming_us(con, f, src["text_id"].dropna())
     df = answers_citing(con, f)
     df = df.assign(supports=df["answer_id"].isin(src.loc[src["text_id"].isin(naming), "answer_id"]))
@@ -560,15 +541,17 @@ def setup_changes(con, f, key, analysis=None):
     compare.
 
     A collection counts when it has ended and at least one reply was read in the metric's base set: every prompt for
-    ai_answer_rate, else the non-branded ones; for headline_rate only prompts the analysis was on for by the
-    collection's date. In a collection, a prompt was asked whatever came back; an engine needs one reply that was read.
-    The sentence: definitions.setup_text()."""
-    sql, params = questions_sql(f, None if key == "ai_answer_rate" else 0, start=f.previous().window.start)
-    sql = ("SELECT b.collection_id, b.collected_on, b.number, b.engine, b.answer_id "
+    ai_answer_rate, else the non-branded ones (those that don't name us today: a question may have no answer); for
+    headline_rate only prompts the analysis was on for by the collection's date. In a collection, a prompt was asked
+    whatever came back; an engine needs one reply that was read. The sentence: definitions.setup_text()."""
+    sql, params = questions_sql(f, start=f.previous().window.start)
+    sql = ("SELECT b.collection_id, b.collected_on, b.prompt_id, b.number, b.engine, b.answer_id "
            f"FROM ({sql}) b WHERE b.ended_at IS NOT NULL")
     if key == "headline_rate":
         sql, params = f"{sql} AND {SWITCHED_ON}", [*params, analysis]
     asked = frame(con, sql, params)
+    if key != "ai_answer_rate":
+        asked = asked[~asked["prompt_id"].isin(config_tables.prompts_naming(con, f.perspective))]
     back = asked[asked["answer_id"].notna()]
     dates = back.groupby("collection_id")["collected_on"].first()
     current = {d >= f.window.start for d in dates}
@@ -618,7 +601,7 @@ def trend(fn, con, f, since=None, **kw):
 def top_competitors(con, f, n=5):
     """The n competitors with the highest visibility in the window."""
     v = visibility(con, f)
-    kinds = {b["name"]: b["kind"] for b in config_tables.brands(con)}
+    kinds = config_tables.brand_kinds(con)
     v = v[v["brand"].map(kinds) == "competitor"].sort_values(["k", "brand"], ascending=[False, True])
     return v["brand"].head(n).tolist()
 

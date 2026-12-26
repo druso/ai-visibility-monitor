@@ -10,14 +10,13 @@ import streamlit as st
 from conftest import DATABASES, database
 from test_mcp import call, error
 
-import analysis
 from dashboard.queries import actions as qact
 from dashboard.queries import answers as qans
 from dashboard.queries import evidence as ev
 from dashboard.queries import metrics as m
 from dashboard.queries import ops, quality, seo
 from dashboard.queries import sources as qs
-from storage import config_tables, db
+from storage import config_tables, db, false_matches
 from tasks import analyse
 
 HALL, RIVER, GATE = "Orchard Hall", "River Cabins", "The Gatehouse"   # ours; The Gatehouse has no official site
@@ -52,7 +51,8 @@ def build(path):
     c = db.connect(path)
     db.seed(c)
     analyse.sync_definitions(c)
-    c.executemany("INSERT INTO domain_labels (domain, type, brand) VALUES (?, ?, ?)",
+    c.executemany("INSERT INTO domain_labels (domain, type, brand_id) VALUES (?, ?, (SELECT id FROM brands "
+                  "WHERE name = ?))",
                   [("rivercabins.example", "official", RIVER), ("cabin-resale.example", "reseller", RIVER)])
     c.execute("UPDATE prompts SET text = 'Are the River Cabins quiet?' WHERE number = 3")
     run, page = builders.collection(c), {}
@@ -80,14 +80,12 @@ def build(path):
     answer(10, 2, "google_ai_overview", "Gardens abound.", ("hall", "resale"))
     for rid in (5, 10):
         builders.organic(c, rid, 2, "rivercabins.example/stay")
-    c.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) "
-              "VALUES ('answer', 7, 'Orchard Hall', 'test', '2026-11-14')")
+    false_matches.confirm(c, "test", "answer", 7, "Orchard Hall")
     job = builders.job(c, "analyse_page")
     for name in ("walks", "listed"):   # the main analysis flags Rosewood Gardens on both
         builders.result(c, "orchard_hall", job, [("false_matches", 0, "", 1, "Rosewood Gardens")],
                         text_id=builders.current(c, page[name]))
     c.commit()
-    analysis.apply_config(c)
     return c
 
 
@@ -293,14 +291,13 @@ def test_a_page_in_detail(con):
 def test_a_confirmed_false_match_leaves_the_page_detail(con):
     guide = pid(con, "guide")
     vid = con.execute("SELECT current_text_id FROM pages WHERE id = ?", (guide,)).fetchone()[0]
-    con.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) "
-                "VALUES ('page', ?, 'River Cabins', 'test', '2026-11-30')", (vid,))
+    false_matches.confirm(con, "test", "page", vid, "River Cabins")
     try:
         d = qs.page(con, F, guide)
         assert (d["facts"]["names_us"], d["facts"]["us_first"], d["facts"]["tracked_brands"]) == (False, False, 1)
         assert [b["name"] for b in d["context"]["brands"]] == ["Rosewood Gardens"]
     finally:   # the fixture is shared
-        con.rollback()
+        false_matches.confirm(con, "test", "page", vid, "River Cabins", confirmed_=False)
 
 
 def test_an_answer_and_the_prompts(con):

@@ -110,9 +110,8 @@ def _sources(con, f, scope, value, role):
     (`page_id`: an alias's target; url and domain stay as cited) and its owner (metrics.site_owner())."""
     sql, params = m.base_sql(f, 0)
     src = frame(con, "SELECT d.source_id, d.answer_id, COALESCE(p.alias_of, p.id) AS page_id, d.url, d.domain, "
-                     "d.owner, d.domain_brand, d.type_group, d.role, d.linked, d.rank, pf.text_id "
+                     "d.owner, d.domain_brand, d.type_group, d.role, d.linked, d.rank, d.text_id "
                      "FROM source_details d JOIN pages p ON p.id = d.page_id "
-                     "LEFT JOIN page_facts pf ON pf.page_id = d.page_id "
                      f"WHERE d.role = ? AND d.answer_id IN (SELECT answer_id FROM ({sql}) b)", [role, *params])
     src["owner"] = m.site_owner(f, src["owner"], src["domain_brand"])
     if scope in ("ours", "competitor"):

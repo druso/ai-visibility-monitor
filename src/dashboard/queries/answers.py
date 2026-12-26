@@ -13,8 +13,8 @@ ROLE_UNKNOWN = "Cited or only listed: the reply doesn't tell"   # role NULL
 
 
 def prompt_grid(con, f):
-    """One row per prompt × engine in the window (branded prompts too, flagged): answers (n), answers naming us (k,
-    false matches excluded), the brand most often named first, and the share."""
+    """One row per prompt × engine in the window (branded prompts too, flagged): answers (n), answers naming us
+    (k), the brand most often named first, and the share."""
     ans = m.answers(con, f, branded=None)
     if ans.empty:
         return pd.DataFrame(columns=["prompt_id", "number", "text", "group_code", "branded", "engine", "n", "k",
@@ -29,16 +29,20 @@ def prompt_grid(con, f):
            .agg(lambda s: s.value_counts().index[0]).rename("first_brand"))
     out = out.merge(top, on=["prompt_id", "engine"], how="left")
     out["share"] = out["k"] / out["n"]
-    texts = prompts(con, f)[["prompt_id", "number", "text", "group_code", "branded"]]
-    return texts.merge(out, on="prompt_id").sort_values(["number", "engine"], ignore_index=True)
+    latest = ans.sort_values(["collected_on", "answer_id"]).drop_duplicates("prompt_id", keep="last")
+    out = out.merge(latest[["prompt_id", "branded"]], on="prompt_id")   # as its latest answer was read
+    texts = prompts(con, f)[["prompt_id", "number", "text", "group_code"]]
+    out = texts.merge(out, on="prompt_id").sort_values(["number", "engine"], ignore_index=True)
+    return out[["prompt_id", "number", "text", "group_code", "branded", "engine", "n", "k", "first_brand", "share"]]
 
 
 def prompts(con, f):
-    """Every prompt: prompt_id, number, text, group_code, group_name, branded (names us, metrics.branded_sql()),
-    active, intent, weight."""
-    names_us, ids = m.branded_sql(f)
-    return frame(con, f"SELECT p.id AS prompt_id, p.number, p.text, p.group_code, p.group_name, {names_us} AS branded, "
-                      "p.active, p.intent, p.weight FROM prompts p ORDER BY p.number", ids)
+    """Every prompt: prompt_id, number, text, group_code, group_name, branded (names us by today's brands,
+    config_tables.prompts_naming()), active, intent, weight."""
+    df = frame(con, "SELECT p.id AS prompt_id, p.number, p.text, p.group_code, p.group_name, p.active, p.intent, "
+                    "p.weight FROM prompts p ORDER BY p.number")
+    df.insert(5, "branded", df["prompt_id"].isin(config_tables.prompts_naming(con, f.perspective)).astype(int))
+    return df
 
 
 def prompt_answers(con, f, prompt_id):
@@ -53,17 +57,17 @@ def prompt_answers(con, f, prompt_id):
 def answer(con, f, answer_id):
     """Everything about one answer: the answer and its prompt (`replaced_by`: the answer that counts instead, when its
     reply was read again; None: this one counts); brands (with snippet, whether each is us and whether an
-    analysis called it a false match); sources by role with page, owner and quotes; organic results
-    (AI Overview); LLM results; and the id of the answer before it to the same prompt on the same engine and provider
-    (None if none)."""
-    names_us, ids = m.branded_sql(f)
+    analysis called it a false match), and `false_matches`, the names confirmed as false; sources by role with page,
+    owner and quotes; organic results (AI Overview); LLM results; and the id of the answer before it to the same prompt
+    on the same engine and provider (None if none)."""
+    names_us, us = m.branded_sql(f, "a.id")
     a = con.execute(
         "SELECT a.id, r.id AS reply_id, r.engine, a.has_answer, a.model, a.answer_md, r.prompt_id, c.due_at, "
         "substr(c.due_at, 1, 10) AS collected_on, c.provider, "
         "CASE WHEN r.answer_id = a.id THEN NULL ELSE r.answer_id END AS replaced_by, "
         f"p.number, p.text AS prompt, {names_us} AS branded FROM answers a JOIN replies r ON r.id = a.reply_id "
         "JOIN collections c ON c.id = r.collection_id JOIN prompts p ON p.id = r.prompt_id WHERE a.id = ?",
-        (*ids, answer_id)).fetchone()
+        (*us, answer_id)).fetchone()
     if not a:
         return None
     a = dict(zip(a.keys(), a))
@@ -85,14 +89,17 @@ def answer(con, f, answer_id):
         if fm and r["analysis"] == main:   # the main analysis's flags only, as on Data quality
             false |= {renamed.get(b, b) for b in r["output"].get(fm, [])}
     brands = [dict(zip(r.keys(), r), us=m.is_ours(f, r["name"], r["kind"]), false_match=r["name"] in false)
-              for r in con.execute("SELECT b.name, b.kind, m.first_pos, m.mention_count, m.snippet FROM mentions m "
+              for r in con.execute("SELECT b.name, m.kind, m.first_pos, m.mention_count, m.snippet FROM mentions m "
                                    "JOIN brands b ON b.id = m.brand_id WHERE m.answer_id = ? ORDER BY m.first_pos",
                                    (answer_id,))]
+    confirmed = [r[0] for r in con.execute("SELECT b.name FROM false_matches c JOIN brands b ON b.id = c.brand_id "
+                                           "WHERE c.reply_id = ? ORDER BY b.name", (a["reply_id"],))]
     # Not from source_details, which has only the answers that count.
-    sources = frame(con, "SELECT id AS source_id, role, marked, linked, rank, page_id, title, source_name FROM sources "
-                         "WHERE answer_id = ? ORDER BY role, rank", (answer_id,))
-    sources = sources.merge(m.page_sites(con, f, sources["page_id"]).rename(columns={"group": "type_group"}),
-                            on="page_id", how="left")
+    sources = m.with_owner(f, frame(
+        con, "SELECT s.id AS source_id, s.role, s.marked, s.linked, s.rank, s.page_id, s.title, s.source_name, p.url, "
+             f"p.domain, {m.SITE}, l.page_type FROM sources s JOIN pages p ON p.id = s.page_id "
+             "JOIN source_light l ON l.source_id = s.id LEFT JOIN answer_sites w ON w.answer_id = s.answer_id "
+             f"AND w.domain = p.domain {m.SITE_NAMES} WHERE s.answer_id = ? ORDER BY s.role, s.rank", (answer_id,)))
     quotes = frame(con, "SELECT q.source_id, q.kind, q.text FROM quotes q JOIN sources s ON s.id = q.source_id "
                         "WHERE s.answer_id = ? ORDER BY q.source_id, q.kind, q.position", (answer_id,))
     organic = frame(con, "SELECT rank, url, url_key, domain, title FROM organic_results WHERE answer_id = ? "
@@ -102,8 +109,8 @@ def answer(con, f, answer_id):
         "AND (due_at < ? OR (due_at = ? AND reply_id < ?)) AND has_answer = 1 "
         "ORDER BY due_at DESC, reply_id DESC LIMIT 1",
         (a["prompt_id"], a["engine"], a["provider"], a["due_at"], a["due_at"], a["reply_id"])).fetchone()
-    return {"answer": a, "brands": brands, "sources": sources, "quotes": quotes, "organic": organic,
-            "results": results, "previous_id": prev[0] if prev else None}
+    return {"answer": a, "brands": brands, "false_matches": confirmed, "sources": sources, "quotes": quotes,
+            "organic": organic, "results": results, "previous_id": prev[0] if prev else None}
 
 
 def search(con, f, q, advanced=False):

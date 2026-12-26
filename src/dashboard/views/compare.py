@@ -34,7 +34,7 @@ def render(f):
                                format_func=lambda e: e or "all", disabled=item_type == "page")
     items, fields, others, table = c.q(qcmp.summary, f, a, b, item_type, engine if item_type == "answer" else None)
     st.caption(f"{f.window.label} · {f.provider} · all prompts · the {len(items)} {item_type}s both analyses read "
-               "(status ok, current versions). Pages: the current versions the window's answers cite.")
+               "(status ok, current versions). Pages: the texts the window's citations were read with.")
 
     st.subheader("Cost per item")
     cost = c.q(qcmp.cost, (a, b), item_type)

@@ -5,7 +5,7 @@ import json
 
 import builders
 import metrics_db
-from storage import db
+from storage import db, false_matches
 from conftest import DATABASES, database
 import pytest
 
@@ -88,14 +88,13 @@ def test_visibility_excludes_branded_prompts_and_false_matches(con):
 
 
 def test_an_unconfirmed_flag_changes_no_figure(con):
-    kept = con.execute("SELECT item_type, item_id, brand, editor, at FROM confirmed_false_matches").fetchall()
-    con.execute("DELETE FROM confirmed_false_matches")
+    a6 = response(con, "The Orchard Hall Nightclub")
+    assert false_matches.confirm(con, "test", "answer", a6, "Orchard Hall", confirmed_=False)
     try:
         assert kn(row(m.visibility(con, F), brand="Orchard Hall")) == (3, 4)     # A6 counts: the flag is an alert
-        assert m.flagged_false_matches(con, F) and not m.false_matches(con, F)
+        assert m.flagged_false_matches(con, F)
     finally:   # the fixture is shared
-        con.executemany("INSERT INTO confirmed_false_matches VALUES (?,?,?,?,?)", [tuple(r) for r in kept])
-        con.commit()
+        false_matches.confirm(con, "test", "answer", a6, "Orchard Hall")
 
 
 def test_filters_narrow_the_base_set(con):
@@ -203,7 +202,7 @@ def test_prompt_grid_and_answer(con):
     r = g[(g["number"] == 1) & (g["engine"] == "chatgpt")].iloc[0]
     assert (int(r["k"]), int(r["n"]), r["first_brand"]) == (1, 2, "Orchard Hall")   # A1 named, A3 not
     a = qans.answer(con, F, response(con, "The Orchard Hall Nightclub"))
-    assert [(b["name"], b["false_match"]) for b in a["brands"]] == [("Orchard Hall", True)]
+    assert a["brands"] == [] and a["false_matches"] == ["Orchard Hall"]
     a1 = qans.answer(con, F, response(con, "Visit the Orchard Hall"))
     assert set(a1["sources"]["owner"]) == {"ours", "competitor"} and a1["previous_id"] is None
 
@@ -266,7 +265,7 @@ def test_an_answer_whose_roles_are_unknown_is_in_no_citation_figure(con):
     try:
         con.execute("UPDATE sources SET role = NULL WHERE answer_id = ?", (rid,))
         con.execute("UPDATE answers SET not_told = ? WHERE id = ?", ('["cited", "listed"]', rid))
-        light.answer(con, rid)
+        light.answers(con, [rid], light.load(con))
         assert kn(m.domain_citation_rate(con, F).iloc[0]) == (1, 1) and kn(m.citation_share(con, F).iloc[0]) == (1, 2)
         assert kn(m.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 1)
         assert "guide.example" not in set(qs.top_domains(con, F)["domain"]) and ev.citations(con, F, "supporting").empty
@@ -396,17 +395,15 @@ def test_a_confirmed_false_match_on_a_page_counts_nowhere(con):
     from dashboard.queries import evidence as ev
     from dashboard.queries import sources as qs
     vid = con.execute("SELECT current_text_id FROM pages WHERE url = 'https://guide.example/x'").fetchone()[0]
-    assert m.versions_naming_us(con, F) == {vid}
-    con.execute("INSERT INTO confirmed_false_matches (item_type, item_id, brand, editor, at) "
-                "VALUES ('page', ?, 'Orchard Hall', 'test', '2026-11-30')", (vid,))
+    assert m.versions_naming_us(con, F, [vid]) == {vid}
+    false_matches.confirm(con, "test", "page", vid, "Orchard Hall")
     try:
         assert kn(m.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 2)
-        assert m.versions_naming_us(con, F) == set() and m.page_mentions(con, [vid]).empty
+        assert m.versions_naming_us(con, F, [vid]) == set() and m.page_mentions(con, [vid]).empty
         assert ev.citations(con, F, "supporting").empty
         assert row(qs.top_pages(con, F), url="https://guide.example/x")["names_us"] == 0
     finally:   # the fixture is shared
-        con.execute("DELETE FROM confirmed_false_matches WHERE item_type = 'page'")
-        con.commit()
+        false_matches.confirm(con, "test", "page", vid, "Orchard Hall", confirmed_=False)
     assert len(ev.citations(con, F, "supporting")) == 1
 
 

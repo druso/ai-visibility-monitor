@@ -2,7 +2,7 @@
 docs/llm_analysis.md, "Analyses side by side").
 
 Items are those with an `ok` result of the current version from both analyses: the window's answers (all prompts, as
-an analysis reads them) or the current versions of the pages they cite. Fields are those both schemas share, matched
+an analysis reads them) or the page texts their citations were read with. Fields are those both schemas share, matched
 on name and kind (analyses.fields()): enum, occurrence (a list of objects with an enum), stances (an object of
 {enum, quote}), strings (a list of names, folded as the eval folds them). The outputs are read from
 analysis_results.output (each item's whole reply, with its quotes)."""

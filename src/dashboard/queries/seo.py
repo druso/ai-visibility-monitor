@@ -1,6 +1,7 @@
 """SEO vs AI: per AI Overview prompt, whether our site ranks in Google's organic top N and whether the AI Overview
-cites it; "our site" is metrics.our_sites() and site_owner()'s, so both follow the perspective. Organic
-results and AI sources are never summed into one figure (organic results live in their own table). No Streamlit."""
+cites it. "Our site" is what the site was when the search was read, for its organic results (answer_sites) as for its
+sources (source_details), and follows the perspective. Organic results and AI sources are never summed into one figure
+(organic results live in their own table). No Streamlit."""
 from dataclasses import replace
 
 import pandas as pd
@@ -20,9 +21,11 @@ def searches(con, f, top=None):
     f = replace(f, engines=(ENGINE,))
     base, params = m.base_sql(f, None, answered=False)
     df = frame(con, f"SELECT answer_id, collected_on, prompt_id, number, branded, has_answer FROM ({base}) b", params)
-    organic = frame(con, "SELECT answer_id, rank, domain FROM organic_results "
-                         f"WHERE answer_id IN (SELECT answer_id FROM ({base}) b)", params)
-    best = organic[organic["domain"].isin(m.our_sites(con, f, organic["domain"]))].groupby("answer_id")["rank"].min()
+    organic = m.with_owner(f, frame(
+        con, f"SELECT o.answer_id, o.rank, {m.SITE} FROM organic_results o LEFT JOIN answer_sites w "
+             f"ON w.answer_id = o.answer_id AND w.domain = o.domain {m.SITE_NAMES} "
+             f"WHERE o.answer_id IN (SELECT answer_id FROM ({base}) b)", params))
+    best = organic[organic["owner"] == "ours"].groupby("answer_id")["rank"].min()
     cited = frame(con, "SELECT answer_id, owner, domain_brand FROM source_details WHERE role = 'cited' "
                        f"AND answer_id IN (SELECT answer_id FROM ({base}) b)", params)
     ours = m.site_owner(f, cited["owner"], cited["domain_brand"]) == "ours"
@@ -48,17 +51,17 @@ def quadrants(con, f, top=None):
 
 def naming_us(con, f, top=None):
     """Organic top-N results vs AI Overview cited pages: for each side, the results (search × page), how many have a
-    fetched page, and how many of those name us (metrics.versions_naming_us()): side, results, fetched, naming_us."""
+    fetched page (its current text; a citation's: the one it was read with), and how many of those name us
+    (metrics.versions_naming_us()): side, results, fetched, naming_us."""
     top = top or config_tables.actions_settings(con)["organic_top"]
     ids = searches(con, f, top)["answer_id"].tolist()
     if not ids:
         return pd.DataFrame(columns=["side", "results", "fetched", "naming_us"])
     q = ",".join("?" * len(ids))
-    org = frame(con, "SELECT o.answer_id, pf.text_id FROM organic_results o "
-                     "LEFT JOIN pages p ON p.url_key = o.url_key LEFT JOIN page_facts pf ON pf.page_id = p.id "
+    org = frame(con, "SELECT o.answer_id, t.current_text_id AS text_id FROM organic_results o "
+                     "LEFT JOIN pages p ON p.url_key = o.url_key LEFT JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
                      f"WHERE o.rank <= ? AND o.answer_id IN ({q})", [top, *ids])
-    aio = frame(con, "SELECT s.answer_id, pf.text_id FROM sources s "
-                     "LEFT JOIN page_facts pf ON pf.page_id = s.page_id "
+    aio = frame(con, "SELECT s.answer_id, l.text_id FROM sources s JOIN source_light l ON l.source_id = s.id "
                      f"WHERE s.role = 'cited' AND s.answer_id IN ({q})", ids)
     rows = []
     for side, d in ((f"organic top {top}", org), ("AI Overview cited", aio)):

@@ -98,6 +98,8 @@ SQL_NAME = r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE|REFERENCES|ON|EXISTS)\s+{}\b"
 WRITE = {"collection/replies.py", "collection/reading.py", "collection/redirects.py", "extraction/store.py"}
 READ = {"dashboard/queries/ops.py": "the Pipeline page's collections and costs",
         "dashboard/queries/answers.py": "any answer by its id, a replaced one too",
+        "analysis/light.py": "the light analysis of an answer as it is stored",
+        "storage/false_matches.py": "a confirmation belongs to the reply",
         "storage/health.py": "what failed or can't be read, and the questions asked whatever came back",
         "storage/spend.py": "money hangs off replies", "storage/retries.py": "failed replies tried again",
         "storage/export.py": "the search index of a whole copy"}
@@ -117,6 +119,21 @@ def test_only_these_modules_read_replies_and_answers_past_the_view():
     assert naming(["replies", "answers"]) == WRITE | set(READ)
 
 
+# Where the dashboard and the MCP server read a brand's kind or a domain's label of today, and why. A figure takes them
+# from the record: mentions.kind, question_brands.kind, answer_sites.
+OF_TODAY = {"dashboard/queries/configuration.py": "the Configuration page shows the setup as it is",
+            "dashboard/queries/quality.py": "false_matches(): a brand once, with its kind of today",
+            "dashboard/queries/ops.py": "how many labels the database has",
+            "dashboard/views/common.py": "one colour per brand"}
+
+
+def test_no_figure_reads_todays_kinds_or_labels():
+    today = re.compile(r"\b(?:b|br|brands)\.kind\b|" + SQL_NAME.format("domain_labels"))
+    found = {str(p.relative_to(SRC)) for folder in ("dashboard", "mcpserver") for p in (SRC / folder).rglob("*.py")
+             if today.search(sql_of(p))}
+    assert found == set(OF_TODAY)
+
+
 def test_the_names_of_earlier_releases_are_gone():
     """The tables, and the columns that named them. One place knows an old one: the check that refuses its database."""
     assert not naming(["runs", "responses", "source_redirects", "page_versions"])
@@ -125,5 +142,8 @@ def test_the_names_of_earlier_releases_are_gone():
     found = [(str(p.relative_to(SRC)), m.group()) for p in SRC.rglob("*") if p.suffix in (".py", ".sql")
              for m in old.finditer(p.read_text())]
     assert found == [("storage/db.py", '"responses"')]
+    facts = re.compile(r"\b(?:page_facts|answer_facts|source_facts|p(?:rompts)?\.branded)\b")
+    assert not [str(p.relative_to(SRC)) for p in SRC.rglob("*") if p.suffix in (".py", ".sql")
+                and facts.search(p.read_text())]
     schemas = "".join((SRC / "storage" / f).read_text() for f in ("schema.sql", "schema_pg.sql"))
     assert not re.search(SQL_NAME.format("(?:runs|responses)"), schemas)

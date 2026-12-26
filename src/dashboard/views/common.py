@@ -257,6 +257,13 @@ def under_way_note(f):
         st.caption(f":material/hourglass_top: {line}")
 
 
+def light_versions_note(f):
+    """The line saying that the window's answers were read with different brands, labels or rules."""
+    if (n := q(m.light_versions, f)) > 1:
+        st.caption(f":material/tune: This window's answers were read with {n} versions of the brands, labels or rules: "
+                   "an edit applies to new answers only (Configuration).")
+
+
 def source_health_note(f):
     """A small note where an engine's figures are shown, for its collections in the window that lost their sources,
     can't be read or whose roles are unknown (storage/health.py): its citation figures read low there."""
