@@ -518,7 +518,7 @@ def test_a_shared_read_that_raises_fails_only_its_own_pages(con, oxy, monkeypatc
 def test_two_jobs_of_one_page_in_a_claim_are_one_read(con, oxy, monkeypatch):
     """A job left queued, and the one of a later due date."""
     a, b = cite(con, WATCH + VIDEO, WATCH + OTHER)
-    builders.job(con, "fetch_page", f"{a}:2026-11-13T00:00:00+00:00", fetch_page.VERSION, priority=1)
+    builders.job(con, "fetch_page", f"{a}:2026-11-13T00:00:00+00:00", fetch_page.VERSION)
     con.commit()
     work(con, monkeypatch)
     assert [r[0] for r in con.execute("SELECT status FROM jobs")] == ["done"] * 3

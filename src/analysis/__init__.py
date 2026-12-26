@@ -1,6 +1,6 @@
 """Analyses: derived from the extracted tables (and fetched pages), rebuildable at any time; they never write the
 extracted tables. Brand mentions, and the brands of products, ads and places (mentions.py), quote checks (quotes.py),
-light analyses (light.py: domain types from domains.py, page types from pages.py, text facts from text.py); LLM analyses
+light analyses (light.py: domain types from domains.py, page types from pages.py, counts from text.py); LLM analyses
 run as queue tasks (tasks/)."""
 from datetime import datetime, timezone
 

@@ -929,7 +929,7 @@ def test_an_error_while_a_call_runs_rolls_back_before_waiting_for_it(con, sync_f
         claims.append(1)
         if len(claims) == 1:
             return claim(con, name, vs, 1)
-        con.execute("UPDATE jobs SET priority = priority")
+        con.execute("UPDATE jobs SET attempts = attempts")
         failed.set()
         raise RuntimeError("the database refused")
     monkeypatch.setattr(jobqueue, "claim", claim_then_fail)

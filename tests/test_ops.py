@@ -156,7 +156,7 @@ def test_a_tick_refuses_a_bad_folder_on_a_fresh_database(bad_folder, monkeypatch
     with pytest.raises(SystemExit) as e:
         tick.main()
     assert "kind must be one of" in str(e.value) and "not a valid regular expression" in str(e.value)   # so exit code 1
-    assert db.connect().execute("SELECT COUNT(*) FROM ticks").fetchone()[0] == 0
+    assert db.connect().execute("SELECT COUNT(*) FROM logs").fetchone()[0] == 0
 
 
 def test_a_started_tick_runs_and_logs(con, monkeypatch):
@@ -166,7 +166,6 @@ def test_a_started_tick_runs_and_logs(con, monkeypatch):
     tick.main()
     log = rows(con)[0]
     assert (log["source"], log["status"], log["summary"]) == ("tick", "ok", "all done") and "working" in log["text"]
-    assert con.execute("SELECT summary FROM ticks").fetchone()[0] == "all done"
     assert con.execute("SELECT editor FROM config_changes WHERE table_name = 'settings' AND key = 'scheduler'"
                        ).fetchone()[0] == "Tester"
 
@@ -281,9 +280,9 @@ def test_a_crashing_task_does_not_stop_the_others_and_the_run_ends_as_an_error(c
         tick.main()
     assert worked == ["analyse_answer", "fetch_page"]
     assert slices == {"analyse_answer": config.TICK["llm_sync_s"], "fetch_page": None}   # the LLM tasks' sync slice
-    summary = con.execute("SELECT summary FROM ticks").fetchone()[0]
-    assert "analyse_page: ERROR ValueError" in summary and "fetch_page: 0 queued, done=1" in summary
     log = rows(con)[0]
+    summary = log["summary"]
+    assert "analyse_page: ERROR ValueError" in summary and "fetch_page: 0 queued, done=1" in summary
     assert log["status"] == "error" and "Traceback" in log["text"] and "Tasks that crashed: analyse_page" in log["text"]
 
 

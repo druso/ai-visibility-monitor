@@ -115,16 +115,14 @@ def test_a_stored_setting_of_an_older_core_does_no_harm(con, settings):
 
 @pytest.fixture
 def found(con, world):
-    """found(rows): what the analysis says of blog.example/weak, as (record, position, field, n, value, number), for the
-    test."""
+    """found(rows): what the analysis says of blog.example/weak, as (record, position, field, n, value)."""
     con.commit()
     rid = con.execute("SELECT ar.id FROM analysis_results ar JOIN pages p ON p.current_version_id = ar.version_id "
                       "WHERE ar.analysis = ? AND p.url = 'https://blog.example/weak'", (world.analysis,)).fetchone()[0]
 
     def store(rows):
         con.execute("DELETE FROM analysis_fields WHERE result_id = ?", (rid,))
-        con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value, number) VALUES "
-                        "(?, ?, ?, ?, ?, ?, ?)", [(rid, *row) for row in rows])
+        builders.result_fields(con, rid, rows)
     yield store
     con.rollback()
 

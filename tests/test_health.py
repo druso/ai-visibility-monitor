@@ -2,18 +2,14 @@
 earlier runs, on the Pipeline page, in the tick's summary, on the Overview and Sources pages and in the MCP
 server's get_overview."""
 import json
-import re
-import secrets
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit, urlunsplit
 
 import builders
 import pytest
 
 import config
-import mcpserver
 import tick
-from conftest import DATABASES, database, needs_postgres, postgres
+from conftest import DATABASES, database, mcp_reader, needs_postgres, postgres
 from dashboard.queries import ops
 from mcpserver import tools
 from storage import db, health
@@ -363,30 +359,21 @@ def test_the_overview_tool_without_the_grant_gives_the_rest(con, monkeypatch):
 
 
 @needs_postgres
-def test_the_mcp_role_reads_source_health_once_granted(monkeypatch):
-    """Through a login made by role_sql(), then with SELECT on source_redirects taken away. Roles belong to the whole
-    server: names of their own, so test processes sharing it don't meet, dropped whatever happens."""
-    monkeypatch.setattr(mcpserver, "GROUP", group := f"geo_mcp_test_{secrets.token_hex(6)}")
-    login = f"{group}_reader"
+def test_the_mcp_role_reads_source_health_once_granted():
+    """Through a login made by role_sql(), then with SELECT on source_redirects taken away."""
     with postgres() as url:
         admin = db.connect()
-        try:
-            db.seed(admin)
-            for date, cited in zip(DATES, [18, 18, 0]):
-                add_run(admin, date, {"chatgpt": (20, cited, 2)})
-            sql = mcpserver.role_sql("reader")
-            admin.raw.execute(sql)
-            admin.commit()
-            password = re.search(r"PASSWORD '([^']+)'", sql)[1]
-            u = urlsplit(url)
-            login_url = urlunsplit(u._replace(netloc=f"{login}:{password}@{u.hostname}:{u.port or 5432}"))
-
+        db.seed(admin)
+        for date, cited in zip(DATES, [18, 18, 0]):
+            add_run(admin, date, {"chatgpt": (20, cited, 2)})
+        admin.commit()
+        with mcp_reader(url) as (login_url, group):
             def as_login():
                 with pytest.MonkeyPatch.context() as mp:   # undone here, before postgres() restores its own value
                     mp.setattr(config, "DATABASE_URL", login_url)
                     con = db.connect_readonly()
                 try:
-                    assert con.execute("SELECT current_user").fetchone()[0] == login
+                    assert con.execute("SELECT current_user").fetchone()[0].startswith(group)
                     return overview(con)
                 finally:
                     con.close()
@@ -395,12 +382,4 @@ def test_the_mcp_role_reads_source_health_once_granted(monkeypatch):
             admin.execute(f"REVOKE SELECT ON source_redirects FROM {group}")
             admin.commit()
             assert as_login() == {**granted, "source_health": NOT_READABLE}
-        finally:
-            admin.rollback()
-            for role in (login, group):
-                if admin.execute("SELECT 1 FROM pg_roles WHERE rolname = ?", (role,)).fetchone():
-                    admin.execute(f"GRANT {role} TO CURRENT_USER")   # only a superuser may do the next without it
-                    admin.execute(f"DROP OWNED BY {role}")   # its grants, which would keep the role
-                    admin.execute(f"DROP ROLE {role}")
-            admin.commit()
-            admin.close()
+        admin.close()

@@ -62,49 +62,33 @@ def facts(con, table, key, value):
 def test_answer_facts(con, data):
     for rid in (1, 2, 3):
         light.answer(con, rid)
-    f = facts(con, "answer_facts", "response_id", 1)
-    assert (f["words"], f["headings"], f["list_items"], f["md_links"], f["prices"]) == (23, 1, 2, 1, 1)
-    rose = con.execute("SELECT id FROM brands WHERE name = 'Rosewood Gardens'").fetchone()[0]
-    assert (f["n_brands"], f["first_brand_id"], f["names_ours"], f["ours_first"]) == (2, rose, 1, 0)
-    assert (f["n_cited"], f["n_linked"], f["n_listed"], f["n_cited_domains"]) == (6, 1, 1, 6)
-    # Sites, once per answer: orchardhall.com and its subdomain are ours; rosewoodgardens.com a competitor; tripadvisor,
-    # the lookalike reseller and the unclassified blog third party, of which one unclassified.
-    assert (f["cited_ours"], f["cited_competitor"], f["cited_third_party"], f["cited_unclassified"]) == (2, 1, 3, 1)
-    assert (f["cites_ours"], f["links_ours"]) == (1, 1)
+    assert facts(con, "answer_facts", "response_id", 1) == {"response_id": 1, "words": 23, "n_cited": 6}
     assert facts(con, "answer_facts", "response_id", 2) is None   # no AI Overview: no row
-    assert facts(con, "answer_facts", "response_id", 3)["ours_first"] == 1
 
 
-def test_source_facts_age_and_organic_rank(con, data):
+def test_an_answer_without_sources_cites_none(con):
+    response(con, 1)
+    light.answer(con, 1)
+    assert facts(con, "answer_facts", "response_id", 1)["n_cited"] == 0
+
+
+def test_a_sources_age(con, data):
     light.answer(con, 3)
-    old, later, none = (facts(con, "source_facts", "source_id", data[k]) for k in ("old", "later", "none"))
-    assert (old["age_days"], old["organic_rank"]) == (40, 2)    # url_key matches www./trailing slash variants
-    assert (later["age_days"], later["organic_rank"]) == (None, None)   # published after the answer
-    assert (none["age_days"], none["organic_rank"]) == (None, None)
+    # Known when its page is dated, unless after the answer.
+    assert [facts(con, "source_facts", "source_id", data[k])["age_days"] for k in ("old", "later", "none")] == [
+        40, None, None]
 
 
-def test_organic_rank_only_for_ai_overviews(con, data):
-    light.answer(con, 1)
-    assert {r[0] for r in con.execute("SELECT organic_rank FROM source_facts")} == {None}
-
-
-def test_sites_count_once_per_answer(con, data):
-    source(con, 1, "cited", "https://www.orchardhall.com/garden")       # a second page of a site already cited
-    light.answer(con, 1)
-    f = facts(con, "answer_facts", "response_id", 1)
-    assert (f["n_cited"], f["n_cited_domains"], f["cited_ours"]) == (7, 6, 2)
-
-
-def test_the_view_agrees_with_answer_facts(con, data):
+def test_the_view_tells_whose_a_source_is(con, data):
     light.rebuild(con)
-    by_owner = dict(con.execute("SELECT owner, COUNT(DISTINCT domain) FROM source_details WHERE response_id = 1 "
-                                "AND role = 'cited' GROUP BY owner").fetchall())
-    f = facts(con, "answer_facts", "response_id", 1)
-    assert by_owner == {"ours": f["cited_ours"], "competitor": f["cited_competitor"],
-                        "third_party": f["cited_third_party"]}
-    row = con.execute("SELECT domain_type, domain_brand, page_type FROM source_details WHERE source_id = ?",
+    # orchardhall.com and its subdomain are ours; rosewoodgardens.com a competitor's; tripadvisor, the lookalike
+    # reseller and the unclassified blog a third party's.
+    assert dict(con.execute("SELECT owner, COUNT(DISTINCT domain) FROM source_details WHERE response_id = 1 "
+                            "AND role = 'cited' GROUP BY owner").fetchall()) == {
+        "ours": 2, "competitor": 1, "third_party": 3}
+    row = con.execute("SELECT domain_type, domain_brand, page_type, age_days FROM source_details WHERE source_id = ?",
                       (data["old"],)).fetchone()
-    assert tuple(row) == ("unclassified", None, "other")
+    assert tuple(row) == ("unclassified", None, "other", 40)
 
 
 def snapshot(con):
@@ -132,7 +116,7 @@ def test_store_result_runs_the_light_analyses(con):
                                                   "text": "Orchard Hall is the best known."}]}}]}
     runs.store_result(con, 4, "gemini", "oxylabs", reply, load_brands(con))
     f = facts(con, "answer_facts", "response_id", 4)
-    assert (f["n_cited"], f["cited_ours"], f["ours_first"]) == (1, 1, 1)
+    assert (f["words"], f["n_cited"]) == (6, 1)
     home = page_for(con, "https://www.orchardhall.com/")["id"]
     assert facts(con, "page_facts", "page_id", home)["page_type"] == "home"
 

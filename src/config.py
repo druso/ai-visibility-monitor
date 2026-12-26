@@ -219,7 +219,7 @@ TICK = {
 #                 further one, whatever the failure (docs/llm_analysis.md, "On the queue")
 #   limit         jobs claimed per tick (None = no cap); batch_size: jobs per claim in batch mode
 #   reanalyse     True = a new task version (prompt or schema change) queues again the items an older one did
-TASK_DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000, "priority": 0,
+TASK_DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000,
                  "reanalyse": False}
 TASKS = {
     # src/tasks/analyse.py: the LLM analyses (analyses/<name>/), one job per analysis x answer / page version, through
@@ -413,11 +413,6 @@ def _check_since(where, value):
     return [] if ok else [f"{where} must be a date in quotes (\"2026-01-15\")"]
 
 
-def _check_priority(where, value):   # a whole number of the database's kind; below 0: after the others
-    ok = type(value) is int and abs(value) < 2 ** 31
-    return [] if ok else [f"{where} must be a whole number"]
-
-
 def _check_interval(where, value):
     low, high = COLLECT_EVERY_DAYS
     if type(value) is not int or value % 86400 or not low <= value // 86400 <= high:
@@ -445,8 +440,7 @@ def _check_routes(where, value):
 
 # A typo here must not switch robots.txt off or spend money. By the setting's name, wherever it is.
 RULES = {"proxy": _one_of(PROXY), "mode": _one_of(("sync", "batch")), "since": _check_since,
-         "priority": _check_priority, "collect_every_s": _check_interval,
-         "site_methods": _check_site_methods, "domain_routes": _check_routes}
+         "collect_every_s": _check_interval, "site_methods": _check_site_methods, "domain_routes": _check_routes}
 
 
 def _check_value(where, name, value, core):

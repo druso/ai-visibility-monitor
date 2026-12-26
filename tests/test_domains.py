@@ -144,17 +144,17 @@ def con(tmp_path):
 
 
 def rows(con):
-    return {r["domain"]: (r["type"], r["brand"], r["type_source"]) for r in con.execute(
-        "SELECT d.domain, d.type, b.name AS brand, d.type_source FROM domains d LEFT JOIN brands b ON b.id = d.brand_id")}
+    return {r["domain"]: (r["type"], r["brand"]) for r in con.execute(
+        "SELECT d.domain, d.type, b.name AS brand FROM domains d LEFT JOIN brands b ON b.id = d.brand_id")}
 
 
 def test_sync_classifies_every_known_domain_and_keeps_the_scrapers_columns(con):
     assert domains.sync(con) == 4
     assert rows(con) == {
-        "orchardhall.com": ("official", "Orchard Hall", "csv"),
-        "support.orchardhall.com": ("official", "Orchard Hall", "csv"),
-        "rosewoodgardensfromellerton.com": ("reseller", "Rosewood Gardens", "rule:lookalike"),
-        "travelblog.example": ("unclassified", None, None),
+        "orchardhall.com": ("official", "Orchard Hall"),
+        "support.orchardhall.com": ("official", "Orchard Hall"),
+        "rosewoodgardensfromellerton.com": ("reseller", "Rosewood Gardens"),
+        "travelblog.example": ("unclassified", None),
     }
     assert tuple(con.execute("SELECT route, blocked_count FROM domains WHERE domain = 'travelblog.example'")
                  .fetchone()) == ("oxylabs", 2)

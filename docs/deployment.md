@@ -91,18 +91,14 @@ itself for a moment, so on Postgres:
   process is applying the schema: when it has ended, start the process again (reload the dashboard; the cron tries
   again by itself). To see who holds a table:
   `SELECT pid, state, xact_start, left(query, 80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
+- **A release that changes a table starts from an empty database:** nothing migrates one. A process that finds a
+  database an earlier release made stops before it writes anything and says the way out: export it with the release that
+  made it (`export.py export`), then load that into an empty database with `export.py replay`, which brings the prompts,
+  the runs and the raw answers ([development.md](development.md#replaying-old-data)). The release's notes say so.
 - **Going back to an earlier release:** its code leaves a database with a newer schema as it is and says so in its
-  output. Whether it can work with that schema depends on the change: the release's notes say. **No release up to
-  `v0.7.0` can read schema version 3** (`sources.role`). So take a backup before raising the pin over it ([Logs and
-  backups](#logs-and-backups)): going back is restoring that backup with the old release. What an old release does when
-  it is started on version 3 without that:
-  - `v0.7.0` starts and its queries fail; the database isn't changed.
-  - An earlier one, on Postgres, stops at start; the database isn't changed.
-  - An earlier one, on SQLite, starts, puts its own `source_details` view back and leaves the version at 3; its queries
-    fail, and so do the new release's afterwards (`no such column: s.source_type`). No data is lost: apply the schema
-    again (next point) with the new release.
-  Schema version 4 only adds to 3 (the table `domain_types`, which `source_details` reads), so a release that works on 3
-  works on it.
+  output; whether it can work with that schema, the release's notes say. When it can't, going back is starting the old
+  release on the database it had: so keep that one, or a backup of it ([Logs and backups](#logs-and-backups)), until the
+  new release has proved itself.
 - **Applying it again:** a database with the current version isn't checked, so a view or an index dropped or replaced
   by other code stays so. `DELETE FROM schema_version;` makes the next process that starts apply the whole schema, on
   SQLite and on Postgres; tables that are already in the current shape keep their rows.
@@ -261,7 +257,7 @@ configuration tables, but it calls no API and writes nothing else.
 **One tick at a time.** The tick holds `storage/lock.py` `tick_lock()` (a Postgres advisory lock; a file lock next to
 the SQLite file locally); a second tick, or `collect.py` (which takes the same lock), exits at once.
 
-**Records.** Each tick is a row in `ticks` (start, end, a summary line) and its whole output a row in `logs` ([Logs and
+**Records.** Each tick is a row in `logs`: start, end, status, a summary line and its whole output ([Logs and
 backups](#logs-and-backups)). The Pipeline page shows the core's version, the checks, the next collection, runs, source
 health per engine, costs, the queue, the thin pages, the failed work (with a retry for each, behind the admin password
 like start and pause), Azure batches and the logs.

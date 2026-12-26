@@ -314,8 +314,8 @@ def store(con, job, data, req, model):
         (d["name"], d["version"], item_type, item_id, job["id"], model,
          status(con, d, item_type, item_id, req["context"]["brands_found_list"]),
          json.dumps(data, ensure_ascii=False))).fetchone()[0]
-    con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value, number) "
-                    "VALUES (?,?,?,?,?,?,?)", [(result_id, *row) for row in flatten.flatten(data)])
+    con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) "
+                    "VALUES (?,?,?,?,?,?)", [(result_id, *row) for row in flatten.flatten(data)])
     return result_id
 
 

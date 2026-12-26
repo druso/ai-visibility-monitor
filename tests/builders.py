@@ -44,7 +44,7 @@ def page(con, url, text=None, links=(), **more):
     """A page by its address (`https://` may be left out); with a text, fetched: version() is its current version."""
     url = url if "://" in url else f"https://{url}"
     page_id = _insert(con, "pages", {"url_key": urls.url_key(url), "url": url, "domain": urls.domain(url),
-                                     "first_seen": DATE, "status": "ok" if text else None, **more})
+                                     "status": "ok" if text else None, **more})
     if text:
         version(con, page_id, text, links)
     return page_id
@@ -71,11 +71,9 @@ def source(con, answer_id, page_id, role="cited", url=None, **more):
     same = "role IS NULL" if role is None else "role = ?"
     rank = con.execute(f"SELECT COUNT(*) + 1 FROM sources WHERE response_id = ? AND {same}",
                        [answer_id] if role is None else [answer_id, role]).fetchone()[0]
-    source_id = _insert(con, "sources", {"response_id": answer_id, "page_id": page_id, "role": role, "rank": rank,
-                                         **more})
     url = url or con.execute("SELECT url FROM pages WHERE id = ?", (page_id,)).fetchone()[0]
-    con.execute("INSERT INTO source_urls (source_id, url, position) VALUES (?, ?, 1)", (source_id, url))
-    return source_id
+    return _insert(con, "sources", {"response_id": answer_id, "page_id": page_id, "url": url, "role": role,
+                                    "rank": rank, **more})
 
 
 def organic(con, answer_id, rank, url, **more):

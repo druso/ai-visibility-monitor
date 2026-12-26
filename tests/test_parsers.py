@@ -22,8 +22,7 @@ def test_by_page_merges_variants():
     ])
     assert [p["url_key"] for p in pages] == ["https://a.eu/p", "https://b.eu/q"]
     a = pages[0]
-    assert a["urls"] == ["https://www.a.eu/p?utm_source=chatgpt.com#:~:text=one", "https://a.eu/p/#:~:text=two",
-                         "https://a.eu/p#:~:text=one"]
+    assert a["url"] == "https://www.a.eu/p?utm_source=chatgpt.com#:~:text=one"      # the first, as given
     assert (a["title"], a["source_name"]) == ("A", "Site A")
     assert a["page_quotes"] == ["one", "two"]
     assert a["answer_quotes"] == ["First.", "Second."]
@@ -36,7 +35,7 @@ def test_by_page_gives_a_page_one_role_and_one_rank():
         common.source("https://both.eu/", common.IN_LIST), common.source("https://list.eu/", common.IN_LIST),
         common.source("https://marked.eu/", common.MARKED), common.source("https://both.eu/", common.MARKED),
         common.source("https://unknown.eu/", common.UNKNOWN), common.source("https://list.eu/", common.IN_LIST)])
-    assert [(p["urls"][0], p["role"], p["marked"], p["linked"], p["rank"]) for p in pages] == [
+    assert [(p["url"], p["role"], p["marked"], p["linked"], p["rank"]) for p in pages] == [
         ("https://both.eu/", "cited", 1, 1, 1), ("https://marked.eu/", "cited", 1, 0, 2),
         ("https://linked.eu/", "cited", 0, 1, 3), ("https://list.eu/", "listed", 0, 0, 1),
         ("https://unknown.eu/", None, None, None, 1)]
@@ -71,11 +70,11 @@ SITE = "https://www.rosewoodgardens.com/"
 
 def sources(out):
     """{url: (role, marked, linked)} of what is stored, one per page."""
-    return {p["urls"][0]: (p["role"], p["marked"], p["linked"]) for p in store.by_page(out.sources)}
+    return {p["url"]: (p["role"], p["marked"], p["linked"]) for p in store.by_page(out.sources)}
 
 
 def quotes(out):
-    return {p["urls"][0]: p["answer_quotes"] for p in store.by_page(out.sources)}
+    return {p["url"]: p["answer_quotes"] for p in store.by_page(out.sources)}
 
 
 ANSWER = [["Rosewood Gardens has a rose walk. ", Cite(GUIDE, POST), " It opens at nine.", Cite(POST)],
@@ -209,9 +208,9 @@ def test_chatgpt_stream_in_an_unknown_shape_is_not_read():
 def types(out):
     """{role: [urls]}, "linked" those only linked in the text."""
     pages = store.by_page(out.sources)
-    return {"cited": [p["urls"][0] for p in pages if p["role"] == "cited" and p["marked"]],
-            "linked": [p["urls"][0] for p in pages if p["role"] == "cited" and not p["marked"]],
-            "listed": [p["urls"][0] for p in pages if p["role"] == "listed"]}
+    return {"cited": [p["url"] for p in pages if p["role"] == "cited" and p["marked"]],
+            "linked": [p["url"] for p in pages if p["role"] == "cited" and not p["marked"]],
+            "listed": [p["url"] for p in pages if p["role"] == "listed"]}
 
 
 def oxy(j):
@@ -341,7 +340,6 @@ def test_oxylabs_ai_mode_markdown_keeps_place_cards():
     assert md.index("\nCliffside Terraces\n") < md.index("\nOrchard Hall\n") < md.index("\nRosewood Gardens\n")
     for junk in ("![", "data:image", "[Directions]", "[Website]", "\nCall\n", "\n4.8\n", "(2.0K)", "Copied", "<u>"):
         assert junk not in md, junk
-    assert "\n" not in p.answer_text and "Rosewood Gardens" in p.answer_text
     assert p.has_answer
 
 
@@ -369,7 +367,6 @@ def test_oxylabs_ai_overview_markdown_keeps_place_cards():
     for junk in ("![", "data:image", "[Directions]", "[Website]", "\nCall\n", "(33.1K)", "OpenMarlow", "<u>",
                  "Learn more", "AI responses may include mistakes", "# Shared"):
         assert junk not in md, junk
-    assert "\n" not in p.answer_text and "Rosewood Gardens" in p.answer_text
     assert p.sources == json_only.sources and p.organic == json_only.organic and p.has_answer
 
 

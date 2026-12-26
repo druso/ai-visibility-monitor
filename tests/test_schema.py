@@ -70,7 +70,7 @@ def test_both_schemas_define_the_same():
     ("raw_json      bytea", "raw_json      text"),
     ("UNIQUE (run_id, prompt_id, engine, location, sample_no)", "UNIQUE (run_id, prompt_id, engine)"),
     ("CHECK (kind IN ('page', 'answer'))", "CHECK (kind IN ('page'))"),
-    ("REFERENCES pages(id),\n    role ", "REFERENCES pages(id) ON DELETE CASCADE,\n    role "),
+    ("REFERENCES pages(id),\n    url ", "REFERENCES pages(id) ON DELETE CASCADE,\n    url "),
     ("ON jobs(task, status)", "ON jobs(task)"),
     ("    lang          text,\n    published     text,", "    published     text,\n    lang          text,"),
 ])
@@ -88,7 +88,7 @@ def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", s) for s in (LITE, PG))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (4, "7ab727708d8c")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (5, "ef2958970265")
 
 
 def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():
@@ -108,25 +108,20 @@ def test_a_current_database_is_only_read(con, monkeypatch):
     assert db.schema_version(con) == db.SCHEMA_VERSION
 
 
-def test_a_database_from_before_versions_gets_the_schema(con):
-    con.execute("DROP TABLE schema_version")
-    con.execute("DROP VIEW source_details")
-    con.commit()
-    db.ensure_schema(con, "test")
-    assert db.schema_version(con) == db.SCHEMA_VERSION
-    con.execute("SELECT * FROM source_details").fetchall()
-
-
-def test_a_database_of_the_schema_before_gets_the_declared_types_with_the_view(con):
+def test_the_schema_can_be_applied_again(con):
+    """docs/deployment.md, "Upgrading the schema": what other code dropped comes back, and the rows stay."""
+    db.seed(con)
+    prompts = con.execute("SELECT COUNT(*) FROM prompts").fetchone()[0]
     con.execute("DROP VIEW source_details")
     con.execute("DROP TABLE domain_types")
-    con.execute("UPDATE schema_version SET version = 3")
+    con.execute("DELETE FROM schema_version")
     con.commit()
     db.ensure_schema(con, "test")
     assert db.schema_version(con) == db.SCHEMA_VERSION
     assert {r["type"]: {"group": r["type_group"], "role": r["role"]}
             for r in con.execute("SELECT * FROM domain_types")} == config.DOMAIN_TYPES
     con.execute("SELECT domain_role, owner FROM source_details").fetchall()
+    assert con.execute("SELECT COUNT(*) FROM prompts").fetchone()[0] == prompts > 0
 
 
 def test_an_older_image_leaves_a_newer_database_alone(con, capsys):
@@ -139,10 +134,13 @@ def test_an_older_image_leaves_a_newer_database_alone(con, capsys):
     assert not db._has_table(con, "source_details")
 
 
-def test_a_database_with_the_old_citations_table_is_refused(con):
-    con.execute("DROP TABLE schema_version")
-    con.execute("CREATE TABLE citations (id INTEGER)")
+@pytest.mark.parametrize("version", [None, 4])
+def test_a_database_of_an_earlier_release_is_refused_with_the_way_out(con, version):
+    """Known by a column every earlier release had, whatever its version says."""
+    con.execute("ALTER TABLE responses ADD COLUMN answer_text text")
+    con.execute("DROP VIEW source_details")
+    con.execute("DELETE FROM schema_version" if version is None else "UPDATE schema_version SET version = 4")
     con.commit()
-    with pytest.raises(SystemExit, match="old schema"):
+    with pytest.raises(SystemExit, match="export.py replay"):
         db.ensure_schema(con, "test")
-    assert db.schema_version(con) == 0
+    assert db.schema_version(con) == (version or 0) and not db._has_table(con, "source_details")   # left as it was

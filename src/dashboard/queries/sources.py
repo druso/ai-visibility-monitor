@@ -159,10 +159,9 @@ def page_context(con, f, version_id):
                            "ORDER BY fetched_at", (page["id"],)).fetchall()
     ids = [page["id"]] + [r["id"] for r in con.execute("SELECT id FROM pages WHERE alias_of = ?", (page["id"],))]
     rows = con.execute(
-        "SELECT s.id, s.response_id, s.role, s.linked, s.rank, su.url, r.engine, u.run_date, u.provider, "
+        "SELECT s.id, s.response_id, s.role, s.linked, s.rank, s.url, r.engine, u.run_date, u.provider, "
         f"p.number AS prompt_number, p.text AS prompt, {names_us} AS branded "
-        "FROM sources s JOIN source_urls su ON su.source_id = s.id AND su.position = 1 "
-        "JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
+        "FROM sources s JOIN responses r ON r.id = s.response_id JOIN runs u ON u.id = r.run_id "
         f"JOIN prompts p ON p.id = r.prompt_id WHERE s.page_id IN ({','.join('?' * len(ids))}) "
         "ORDER BY u.run_date, r.engine", [*prompt_ids, *ids]).fetchall()
     quotes = defaultdict(list)

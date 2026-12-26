@@ -188,7 +188,7 @@ automatic retries are used up ([development.md](development.md#page-scraper)); a
   (Configuration › Brands; Data quality shows only their count per week) read the main analysis's lists and drop the
   names a tracked brand's patterns match. Without the setting both pages say that the analysis lists none.
 - `analysis_fields`: the output flattened, one row per value: `record` (top-level list or object; `''` for a scalar),
-  `position` (1… in a list of objects), `field` (path inside), `n` (1… in a list of scalars), `value`, `number`.
+  `position` (1… in a list of objects), `field` (path inside), `n` (1… in a list of scalars), `value`.
   Read figures from here, filtered on analysis, field and `status = 'ok'`; JSON is not queried in SQL. An analysis
   folder may ship `views.sql` (created on load) for a wide view. Example in [database.md](database.md).
 - **In the dashboard and the MCP server**, an analysis's rates are out of the items it read (those naming its trigger

@@ -21,9 +21,10 @@ from mcp.client.client import Client
 from mcp.client.stdio import StdioServerParameters
 
 import mcp_server
+from conftest import mcp_reader, needs_postgres, postgres
 from dashboard.queries import metrics as m
 from mcpserver import GRANTED, descriptions, jsonify, role_sql, server, tools
-from storage import db
+from storage import db, export
 
 ROOT = Path(__file__).parent.parent
 
@@ -257,6 +258,16 @@ def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
     monkeypatch.setattr(tools.config, "PERSPECTIVE", "River Cabins")          # the instance opens on that brand
     assert error(path, tool, **args) == said
     assert call(path, tool, perspective=m.US, **args)["filters"]["us"] == m.US
+
+
+@needs_postgres
+def test_the_mcp_role_reads_every_tool(path, monkeypatch):
+    with postgres() as url:
+        export.to_postgres(path)
+        with mcp_reader(url) as (login_url, _), monkeypatch.context() as mp:
+            mp.setattr(db.config, "DATABASE_URL", login_url)
+            results = run(None, [(t, {**a, "end": "2026-11-08"} if t not in NO_WINDOW else a) for t, a in EVERY_CALL])
+            assert [(c, text) for c, (err, text) in zip(EVERY_CALL, results) if err] == []
 
 
 def test_a_pages_facts_are_named(path):

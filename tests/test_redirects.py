@@ -66,8 +66,7 @@ def con(request, tmp_path, monkeypatch):
 
 def urls_of(con, response_id):
     return [r[0] for r in con.execute(
-        "SELECT su.url FROM sources s JOIN source_urls su ON su.source_id = s.id WHERE s.response_id = ? "
-        "ORDER BY s.rank", (response_id,))]
+        "SELECT url FROM sources WHERE response_id = ? ORDER BY rank", (response_id,))]
 
 
 def states(con, response_id):

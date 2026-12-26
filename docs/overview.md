@@ -51,15 +51,15 @@ skipped.
 
 `extraction/` **extracts** each provider's raw reply once, when it arrives: the answer text (with full-text search), the
 **sources** of each answer, for Google searches the **organic results**, and the **products** with their offers,
-**ads**, **places** and search queries the reply gives. Every source, URL variant and quote is a row with its own id, so
-analyses can point at them. A parser fix is a new extractor version: only the answers it parsed are re-read, rows are
-updated in place and their ids kept. Then `analysis/` matches the **brand mentions** in order of appearance (your own
-brands and your competitors, as name patterns in the `brands` table, which `brands.json` only seeds), and runs the
-**light analyses** (`analysis/light.py`, no LLM): each source's domain type and owner (yours, a competitor's, a third
-party's; from the `domain_labels` table, seeded from `domain_types.csv`, plus rules), each page's type (home, product,
-listing, article, …), and text and source facts per answer and page (length, lists, prices, brand order, sources by
-owner, page age, organic rank). Fetched pages get theirs after each fetch. All of it can be rebuilt at any time, e.g.
-after adding a brand or labelling domains ([database.md](database.md#light-analyses)).
+**ads**, **places** and search queries the reply gives. Every source and quote is a row with its own id, so analyses can
+point at them. A parser fix is a new extractor version: only the answers it parsed are re-read, rows are updated in
+place and their ids kept. Then `analysis/` matches the **brand mentions** in order of appearance (your own brands and
+your competitors, as name patterns in the `brands` table, which `brands.json` only seeds), and runs the **light
+analyses** (`analysis/light.py`, no LLM): each source's domain type and owner (yours, a competitor's, a third party's;
+from the `domain_labels` table, seeded from `domain_types.csv`, plus rules), each page's type (home, product, listing,
+article, …), and a few counts per answer and page (words, question headings, pages cited, page age). Fetched pages get
+theirs after each fetch. All of it can be rebuilt at any time, e.g. after adding a brand or labelling domains
+([database.md](database.md#light-analyses)).
 
 Sources are kept per page, not per URL: the variants of one URL share a `url_key` and are one page (`pages`, only ever
 added to; [database.md](database.md#tables)). Each answer × page row (`sources`) says how the answer used the page,

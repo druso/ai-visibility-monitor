@@ -91,8 +91,6 @@ def test_the_figures_follow_the_declared_groups_and_roles(con):
     assert set(mix["group"]) == {"ours", "competitor", "untracked brand site", "reseller", "commerce", "press",
                                  "community", "reference", "institution", "other"}
     assert m.our_sites(con, F, [r[0] for r in con.execute("SELECT domain FROM domains")]) == {"pedalwick.example"}
-    assert con.execute("SELECT cited_ours, cited_competitor, cited_third_party, cited_unclassified FROM answer_facts") \
-        .fetchone()[:] == (1, 1, 9, 1)
 
 
 def test_the_view_and_the_code_have_the_same_owner_rule(con):

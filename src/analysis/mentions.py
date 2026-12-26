@@ -22,8 +22,8 @@ def mentions(con, response_ids=None, brands=None):
         rows = con.execute(f"SELECT id, answer_md FROM responses WHERE id IN ({_in(ids)}) AND answer_md IS NOT NULL",
                            ids).fetchall()
     con.executemany(
-        "INSERT INTO mentions (response_id, brand_id, first_pos, first_char, mention_count, snippet) VALUES (?,?,?,?,?,?)",
-        [(r["id"], h["brand_id"], h["first_pos"], h["first_char"], h["count"], h["snippet"])
+        "INSERT INTO mentions (response_id, brand_id, first_pos, mention_count, snippet) VALUES (?,?,?,?,?)",
+        [(r["id"], h["brand_id"], h["first_pos"], h["count"], h["snippet"])
          for r in rows for h in brand_mentions(r["answer_md"], brands)])
     return len(rows)
 
@@ -44,9 +44,9 @@ def page_mentions(con, version_ids=None, brands=None):
         rows = con.execute(f"SELECT id, text_md FROM page_versions WHERE id IN ({_in(chunk)}) AND text_md IS NOT NULL",
                            chunk).fetchall()
         con.executemany(
-            "INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count, snippet) "
-            "VALUES (?,?,?,?,?,?)",
-            [(r["id"], h["brand_id"], h["first_pos"], h["first_char"], h["count"], h["snippet"])
+            "INSERT INTO page_mentions (version_id, brand_id, first_pos, mention_count, snippet) "
+            "VALUES (?,?,?,?,?)",
+            [(r["id"], h["brand_id"], h["first_pos"], h["count"], h["snippet"])
              for r in rows for h in brand_mentions(r["text_md"], brands)])
     return len(ids)
 

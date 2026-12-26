@@ -117,10 +117,8 @@ def versions(con, name):
 
 def enqueue(con, name, keys, version):
     """Queue keys under `version`; a key may be a (key, version) pair instead."""
-    prio = rules(name)["priority"]
-    con.executemany("INSERT INTO jobs (task, item_key, version, priority) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
-                    [(name, str(k[0]), k[1], prio) if isinstance(k, tuple) else (name, str(k), version, prio)
-                     for k in keys])
+    con.executemany("INSERT INTO jobs (task, item_key, version) VALUES (?,?,?) ON CONFLICT DO NOTHING",
+                    [(name, str(k[0]), k[1]) if isinstance(k, tuple) else (name, str(k), version) for k in keys])
 
 
 def claim(con, name, version, n):
@@ -134,7 +132,7 @@ def claim(con, name, version, n):
         "UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_until = ?, updated_at = ? "
         f"WHERE id IN (SELECT id FROM jobs WHERE task = ? AND version IN ({','.join('?' * len(vs))}) "
         "AND status = 'queued' "
-        f"AND (run_after IS NULL OR run_after <= ?) ORDER BY priority DESC, id LIMIT ?{skip_locked}) RETURNING *",
+        f"AND (run_after IS NULL OR run_after <= ?) ORDER BY id LIMIT ?{skip_locked}) RETURNING *",
         (now(config.TICK["lease_s"]), now(), name, *vs, now(), n)).fetchall()
     con.commit()
     return sorted(rows, key=lambda r: r["id"])

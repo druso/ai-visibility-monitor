@@ -14,22 +14,21 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import config
-from storage import migrations
 
 SRC = Path(__file__).parent
 
 # Tables in foreign-key order, for copy(). Not domain_types: each database gets it from the configuration it is opened
 # with. answers_fts (SQLite only) is rebuilt by extraction instead.
 TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "analysis_backfills", "config_changes", "analyses", "prompt_analyses", "runs", "responses", "scheduler_state", "pages", "page_versions", "page_mentions",
-          "sources", "source_urls", "quotes", "quote_checks", "organic_results", "source_redirects",
+          "sources", "quotes", "quote_checks", "organic_results", "source_redirects",
           "products", "offers", "ads", "places", "search_queries", "coverage",
           "mentions", "product_brands", "ad_brands", "place_brands", "domains", "page_facts",
-          "answer_facts", "source_facts", "jobs", "ticks", "logs", "llm_batches", "analysis_results",
+          "answer_facts", "source_facts", "jobs", "logs", "llm_batches", "analysis_results",
           "analysis_fields", "confirmed_false_matches"]
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
 # lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.
@@ -126,25 +125,19 @@ def connect_sqlite(db_path):
     return con
 
 
-# Columns added after a table was first created: (table, column, SQLite definition). SQLite has no ADD COLUMN IF NOT
-# EXISTS, so they are added here when missing; schema_pg.sql uses ALTER TABLE ... ADD COLUMN IF NOT EXISTS.
-ADDED_COLUMNS = [("prompts", "intent", "TEXT"), ("prompts", "weight", "REAL NOT NULL DEFAULT 1"),
-                 ("responses", "cost", "REAL"), ("responses", "cost_unit", "TEXT"),
-                 ("responses", "not_told", "TEXT"),
-                 ("page_versions", "extractor_version", "TEXT")]
+# Nothing changes the tables of a database with rows: it is refused, and its export replayed into an empty one.
+OLD_SCHEMA = ("{where} was made by an earlier release, whose tables this one can't use. This code starts from an "
+              "empty database: move the old one aside. To use its answers with this code, export it with the release "
+              "that made it (`python src/export.py export <zip>`), then load that into an empty database with "
+              "`python src/export.py replay <zip>`.")
 
 
-def _add_columns(con):
-    for table, column, definition in ADDED_COLUMNS:
-        cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
-        if cols and column not in cols:
-            con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-
-
-# Any `citations` table is old: the table is called `sources` since.
-OLD_SCHEMA = ("{where} has an old schema (a `citations` table, renamed `sources` since). This code starts from an "
-              "empty database: move the old one aside. To use its answers with this code, load its export into an "
-              "empty database with `python src/export.py replay <zip>`.")
+def _made_by_an_earlier_release(con):
+    """By its shape, a column that every earlier release had. Not by its version, which may have been deleted to apply
+    the schema again (docs/deployment.md)."""
+    columns = ("information_schema.columns WHERE table_schema = current_schema() AND table_name = 'responses' "
+               "AND column_name" if isinstance(con, PgConnection) else "pragma_table_info('responses') WHERE name")
+    return con.execute(f"SELECT 1 FROM {columns} = 'answer_text'").fetchone() is not None
 
 
 def _has_table(con, name):
@@ -163,7 +156,7 @@ def schema_version(con):
 def ensure_schema(con, where):
     """Apply the schema if the database's version is lower than the code's. A current database is only read, so a
     start takes no lock on a table. A database with a higher version (an older image started after a newer one) is left
-    as it is."""
+    as it is; one an earlier release made is refused, unchanged."""
     found = schema_version(con)
     con.commit()
     if found == SCHEMA_VERSION:
@@ -171,15 +164,13 @@ def ensure_schema(con, where):
     if found > SCHEMA_VERSION:
         print(f"{where} has schema version {found}, newer than this code's {SCHEMA_VERSION}: left as it is.")
         return
-    if _has_table(con, "citations"):
+    if _made_by_an_earlier_release(con):
         raise SystemExit(OLD_SCHEMA.format(where=where))
     (_apply_postgres if isinstance(con, PgConnection) else _apply_sqlite)(con)
 
 
 def _apply_sqlite(con):
     """Not one transaction (executescript commits as it goes): every step can run again, the version comes last."""
-    migrations.before_schema(con, postgres=False)
-    _add_columns(con)
     con.executescript((SRC / "schema.sql").read_text())
     _declare_types(con)
     _record_version(con)
@@ -198,7 +189,6 @@ def _apply_postgres(con):
             con.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_S}s'")
             con.execute("SELECT pg_advisory_xact_lock(?)", (SCHEMA_LOCK_ID,))
             if schema_version(con) < SCHEMA_VERSION:   # another process may just have applied it
-                migrations.before_schema(con, postgres=True)
                 con.raw.execute((SRC / "schema_pg.sql").read_text())
                 _declare_types(con)
                 _record_version(con)

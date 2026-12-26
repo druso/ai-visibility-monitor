@@ -2,7 +2,6 @@
 site; the base of the citation shares; a page under its main address. The rules: dashboard/queries/metrics.py. Run with:
 DATABASE_URL= .venv/bin/pytest"""
 import re
-from pathlib import Path
 
 import builders
 import pandas as pd
@@ -21,7 +20,6 @@ from dashboard.queries import sources as qs
 from storage import config_tables, db
 from tasks import analyse
 
-ROOT = Path(__file__).parent.parent
 HALL, RIVER, GATE = "Orchard Hall", "River Cabins", "The Gatehouse"   # ours; The Gatehouse has no official site
 SISTER = "our_other_brands"
 F = m.Filters("oxylabs", "2026-11-08", 4)
@@ -466,11 +464,3 @@ def test_an_answer_has_only_us_in_bold(con, monkeypatch, brand, bold):
     html = prompts.highlight(by(con, brand), "Orchard Hall, River Cabins, Rosewood Gardens.")
     marks = dict((name, style) for style, name in re.findall(r'<mark style="([^"]*)" title="([^"]*)"', html))
     assert set(marks) == {HALL, RIVER, "Rosewood Gardens"} and {b for b, s in marks.items() if s} == bold
-
-
-def test_no_reader_of_the_stored_flags_that_ignore_the_perspective():
-    stored = re.compile(r"\b(cites_ours|names_ours|ours_first|n_brands)\b|\*\s+FROM\s+(page|answer)_facts")
-    found = [f"{p.relative_to(ROOT)}:{n}" for folder in ("dashboard", "mcpserver")
-             for p in sorted((ROOT / "src" / folder).rglob("*.py"))
-             for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if stored.search(line)]
-    assert not found

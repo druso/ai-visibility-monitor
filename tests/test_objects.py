@@ -274,7 +274,7 @@ def test_products_ads_and_places_are_no_mention_and_no_source(con):
     assert rows(con, "SELECT url_key FROM pages") == [(GUIDE,)]   # nothing of theirs is ever fetched
     analysis.rebuild(con)
     assert rows(con, "SELECT COUNT(*) FROM mentions") == [(0,)]
-    assert rows(con, "SELECT DISTINCT n_brands, n_cited_domains, cited_ours FROM answer_facts") == [(0, 1, 0)]
+    assert rows(con, "SELECT DISTINCT n_cited FROM answer_facts") == [(1,)]
 
 
 @pytest.mark.parametrize("kind", ["shopping_products", "ads", "places"])

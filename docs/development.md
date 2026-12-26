@@ -19,12 +19,12 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
 |---|---|
 | `connectors/` | One module per external service: `oxylabs` (AI-engine jobs and page scrapes), `brightdata`, `azure_openai`, `web` (the direct route: SSRF guard, robots.txt, throttle), `retry`. Auth, endpoints, retries, prices; no database. |
 | `collection/` | Collection runs (`runs.py`: plan, submit, poll, store), one adapter per provider, `derived.py` (re-derivation after a version change), `redirects.py` (Google's source redirects). |
-| `extraction/` | Raw reply → answer, sources, URL variants, quotes, organic results, products, ads, places, search queries (`store.py`), through one parser per provider (`parsers/`, each with its extractor versions); what a parser returns is `model.py`. |
+| `extraction/` | Raw reply → answer, sources, quotes, organic results, products, ads, places, search queries (`store.py`), through one parser per provider (`parsers/`, each with its extractor versions); what a parser returns is `model.py`. |
 | `analysis/` | Rebuildable analyses of extracted data: brand mentions, the brands of products, ads and places, quote checks, light analyses (`light.py`; `domains.py`, `pages.py`, `text.py`), `apply_config()`. |
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`; `migrations.py`: changes to existing tables), configuration tables, failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables, failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -136,22 +136,18 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
     ([deployment.md](deployment.md#upgrading-the-schema)). On SQLite in steps, each safe to run again;
   - higher (an older version of the code, after a newer one): it leaves the database alone and prints a line.
 - **After any change to `schema.sql` or `schema_pg.sql`,** raise `SCHEMA_VERSION`, or a database that has the current one
-  never gets it. `tests/test_schema.py` pins the version next to a hash of both files, and checks that the two have the
-  same tables, columns and views. Both files and [database.md](database.md) change together, and applying a file again
-  must be harmless.
-- **A new column on an existing table:** add it to the `CREATE TABLE` in both schemas, to `db.ADDED_COLUMNS` (SQLite
-  has no `ADD COLUMN IF NOT EXISTS`, so `db.py` adds missing ones) and as `ALTER TABLE … ADD COLUMN IF NOT EXISTS` in
-  `schema_pg.sql`. `CREATE TABLE IF NOT EXISTS` alone adds new tables, never columns.
+  never gets it. `tests/test_schema.py` pins the version next to a hash of both files, and checks that the two define
+  the same. Both files and [database.md](database.md) change together, and applying a file again must be harmless.
 - **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version` and `domain_types`: a copy
   gets its own, the latter from the configuration it is opened with).
-- **Any other change to an existing table** (a renamed column, a new unique key, rows to merge) is a function in
-  `storage/migrations.py`, run before the schema file is applied. It looks at what the database has and does nothing
-  where it doesn't apply. The figures read from the migrated rows must hold until the next tick extracts the answers
-  again, since the dashboard may open first. `tests/test_migrations.py` runs them from the previous schema, kept in
-  `tests/fixtures/`.
+- **No migrations.** Applying the schema adds the tables, views and indexes a database lacks (`CREATE … IF NOT EXISTS`)
+  and never changes a table it has. A release that changes one starts from an empty database: an older one is refused
+  before anything is written to it, and [its export replayed](#replaying-old-data). `db.ensure_schema()` knows it by its
+  shape, a column every earlier release had, not by its version, which may have been deleted to
+  [apply the schema again](deployment.md#upgrading-the-schema). So a change to an existing table also makes that check
+  tell the table of before apart.
 - A view the Postgres schema recreates loses its grants: re-grant it in `schema_pg.sql`
   ([mcp.md](mcp.md#the-database-roles)).
-- A database with a `citations` table has an older schema and is refused: [replay its export](#replaying-old-data).
 - Values from a DataFrame row are numpy types: cast them (`int()`, `float()`) before passing them as SQL parameters.
 
 ## Collection
@@ -214,7 +210,7 @@ place that knows the shape of its replies; what belongs to an engine whoever scr
   `extract_all()`, which every rebuild, restore and replay goes through; the declarations are part of
   `collection.derived.code_version()`, so a change to one alone makes the next tick rebuild.
 - **Extraction is not analysis.** `store.extract()` runs once per answer: it merges the uses of a page (`url_key`)
-  into one row of `sources`, with `source_urls` and `quotes`, adds new pages to `pages` (never deleted or rewritten: the
+  into one row of `sources`, with its `quotes`, adds new pages to `pages` (never deleted or rewritten: the
   scraper's state hangs off it), and writes Google organic results to `organic_results` (SEO, never in `sources`).
   Products, offers, ads, places and search queries go to their own tables, numbered in the reply's order; their URLs
   add no page.
@@ -471,9 +467,6 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   | Does this prompt name us? | `branded_sql(f)` | As one: `prompts.branded`. Under a brand: the prompt is in `f.branded_ids` |
   | Which page versions name us? | `versions_naming_us(con, f)` | Mentions of a brand that is us, confirmed false matches left out |
   | What is a share of answers citing something out of? | `answers_citing(con, f, roles)` | The base set's answers with at least one source in these roles |
-
-  The stored facts (`cites_ours`, `names_ours`, `ours_first`, `n_brands`) don't know the perspective: nothing in
-  `dashboard/` or `mcpserver/` reads them (a test checks).
 - **Pages and domains:** a page counts once, under its main address (`COALESCE(alias_of, id)`); a domain counts as
   cited, its subdomains apart. An action about a page takes its site from the main address too (`page_sites()`); a
   reseller, and whether answers cite our sites, go by the address cited, as the citation figures do.
