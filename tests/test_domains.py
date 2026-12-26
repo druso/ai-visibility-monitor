@@ -1,5 +1,5 @@
 """Domain types and owners (analysis/domains.py): the CSV, its matching, the rules, the sync.
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+Run with:  .venv/bin/pytest"""
 import pytest
 
 import config

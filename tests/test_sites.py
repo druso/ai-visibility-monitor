@@ -1,5 +1,5 @@
 """Site methods (scraping/sites.py): YouTube videos and Reddit threads through Oxylabs, without the network.
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+Run with:  .venv/bin/pytest"""
 import gzip
 import json
 import re

@@ -1,7 +1,7 @@
 """The core holds no category of any industry: an instance declares its site types and words in settings.yaml
 (docs/configuration.md, "Site types" and "Page-type words"), and the code asks for a type's role. Tried on a second
 industry, a maker of bicycles with types and words of its own; on the core alone, with nothing declared; and on the
-code itself. Run with:  DATABASE_URL= .venv/bin/pytest"""
+code itself. Run with:  .venv/bin/pytest"""
 import json
 import os
 import re

@@ -1,5 +1,5 @@
 """The action rules (dashboard/queries/actions.py) on a hand-made database: each rule fires on its case and not on
-its near miss; the score's inputs; stable ids; every rule defined. Run with: DATABASE_URL= .venv/bin/pytest"""
+its near miss; the score's inputs; stable ids; every rule defined. Run with: .venv/bin/pytest"""
 import json
 import re
 

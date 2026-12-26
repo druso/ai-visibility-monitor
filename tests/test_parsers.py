@@ -1,6 +1,6 @@
 """Reading replies (extraction/parsers/) and merging sources per page (extraction/store.py). What every parser
 guarantees: test_contract.py. Run with:
-DATABASE_URL= .venv/bin/pytest"""
+.venv/bin/pytest"""
 import json
 import re
 

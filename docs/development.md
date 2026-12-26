@@ -102,7 +102,7 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 
 - **One code path for both engines** (`storage/db.py`): `DATABASE_URL` set → Postgres through `PgConnection`, which
   takes SQLite-style SQL (`?` placeholders, rewritten to `%s`; a literal `%` is escaped for you); otherwise SQLite at
-  `config.DB_PATH`, created if missing. `DATABASE_URL=` (empty) forces SQLite: tests use it.
+  `config.DB_PATH`, created if missing. `DATABASE_URL=` (empty) forces SQLite.
   The data folder is the instance folder's `data/` when `GEO_CONFIG_DIR` names one, else the checkout's `data/`;
   `GEO_DATA_DIR` / `GEO_DB` override the data folder and the SQLite path
   ([configuration.md](configuration.md#several-instances-on-one-checkout)).

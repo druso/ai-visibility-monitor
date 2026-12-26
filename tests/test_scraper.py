@@ -1,5 +1,5 @@
 """The page scraper without the network: SSRF guard, routes and escalation, robots.txt, extraction, what is
-stored. Run with:  DATABASE_URL= .venv/bin/pytest"""
+stored. Run with:  .venv/bin/pytest"""
 import re
 import socket
 from pathlib import Path

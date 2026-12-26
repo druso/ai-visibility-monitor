@@ -1,7 +1,7 @@
 """A new instance's first screens: every dashboard page and every MCP tool on a database with its configuration
 (prompts, brands, labels) and a collection run whose jobs are all still queued, but no answers, no pages and no
 analysis. Each must show an empty state, never an exception.
-Run with: DATABASE_URL= .venv/bin/pytest"""
+Run with: .venv/bin/pytest"""
 import asyncio
 
 import pytest
