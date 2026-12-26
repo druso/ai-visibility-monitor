@@ -11,6 +11,7 @@ import config
 from storage import db, export as storage_export
 import export
 from test_extract import BASE, gemini
+from test_load_export import old_export  # noqa: F401
 
 
 @pytest.fixture
@@ -18,6 +19,19 @@ def target(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATABASE_URL", "")
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "new" / "geo.db")
     return config.DB_PATH
+
+
+def test_restore_refuses_an_older_export_before_touching_the_database(old_export, target, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    con = db.connect()
+    db.seed(con)
+    con.commit()
+    con.close()
+    before = target.read_bytes()
+    with pytest.raises(SystemExit, match="Nothing was changed.*scripts/load_export.py"):
+        export.restore(old_export)
+    assert target.read_bytes() == before
+    assert not (tmp_path / "data").exists()
 
 
 def test_restore_replaces_the_database_and_keeps_the_former_one(target, tmp_path, monkeypatch):
