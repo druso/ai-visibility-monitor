@@ -49,8 +49,9 @@ when `develop` holds unreleased work, that fix starts from `main` and is merged 
 
 **In this order** (the script: [testing.md](testing.md#before-and-after-a-release)):
 
-1. `scripts/release_check.py <instance folder>...` on `develop`, with every instance that will take the release.
-2. Merge `develop` into `main` and tag it. The tag's message says what is new and what an instance must change, starting
+1. `scripts/release_check.py <instance folder>...` on `develop`, with every instance that will take the release. To
+   release an earlier commit than its tip, add `--commit REF`.
+2. Merge `develop`, or that commit, into `main` and tag it. The tag's message says what is new and what an instance must change, starting
    from the draft the script prints.
 3. Once the image is published, raise `CORE_VERSION` in each instance and run
    `scripts/release_check.py --image vX.Y.Z <instance folder>...`.

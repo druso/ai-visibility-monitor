@@ -1,9 +1,10 @@
 """The checks before and after a release (docs/deployment.md, "Releasing"). It only checks: merging, tagging, pushing
 and deploying stay with whoever releases.
 
-    .venv/bin/python scripts/release_check.py <instance folder>...
+    .venv/bin/python scripts/release_check.py [--commit REF] <instance folder>...
         before the tag, from the develop checkout: brand neutrality (check_neutral.py), the core's tests on SQLite and
-        Postgres, each instance's instance_tests against this code, then a draft of the tag's message
+        Postgres, each instance's instance_tests against this code, then a draft of the tag's message. It checks the tip
+        of develop, or with --commit an earlier commit of it, in a temporary clone: no .env, no uncommitted file
     .venv/bin/python scripts/release_check.py --image vX.Y.Z <instance folder>...
         once the release's image is published: each instance's image built on it, its tests run inside
 
@@ -108,13 +109,17 @@ def pytest_result(code, output):
 
 # The checks: each returns (passed, one line, output to show if it failed).
 
-def neutrality(steps, folders):
-    """The core names nothing on the private word list, read fresh from the maintainer's file and the instances."""
-    code, output = steps.run(sys.executable, "scripts/check_neutral.py", "--require", *map(str, folders))
+def neutrality(steps, core, folders):
+    """The core names nothing on the private word list, read fresh from the maintainer's file and the instances: here,
+    since the clone has neither next to it."""
+    code, output = steps.run(sys.executable, "scripts/check_neutral.py", "--print-words", *map(str, folders))
+    if code == 0:
+        code, output = steps.run(sys.executable, "scripts/check_neutral.py", "--require", cwd=core,
+                                 NEUTRAL_WORDS=output.strip())
     return code == 0, output.strip().rpartition("\n")[2], output
 
 
-def core_tests(steps, container):
+def core_tests(steps, core, container):
     """The core's tests in parallel, on SQLite and on a throwaway Postgres."""
     code, output = steps.run(
         "docker", "run", "-d", "--rm", "--name", container, "-p", "127.0.0.1::5432",
@@ -128,12 +133,13 @@ def core_tests(steps, container):
     if code != 0:
         return False, "Postgres did not start", output
     url = f"postgresql://postgres:test@{output.strip()}/geo_test"
-    return pytest_result(*steps.run(*PYTEST, "-rs", "-n", str(WORKERS), limit=CORE_LIMIT_S, TEST_DATABASE_URL=url))
+    return pytest_result(*steps.run(*PYTEST, "-rs", "-n", str(WORKERS), cwd=core, limit=CORE_LIMIT_S,
+                                    TEST_DATABASE_URL=url))
 
 
-def instance_tests(steps, folder):
-    """An instance's own tests against this checkout, writing nothing in its folder."""
-    return pytest_result(*steps.run(*PYTEST, "instance_tests", cwd=folder, GEO_CORE_DIR=str(ROOT),
+def instance_tests(steps, core, folder):
+    """An instance's own tests against the core's code, writing nothing in its folder."""
+    return pytest_result(*steps.run(*PYTEST, "instance_tests", cwd=folder, GEO_CORE_DIR=str(core),
                                     GEO_CONFIG_DIR=str(folder / "config"),
                                     GEO_DATA_DIR=tempfile.mkdtemp(dir=steps.scratch), PYTHONDONTWRITEBYTECODE="1"))
 
@@ -160,24 +166,47 @@ def pinned_version(folder):
     return arg[1]
 
 
-def check_start(steps, states, released):
-    """Stops if a checkout has uncommitted changes or, before a release, the core isn't on develop as origin has it."""
-    problems = [f"{folder}: uncommitted changes\n{changes}" for folder, (_, _, changes) in states.items() if changes]
-    if not released:
-        steps.git(ROOT, "fetch", "origin")
-        branch, commit, _ = states[ROOT]
-        if branch != "develop":
-            problems.append(f"{ROOT}: on branch {branch or '(none)'}, not develop")
-        elif commit != steps.git(ROOT, "rev-parse", "origin/develop"):
-            problems.append(f"{ROOT}: develop differs from origin/develop")
+def check_start(states, problems=()):
+    """Stops at `problems`, or if a checkout has uncommitted changes."""
+    problems = [*problems, *(f"{folder}: uncommitted changes\n{changes}"
+                             for folder, (_, _, changes) in states.items() if changes)]
     if problems:
         sys.exit("Not started:\n" + "\n".join(problems))
 
 
-def tag_message(steps):
+def commit_to_check(steps, ref):
+    """(commit, what is wrong with it). A given one must be in origin's develop. Without one it is the tip, and the
+    checkout must be on it with nothing uncommitted: work that would be left out is not left out unnoticed."""
+    steps.git(ROOT, "fetch", "origin")
+    if ref:
+        code, output = steps.run("git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=ROOT)
+        commit = output.strip()
+        if code != 0:
+            return None, [f"{ROOT}: no commit {ref}"]
+        if steps.run("git", "merge-base", "--is-ancestor", commit, "origin/develop", cwd=ROOT)[0] != 0:
+            return commit, [f"{ROOT}: {ref} is not in origin/develop"]
+        return commit, []
+    branch, commit, changes = steps.state(ROOT)
+    problems = [f"{ROOT}: uncommitted changes\n{changes}"] if changes else []
+    if branch != "develop":
+        problems.append(f"{ROOT}: on branch {branch or '(none)'}, not develop")
+    elif commit != steps.git(ROOT, "rev-parse", "origin/develop"):
+        problems.append(f"{ROOT}: develop differs from origin/develop")
+    return commit, problems
+
+
+def clone(steps, commit):
+    """A clone at `commit` in the scratch folder, with the tags. Its objects are this repository's."""
+    folder = Path(steps.scratch) / "core"
+    steps.git(ROOT, "clone", "--quiet", "--shared", "--no-checkout", str(ROOT), str(folder))
+    steps.git(folder, "checkout", "--quiet", "--detach", commit)
+    return folder
+
+
+def tag_message(steps, core):
     """A draft: the merges into develop since the highest version tag."""
-    tag = steps.git(ROOT, "tag", "--list", "v[0-9]*", "--sort=-version:refname").partition("\n")[0]
-    merges = steps.git(ROOT, "log", "--first-parent", "--merges", "--format=- %s", f"{tag}..HEAD" if tag else "HEAD")
+    tag = steps.git(core, "tag", "--list", "v[0-9]*", "--sort=-version:refname").partition("\n")[0]
+    merges = steps.git(core, "log", "--first-parent", "--merges", "--format=- %s", f"{tag}..HEAD" if tag else "HEAD")
     return (f"Release vX.Y.Z: <what is new, in one line>\n\nMerged since {tag or 'the start'}:\n{merges}\n\n"
             "To change in an instance: <what raising the pin asks, or nothing>")
 
@@ -205,32 +234,41 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("instances", nargs="+", type=lambda p: Path(p).resolve(), metavar="instance folder")
     ap.add_argument("--image", type=version, metavar="vX.Y.Z", help="check the instances on this released image")
+    ap.add_argument("--commit", metavar="REF", help="before the tag: check this commit of develop, not its tip")
     args = ap.parse_args(argv)
+    if args.image and args.commit is not None:
+        ap.error("--commit is for the checks before the tag, --image for those after it")
+    if args.commit == "":
+        ap.error("--commit needs a commit")
     names = [f"{NAME}-{i}" for i in range(len(args.instances))]
 
     released = args.image is not None
 
     with Steps(names) as steps:
-        states = {folder: steps.state(folder) for folder in ([] if released else [ROOT]) + args.instances}
+        states = {folder: steps.state(folder) for folder in args.instances}
         for folder, (branch, commit, _) in states.items():
             print(f"{folder.name}: {branch or '(no branch)'} {commit[:7]}", flush=True)
-        check_start(steps, states, released)
         if released:
+            check_start(states)
             for folder in args.instances:
                 if (pinned := pinned_version(folder)) != args.image:
                     print(f"WARNING {folder.name}: its Dockerfile builds on {pinned}, so that is what gets deployed")
             checks = [(f"{folder.name} in {args.image}", partial(image_tests, steps, folder, args.image, name))
                       for folder, name in zip(args.instances, names)]
         else:
-            checks = [("brand neutrality", partial(neutrality, steps, args.instances)),
-                      ("core tests", partial(core_tests, steps, names[0])),
-                      *[(f"{folder.name} tests", partial(instance_tests, steps, folder)) for folder in args.instances]]
+            commit, problems = commit_to_check(steps, args.commit)
+            check_start(states, problems)
+            core = clone(steps, commit)
+            print(f"core: {commit[:7]}", flush=True)
+            checks = [("brand neutrality", partial(neutrality, steps, core, args.instances)),
+                      ("core tests", partial(core_tests, steps, core, names[0])),
+                      *[(f"{folder.name} tests", partial(instance_tests, steps, core, folder)) for folder in args.instances]]
         passed = run_checks(checks)
         changed = [folder.name for folder, state in states.items() if steps.state(folder) != state]
         if changed:
             sys.exit(f"VOID: changed during the checks, run them again: {', '.join(changed)}")
         if not released:
-            print(f"\nCore commit checked: {states[ROOT][1]}\n\nDraft of the tag's message:\n\n{tag_message(steps)}\n")
+            print(f"\nCore commit checked: {commit}\n\nDraft of the tag's message:\n\n{tag_message(steps, core)}\n")
     print("All checks passed" if passed else "Some checks FAILED")
     return 0 if passed else 1
 

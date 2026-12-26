@@ -88,12 +88,17 @@ def test_all_passed(core, instance, commands, capsys):
     out = capsys.readouterr().out
     assert "ok     brand neutrality: " in out
     assert "ok     core tests: 5 passed" in out and "ok     orchard_hall tests: 5 passed" in out
-    assert commands.ran[0][0][1:] == ("scripts/check_neutral.py", "--require", str(instance))
+    (words, _), (neutral, neutral_options) = commands.ran[:2]
+    assert words[1:] == ("scripts/check_neutral.py", "--print-words", str(instance))
+    assert neutral[1:] == ("scripts/check_neutral.py", "--require")
+    checked = neutral_options["cwd"]
+    assert neutral_options["NEUTRAL_WORDS"] == "5 passed in 1.00s" and checked != core   # what the first one printed
     core_run, instance_run = commands.ran[-2:]
     assert "-n" in core_run[0]
-    assert core_run[1] == {"limit": 600, "TEST_DATABASE_URL": "postgresql://postgres:test@127.0.0.1:5999/geo_test"}
+    assert core_run[1] == {"cwd": checked, "limit": 600,
+                           "TEST_DATABASE_URL": "postgresql://postgres:test@127.0.0.1:5999/geo_test"}
     options = instance_run[1]
-    assert options["cwd"] == instance and options["GEO_CORE_DIR"] == str(core)
+    assert options["cwd"] == instance and options["GEO_CORE_DIR"] == str(checked)
     assert options["GEO_CONFIG_DIR"] == str(instance / "config")
     assert Path(options["GEO_DATA_DIR"]).name.startswith("tmp")
 
@@ -105,6 +110,35 @@ def test_the_shell_s_settings_do_not_reach_the_commands(docker_log, tmp_path, mo
         _, output = steps.run("env", cwd=tmp_path)
         assert f"TMPDIR={steps.scratch}\n" in output
     assert "from the shell" not in output and "DATABASE_URL=\n" in output
+
+
+def test_an_earlier_commit_is_checked_in_a_clone_of_its_own(core, instance, commands, monkeypatch, capsys):
+    """Whatever the checkout holds by then: a later commit, another branch, a .env."""
+    git(core, "tag", "v0.1.0")
+    merge(core, "Merge task/one: in the release")
+    release = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=core, text=True).strip()
+    merge(core, "Merge task/two: after it")
+    git(core, "push")
+    git(core, "checkout", "-b", "task")
+    (core / ".env").write_text("oxylab_key=real\n")
+    seen = []
+
+    def check(steps, folder, *args):
+        seen.append((release_check.Steps.git(steps, folder, "rev-parse", "HEAD"), (folder / ".env").exists()))
+        return True, "", ""
+    monkeypatch.setattr(release_check, "core_tests", check)
+    assert release_check.main(["--commit", release[:10], str(instance)]) == 0
+    out = capsys.readouterr().out
+    assert seen == [(release, False)] and f"Core commit checked: {release}" in out
+    assert "task/one" in out and "task/two" not in out
+
+
+@pytest.mark.parametrize("ref,reason", [("HEAD", "not in origin/develop"), ("nothing", "no commit nothing")])
+def test_a_commit_must_be_in_origin_s_develop(core, instance, commands, ref, reason):
+    commit(core, "not pushed")
+    with pytest.raises(SystemExit, match=reason):
+        release_check.main(["--commit", ref, str(instance)])
+    assert not commands.ran
 
 
 def make_dirty(core, instance):
@@ -150,7 +184,7 @@ def test_does_not_start(core, instance, commands, change, reason):
     ("-n", (None, "5 passed in 1.00s\nstopped at the time limit"), "FAILED core tests: stopped at the time limit"),
     ("--require", (1, "a.md:1: ivy\n1 places name a private word"),
      "FAILED brand neutrality: 1 places name a private word"),
-    ("--require", (2, "FAILED: no word list"), "FAILED brand neutrality: FAILED: no word list"),
+    ("--print-words", (2, "FAILED: no word list"), "FAILED brand neutrality: FAILED: no word list"),
     ("--require", (None, "stopped at the time limit"), "FAILED brand neutrality: stopped at the time limit"),
     ("run", (125, "no such image"), "FAILED core tests: Postgres did not start"),
 ])
@@ -169,12 +203,16 @@ def passes_while(change, core, instance):
     return check
 
 
-@pytest.mark.parametrize("change", [make_dirty, get_ahead, make_instance_dirty,
-                                    lambda core, instance: commit(instance, "another")])
-def test_void_when_a_checkout_changes_meanwhile(core, instance, commands, monkeypatch, change):
+@pytest.mark.parametrize("change", [make_instance_dirty, lambda core, instance: commit(instance, "another")])
+def test_void_when_an_instance_changes_meanwhile(core, instance, commands, monkeypatch, change):
     monkeypatch.setattr(release_check, "instance_tests", passes_while(change, core, instance))
     with pytest.raises(SystemExit, match="VOID"):
         release_check.main([str(instance)])
+
+
+def test_the_checkout_may_change_meanwhile(core, instance, commands, monkeypatch):
+    monkeypatch.setattr(release_check, "instance_tests", passes_while(get_ahead, core, instance))
+    assert release_check.main([str(instance)]) == 0
 
 
 IMAGE = ["--image", "v0.2.0"]
@@ -215,6 +253,12 @@ def test_image_mode_needs_a_version(core, instance, commands, version):
     assert not commands.ran
 
 
+def test_image_mode_takes_no_commit(core, instance, commands):
+    with pytest.raises(SystemExit):
+        release_check.main([*IMAGE, "--commit", "HEAD", str(instance)])
+    assert not commands.ran
+
+
 @pytest.mark.parametrize("dockerfile", [
     "FROM core:v0.1.0\n", "ARG CORE_VERSION=v0.1.0\nFROM core:v0.1.0\n",
     "FROM core:${CORE_VERSION}\nARG CORE_VERSION=v0.1.0\n"])
@@ -237,7 +281,7 @@ def test_tag_message_starts_from_the_highest_version(core, docker_log):
     git(core, "checkout", "develop")
     merge(core, "Merge task/new: not released")
     with release_check.Steps([]) as steps:
-        message = release_check.tag_message(steps)
+        message = release_check.tag_message(steps, core)
     assert "Merged since v0.10.0:\n- Merge task/new: not released\n\n" in message
 
 

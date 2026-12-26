@@ -2,6 +2,7 @@
 (docs/configuration.md, "Several instances on one checkout")."""
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -58,6 +59,14 @@ def env_files(tmp_path, monkeypatch):
             if text is not None:
                 path.write_text(text)
     return write
+
+
+def test_the_tests_have_no_secret():
+    """tests/conftest.py: whatever the shell and the checkout's .env hold."""
+    assert config.ENV_FILES == [] and config.DATABASE_URL is None
+    names = re.findall(r"^(\w+)=", (Path(__file__).parents[1] / ".env.example").read_text(encoding="utf-8"), re.M)
+    assert {"AZURE_API_KEY", "oxylab_key", "brightdata_key"} <= set(names)
+    assert not [name for name in names if config.secret(name)]
 
 
 def test_environment_wins(env_files, monkeypatch):
