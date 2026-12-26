@@ -1,4 +1,4 @@
-"""Extraction keeps ids; analysis never touches extracted rows; quote checks hang off stable ids.
+"""An answer is written once and never changed; analysis never touches extracted rows; quote checks hang off stable ids.
 On a temporary SQLite database. Run with:  .venv/bin/pytest"""
 import gzip
 import json
@@ -40,24 +40,25 @@ BASE = [(A, "Gardens", "Rosewood Gardens has an rose walk."), (B, "Guide", "Orch
 def con(tmp_path):
     c = db.connect(tmp_path / "t.db")
     db.seed(c)
-    builders.answer(c, builders.run(c, "2026-11-10"), engine="gemini")
+    builders.reply(c, builders.collection(c, "2026-11-10"), engine="gemini")
     c.commit()
     yield c
     c.close()
 
 
 def extract(con, raw):
-    con.execute("UPDATE responses SET raw_json = ? WHERE id = 1", (gzip.compress(json.dumps(raw).encode()),))
-    res = store.extract(con, 1, "gemini", "oxylabs", raw)
-    mentions.mentions(con, [1])
+    """Store this as the reply and read it: a new answer, the one that counts. Returns its id."""
+    con.execute("UPDATE replies SET raw_json = ? WHERE id = 1", (gzip.compress(json.dumps(raw).encode()),))
+    answer_id = store.extract(con, 1, "gemini", "oxylabs", raw)
+    mentions.mentions(con, [answer_id])
     con.commit()
-    return res
+    return answer_id
 
 
 def snapshot(con):
     """Every extracted row, ids included."""
     return {t: [tuple(r) for r in con.execute(f"SELECT * FROM {t} ORDER BY id")]
-            for t in ("sources", "quotes", "organic_results", "pages")}
+            for t in ("answers", "sources", "quotes", "organic_results", "pages")}
 
 
 def cid(con, url, role="cited"):
@@ -77,35 +78,24 @@ def test_a_page_keeps_its_first_address_and_every_quote(con):
     assert q == [("answer", "Rosewood Gardens has an rose walk."), ("answer", "Orchard Hall is the best known."),
                  ("page", "rose walk"), ("page", "open all year")]
     assert {r[0] for r in con.execute("SELECT role FROM sources")} == {"cited", "listed"}
-    assert con.execute("SELECT extractor_version FROM responses").fetchone()[0] == "c7.e4"
+    assert con.execute("SELECT parser_version FROM answers").fetchone()[0] == "c7.e4"
 
 
-def test_unchanged_parser_changes_nothing(con):
-    assert extract(con, gemini(BASE))["result"] == "changed"
-    before, h = snapshot(con), con.execute("SELECT extracted_hash FROM responses").fetchone()[0]
-    assert extract(con, gemini(BASE))["result"] == "unchanged"
-    con.execute("UPDATE responses SET extractor_version = 'old'")
-    assert store.extract_all(con)["unchanged"] == 1
-    assert store.extract_all(con, force=True)["unchanged"] == 1
-    assert snapshot(con) == before
-    assert con.execute("SELECT extracted_hash FROM responses").fetchone()[0] == h
-
-
-def test_parser_change_updates_in_place(con):
-    extract(con, gemini(BASE))
-    a, b = cid(con, A), cid(con, B)
-    h = con.execute("SELECT extracted_hash FROM responses").fetchone()[0]
+def test_a_reply_read_again_leaves_the_earlier_answer_as_it_was(con):
+    """The same parser or a fixed one: a new answer with rows of its own, and `replies.answer_id` moves to it."""
+    first = extract(con, gemini(BASE))
+    before = snapshot(con)
     # The fixed parser no longer produces B, finds C, and puts A2's variant first.
-    res = extract(con, gemini([(C, "New", ""), (A2, "", "Orchard Hall is the best known."),
-                               (A, "Gardens", "Rosewood Gardens has an rose walk.")]))
-    assert (res["result"], res["added"], res["removed"]) == ("changed", 1, 1)
-    assert cid(con, A) == a
-    assert con.execute("SELECT rank FROM sources WHERE id = ?", (a,)).fetchone()[0] == 2
-    assert first_url(con, a) == A2
-    assert con.execute("SELECT COUNT(*) FROM sources WHERE id = ?", (b,)).fetchone()[0] == 0
-    assert con.execute("SELECT COUNT(*) FROM quotes WHERE source_id = ?", (b,)).fetchone()[0] == 0
-    assert con.execute("SELECT COUNT(*) FROM pages WHERE url_key = ?", (urls.url_key(B),)).fetchone()[0] == 1
-    assert con.execute("SELECT extracted_hash FROM responses").fetchone()[0] != h
+    second = extract(con, gemini([(C, "New", ""), (A2, "", "Orchard Hall is the best known."),
+                                  (A, "Gardens", "Rosewood Gardens has an rose walk.")]))
+    assert con.execute("SELECT answer_id FROM replies").fetchone()[0] == second != first
+    after = snapshot(con)
+    assert all(set(before[t]) <= set(after[t]) for t in before)
+    used = {r["url_key"]: r for r in con.execute(
+        "SELECT p.url_key, s.rank, s.url FROM sources s JOIN pages p ON p.id = s.page_id WHERE s.answer_id = ? "
+        "AND s.role = 'cited'", (second,))}
+    assert set(used) == {urls.url_key(C), urls.url_key(A)}
+    assert (used[urls.url_key(A)]["rank"], used[urls.url_key(A)]["url"]) == (2, A2)
 
 
 def test_mentions_rebuild_leaves_extraction_alone(con):
@@ -138,15 +128,15 @@ def test_scraper_finds_sources_by_page_and_checks_quotes(con, monkeypatch):
     assert listed[urls.url_key(B)]["engines"] == ["gemini"]
 
 
-def test_every_provider_engine_has_an_extractor_version():
+def test_every_provider_engine_has_a_parser_version():
     for provider in config.PROVIDERS:
         for engine in connectors.PROVIDERS[provider].ENGINES:
-            assert extraction.extractor_version(provider, engine)
+            assert extraction.parser_version(provider, engine)
 
 
-def test_rebuild_runs_once_per_code_version(con, monkeypatch):
-    """The tick's rebuild (collection/derived.py): due on a fresh database, not after it ran, due again when a parser
-    version is bumped; it then re-extracts the stale answer and rebuilds its mentions."""
+def test_the_rebuild_after_a_deploy_reads_no_reply_again(con, monkeypatch):
+    """The tick's rebuild (collection/derived.py): due on a fresh database, not after it ran, due again when the code
+    that derives data from the answers changes. A parser's new version is for `rebuild.py extract`, by hand."""
     from collection import derived
     from extraction.parsers import oxylabs
     extract(con, gemini(BASE))
@@ -154,13 +144,13 @@ def test_rebuild_runs_once_per_code_version(con, monkeypatch):
     derived.rebuild(con)
     assert not derived.due(con)
     monkeypatch.setitem(oxylabs.VERSION, "gemini", oxylabs.VERSION["gemini"] + 1)
+    assert not derived.due(con)
+    monkeypatch.setattr(mentions, "VERSION", mentions.VERSION + 1)
     assert derived.due(con)
     con.execute("DELETE FROM mentions")
     con.commit()
-    counts = derived.rebuild(con)
-    assert counts["extract unchanged"] == 1
-    assert con.execute("SELECT extractor_version FROM responses").fetchone()[0] == extraction.extractor_version(
-        "oxylabs", "gemini")
+    derived.rebuild(con)
+    assert con.execute("SELECT COUNT(*) FROM answers").fetchone()[0] == 1
     assert con.execute("SELECT COUNT(*) FROM mentions").fetchone()[0] > 0
     assert not derived.due(con)
 

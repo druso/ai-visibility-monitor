@@ -1,6 +1,5 @@
 """Google's source redirects (google.com/goto): recorded by extraction, looked up by collection/redirects.py, then the
-answer is extracted again. No network: the direct route and Oxylabs are faked."""
-import gzip
+reply is read, once. No network: the direct route and Oxylabs are faked."""
 import json
 
 import builders
@@ -8,12 +7,12 @@ import pytest
 import requests
 
 import config
-from collection import redirects
+from collection import reading, redirects, replies
 from connectors import oxylabs, retry, web
 from conftest import DATABASES, database, external
 from extraction import parsers, store
 from extraction.parsers import google
-from storage import db
+from storage import db, health
 
 GOTO = "https://www.google.com/goto?url="
 A, B = GOTO + "tokenA", GOTO + "tokenB"
@@ -56,65 +55,83 @@ def con(request, tmp_path, monkeypatch):
     monkeypatch.setitem(config.REDIRECTS, "obey_robots", False)
     with database(request.param, tmp_path / "t.db") as c:
         db.seed(c)
-        run = builders.run(c, "2026-11-10")
-        for i, raw in ((1, MIXED), (2, reply(("Orchard Hall is open from 8 AM.", [A])))):
-            builders.answer(c, run, engine="google_ai_mode", raw_json=gzip.compress(json.dumps(raw).encode()))
-            store.extract(c, i, "google_ai_mode", "oxylabs", raw)
-        c.commit()
+        collection = builders.collection(c, "2026-11-10", ended_at=None)
+        for raw in (MIXED, reply(("Orchard Hall is open from 8 AM.", [A]))):
+            builders.received(c, collection, raw, engine="google_ai_mode")
+        assert reading.read_received(c) == {"waiting": 2}
         yield c
 
 
-def urls_of(con, response_id):
-    return [r[0] for r in con.execute(
-        "SELECT url FROM sources WHERE response_id = ? ORDER BY rank", (response_id,))]
+def urls_of(con, reply_id):
+    """The pages of the reply's answer; None without one."""
+    if con.execute("SELECT answer_id FROM replies WHERE id = ?", (reply_id,)).fetchone()[0] is None:
+        return None
+    return [r[0] for r in con.execute("SELECT s.url FROM sources s JOIN replies r ON r.answer_id = s.answer_id "
+                                      "WHERE r.id = ? ORDER BY s.rank", (reply_id,))]
 
 
-def states(con, response_id):
-    return [tuple(r) for r in con.execute("SELECT url, status, attempts FROM source_redirects WHERE response_id = ? "
-                                          "ORDER BY id", (response_id,))]
+def states(con, reply_id):
+    return [tuple(r) for r in con.execute("SELECT url, status, attempts FROM reply_redirects WHERE reply_id = ? "
+                                          "ORDER BY id", (reply_id,))]
 
 
-def test_extraction_records_redirects_and_keeps_the_real_urls(con):
-    assert urls_of(con, 1) == [REAL] and urls_of(con, 2) == []
+def one(con, sql, *params):
+    return con.execute(sql, params).fetchone()[0]
+
+
+def test_an_answer_waits_for_its_redirects_and_is_written_once(con):
     assert states(con, 1) == [(A, "pending", 0), (B, "pending", 0)]
+    assert reading.read_received(con) == {}   # nothing to read yet, however often it is asked
+    assert replies.end(con) == [] and one(con, "SELECT COUNT(*) FROM answers") == 0
+    assert redirects.resolve(con, direct=Direct({A: to(PAGE_A), B: {"status": 200}})) == {
+        "resolved": 2, "to retry": 1, "left": 1}
+    assert urls_of(con, 1) is None and urls_of(con, 2) == [PAGE_A]   # each reply waits for its own
+    assert redirects.resolve(con, direct=Direct({B: to(PAGE_B)})) == {"resolved": 1, "left": 0}
+    assert urls_of(con, 1) == [PAGE_A, REAL, PAGE_B]
+    assert one(con, "SELECT COUNT(*) FROM answers") == 2 and one(con, "SELECT COUNT(*) FROM replies "
+                                                                      "WHERE status = 'read'") == 2
+    assert replies.end(con) == [1]
 
 
 def test_resolved_redirects_become_sources(con):
-    kept = con.execute("SELECT id FROM sources WHERE response_id = 1").fetchone()[0]
-    counts = redirects.resolve(con, direct=Direct({A: to(PAGE_A), B: to(PAGE_B)}))
-    assert counts == {"resolved": 3, "left": 0}
-    assert urls_of(con, 1) == [PAGE_A, REAL, PAGE_B] and urls_of(con, 2) == [PAGE_A]
-    assert kept in {r[0] for r in con.execute("SELECT id FROM sources WHERE response_id = 1")}   # its id survives
-    first = con.execute("SELECT id, title, source_name FROM sources WHERE response_id = 1 AND rank = 1").fetchone()
+    assert redirects.resolve(con, direct=Direct({A: to(PAGE_A), B: to(PAGE_B)})) == {"resolved": 3, "left": 0}
+    first = con.execute("SELECT s.id, s.title, s.source_name FROM sources s JOIN replies r ON r.answer_id = s.answer_id "
+                        "WHERE r.id = 1 AND s.rank = 1").fetchone()
     assert tuple(first)[1:] == ("Orchard Hall guide", "Garden Guide")
     assert {tuple(r) for r in con.execute("SELECT kind, text FROM quotes WHERE source_id = ?", (first[0],))} == {
         ("answer", "Orchard Hall is open from 8 AM."), ("page", "rose walk")}
-    assert con.execute("SELECT COUNT(*) FROM source_facts").fetchone()[0] == 4   # light analyses follow
-    # Offline from here on: a re-extraction reads the stored targets.
-    store.extract_all(con, force=True)
+    assert one(con, "SELECT COUNT(*) FROM source_facts") == 4   # light analyses follow
+    # Offline from here on: reading the reply again takes the stored targets.
+    assert reading.read_again(con, everything=True) == {"read": 2}
     assert urls_of(con, 1) == [PAGE_A, REAL, PAGE_B]
     assert redirects.resolve(con, direct=Direct({})) == {}
-
-
-def test_the_brands_of_what_the_answer_shows_follow(con):
-    """An older parser read no products: the extraction that follows a redirect does, and their brands are matched."""
-    raw = reply(("Orchard Hall is open from 8 AM.", [A]))
-    raw["results"][0]["json"]["products"] = {"items": [{"title": "Orchard Hall Seed Box"}]}
-    con.execute("UPDATE responses SET raw_json = ? WHERE id = 2", (gzip.compress(json.dumps(raw).encode()),))
-    redirects.resolve(con, direct=Direct({A: to(PAGE_A), B: to(PAGE_B)}))
-    assert [r[0] for r in con.execute("SELECT b.name FROM product_brands j JOIN brands b ON b.id = j.brand_id")] == [
-        "Orchard Hall"]
 
 
 def test_a_dead_redirect_fails_after_its_attempts(con):
     direct = Direct({A: to(PAGE_A), B: {"status": 200}})
     for attempt in (1, 2, 3):
+        assert urls_of(con, 1) is None
         redirects.resolve(con, direct=direct)
         assert states(con, 1)[1] == (B, "pending" if attempt < 3 else "failed", attempt)
     assert direct.calls.count(A) == 2 and direct.calls.count(B) == 3
     assert redirects.resolve(con, direct=direct) == {}
-    store.extract_all(con, force=True)
+    assert urls_of(con, 1) == [PAGE_A, REAL]   # written without its page
+    reading.read_again(con, everything=True)
     assert urls_of(con, 1) == [PAGE_A, REAL] and states(con, 1)[1] == (B, "failed", 3)
+
+
+def told(con, reply_id):
+    return json.loads(one(con, "SELECT a.not_told FROM answers a JOIN replies r ON r.answer_id = a.id WHERE r.id = ?",
+                          reply_id))
+
+
+def test_an_answer_that_lost_every_cited_page_doesnt_tell_which_it_cites(con):
+    """It would count as citing nothing; one that lost some of them still tells the others."""
+    direct = Direct({A: {"status": 200}, B: {"status": 200}})
+    for _ in range(3):
+        redirects.resolve(con, direct=direct)
+    assert urls_of(con, 1) == [REAL] and "cited" not in told(con, 1)
+    assert urls_of(con, 2) == [] and "cited" in told(con, 2)
 
 
 @pytest.mark.parametrize("refusal", [{"status": 429}, to("https://www.google.com/sorry/index?continue=x")])
@@ -135,21 +152,30 @@ def test_oxylabs_takes_over_when_google_refuses(con, monkeypatch):
     direct = Direct({A: {"status": 429}})
     assert redirects.resolve(con, direct=direct) == {"resolved": 2, "to retry": 1, "left": 1}
     assert len(direct.calls) == 1 and urls_of(con, 2) == [PAGE_A]
-    spent = con.execute("SELECT SUM(cost) FROM source_redirects").fetchone()[0]
+    spent = con.execute("SELECT SUM(cost) FROM reply_redirects").fetchone()[0]
     assert spent == pytest.approx(2 * config.PROVIDER_PRICES["oxylabs"]["page"])   # the failure is free
 
 
-def test_by_default_robots_txt_is_obeyed_and_nothing_is_lost(con, monkeypatch):
+@pytest.mark.parametrize("proxy", config.PROXY)
+def test_lookups_robots_txt_forbids_are_given_up_at_once(con, monkeypatch, proxy):
+    """The default. The answers are written at once, and one left without a cited page doesn't tell which it cites."""
     monkeypatch.setitem(config.REDIRECTS, "obey_robots", True)
+    monkeypatch.setitem(config.REDIRECTS, "proxy", proxy)
     monkeypatch.setattr(oxylabs, "authorize", lambda: True)
     monkeypatch.setattr(oxylabs, "scrape", lambda *a: pytest.fail("not through the proxy either"))
+    direct = Direct({})
+    assert redirects.resolve(con, direct=direct) == {"not looked up (robots.txt)": 3}
+    assert not direct.calls and all(s[1:] == ("given_up", 0) for s in states(con, 1) + states(con, 2))
+    assert {r[0] for r in con.execute("SELECT error FROM reply_redirects")} == {health.FORBIDDEN}
+    assert urls_of(con, 1) == [REAL] and "cited" not in told(con, 1)
+    assert urls_of(con, 2) == [] and "cited" in told(con, 2)
+    assert replies.end(con) == [1]
+
+
+def test_lookups_robots_txt_allows_are_made(con, monkeypatch):
+    monkeypatch.setitem(config.REDIRECTS, "obey_robots", True)
     direct = Direct({A: to(PAGE_A), B: to(PAGE_B)})
-    for proxy in config.PROXY:
-        monkeypatch.setitem(config.REDIRECTS, "proxy", proxy)
-        assert redirects.resolve(con, direct=direct) == {"not looked up (robots.txt)": 3}
-    assert not direct.calls and all(s[1:] == ("pending", 0) for s in states(con, 1) + states(con, 2))
-    direct.robots = b"User-agent: *\nDisallow: /search\n"   # allowed: looked up
-    monkeypatch.setitem(config.REDIRECTS, "proxy", "never")
+    direct.robots = b"User-agent: *\nDisallow: /search\n"
     assert redirects.resolve(con, direct=direct) == {"resolved": 3, "left": 0}
 
 

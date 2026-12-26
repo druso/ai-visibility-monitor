@@ -8,7 +8,7 @@ import pytest
 
 from chatgpt_reply import Cite, Name, reply
 from common.brands import brand_mentions
-from extraction import parsers, store
+from extraction import Unreadable, parsers, store
 from extraction.parsers import brightdata, chatgpt, common, oxylabs
 from storage import config_tables
 
@@ -383,10 +383,11 @@ def test_oxylabs_ai_overview_skips_people_also_ask_and_sources():
 
 def test_oxylabs_ai_overview_unloaded():
     """Google started an AI Overview but the page was captured before it loaded: the json shows none, the markdown a
-    "Loading..." section. The parser can't tell it from no overview; collection fails the job so it is retried."""
+    "Loading..." section. Collected again, and never read as "no AI Overview"."""
     raw = _fixture("oxylabs_ai_overview_unloaded")
     assert oxylabs.incomplete("google_ai_overview", raw) == oxylabs.UNLOADED
-    assert not parsers.parse("oxylabs", "google_ai_overview", raw).has_answer
+    with pytest.raises(Unreadable, match=oxylabs.UNLOADED):
+        parsers.parse("oxylabs", "google_ai_overview", raw)
     assert oxylabs.incomplete("google_ai_overview", _fixture("oxylabs_ai_overview_cards")) != oxylabs.UNLOADED
     assert oxylabs.incomplete("google_ai_overview", _fixture("oxylabs_ai_mode_cards")) != oxylabs.UNLOADED
     assert oxylabs.incomplete("google_ai_overview", {"results": [{"json": {}}]}) != oxylabs.UNLOADED   # no markdown (an older reply)
