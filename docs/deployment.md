@@ -81,8 +81,8 @@ itself for a moment, so on Postgres:
 
 1. Pause the pipeline on the Pipeline page and let the running tick end.
 2. Deploy every service, the ticker included, so none keeps running the older code.
-3. Start the pipeline again. A parser change alone moves no figure: the stored replies are read again only by hand
-   ([development.md](development.md#extraction)).
+3. Start the pipeline again. A changed parser or light analysis moves no past figure: what is stored is read
+   again only by hand ([development.md](development.md#extraction), [Light analysis](development.md#light-analysis)).
 
 - **`SchemaBusy`:** a process that finds a table held by another session waits up to 3 s for that lock, then lets go of
   all it has, pauses and tries again, 10 times in all (about a minute, or more), then stops with this error and nothing
@@ -197,11 +197,11 @@ SQLite (a local database): a local tick runs only with `tick.py --force`.
 
 **Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, core version, commit, service,
 database, which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then loads
-the analyses' definitions (step 6 below), queues nothing and exits, unless a deploy changed a rule of the analyses, or
-rows lack a cost: then it brings past data up to date (below) and fills the costs ([Spending](#spending)), which calls
-no API. `tick.py --force` runs a full tick while paused (and spends money); `tick.py --dry-run` shows what is due and
-what would be queued: like any start it creates the schema and seeds empty configuration tables, but it calls no API and
-writes nothing else.
+the analyses' definitions (step 6 below), queues nothing and exits, unless a deploy changed the rules of the pages'
+keys, or rows lack a cost: then it makes the keys again (step 5) and fills the costs ([Spending](#spending)), which
+calls no API. `tick.py --force` runs a full tick while paused (and spends money); `tick.py --dry-run` shows what is due
+and what would be queued: like any start it creates the schema and seeds empty configuration tables, but it calls no API
+and writes nothing else.
 
 **A running tick**, in order:
 
@@ -217,13 +217,9 @@ writes nothing else.
    ([configuration.md](configuration.md#proxy-and-robotstxt)). Then every collection with nothing left to wait for ends,
    and only then is it in the figures. The summary names each engine whose latest ended collection lost its sources or
    can't be read (source health, under Alerts).
-5. **Rebuilds** what is derived from the answers when a deploy changed a rule (`collection/derived.py`: a hash of
-   `urls.VERSION`, `light.VERSION` and `mentions.VERSION`, in `scheduler_state` row `rebuild`): brand matches and the
-   light analyses, and new quotes are checked. Otherwise, when the configuration changed in the app (brands, domain
-   labels, active prompts), rebuilds mentions and the light analyses. It never reads replies again. Stored pages that
-   older extraction rules read (`page_texts.extractor_version`) are read again from what is stored of them, paused too,
-   for up to `TICK["pages_reextract_s"]` (180 s), committed every 50 pages; later ticks carry on
-   ([development.md](development.md#page-scraper)).
+5. **Makes the pages' keys again** when a deploy changed their rules (`urls.VERSION`, in `scheduler_state` row `urls`;
+   [database.md](database.md#tables)). Nothing else of the past is touched: what was read stays as it was read until
+   you ask, with `src/rebuild.py`.
 6. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version; a
    line names an analysis in use whose folder is gone or holds an earlier version, and nothing changes for it) and
    queues the backfills asked for in the app or with `--backfill --request`.
@@ -355,7 +351,7 @@ SELECT status, split_part(error, ':', 1) AS kind, COUNT(*) FROM replies GROUP BY
 SELECT task, split_part(last_error, ':', 1) AS kind, COUNT(*) FROM jobs WHERE status = 'failed' GROUP BY 1, 2;
 -- Azure batches gone (their jobs were released)
 SELECT batch_id, task, n_jobs, submitted_at FROM llm_batches WHERE status = 'gone';
--- the slot, rejected keys, the heartbeat, the rebuild version
+-- the slot, rejected keys, the heartbeat, the version of the pages' keys
 SELECT task, last_started, version FROM scheduler_state;
 ```
 

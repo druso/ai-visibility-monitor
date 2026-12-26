@@ -178,11 +178,11 @@ the failed replies of each provider's latest collection, which it sends again ([
   **confirmed by hand** (left out of figures). A re-analysis replaces the row.
 - **False matches.** The analysis's `false_match_field` is only an alert (the model also flags passing mentions, such
   as "a quieter alternative to the famous <your brand>"): the [main analysis](#analyses-side-by-side)'s flags are
-  listed on Data quality, where a person confirms the real ones (`config_tables.confirm_false_match()`, table `confirmed_false_matches`, logged in `config_changes`).
-  A confirmation drops the brand from that answer's or page text's mentions in the figures (applied when the
-  dashboard reads them: `mentions` and `page_mentions` keep it, so nothing is rebuilt), takes the answer out of the
-  analysis's eligible count, sets the item's results to `false_match` (every analysis's), and survives a
-  re-analysis.
+  listed on Data quality, where a person confirms the real ones or withdraws a confirmation
+  (`false_matches.confirm()`, table `false_matches`, logged in `config_changes`). A confirmation takes the brand out of
+  that answer's or page text's mentions, so out of every figure and of the analysis's eligible count, and sets the
+  item's results to `false_match` (every analysis's); it survives a re-analysis
+  ([database.md](database.md#false-matches)).
 - **Missed brands:** an analysis can have a list of the brands the content names that the text search didn't find; its
   report settings say which field (`missed_brands_field`). It is stored as the model gives it, and may repeat a tracked
   brand under another spelling (without its accents, or with a longer name). Readers filter it: the Brand candidates

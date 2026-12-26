@@ -70,9 +70,13 @@ What the database holds, each thing defined here once; [Tables](#tables) says wh
 - **Search query** (`search_queries`): a search the assistant ran to write the answer.
 - **Brands of products, ads and places** (`product_brands`, `ad_brands`, `place_brands`): the tracked brands in a
   product's name, an ad's advertiser or title, a place's name. Never mentions: those are the answer's text alone.
+- **Brands of the question** (`question_brands`): the tracked brands the prompt names. An answer is **branded** when
+  they include one of ours or, under one brand's perspective, that brand.
 - **Mention** (`mentions`, `page_mentions`): a tracked **brand** named in an answer's text or a page's.
 - **Site, domain type, owner**: a page's domain, what kind of site it is, and whose it is, ours, a competitor's or a
   third party's ([Domain types](#domain-types)).
+- **Light analysis**: what the code itself finds in an answer, a citation or a page text (brands, sites, page types,
+  ages, counts), kept as it was found ([Light analysis](#light-analysis)).
 - **Analysis**: an LLM reading of an answer or a page text, defined by the instance
   ([llm_analysis.md](llm_analysis.md)).
 
@@ -112,10 +116,21 @@ erDiagram
     page_texts ||--o{ analysis_results : "analysed as"
     jobs ||--o{ analysis_results : "produced"
     analysis_results ||--|{ analysis_fields : "flattened as"
-    brands |o--o{ domains : "owns or is resold by"
-    pages ||--o| page_facts : "described by"
-    answers ||--o| answer_facts : "described by"
-    sources ||--o| source_facts : "described by"
+    brands |o--o{ domain_labels : "owns or is resold by"
+    answers ||--o{ question_brands : "its question names"
+    brands ||--o{ question_brands : "named in"
+    answers ||--o{ answer_sites : "had as sites"
+    brands |o--o{ answer_sites : "owned or was resold by"
+    answers ||--o| answer_light : "described by"
+    sources ||--o| source_light : "described by"
+    page_texts |o--o{ source_light : "is what was read"
+    page_texts ||--o| text_light : "described by"
+    light_versions ||--o{ answer_light : "made"
+    light_versions ||--o{ source_light : "made"
+    light_versions ||--o{ text_light : "made"
+    replies |o--o{ false_matches : "confirmed in"
+    page_texts |o--o{ false_matches : "confirmed in"
+    brands ||--o{ false_matches : "isn't meant"
 
     prompts {
         int id PK
@@ -242,17 +257,41 @@ erDiagram
     }
     domains {
         text domain PK
+    }
+    domain_labels {
+        text domain PK
         int brand_id FK
     }
-    page_facts {
-        int page_id PK,FK
+    light_versions {
+        text version PK
+    }
+    answer_light {
+        int answer_id PK,FK
+        text light_version FK
+    }
+    question_brands {
+        int answer_id PK,FK
+        int brand_id PK,FK
+    }
+    answer_sites {
+        int answer_id PK,FK
+        text domain PK
+        int brand_id FK
+    }
+    source_light {
+        int source_id PK,FK
+        text light_version FK
         int text_id FK
     }
-    answer_facts {
-        int answer_id PK,FK
+    text_light {
+        int text_id PK,FK
+        text light_version FK
     }
-    source_facts {
-        int source_id PK,FK
+    false_matches {
+        int id PK
+        int reply_id FK
+        int text_id FK
+        int brand_id FK
     }
     scheduler_state {
         text task PK
@@ -260,34 +299,35 @@ erDiagram
 ```
 
 Soft links (not enforced): `replies.answer_id` (its answer that counts), `pages.current_text_id`, `pages.alias_of`, the
-`url_key` of `organic_results`, `offers`, `ads` and `places` ↔ `pages.url_key`, `domains.domain` ↔ the `domain` of
-`pages` and of those four, `jobs.item_key` ↔ its item, `prompt_analyses.analysis` and `analysis_results.analysis` /
-`version` ↔ `analyses`. SQLite also has `answers_fts` (search index, keyed by `answer_id`). Foreign keys to
-`collections`, `pages` and `jobs`, and `replies.prompt_id`, don't cascade; `domains.brand_id` and `page_facts.text_id`
-are set NULL; every other foreign key (`prompt_analyses.prompt_id` included) cascades on delete.
+`url_key` of `organic_results`, `offers`, `ads` and `places` ↔ `pages.url_key`, `answer_sites.domain` and
+`domains.domain` ↔ the `domain` of `pages` and of those four, `jobs.item_key` ↔ its item, `prompt_analyses.analysis` and
+`analysis_results.analysis` / `version` ↔ `analyses`. SQLite also has `answers_fts` (search index, keyed by
+`answer_id`). Foreign keys to `collections`, `pages`, `jobs`, `brands` and `light_versions`, `replies.prompt_id` and
+`source_light.text_id` don't cascade; every other foreign key (`prompt_analyses.prompt_id` included) cascades on delete.
 
 Two views:
 - **`current_answers`**: the answers that count, one per reply that has been read, with the collection each belongs to:
   `answer_id`, `reply_id`, `collection_id`, `provider`, `due_at`, `ended_at`, `collected_on` (the date of `due_at`),
   `prompt_id`, `engine`, `location`, `has_answer`, `answer_md`. A query that skips it counts a reply once per reading. A
   figure also asks for `ended_at IS NOT NULL`.
-- **`source_details`**: their sources, with page, site and type ([Light analyses](#light-analyses)).
+- **`source_details`**: their sources, with page, site and type ([Light analysis](#light-analysis)).
 
 Two kinds of derived data:
 - **Extracted** (`extraction.store.extract()`): what a raw reply contains: answer text, sources, quotes, organic
   results, products, offers, ads, places, search queries. Written once with the answer, and never changed: a newer parser
   writes a new answer, only when asked to (`python src/rebuild.py extract`), and what pointed at the earlier one stays.
-- **Analysis**: brand mentions, the brands of products, ads and places, quote checks, light analyses, LLM analyses.
-  Reads extracted data, writes only its own tables; can be rebuilt at any time (of the answers that count).
+- **Analysis**: light analysis, quote checks, LLM analyses. Reads extracted data, writes only its own tables. Each
+  record keeps the analysis it got when it arrived: a changed brand, label or rule reads new records only, and past ones
+  again only when asked to ([Light analysis](#light-analysis)).
 
 **What we track (configuration).** Edited in the app, logged in `config_changes`; the seed files fill only empty
 tables ([development.md](development.md#conventions)).
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `prompts` | prompt | `number` (as in prompts.csv), `group_code`/`group_name` (the prompt's group, as in prompts.csv), `text` (unique; a reworded prompt is a new row), `external_id` (the same prompt's id in another tracking tool, for comparison), `branded` (1 = names one of our brands; recomputed when our brands change), `active` (0 = switched off), `intent`, `weight` (in the actions' score, default 1) |
-| `brands` | tracked brand | `name`, `kind` (`own`, `own_property`, `competitor`), `patterns` (JSON list of case-insensitive regexes, written with plain spaces: they are matched on the text with every run of whitespace, non-breaking spaces and line breaks included, read as one space) |
-| `domain_labels` | labelled domain | `domain` (applies to subdomains), `type` (domain types below), `brand` (name: owner of an official site, brand resold), `source` (where the label came from: the CSV's own value, e.g. `hand`; `app` when set in the app), `note` |
+| `prompts` | prompt | `number` (as in prompts.csv), `group_code`/`group_name` (the prompt's group, as in prompts.csv), `text` (unique; a reworded prompt is a new row), `external_id` (the same prompt's id in another tracking tool, for comparison), `active` (0 = switched off), `intent`, `weight` (in the actions' score, default 1) |
+| `brands` | tracked brand | `name`, `kind` (`own`, `own_property`, `competitor`), `patterns` (JSON list of case-insensitive regexes, written with plain spaces: they are matched on the text with every run of whitespace, non-breaking spaces and line breaks included, read as one space), `deleted_at` (NULL = tracked; a deleted brand is in no new record and stays in the past ones) |
+| `domain_labels` | labelled domain | `domain` (applies to subdomains), `type` (domain types below), `brand_id` (owner of an official site, brand resold), `source` (where the label came from: the CSV's own value, e.g. `hand`; `app` when set in the app), `note` |
 | `settings` | setting | `key`, `value` (JSON); the keys are below |
 | `annotations` | note on trend charts | `date`, `engine` (NULL = all), `text`. The trend charts also mark each analysis version's creation (`analyses.created_at`) |
 | `analysis_backfills` | backfill asked in the app | `analysis`, `prompt_ids` (JSON; NULL = those switched on), `date_from`, `requested_at`, `editor`, `done_at`, `n_queued` (set by the tick; how many of each kind: in `config_changes`) |
@@ -309,8 +349,8 @@ The `settings` keys:
 `explain_problems()`), the fields and values a report names against the analysis's schema too. A stored one is read
 by its form alone: one that fails that check reads as missing, and a section or key the code doesn't know is ignored.
 
-A brand rename updates `domain_labels.brand`. Past LLM results keep the old name (in their false-match field, and in
-`confirmed_false_matches`); readers map old names to the current one through the brand renames in `config_changes`.
+A brand rename changes its name everywhere at once, as records point at its id. Past LLM results keep the old name (in
+their false-match field); readers map old names to the current one through the brand renames in `config_changes`.
 
 **Collection.** Written by `collection/` (`src/collect.py`, or the tick).
 
@@ -328,9 +368,7 @@ The `scheduler_state` rows:
 | `collect` | `last_started`: the current collection slot, the first scheduled collection's time moved forward by whole intervals, so late ticks and manual runs don't shift the schedule |
 | `tick_heartbeat` | the last tick's time, core version, commit (hosted: the instance repository's), database and the keys it sees (never their values), as JSON in `version` |
 | `key_rejected` | the providers whose key was rejected, whose quota is used up or that can't be reached (Azure), and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected`, `quota used up` or `not reachable` (`storage/alerts.py`) |
-| `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of `urls.VERSION`, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick brings the pages' keys to the current rules and rebuilds brand matches, light analyses and quote checks |
-| `config` | `version`: `config_tables.config_version()` the last `analysis.apply_config()` applied |
-| `light` | when the light analyses were last rebuilt in full, and `analysis.light.version()` of that rebuild |
+| `urls` | `version`: the `common.urls.VERSION` the pages' keys were last made with; when the code's differs, the tick makes them again (below, after the `pages` table) |
 
 ### Reply
 
@@ -358,7 +396,7 @@ written by `collection/`):
   collection's figures; `ended_at` stays. If the next collection starts before it is sent, it is `failed` again.
 
 **Extracted.** Written by `extraction.store.extract()` (see above): an answer and its parts, in one transaction with its
-brand mentions and light analyses.
+light analysis.
 
 | Table | One row per | Main columns |
 |---|---|---|
@@ -374,7 +412,7 @@ brand mentions and light analyses.
 | `coverage` | provider × engine × object its replies can hold | `provider`, `engine`, `object`, `since` (NULL = only documented). A copy of the parsers' `COVERS`, written by `extraction.store.write_coverage()` when a process that reads or shows answers starts |
 | search index | answer | SQLite: the FTS5 table `answers_fts`. Postgres: the generated column `answers.answer_tsv` (English stemming, GIN index). |
 
-The `url_key` and `domain` of an offer, an ad or a place are there to compare with `pages` and `domains`: they create no
+The `url_key` and `domain` of an offer, an ad or a place are there to compare with `pages`: they create no
 `pages` row, so nothing fetches them. Both are NULL without a URL and for Google's own links (its product viewer,
 its ad redirects). An ad that shows its site has that as `domain`, whatever it links to.
 
@@ -382,18 +420,24 @@ The dashboard's search reads the text as a phrase (`phraseto_tsquery` on Postgre
 With "web search syntax" ticked, Postgres takes `websearch_to_tsquery` syntax (quotes, `OR`, `-word`; no `NEAR`) and
 SQLite the FTS5 query syntax as typed, so the same query can behave differently on the two engines.
 
-**Analysis.** Written by `analysis/`; rebuildable: `python src/rebuild.py mentions` / `quotes` / `light`.
+**Analysis.** Written by `analysis/` as each record arrives. `kind`, in every table that has it, is the brand's kind at
+that time.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `mentions` | tracked brand named in an answer | `answer_id`, `brand_id`, `first_pos` (1 = first tracked brand named), `mention_count`, `snippet` (text around the first match) |
-| `product_brands`, `ad_brands`, `place_brands` | tracked brand in a product, an ad or a place | `product_id` / `ad_id` / `place_id`, `brand_id`. Same patterns as `mentions` (`analysis.mentions.object_brands()`); an ad's advertiser and title are matched each on its own |
-| `quote_checks` | page quote × text of its page | `quote_id`, `text_id`, `found` (0/1): whether the passage is in that text (`analysis.quotes.check_quotes()`, against the source's page or the page it is an alias of) |
-| `domains` | domain of a page, organic result, offer, ad, place or fetch | `type` (see [Domain types](#domain-types)), `brand_id` (role `official`: its owner; `reseller`: the brand it resells). Also the scraper's `route` (learned start route: Oxylabs after direct was blocked twice) and `blocked_count` |
-| `domain_types` | domain type the instance declares | `type`, `type_group`, `role`: a copy of `settings.yaml`'s declaration, made equal to it at every start, so that `source_details` can join it. Not copied between databases |
-| `page_facts` | page | see [Light analyses](#light-analyses) |
-| `answer_facts` | answer with a text | see [Light analyses](#light-analyses) |
-| `source_facts` | source | `age_days`: see [Light analyses](#light-analyses) |
+| `light_versions` | version of the light analysis | `version` (a hash of the two next), `rules` (JSON: the `VERSION` of `analysis/light.py` and `analysis/mentions.py`), `config` (JSON: the brands, labels, domain types and page words read), `first_used` |
+| `answer_light` | answer, with a text or without | `light_version`, `words`, `n_cited`: see [Light analysis](#light-analysis) |
+| `mentions` | tracked brand named in an answer | `answer_id`, `brand_id`, `kind`, `first_pos` (1 = first tracked brand named), `mention_count`, `snippet` (text around the first match) |
+| `question_brands` | tracked brand named in an answer's question | `answer_id`, `brand_id`, `kind` |
+| `product_brands`, `ad_brands`, `place_brands` | tracked brand in a product, an ad or a place | `product_id` / `ad_id` / `place_id`, `brand_id`, `kind`. Same patterns as `mentions` (`analysis.mentions.object_brands()`); an ad's advertiser and title are matched each on its own |
+| `answer_sites` | answer × domain among its sources, organic results, offers, ads and places | `answer_id`, `domain`, `site_type` (see [Domain types](#domain-types)), `site_role`, `brand_id` (role `official`: its owner; `reseller`: the brand it resells), `brand_kind` |
+| `source_light` | source | `source_id`, `light_version`, `text_id` (the page text the citation was read with; NULL = none fetched yet), `page_type`, `age_days`: see [Light analysis](#light-analysis) |
+| `text_light` | page text | `text_id`, `light_version`, `words`, `question_headings`, `site_type` (of its page's domain) |
+| `page_mentions` | tracked brand named in a page text | `text_id`, `brand_id`, `kind`, `first_pos`, `mention_count`, `snippet` |
+| `false_matches` | brand × reply or page text confirmed by hand as a false match on Data quality ([False matches](#false-matches)) | `id`, `reply_id` or `text_id`, `brand_id`, `editor`, `at`, `removed` (JSON: the mention left out; NULL = the brand isn't found there) |
+| `quote_checks` | page quote × the text its citation was read with | `quote_id`, `text_id`, `found` (0/1): whether the passage is in that text (`analysis.quotes.check_quotes()`), checked once |
+| `domains` | domain fetched | the scraper's `route` (learned start route: Oxylabs after direct was blocked twice) and `blocked_count` |
+| `domain_types` | domain type the instance declares | `type`, `type_group`, `role`: a copy of `settings.yaml`'s declaration, made equal to it at every start, so that `source_details` can join its group. Not copied between databases |
 
 **Durable.** Only added to, by extraction and the scraper: never deleted, so whatever hangs off a page (sources,
 the scraper's content) survives.
@@ -412,13 +456,13 @@ redirects or `rel=canonical` (those need a fetch: the scraper records them as al
 a pure function of the URL given: every reading of a reply finds the same pages. Its rules are pinned by
 `tests/test_urls.py`.
 
-**When the rules change**, `common.urls.VERSION` is bumped. The rebuild (the tick's, after a deploy, or `python
-src/rebuild.py`) then runs `extraction.store.remap_pages()` first: each page's key is recomputed from its old key. A
-page whose new key is free takes it in place. If another page already has it, the two are one page: the one with a
-fetched version, or the one the other already redirects to, keeps (or takes, by swapping keys) the new key, the other
-becomes its alias (`status` `alias`, `alias_of`), as a redirect would; its aliases follow. Ids never change, so
-versions, analyses and sources stay attached; nothing is fetched again. `pages.url` and the `url_key` of
-`organic_results`, `offers`, `ads` and `places` follow the new rules too. Done again, it changes nothing.
+**When the rules change**, `common.urls.VERSION` is bumped, and the first tick after the deploy (a
+paused one too) runs `extraction.store.remap_pages()` once: each page's key is recomputed from its old key. A page whose
+new key is free takes it in place. If another page already has it, the two are one page: the one with a fetched version,
+or the one the other already redirects to, keeps (or takes, by swapping keys) the new key, the other becomes its alias
+(`status` `alias`, `alias_of`), as a redirect would; its aliases follow. Ids never change, so versions, analyses and
+sources stay attached; nothing is fetched again. `pages.url` and the `url_key` of `organic_results`, `offers`, `ads` and
+`places` follow the new rules too. Done again, it changes nothing.
 
 ### Tracing a page back to its answers
 
@@ -435,14 +479,14 @@ page_texts ─► pages (and the pages that are its aliases) ─► sources ─�
   `quotes` when needed, of the answers that count, so they stay right when replies are read again.
 - **`url_key` is the link**, so it must stay stable (above, after the `pages` table): `pages` and the scraped content
   behind them are kept whenever replies are read again.
-- **The version that applies to an answer** is the last one fetched on or before the answer's date; if there is
-  none, the first one after, flagged `fetched_after_answer` (the text may differ from what the engine saw).
-  `quote_checks` says whether each page quote is on each version.
+- **The text a citation was read with** is `source_light.text_id`: the page's text when the answer arrived, or the first
+  fetched after it when there was none, flagged `fetched_after_answer` (it may differ from what the engine saw). A later
+  text of the page changes nothing for the earlier citations. `quote_checks` says whether each page quote is on it.
 
 `page_context(con, f, text_id)` in `dashboard/queries/sources.py` assembles this per page text: the page, its
 versions, brands found, links to our sites (from the perspective of the filters `f`), and every source of it or of its
-aliases with the answer, prompt, engine, date, first URL as given, its answer quotes, and its page quotes with `found`
-(on this version) and `found_at_answer` (on the version that applied).
+aliases with the answer, prompt, engine, date, first URL as given, its answer quotes, and its page quotes with
+`found_at_answer` (whether each is on the text the citation was read with).
 
 ### Quotes
 
@@ -555,7 +599,6 @@ from the full markdown. An answer without images is stored as it is.
 | Table | One row per | Main columns |
 |---|---|---|
 | `page_texts` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown; of a video its title, description and transcript, of a thread its post and comments), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (current version only: gzip HTML, or on a [site method](development.md#site-methods)'s route its JSON reply, a Reddit one without its users), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs, and for YouTube), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; another than the current one: read again by `rebuild.py pages`) |
-| `page_mentions` | tracked brand named in a page text | `text_id`, `brand_id`, `first_pos`, `mention_count`, `snippet` |
 
 **Job queue.** Written by `jobqueue.py` and the tasks, worked by `tick.py`.
 
@@ -583,27 +626,40 @@ tasks `analyse_answer` and `analyse_page` (`tasks/analyse.py`); [llm_analysis.md
 |---|---|---|
 | `analyses` | analysis × version | `name`, `version` (hash of config, prompt and schema), `is_current` (the one the sweep uses), `config` (`analysis.yaml` as JSON), `prompt`, `schema` (JSON, with its placeholders), `created_at` |
 | `prompt_analyses` | prompt × analysis switched on | `prompt_id`, `analysis`, `since` (UTC date switched on: answers of collections on or after it are analysed) |
-| `analysis_results` | analysis × item | `id`, `analysis`, `version`, `item_type` (`answer`, `page`), `answer_id` (answer) or `text_id` (page text), `job_id`, `model`, `status` (`ok`; `false_match`: every trigger brand found is a false match confirmed by hand, left out of figures), `output` (the validated JSON), `created_at` |
-| `confirmed_false_matches` | brand × item confirmed by hand as a false match on Data quality (what a confirmation does: [llm_analysis.md](llm_analysis.md#results)) | `item_type` (`answer`, `page`), `item_id` (answer id or page text id), `brand`, `editor`, `at` |
+| `analysis_results` | analysis × item | `id`, `analysis`, `version`, `item_type` (`answer`, `page`), `answer_id` (answer) or `text_id` (page text), `job_id`, `model`, `status` (`ok`; `false_match`: every trigger brand found is a false match confirmed by hand, left out of figures: [False matches](#false-matches)), `output` (the validated JSON), `created_at` |
 | `analysis_fields` | value in a result | `result_id`, `record` (top-level list or object; `''` for a top-level scalar), `position` (1… in a list of objects, else 0), `field` (path inside, dots between levels), `n` (1… in a list of scalars, else 0), `value` (text; booleans `true` / `false`) |
 
-Deleting a `replies` row deletes its redirects and its answers; deleting an `answers` row, its sources (with their
-quotes and checks), organic results, products (with their offers), ads, places, search queries, mentions and analysis
-results (not its pages). Deleting a brand (in the app) deletes its mentions and its rows in `product_brands`,
-`ad_brands` and `place_brands`; its domain labels lose it. A brand named by a current analysis can be neither renamed
-nor deleted.
+Deleting a `replies` row deletes its redirects, its answers and its confirmed false matches; deleting an `answers` row,
+its sources (with their quotes and checks), organic results, products (with their offers), ads, places, search queries,
+light analysis and analysis results (not its pages). A brand deleted in the app is only marked (`brands.deleted_at`):
+past records keep it, its domain labels lose it, and its name can't be taken by another brand; added again, it is the
+same brand. A brand named by a current analysis can be neither renamed nor deleted.
 
-### Light analyses
+### Light analysis
 
-Cheap, deterministic facts (no LLM, no fetch) in `analysis/light.py`, written where the data arrives and rebuilt in full
-when brands, labels or a rule change (where they run, the `VERSION` bump: [development.md](development.md#light-analyses)).
+Cheap, deterministic facts (no LLM, no fetch) in `analysis/light.py`: the brands, sites, page types, ages and counts of
+the tables above.
 
-`page_facts`, one row per page (an alias page gets its target's content; a page never fetched gets only its type, from
-the URL rules): `text_id`, `page_type`, and of the version's text (`analysis/text.py`) `words` (plain text, Markdown
-and URLs removed) and `question_headings` (headings ending in `?`).
+**Each record keeps its own.** An answer, a citation and a page text are read with the rules and the configuration of
+the day they arrive, and `light_version` says which. A version is a hash of the rules' own versions and of what they
+read: the brands, the domain labels, the declared domain types and the page type words; `light_versions` keeps it,
+whole, from its first use. After a change, new records are read with the new version and past ones stay as they are;
+figures over both say so in one line, on the dashboard. A few things are always today's, for every record: a brand's
+name, a prompt's group, intent and weight, a domain type's group, and the default perspective.
 
-`page_type` (`analysis/pages.py`), the first rule that matches. The instance's words are those of its `page_words`
-([configuration.md](configuration.md#page-type-words)):
+**When it runs:**
+- An answer is written: the answer, its question, its sites and its citations (each with the page's current text, if the
+  page has one). An error there undoes the answer too: the reply stays `received` and is tried again.
+- A page's text arrives: the text; and the citations that had none are read with it.
+- An answer of a new collection cites a page fetched earlier: the text again, if its version isn't today's. A page only
+  listed doesn't.
+- A false match is confirmed or withdrawn: that reply or text alone ([below](#false-matches)).
+- By hand, `python src/rebuild.py light`: every answer that counts and every page text, with today's rules and
+  configuration. Citations keep the text they were read with. There is no way back to the earlier figures but a restored
+  copy ([development.md](development.md#light-analysis)).
+
+**`page_type`** (`analysis/pages.py`), of the address a citation leads to (an alias's: its target's), the first rule
+that matches. The instance's words are those of its `page_words` ([configuration.md](configuration.md#page-type-words)):
 
 1. On a domain whose type has the role `social`: `video` (YouTube, TikTok, Instagram reels, Facebook videos, Vimeo
    URLs), else `social_post`.
@@ -613,7 +669,7 @@ and URLs removed) and `question_headings` (headings ending in `?`).
    `product_paths` (so `products-from-the-north`); or the page's types (`meta_types`) include Product, Offer,
    AggregateOffer or one of the instance's `product_schemas`, and no article type (a Product nested in a blog post's
    JSON-LD is no shop).
-5. Not fetched: `unknown` (rules 1–4 work from the URL and the domain alone).
+5. Read with no text: `unknown` (rules 1–4 work from the URL and the domain alone).
 6. `listing`: a ranking title ("best …" except best time/way/month/season/price/deal, "top 5", "5 best", "10 … to
    try", "the finest … picks", "… vs …", "versus", "compar…", "alternatives"; also "10 … to" one of the instance's
    `listing_verbs`, and "most …", "top …" or a number before one of its `listing_nouns`), or 3 or more tracked brands
@@ -621,16 +677,25 @@ and URLs removed) and `question_headings` (headings ending in `?`).
 7. `article`: types Article, NewsArticle, BlogPosting or `og:type` article; or dated (`published`) with 300+ words.
 8. Otherwise `other`.
 
-`answer_facts`, one row per answer with a text: `words` (as above, of `answer_md`) and `n_cited` (the pages it cites).
-
-`source_facts`, one row per source: `age_days` (the answer's date minus the page's `published` date, from its
-current version; NULL if unknown or later than the answer; approximate, as the current version may be later than
-the one the engine saw; known only for fetched, dated pages).
+**Counts and ages:** `words` (of `answer_md` or `text_md`, as plain text, Markdown and URLs removed: `analysis/text.py`;
+0 for an answer without a text), `question_headings` (headings ending in `?`), `n_cited` (the pages the answer cites),
+and `age_days` (the answer's date minus the `published` date of the text the citation was read with; NULL if unknown or
+later than the answer; approximate, as the text may be later than the one the engine saw).
 
 The view **`source_details`** joins every source of the answers that count with its answer (engine, provider, date),
-page, domain (`domain_type`, `type_group`, `domain_role`, `domain_brand`, `owner`), `page_type` and `age_days`. Shares
-of cited sites are counted from it: **a site counts once per answer**, however many of its pages the answer cites
+page, site as it was for that answer (`domain_type`, `type_group`, `domain_role`, `domain_brand`, `brand_kind`,
+`owner`), `page_type`, `age_days` and `text_id`. Shares of cited sites are counted from it: **a site counts once per
+answer**, however many of its pages the answer cites
 ([example](#example-share-of-cited-sites-by-owner-and-domain-type-per-engine)).
+
+### False matches
+
+The text search finds a brand's words where another thing is meant. The LLM analyses flag these
+([llm_analysis.md](llm_analysis.md#results)) and a person confirms or withdraws each on Data quality
+(`storage/false_matches.py`). A confirmation takes the brand out of the reply's or the text's mentions at once, brands
+named after it move up one place, and `removed` keeps the mention, to put it back on withdrawal. It holds for every
+later light analysis of that reply (each reading of it) or text. An LLM result whose trigger brands found are all
+confirmed gets the status `false_match` and is in no figure; a withdrawal brings it back.
 
 ### Domain types
 
@@ -638,7 +703,7 @@ From `domain_labels` (one row per domain, applying to its subdomains unless a mo
 the configuration's `domain_types.csv`, then edited in the app). The types are the instance's own, declared in its
 `settings.yaml` with a group, which the figures show, and where the code must do something with them a role
 ([configuration.md](configuration.md#site-types)); the table `domain_types` holds them for `source_details`
-(`type_group`, `domain_role`). The code asks for a type's role, never for its name. A domain without a label goes through
+(`type_group`). The code asks for a type's role, never for its name. A domain without a label goes through
 two rules (`analysis/domains.py`, `classify()`), which give types named after a role:
 
 1. **Institution:** `.gov`, `.edu`, `.mil`, `.int`, or `.gov.<cc>`, `.govt.<cc>`, `.edu.<cc>`, `.ac.<cc>`,
@@ -650,11 +715,12 @@ two rules (`analysis/domains.py`, `classify()`), which give types named after a 
 
 Else `unclassified`.
 
-**Labelling** (Configuration › Domain labels, or the seed CSV): `python src/rebuild.py domains --unclassified` lists
-the unclassified domains by the answers citing them, the worklist. **Every tracked brand's own site needs a label**,
-or the lookalike rule calls it a reseller of itself (so do other businesses named after a brand or its
-place). Check a lookalike hit's homepage before trusting it: other businesses share brand names (a restaurant abroad, a
-place with a similar name); a wrong hit becomes a label (`official`, no brand).
+**Labelling** (Configuration › Domain labels, or the seed CSV): that page lists the unclassified domains by the answers
+citing them, the worklist. A label is read by new answers; `python src/rebuild.py light` applies it to the past ones.
+**Every tracked brand's own site needs a label**, or the lookalike rule calls it a reseller of itself (so do other
+businesses named after a brand or its place). Check a lookalike hit's homepage before trusting it: other businesses
+share brand names (a restaurant abroad, a place with a similar name); a wrong hit becomes a label (`official`, no
+brand).
 
 **Owner** (in `source_details`, never stored): `ours` = a type with the role `official` and
 a brand of kind `own` or `own_property`; `competitor` = the same with a competitor brand; `third_party` = everything
@@ -692,10 +758,11 @@ SELECT a.provider, a.engine,
        AVG(CASE WHEN m.answer_id IS NOT NULL THEN 1.0 ELSE 0 END) AS visibility,
        COUNT(*) AS answers
 FROM current_answers a
-JOIN prompts p ON p.id = a.prompt_id
 LEFT JOIN mentions m ON m.answer_id = a.answer_id
      AND m.brand_id = (SELECT id FROM brands WHERE name = 'Your Brand')
-WHERE a.has_answer = 1 AND a.ended_at IS NOT NULL AND p.branded = 0
+WHERE a.has_answer = 1 AND a.ended_at IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM question_brands q
+                  WHERE q.answer_id = a.answer_id AND q.kind IN ('own', 'own_property'))
 GROUP BY a.provider, a.engine
 ORDER BY 1, 2;
 ```
@@ -731,16 +798,15 @@ WHERE x.analysis = 'my_analysis' AND x.status = 'ok'
 GROUP BY 1, 2 ORDER BY 1, 3 DESC;
 ```
 
-## Example: our passages that engines quote, and whether they are still there
+## Example: our passages that engines quote, and whether they were on the page
 
 ```sql
-SELECT p.url, q.text AS passage, COUNT(DISTINCT s.answer_id) AS answers, k.found AS on_current_text
+SELECT p.url, q.text AS passage, COUNT(DISTINCT s.answer_id) AS answers, k.found AS on_the_page
 FROM quotes q
 JOIN sources s ON s.id = q.source_id
 JOIN current_answers a ON a.answer_id = s.answer_id
 JOIN pages p ON p.id = s.page_id
-JOIN pages t ON t.id = COALESCE(p.alias_of, p.id)
-LEFT JOIN quote_checks k ON k.quote_id = q.id AND k.text_id = t.current_text_id
+LEFT JOIN quote_checks k ON k.quote_id = q.id
 WHERE q.kind = 'page' AND p.domain LIKE '%yourbrand.com'
 GROUP BY p.url, q.text, k.found
 ORDER BY answers DESC;

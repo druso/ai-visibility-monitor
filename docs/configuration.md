@@ -154,7 +154,8 @@ domain_types:                                    # a maker of bicycles
 - **A type that isn't declared** is refused in `domain_types.csv` and in Configuration › Domain labels. One that the
   database already has is kept: its sites are third parties in the group `other`, without a role, and every start, the
   tick's summary and Configuration › Domain labels name it with its number of labels.
-- **A changed declaration** applies at the next start of each service; the next tick rebuilds the page types and owners.
+- **A changed declaration** applies at the next start of each service: a type's group to every figure, its role to new
+  answers. `python src/rebuild.py light` applies it to the past ones ([database.md](database.md#light-analysis)).
 
 **To rename or replace a type,** change it in `settings.yaml` and in `domain_types.csv`, deploy, then apply the file:
 
@@ -174,9 +175,9 @@ only in the database are never touched.
 
 ### Page-type words
 
-A page's type (`product`, `listing`, `article`…: [database.md](database.md#light-analyses)) is its format, and the same in
-every industry; the words that give it away are not. The core knows those that hold anywhere (`/products/…`, schema.org
-`Product` and `Offer`, "best", "vs"). `page_words` adds the industry's:
+A page's type (`product`, `listing`, `article`…: [database.md](database.md#light-analysis)) is its format, and the same
+in every industry; the words that give it away are not. The core knows those that hold anywhere (`/products/…`,
+schema.org `Product` and `Offer`, "best", "vs"). `page_words` adds the industry's:
 
 ```yaml
 page_words:

@@ -13,7 +13,7 @@ from dashboard.queries import configuration as qc
 from dashboard.queries import metrics as m
 from dashboard.queries import quality as qq
 from mcpserver import tools
-from storage import config_tables
+from storage import config_tables, false_matches
 
 F = m.Filters("oxylabs", "2026-11-08", 4)
 LUNA = "orchard_hall_luna"
@@ -108,11 +108,11 @@ def test_a_confirmed_false_match_applies_to_every_analysis(con):
     a1 = IDS["A1"]
     status = lambda: dict(con.execute("SELECT analysis, status FROM analysis_results WHERE answer_id = ?",
                                       (a1,)).fetchall())
-    assert config_tables.confirm_false_match(con, "test", "answer", a1, "Orchard Hall")
+    assert false_matches.confirm(con, "test", "answer", a1, "Orchard Hall")
     try:
         assert status() == {"orchard_hall": "false_match", LUNA: "false_match"}
     finally:
-        config_tables.confirm_false_match(con, "test", "answer", a1, "Orchard Hall", confirmed=False)
+        false_matches.confirm(con, "test", "answer", a1, "Orchard Hall", confirmed_=False)
     assert status() == {"orchard_hall": "ok", LUNA: "ok"}
 
 
