@@ -494,8 +494,12 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
     window has no counted run. A prompt switched off leaves both windows, so it isn't a
     change; a run of a few prompts only (`collect.py --prompts`) counts, so the others are reported.
 - **Actions:** one function per rule in `queries/actions.py` (`RULES`, with `STEPS`), texts in
-  `definitions.RULES`, levers in `config_tables.ACTION_DEFAULTS`: a test checks all four agree. Rules reading an LLM
-  analysis switch off under a perspective it is not about.
+  `definitions.RULES`, levers in `config_tables.ACTION_DEFAULTS`: a test checks all four agree. What a rule looks
+  for in an LLM analysis comes from the main analysis's report settings and schema, never from a name in the code
+  ([llm_analysis.md](llm_analysis.md#what-the-core-reads-in-an-analysis)). `rules_off(con, f)` lists the rules that are
+  off and why: nothing declared, a lever of 0, or an analysis that doesn't read pages or isn't about the perspective's
+  brand. The Actions and Methodology pages and the MCP server's `get_actions` say it; a new rule that can be off adds
+  its reason there.
 - **Examples:** `views/examples.py` and `queries/evidence.py` list the items behind a figure; other pages open it
   preset with `common.examples_button()`.
 - **Display gotchas:** a delta leads with its sign (`views.common.delta_text()`): Streamlit colours only a leading

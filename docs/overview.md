@@ -137,7 +137,7 @@ subdomains apart; a page counts once, under its main address, when several addre
   `explain.yaml`.
 - **Act:** **Actions** ranks what to do next by fixed rules (`dashboard/queries/actions.py`: pages to get onto, risks
   to counter, your pages to fix or strengthen, prompts where your site should be the source…), each with its
-  evidence, a suggested step and the figure that would show it worked. Actions are deterministic: SQL rules plus a
+  evidence, a suggested step and the figure that would show it worked, and the rules that are off with the reason. Actions are deterministic: SQL rules plus a
   score, no LLM call. They are computed for the selected window each time, no status is stored, and an action's id (a
   hash of its rule and subject) stays the same across windows.
 - **Operations:** **Pipeline** (the core's version, checks, start or pause, runs, source health per engine, costs,
