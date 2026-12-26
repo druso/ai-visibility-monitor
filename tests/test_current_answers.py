@@ -10,7 +10,7 @@ import analysis
 from collection import reading
 from conftest import DATABASES, database
 from dashboard.queries import answers, evidence, metrics, quality, seo, sources
-from extraction import store
+from extraction import parsers
 from storage import db, health
 from test_collection import SERP
 from test_extract import BASE, gemini
@@ -97,13 +97,13 @@ def test_a_reply_that_becomes_readable_or_no_longer_is(con, monkeypatch):
     odd = builders.received(con, collection, {"odd": True}, 1, "gemini")
     assert reading.read_received(con) == {"unreadable": 1}
     before = figures(con)
-    real = store.read
+    real = parsers.parse
 
     def newer(provider, engine, raw):
         if engine == "chatgpt":
             raise KeyError("a parser bug")
         return real(provider, engine, gemini(BASE) if raw == {"odd": True} else raw)
-    monkeypatch.setattr(store, "read", newer)
+    monkeypatch.setattr(parsers, "parse", newer)
     kept = con.execute("SELECT answer_id FROM replies WHERE id = ?", (lost,)).fetchone()[0]
     assert reading.read_again(con) == {"read": 1}                          # only what isn't read by today's parser
     assert reading.read_again(con, everything=True) == {"read": 19, "unreadable": 9}

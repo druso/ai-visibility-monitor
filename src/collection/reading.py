@@ -1,6 +1,8 @@
 """From a stored reply to an answer: extraction (extraction/store.py), then its brand mentions and light analyses, in
-one transaction. A reply waits as `received` until it is read; one that can't be becomes `unreadable`, with the reason,
-and is never bought again. Calls nothing outside the database."""
+one transaction. A reply waits as `received` until it is read; one the parser can't read becomes `unreadable`, with the
+reason, and is never bought again. Any other error (a lock, a brand deleted meanwhile) says nothing about the reply: it
+stays `received`, with the reason, and is read again at the next tick, until the provider's next collection opens. Calls
+nothing outside the database."""
 import traceback
 from collections import Counter
 
@@ -13,34 +15,64 @@ from storage import db
 WAITING = "EXISTS (SELECT 1 FROM reply_redirects x WHERE x.reply_id = r.id AND x.status = 'pending')"
 
 
-def read(con, reply, brands):
-    """Read one stored reply ({id, engine, provider}). Returns "read", "waiting" (for its redirects) or "unreadable".
-    One that had been read before and can't be now keeps its earlier answer. The caller commits."""
+def read(con, reply, brands, last=False):
+    """Read one stored reply ({id, engine, provider}). Returns "read", "waiting" (for its redirects), "unreadable", or
+    "not read" after an error that isn't the reply's: it is read again later, or, when this is the `last` try, is
+    unreadable too. One that had been read before keeps its earlier answer. The caller commits. Raises
+    db.TransactionLost, with nothing marked."""
     reply_id = reply["id"]
     try:
         with db.savepoint(con):
             answer_id = store.extract(con, reply_id, reply["engine"], reply["provider"], store.raw_reply(con, reply_id))
             if answer_id is None:
+                con.execute("UPDATE replies SET error = NULL WHERE id = ? AND status = 'received'", (reply_id,))
                 return "waiting"
             mentions.mentions(con, [answer_id], brands)
             mentions.object_brands(con, [answer_id], brands)
             light.answer(con, answer_id)
-    except Exception as e:   # a reply without an answer, or a parser that fails on it: the others go on
-        if not isinstance(e, Unreadable):
+        return "read"
+    except db.TransactionLost:
+        raise
+    except Unreadable as e:
+        if e.__cause__:   # the parser failed: where
             traceback.print_exc()
-        why = str(e) if isinstance(e, Unreadable) else f"parse: {type(e).__name__}: {e}"[:2000]
-        print(f"[{reply['provider']}] Reply {reply_id} can't be read: {why[:200]}. It is kept.")
-        con.execute("UPDATE replies SET status = 'unreadable', error = ? WHERE id = ? AND answer_id IS NULL",
-                    (why, reply_id))
-        return "unreadable"
-    return "read"
+        state, why, unread = "unreadable", str(e), "answer_id IS NULL"
+    except Exception as e:
+        traceback.print_exc()
+        state, why = "unreadable" if last else "not read", f"{type(e).__name__}: {e}"[:2000]
+        unread = "status = 'received'"
+    print(f"[{reply['provider']}] Reply {reply_id} {'not read yet' if state == 'not read' else 'can not be read'}: "
+          f"{why[:200]}. It is kept.")
+    con.execute(f"UPDATE replies SET status = ?, error = ? WHERE id = ? AND {unread}",
+                ("received" if state == "not read" else state, why, reply_id))
+    return state
+
+
+def _stored(con, collection_ids=None):
+    """The replies stored and not read yet, but those whose redirects are still to be looked up."""
+    where = "" if collection_ids is None else f"AND r.collection_id IN ({','.join('?' * len(collection_ids))}) "
+    return con.execute("SELECT r.id, r.engine, c.provider FROM replies r JOIN collections c ON c.id = r.collection_id "
+                       f"WHERE r.status = 'received' AND NOT {WAITING} {where}ORDER BY r.id",
+                       collection_ids or []).fetchall()
+
+
+def read_last(con, collection_ids):
+    """The last try for what these collections have stored and not read. The caller commits."""
+    rows = _stored(con, collection_ids)
+    brands = load_brands(con) if rows else None
+    for r in rows:
+        read(con, r, brands, last=True)
+
+
+def not_read(con):
+    """How many stored replies the last try to read met an error on (read())."""
+    return con.execute("SELECT COUNT(*) FROM replies WHERE status = 'received' AND error IS NOT NULL").fetchone()[0]
 
 
 def read_received(con):
     """Read every reply that is stored and not read, except those whose redirects are still to be looked up. Commits
     per reply. Returns the counts."""
-    rows = con.execute("SELECT r.id, r.engine, c.provider FROM replies r JOIN collections c ON c.id = r.collection_id "
-                       f"WHERE r.status = 'received' AND NOT {WAITING} ORDER BY r.id").fetchall()
+    rows = _stored(con)
     counts, brands = Counter(), load_brands(con) if rows else None
     for r in rows:
         counts[read(con, r, brands)] += 1

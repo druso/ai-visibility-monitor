@@ -102,17 +102,26 @@ def open_collections(con, providers, kind, due_at, prompt_numbers=None, dry_run=
 
 
 def close_older(con, provider, collection_id):
-    """What the provider's collections before this one still wait for is given up: questions not sent, and redirects
-    not looked up, whose answers are written without them. A question already sent is still received."""
+    """What the provider's collections before this one still wait for is given up: questions not sent, redirects not
+    looked up, whose replies are read without them, and replies that an error kept from being read, after a last try. A
+    question already sent is still received. The caller commits."""
     older = [r[0] for r in con.execute("SELECT id FROM collections WHERE provider = ? AND id < ?",
                                        (provider, collection_id))]
     if not older:
         return
-    con.execute(f"UPDATE replies SET status = 'failed', error = CASE WHEN error IS NULL THEN '{NOT_SENT}' "
-                f"ELSE '{NOT_SENT}; last attempt: ' || error END "
-                f"WHERE status = 'queued' AND collection_id IN ({_marks(older)})", older)
-    redirects.give_up(con, "not looked up before the next collection", older)
+    fail_unsent(con)
+    for _ in range(2):   # a reply never read before can turn out to have redirects
+        redirects.give_up(con, "not looked up before the next collection", older, last=True)
+        reading.read_last(con, older)
     end(con)
+
+
+def fail_unsent(con):
+    """A question still queued in a collection that isn't its provider's latest is never sent: `failed`. Returns how
+    many. The caller commits."""
+    return con.execute(f"UPDATE replies SET status = 'failed', error = CASE WHEN error IS NULL THEN '{NOT_SENT}' "
+                       f"ELSE '{NOT_SENT}; last attempt: ' || error END "
+                       f"WHERE status = 'queued' AND collection_id NOT IN {LATEST}").rowcount
 
 
 def end(con):
@@ -147,8 +156,8 @@ def submit_queued(con, provider):
     provider refuses uses one. Returns how many used one: sent or refused."""
     rows = con.execute("SELECT r.id, r.engine, r.location, r.attempts + 1 AS attempts, p.text, c.provider, "
                        "1 AS latest FROM replies r JOIN collections c ON c.id = r.collection_id "
-                       "JOIN prompts p ON p.id = r.prompt_id WHERE c.provider = ? AND r.status = 'queued' ORDER BY r.id",
-                       (provider,)).fetchall()
+                       "JOIN prompts p ON p.id = r.prompt_id WHERE c.provider = ? AND r.status = 'queued' "
+                       f"AND c.id IN {LATEST} ORDER BY r.id", (provider,)).fetchall()
     con.commit()   # no transaction while the provider is called (docs/development.md, "Database code")
     if not rows:
         return 0
@@ -288,8 +297,9 @@ def received(con, row, data, error, brands):
 
 
 def expire(con):
-    """A reply the provider hasn't given config.REPLY_WAIT_S after it was sent counts as a failed attempt, whether its
-    provider can be polled or not. Commits. Returns how many."""
+    """What ends whether its provider can be asked or not. A reply it hasn't given config.REPLY_WAIT_S after it was sent
+    counts as a failed attempt; a question queued again by hand while the next collection opened fails (fail_unsent()).
+    Commits. Returns how many."""
     rows = [r for r in con.execute(
         "SELECT r.id, r.engine, r.attempts, r.submitted_at, c.provider, "
         f"CASE WHEN c.id IN {LATEST} THEN 1 ELSE 0 END AS latest "
@@ -299,9 +309,10 @@ def expire(con):
         _attempt_failed(con, row, f"no reply {config.REPLY_WAIT_S // 3600} h after it was sent")
     if rows:
         print(f"{len(rows)} replies given up: nothing {config.REPLY_WAIT_S // 3600} h after they were sent.")
-        end(con)
+    unsent = fail_unsent(con)
+    end(con)
     con.commit()
-    return len(rows)
+    return len(rows) + unsent
 
 
 def age_s(ts):

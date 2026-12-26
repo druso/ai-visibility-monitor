@@ -113,8 +113,8 @@ def extract(con, reply_id, engine, provider, raw):
     """Read one stored reply and write what it holds as a new answer, the one that counts from now on: text, sources
     (one per page) and their quotes, organic results, products and offers, ads, places, search queries, what the reply
     doesn't tell, and any new page. An answer read from it before stays as it is. Returns the new answer's id, or None
-    while redirects are still to be looked up: nothing is then written but those redirects. Raises when the reply can't
-    be read (extraction.read()). The caller commits."""
+    while redirects are still to be looked up: nothing is then written but those redirects. Raises Unreadable when the
+    reply can't be read (extraction.read()). The caller commits."""
     answer = _follow_redirects(con, reply_id, read(provider, engine, raw))
     if answer is None:
         return None

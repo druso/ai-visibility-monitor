@@ -1,5 +1,7 @@
 """Collections and their replies, from opening to their end (docs/database.md, "Reply"): sent, polled, stored, read and
 ended through each provider's adapter, with the connectors faked: no API calls. Run with:  .venv/bin/pytest"""
+import gzip
+import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -10,11 +12,15 @@ import requests
 
 import collect
 import config
+import rebuild
+import tick
+from analysis import light
 from collection import reading, replies
+from common.brands import load_brands
 from connectors import brightdata, oxylabs, retry
 from conftest import DATABASES, database
 from dashboard.queries import metrics, ops
-from extraction import store
+from extraction import parsers, store
 from storage import alerts, config_tables, db, retries
 from test_extract import BASE, gemini
 
@@ -239,13 +245,13 @@ def test_an_incomplete_ai_overview_is_collected_again_and_its_last_reply_kept(co
 
 
 def test_a_reply_the_parser_crashes_on_is_kept_and_read_once_it_is_fixed(con, oxy, monkeypatch):
-    real = store.read
+    real = parsers.parse
 
     def broken(provider, engine, raw):
         if engine == "chatgpt":
             raise KeyError("a parser bug")
         return real(provider, engine, raw)
-    monkeypatch.setattr(store, "read", broken)
+    monkeypatch.setattr(parsers, "parse", broken)
     collection_id = open_one(con)
     assert work(con) == (4, 0) and ended(con, collection_id)
     status, error = state(con, collection_id, "chatgpt")
@@ -254,7 +260,7 @@ def test_a_reply_the_parser_crashes_on_is_kept_and_read_once_it_is_fixed(con, ox
     assert one(con, "SELECT raw_json FROM replies WHERE engine = 'chatgpt'") is not None
     work(con)
     assert oxy.sent.count("chatgpt") == 1                          # never bought again
-    monkeypatch.setattr(store, "read", real)
+    monkeypatch.setattr(parsers, "parse", real)
     assert reading.read_again(con) == {"read": 1}
     assert state(con, collection_id, "chatgpt") == ("read", None)
 
@@ -315,6 +321,29 @@ def test_an_older_collection_buys_nothing_more(con, oxy):
     assert state(con, first, "google_ai_overview") == ("read", None) and ended(con, first)
 
 
+def test_opening_a_collection_is_all_or_nothing(con, oxy, monkeypatch):
+    """A failure at the last step of closing the older one leaves both as they were."""
+    oxy.answers.update(chatgpt=None, google_ai_mode=AI_MODE_REDIRECT)
+    first = open_one(con)
+    work(con)
+    con.execute("UPDATE replies SET status = 'queued', answer_id = NULL WHERE engine = 'gemini'")
+    con.commit()
+    everything = lambda: [[tuple(r) for r in con.execute(f"SELECT * FROM {t} ORDER BY 1, 2")] for t in (   # noqa: E731
+        "collections", "replies", "reply_redirects", "answers", "sources", "mentions")]
+    before = everything()
+
+    def crash(c):
+        assert state(c, first, "google_ai_mode")[0] == "read"   # everything is done by now
+        raise RuntimeError("the disk is full")
+    with monkeypatch.context() as m:
+        m.setattr(replies, "end", crash)
+        with pytest.raises(RuntimeError):
+            open_one(con, 9)
+    con.rollback()
+    assert everything() == before
+    assert open_one(con, 9) and state(con, first, "google_ai_mode") == ("read", None)
+
+
 def test_another_providers_collection_closes_nothing(con, oxy, monkeypatch):
     first = open_one(con)
     monkeypatch.setattr(brightdata, "authorize", lambda: True)
@@ -355,6 +384,166 @@ def test_a_failed_reply_of_an_older_collection_is_refused(con, oxy):
     with pytest.raises(config_tables.ConfigError, match="oxylabs collection of 2026-11-02.*a later one has started"):
         retries.retry_replies(con, "Sam", ids)
     assert {s for s, _ in state(con, first).values()} == {"failed"}
+
+
+def test_only_replies_still_failed_are_queued_again_and_logged(con, oxy, monkeypatch):
+    """Someone else can have queued one between the check and the change: it keeps the attempts it has used since."""
+    first = open_one(con)
+    con.execute("UPDATE replies SET status = 'failed', attempts = 3, error = 'boom'")
+    con.commit()
+    a, b, *_ = [r[0] for r in con.execute("SELECT id FROM replies ORDER BY id")]
+    real, logged = config_tables.log, []
+
+    def log(c, editor, table, key, *more):
+        if not logged:
+            c.execute("UPDATE replies SET status = 'pending', attempts = 1 WHERE id = ?", (b,))
+        logged.append(key)
+        real(c, editor, table, key, *more)
+    monkeypatch.setattr(config_tables, "log", log)
+    assert retries.retry_replies(con, "Sam", [a, b]) == 1 and logged == [a]
+    assert tuple(con.execute("SELECT status, attempts FROM replies WHERE id = ?", (b,)).fetchone()) == ("pending", 1)
+    assert one(con, "SELECT COUNT(*) FROM config_changes WHERE table_name = 'replies'") == 1 and ended(con, first) is False
+
+
+@pytest.mark.parametrize("key", [True, False], ids=["key", "no key"])
+def test_a_reply_queued_by_hand_while_the_next_collection_opens_is_not_sent(con, oxy, key):
+    """It ends instead, and with it its collection, whether the provider can be asked or not."""
+    first = open_one(con)
+    work(con)
+    second = open_one(con, 9)
+    con.execute("UPDATE collections SET ended_at = NULL WHERE id = ?", (first,))
+    con.execute("UPDATE replies SET status = 'queued', attempts = 0, error = 'boom', answer_id = NULL "
+                "WHERE collection_id = ? AND engine = 'gemini'", (first,))
+    con.commit()
+    oxy.sent.clear()
+    if key:
+        assert replies.submit_queued(con, "oxylabs") == 4 and sorted(oxy.sent) == sorted(config.ENGINES)
+        assert state(con, first, "gemini") == ("queued", "boom")
+    assert replies.poll_pending(con, ["oxylabs"] if key else [], 1)[0] == (5 if key else 1)
+    assert state(con, first, "gemini") == ("failed", "not sent before the next collection; last attempt: boom")
+    assert ended(con, first) and ended(con, second) is key
+
+
+# ---- An error that isn't the reply's --------------------------------------------------------------------------------
+
+TABLES = ("answers", "sources", "mentions", "pages", "quotes", "answer_facts", "source_facts")
+
+
+def counts(con):
+    """The rows a reading writes, the search index included."""
+    found = one(con, "SELECT COUNT(*) FROM answers_fts") if isinstance(con, sqlite3.Connection) else 0
+    return {t: one(con, f"SELECT COUNT(*) FROM {t}") for t in TABLES} | {"found": found}
+
+
+def stored(con, *engines, day=2, **more):
+    """A collection under way with one stored reply per engine; their ids."""
+    collection_id = builders.collection(con, f"2026-11-{day:02}", ended_at=None)
+    ids = [builders.received(con, collection_id, gemini(BASE), 1, e, **more) for e in engines]
+    con.commit()
+    return collection_id, ids
+
+
+@pytest.fixture
+def light_fails():
+    real = light.answer
+
+    def broken(con, answer_id):
+        if one(con, "SELECT r.engine FROM answers a JOIN replies r ON r.id = a.reply_id WHERE a.id = ?",
+               answer_id) == "gemini":
+            raise RuntimeError("deadlock detected")
+        real(con, answer_id)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(light, "answer", broken)
+        yield m
+
+
+def test_a_brand_deleted_during_the_poll_costs_no_reply(con):
+    """The brands were loaded before: naming a deleted one breaks a key. The next tick reads the reply without it."""
+    collection_id, (reply_id,) = stored(con, "chatgpt")
+    brands = load_brands(con)
+    con.commit()
+    con.execute("DELETE FROM mentions WHERE brand_id IN (SELECT id FROM brands WHERE name = 'Rosewood Gardens')")
+    con.execute("DELETE FROM brands WHERE name = 'Rosewood Gardens'")
+    con.commit()
+    row = {"id": reply_id, "engine": "chatgpt", "provider": "oxylabs"}
+    assert reading.read(con, row, brands) == "not read"
+    con.commit()
+    status, error = state(con, collection_id, "chatgpt")
+    assert status == "received" and "foreign key" in error.lower()
+    assert replies.end(con) == [] and reading.not_read(con) == 1
+    assert reading.read_received(con) == {"read": 1} and state(con, collection_id, "chatgpt") == ("read", None)
+    assert [r[0] for r in con.execute("SELECT b.name FROM mentions m JOIN brands b ON b.id = m.brand_id")] == [
+        "Orchard Hall"]
+
+
+def test_a_failure_halfway_leaves_nothing_of_the_answer_and_the_others_are_read(con, light_fails):
+    collection_id, _ = stored(con, "gemini")
+    before = counts(con)
+    assert reading.read_received(con) == {"not read": 1} and counts(con) == before
+    assert state(con, collection_id) == {"gemini": ("received", "RuntimeError: deadlock detected")}
+    other, _ = stored(con, "gemini", "chatgpt", "google_ai_mode", day=3)
+    assert reading.read_received(con) == {"not read": 2, "read": 2}
+    assert state(con, other, "google_ai_mode") == ("read", None) and one(con, "SELECT COUNT(*) FROM answers") == 2
+    light_fails.undo()
+    assert reading.read_received(con) == {"read": 2} and reading.not_read(con) == 0
+    assert state(con, collection_id, "gemini") == ("read", None)
+
+
+def test_the_tick_ends_as_an_error_until_the_reply_is_read(con, oxy, light_fails, monkeypatch):
+    monkeypatch.setattr(tick.jobqueue, "TASKS", {})
+    monkeypatch.setattr(tick, "FAILED", [])
+    tick.mark_collection(con, datetime.now(timezone.utc))   # none is due
+    stored(con, "gemini")
+    assert "reading replies: ERROR, 1 wait for the next tick" in tick.tick(con, False)
+    assert tick.FAILED == ["reading replies"]
+    light_fails.undo()
+    tick.FAILED.clear()
+    assert "reading replies: ERROR" not in tick.tick(con, False) and tick.FAILED == []
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_the_next_collection_is_the_last_try(con, oxy, light_fails, fixed):
+    """What still fails then is unreadable, with its reason, so that the older collection ends; the raw reply stays."""
+    collection_id, (reply_id,) = stored(con, "gemini")
+    assert reading.read_received(con) == {"not read": 1}
+    if fixed:
+        light_fails.undo()
+    open_one(con, 9)
+    assert ended(con, collection_id) and state(con, collection_id, "gemini") == (
+        ("read", None) if fixed else ("unreadable", "RuntimeError: deadlock detected"))
+    light_fails.undo()
+    assert reading.read_again(con) == ({} if fixed else {"read": 1})
+
+
+def test_reading_again_with_an_error_leaves_the_earlier_answer(con, light_fails):
+    collection_id, (bad, unreadable) = stored(con, "gemini", "chatgpt")
+    light_fails.undo()
+    con.execute("UPDATE replies SET raw_json = ? WHERE id = ?", (gzip.compress(b"{}"), unreadable))
+    assert reading.read_received(con) == {"read": 1, "unreadable": 1}
+    before = [tuple(r) for r in con.execute("SELECT id, status, answer_id, error FROM replies ORDER BY id")]
+    rows = counts(con)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(light, "answer", lambda c, i: 1 / 0)
+        m.setattr(reading, "parser_version", lambda *a: "newer")
+        assert reading.read_again(con) == {"not read": 1, "unreadable": 1}
+    assert [tuple(r) for r in con.execute("SELECT id, status, answer_id, error FROM replies ORDER BY id")] == before
+    assert counts(con) == rows
+
+
+def test_a_lost_transaction_marks_nothing(con, monkeypatch):
+    """The database took back everything since the last commit: reading stops there, and the reply is read next time."""
+    collection_id, _ = stored(con, "gemini")
+
+    def lost(c, *a):
+        c.execute("ROLLBACK")
+        raise RuntimeError("connection lost")
+    with monkeypatch.context() as m:
+        m.setattr(reading.mentions, "mentions", lost)
+        with pytest.raises(db.TransactionLost, match="RuntimeError: connection lost"):
+            reading.read_received(con)
+    con.rollback()
+    assert state(con, collection_id) == {"gemini": ("received", None)}
+    assert reading.read_received(con) == {"read": 1}
 
 
 # ---- Killed in between ----------------------------------------------------------------------------------------------
@@ -411,6 +600,25 @@ def test_resume_goes_on_with_what_is_under_way(con, oxy, monkeypatch, capsys):
     for bad in (["--prompts", "1"], ["--dry-run"]):
         with pytest.raises(SystemExit):
             run_cli(con, monkeypatch, "--resume", *bad)
+
+
+def test_by_hand_a_reply_not_read_is_an_error_too(con, oxy, light_fails, monkeypatch, capsys):
+    """For collect.py, and for rebuild.py extract, which leaves the answer it had."""
+    stored(con, "gemini")
+    with pytest.raises(SystemExit, match="1 stored replies met an error"):
+        run_cli(con, monkeypatch, "--resume")
+    light_fails.undo()
+    run_cli(con, monkeypatch, "--resume")
+    assert ended(con, 1)
+    con.commit()
+    monkeypatch.setattr(sys, "argv", ["rebuild.py", "extract", "--all"])
+    rebuild.main()
+    monkeypatch.setattr(light, "answer", lambda c, i: 1 / 0)
+    with pytest.raises(SystemExit, match="keep the answer they had"):
+        rebuild.main()
+    assert "Stored replies: not read 1" in capsys.readouterr().out
+    assert one(con, "SELECT COUNT(*) FROM answers") == 2
+    assert one(con, "SELECT answer_id FROM replies") == one(con, "SELECT MAX(id) FROM answers")
 
 
 def test_a_new_one_says_how_many_questions_it_ends(con, oxy, monkeypatch, capsys):

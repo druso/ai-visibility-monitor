@@ -141,6 +141,40 @@ def test_google_refusing_without_oxylabs_uses_no_attempt(con, refusal):
     assert len(direct.calls) == 1 and all(s[2] == 0 for s in states(con, 1) + states(con, 2))
 
 
+def next_opened(con):
+    """The provider's next collection has opened; then an answer of the first one arrives, as reply 4 (3 is the new
+    one's), with two redirects."""
+    con.execute("UPDATE replies SET status = 'failed'")
+    con.execute("DELETE FROM reply_redirects")
+    later = builders.collection(con, "2026-11-17", ended_at=None)
+    for collection in (later, 1):
+        builders.received(con, collection, MIXED, engine="google_ai_mode", prompt=2)
+    con.commit()
+    assert reading.read_received(con) == {"waiting": 2}
+
+
+def test_an_answer_arriving_after_the_next_collection_opened_waits_for_no_route(con):
+    """Its redirects are given up when they can't be looked up, so its collection ends; the latest one's still wait."""
+    next_opened(con)
+    refusal = Direct({A: {"status": 429}, B: {"status": 429}})
+    assert redirects.resolve(con, direct=refusal) == {"left": 2}
+    assert [s[1:] for s in states(con, 4)] == [("given_up", 0)] * 2 and urls_of(con, 4) == [REAL]
+    assert "next collection has started" in one(con, "SELECT MIN(error) FROM reply_redirects WHERE reply_id = 4")
+    assert [s[1:] for s in states(con, 3)] == [("pending", 0)] * 2 and replies.end(con) == [1]
+
+
+def test_a_late_answers_failing_lookups_keep_their_attempts(con):
+    """One per tick: its collection ends after MAX_ATTEMPTS ticks at most, and no source is lost sooner."""
+    next_opened(con)
+    con.execute("DELETE FROM reply_redirects WHERE reply_id = 3")
+    direct = Direct({A: to(PAGE_A), B: {"status": 200}})
+    for attempt in range(1, redirects.MAX_ATTEMPTS + 1):
+        assert replies.end(con) == []
+        redirects.resolve(con, direct=direct)
+        assert states(con, 4)[1][2] == attempt
+    assert states(con, 4)[1][1] == "failed" and urls_of(con, 4) == [PAGE_A, REAL] and replies.end(con) == [1]
+
+
 def test_oxylabs_takes_over_when_google_refuses(con, monkeypatch):
     monkeypatch.setattr(oxylabs, "authorize", lambda: True)
 

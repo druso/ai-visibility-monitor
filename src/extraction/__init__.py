@@ -22,10 +22,15 @@ def declared():
 
 
 def read(provider, engine, raw):
-    """The Answer a reply holds. Raises when it can't be read: whatever the parser raises, or Unreadable for a reply
-    without the text it should have. Only an AI Overview can have none and be read: Google doesn't show one for every
-    search, and its organic results tell that the page was there."""
-    answer = parsers.parse(provider, engine, raw)
+    """The Answer a reply holds. Raises Unreadable when it can't be read: the parser fails on it, or it lacks the text
+    it should have. Only an AI Overview can have none and be read: Google doesn't show one for every search, and its
+    organic results tell that the page was there."""
+    try:
+        answer = parsers.parse(provider, engine, raw)
+    except Unreadable:
+        raise
+    except Exception as e:
+        raise Unreadable(f"parse: {type(e).__name__}: {e}"[:2000]) from e
     if not answer.has_answer:
         if engine != "google_ai_overview":
             raise Unreadable("the reply has no answer text")

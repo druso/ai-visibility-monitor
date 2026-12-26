@@ -317,7 +317,7 @@ A brand rename updates `domain_labels.brand`. Past LLM results keep the old name
 | Table | One row per | Main columns |
 |---|---|---|
 | `collections` | provider × kind × time it stands for | `provider` (`oxylabs`, `brightdata`), `due_at`, `kind` (`scheduled`, `manual`), `started_at`, `ended_at` (NULL = under way) |
-| `replies` | prompt × engine × location × sample in a collection | `collection_id`, `prompt_id`, `engine` (`chatgpt`, `gemini`, `google_ai_overview`, `google_ai_mode`), `location` (country code), `sample_no`, `status` ([Reply](#reply)), `attempts` (times sent), `error` (why the last attempt failed, or why it can't be read), `request_id` (provider job id), `submitted_at`, `received_at`, `raw_json`, `cost` and `cost_unit` (`USD`, `credits`: every finished attempt, at the price of its day; empty until one finishes; [deployment.md](deployment.md#spending)), `answer_id` (the answer that counts; NULL = none) |
+| `replies` | prompt × engine × location × sample in a collection | `collection_id`, `prompt_id`, `engine` (`chatgpt`, `gemini`, `google_ai_overview`, `google_ai_mode`), `location` (country code), `sample_no`, `status` ([Reply](#reply)), `attempts` (times sent), `error` (why the last attempt failed, or why it can't be read or isn't yet), `request_id` (provider job id), `submitted_at`, `received_at`, `answer_id` (the answer that counts; NULL = none), `raw_json`, `cost` and `cost_unit` (`USD`, `credits`: every finished attempt, at the price of its day; empty until one finishes; [deployment.md](deployment.md#spending)) |
 | `reply_redirects` | Google redirect (`google.com/goto`) among a reply's sources | `id`, `reply_id`, `url` (the redirect), `target` (the page it leads to), `status` (`pending`, `resolved`, `failed` = no attempt left, `given_up` = not looked up: forbidden by the settings, or the next collection started), `attempts`, `error`, `cost` (USD, lookups through Oxylabs), `checked_at`. Unique: `reply_id`, `url`. Added when the reply is first read, looked up by `collection/redirects.py`, never deleted: the raw reply has only the redirect ([development.md](development.md#extraction)) |
 | `scheduler_state` | recurring task, or state the pipeline keeps | `task`, `last_started` (when it last ran), `version` (text or JSON); the rows are below |
 
@@ -341,9 +341,9 @@ written by `collection/`):
 |---|---|
 | `queued` | To be sent. `error` says why the last attempt failed, or "submit: …" when the provider couldn't be reached (no attempt used; the next tick sends it) |
 | `pending` | Sent, waiting for the provider |
-| `received` | Stored, and not read yet: normally for an instant. An AI Mode reply stays here while its redirects are looked up, one whose process was killed until the next tick reads it |
+| `received` | Stored, and not read yet: normally for an instant. An AI Mode reply stays here while its redirects are looked up, one whose process was killed until the next tick reads it. With an `error`: the last try to read it met one that isn't the reply's fault (a deadlock, say); the next tick tries again |
 | `read` | It has an answer (`answer_id`) |
-| `unreadable` | Stored, and no answer could be read from it: `error` says why ("parse: …", the parser fails on it; "AI Overview not loaded"; "the reply has no answer text"; "the reply has neither an AI Overview nor organic results"). Paid, so never sent again: a fixed parser reads it ([development.md](development.md#extraction)) |
+| `unreadable` | Stored, and no answer could be read from it: `error` says why ("parse: …", the parser fails on it; "AI Overview not loaded"; "the reply has no answer text"; "the reply has neither an AI Overview nor organic results"; or the error it still met when the provider's next collection started). Paid, so never sent again: a fixed parser reads it ([development.md](development.md#extraction)) |
 | `failed` | The provider gave nothing to keep in `config.MAX_ATTEMPTS` attempts, or it wasn't sent before the provider's next collection |
 
 - **An attempt fails** when the provider refuses the question or reports a failed job; when its polls keep failing for
@@ -351,10 +351,11 @@ written by `collection/`):
   sent, whatever the polls say; and for an AI Overview that Google hadn't loaded or showed only part of ([Google answer
   text](#google-answer-text-oxylabs)). The reply is then `queued` again, or `failed` after the last attempt.
 - **Only a provider's latest collection sends.** When its next one starts, what the older ones haven't sent is `failed`
-  ("not sent before the next collection"), and the redirects still waiting are given up, so their replies are read
-  without them. What was already sent is still received, for as long as any reply may take.
+  ("not sent before the next collection"), the redirects still waiting are given up, so their replies are read without
+  them, and what an error kept from being read is tried a last time. What was already sent is still received, for as
+  long as any reply may take; its redirects then wait only while they can be looked up.
 - **By hand**, a `failed` reply of the latest collection can be sent again (Pipeline page). Its answer joins the
-  collection's figures; `ended_at` stays.
+  collection's figures; `ended_at` stays. If the next collection starts before it is sent, it is `failed` again.
 
 **Extracted.** Written by `extraction.store.extract()` (see above): an answer and its parts, in one transaction with its
 brand mentions and light analyses.

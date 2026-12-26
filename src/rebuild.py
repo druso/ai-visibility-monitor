@@ -71,6 +71,8 @@ def main():
             con.commit()
         print(("Stored replies, would be: " if args.dry_run else "Stored replies: ")
               + (", ".join(f"{k} {v}" for k, v in counts.items()) or "nothing to do") + f" ({db.location()})")
+        if counts["not read"]:
+            raise SystemExit("Some met an error (tracebacks above) and keep the answer they had: run it again.")
     if args.cmd == "mentions":
         n, v, o = mentions.mentions(con), mentions.page_mentions(con), mentions.object_brands(con)
         con.commit()

@@ -61,6 +61,9 @@ def collect(con, args):
     redirects.resolve(con)
     replies.end(con)
     con.commit()
+    if n := reading.not_read(con):
+        raise SystemExit(f"{n} stored replies met an error while they were read (tracebacks above): the next tick, or "
+                         "--resume, reads them again.")
 
 
 def _numbers(prompts):

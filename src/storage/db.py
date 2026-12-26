@@ -90,20 +90,29 @@ def connect_readonly(path=None):
 _savepoints = itertools.count(1)
 
 
+class TransactionLost(Exception):
+    """An error took the whole transaction with it, not only a savepoint: the connection dropped, or SQLite rolled back
+    by itself (a full disk). What wasn't committed is gone, so nothing may go on as if it were there."""
+
+
 @contextmanager
 def savepoint(con):
     """Run a block in a savepoint: its writes stay if it succeeds, and only they are rolled back if it raises (the
-    exception is re-raised). The transaction around it is the caller's to commit. On SQLite a savepoint opened outside
-    a transaction would become the transaction, and its release a commit, so one is begun first."""
+    exception is re-raised). The transaction around it is the caller's to commit. Raises TransactionLost instead when
+    the savepoint is gone too. On SQLite a savepoint opened outside a transaction would become the transaction, and its
+    release a commit, so one is begun first."""
     if isinstance(con, sqlite3.Connection) and not con.in_transaction:
         con.execute("BEGIN")
     name = f"sp_{next(_savepoints)}"
     con.execute(f"SAVEPOINT {name}")
     try:
         yield
-    except BaseException:
-        con.execute(f"ROLLBACK TO SAVEPOINT {name}")
-        con.execute(f"RELEASE SAVEPOINT {name}")
+    except BaseException as e:
+        try:
+            con.execute(f"ROLLBACK TO SAVEPOINT {name}")
+            con.execute(f"RELEASE SAVEPOINT {name}")
+        except Exception:
+            raise TransactionLost(f"{type(e).__name__}: {e}") from e
         raise
     con.execute(f"RELEASE SAVEPOINT {name}")
 

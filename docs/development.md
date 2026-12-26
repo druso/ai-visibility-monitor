@@ -124,7 +124,8 @@ export](#loading-an-older-export)).
   hand: it holds the answer that counts of each reply. A figure adds `ended_at IS NOT NULL`. The same test names the few
   modules that read the tables themselves; those that need every question, whatever became of it, take
   `storage.health.QUESTIONS`.
-- `db.savepoint(con)` runs a block whose writes are rolled back alone if it raises (used for per-item guards).
+- `db.savepoint(con)` runs a block whose writes are rolled back alone if it raises (used for per-item guards). It raises
+  `db.TransactionLost` instead when the whole transaction is gone (a dropped connection).
   `db.pipeline(con)` batches many writes into few round trips on Postgres.
 - **No transaction is open while the code waits** on anything outside the database: a provider, a page, an LLM, a pool
   of calls, a pause. On Postgres any `SELECT` opens one, and it keeps its locks until the next commit: a slow provider
@@ -151,9 +152,9 @@ export](#loading-an-older-export)).
 - **No migrations.** Applying the schema adds the tables, views and indexes a database lacks (`CREATE … IF NOT EXISTS`)
   and never changes a table it has. A release that changes one starts from an empty database: an older one is refused
   before anything is written to it, and [its export loaded](#loading-an-older-export). `db.ensure_schema()` knows it by
-  its shape, a column every earlier release had, not by its version, which may have been deleted to [apply the schema
-  again](deployment.md#upgrading-the-schema). So a change to an existing table also makes that check tell the table of
-  before apart.
+  the table `responses`, which every earlier release had, not by its version, which may have been deleted to [apply the
+  schema again](deployment.md#upgrading-the-schema). So a change to an existing table also makes that check tell the
+  table of before apart.
 - A view the Postgres schema recreates loses its grants: re-grant it in `schema_pg.sql`
   ([mcp.md](mcp.md#the-database-roles)).
 - Values from a DataFrame row are numpy types: cast them (`int()`, `float()`) before passing them as SQL parameters.
@@ -167,7 +168,9 @@ What each state of a reply means: [database.md](database.md#reply).
   × location × sample. The provider's earlier collections give up what they still wait for (`close_older()`). The tick
   opens `scheduled` ones, for a slot; `collect.py` a `manual` one, dated now, so on a scheduled day both are made and
   both count. The same provider, kind and time is never opened twice.
-- **Sending** (`submit_queued()`): what is `queued` in the provider's latest collection, for the first time or again.
+- **Sending** (`submit_queued()`): what is `queued` in the provider's latest collection, for the first time or again. A
+  question of an older one, queued by hand while the next collection opened, isn't sent: every poll fails such ones
+  (`fail_unsent()`).
 - **Polling** (`poll_pending()`): every reply under way, whatever its collection, every `POLL_EVERY_S`; the tick for
   `TICK["collect_poll_s"]`, `collect.py` for up to `POLL_TIMEOUT_S` (4 h). Two limits: polls that keep failing (network,
   429/5xx) for `config.POLL_ERROR_GRACE_S` (2 h) after it was sent, and `config.REPLY_WAIT_S` (24 h) for any reply, also
@@ -180,9 +183,14 @@ What each state of a reply means: [database.md](database.md#reply).
   error)]`. Oxylabs: one job per row, 8 in parallel. Bright Data: one snapshot per engine per `BATCH` prompts.
 - **Stored, then read.** `received()` commits the raw reply before anything reads it, so a killed process or a parser
   that fails never loses it or buys it again. `reading.read()` is the one place collection calls extraction and
-  analysis: `extract()`, then brand matches and light analyses for that answer, in one savepoint. A reply that can't be
-  read is `unreadable`, and the others go on. `read_received()`, at the start of every tick, reads what a killed one
-  left.
+  analysis: `extract()`, then brand matches and light analyses for that answer, in one savepoint. A reply the parser
+  can't read (`extraction.Unreadable`) is `unreadable`, and the others go on.
+- **An error that isn't the reply's** (a deadlock, a brand deleted since the brands were loaded, a bug after the parser)
+  leaves it `received`, with the reason in `error` and nothing of the answer, and the tick ends as an error.
+  `read_received()`, at the start of every tick, reads it again, and what a killed process left. The provider's next
+  collection is the last try (`read_last()`): what still fails then is `unreadable`, so its collection can end. A reply
+  that had been read before keeps its answer. After `db.TransactionLost` nothing is marked: the error ends the process,
+  and the next tick reads the reply.
 - **Ending** (`end()`): run after every step that can finish a reply; it sets `ended_at` once none is `queued`,
   `pending` or `received`. Figures and LLM analyses take a collection from then on.
 - **An unreachable provider** leaves rows `queued`/`pending` without using an attempt. A rejected key or a used-up
@@ -237,12 +245,14 @@ stores an `Answer` and knows no provider.
   tick (up to `TICK["redirects_s"]`) and by `collect.py`, looks them up, newest replies first: a direct GET that reads
   only `Location`, and Oxylabs' page endpoint, in the order `REDIRECTS["proxy"]` gives. One attempt per call,
   `MAX_ATTEMPTS` in all, then `failed`. Once a reply's redirects are all looked up it is read, once, with the pages they
-  lead to. When no route can be used, it stops without using an attempt, and they wait.
+  lead to. When no route can be used, it stops without using an attempt, and they wait for the next call.
 - **A redirect not looked up is `given_up`,** and its reply read without that source: at once while
   `REDIRECTS["obey_robots"]` is on, since Google's robots.txt disallows them
-  ([configuration.md](configuration.md#proxy-and-robotstxt)), else when the provider's next collection starts. When
-  every page a reply cites is a redirect without a page, `not_told` says that it doesn't tell its cited pages, so it is
-  in no citation figure instead of counting as an answer that cites nothing.
+  ([configuration.md](configuration.md#proxy-and-robotstxt)), else when the provider's next collection starts. A reply
+  that arrives after that start has no such moment to wait for: its redirects are given up as soon as no route can be
+  used, and a lookup that fails keeps its `MAX_ATTEMPTS`, one per tick. When every page a reply cites is a redirect
+  without a page, `not_told` says that it doesn't tell its cited pages, so it is in no citation figure instead of
+  counting as an answer that cites nothing.
 - **After changing a parser,** bump its engine's number in that parser module's `VERSION` (for `google.py` and
   `chatgpt.py`: their engines' numbers in every provider's module; for `common.py`, `model.py` and `store.by_page()`:
   `parsers/common.py`'s `VERSION`). `parser_version()` is `c<common>.e<engine>`. New replies are read with it; the

@@ -140,7 +140,8 @@ def failed_replies(con):
 def retry_replies(con, editor, ids):
     """Queue failed replies again, their attempts starting over: the next tick sends them. Refuses all of them
     (ConfigError) when one is of a collection that isn't its provider's latest. Its collection stays ended, and the new
-    answer joins its figures. Logged in config_changes. Commits. Returns how many."""
+    answer joins its figures; if the next one opens meanwhile, it isn't sent (replies.fail_unsent()). Logged in
+    config_changes. Commits. Returns how many."""
     rows = con.execute(
         "SELECT r.id, r.attempts, r.error, c.id AS collection_id, c.provider, substr(c.due_at, 1, 10) AS collected_on, "
         "(SELECT MAX(x.id) FROM collections x WHERE x.provider = c.provider) AS latest FROM replies r "
@@ -150,9 +151,13 @@ def retry_replies(con, editor, ids):
         raise config_tables.ConfigError(
             f"Reply {old['id']} is of the {old['provider']} collection of {old['collected_on']}, and a later one has "
             "started: an answer bought now would be dated then. Nothing was queued.")
+    n = 0
     for r in rows:
-        con.execute("UPDATE replies SET status = 'queued', attempts = 0 WHERE id = ?", (r["id"],))
+        if not con.execute("UPDATE replies SET status = 'queued', attempts = 0 WHERE id = ? AND status = 'failed'",
+                           (r["id"],)).rowcount:
+            continue   # someone else queued it since it was read above
+        n += 1
         config_tables.log(con, editor, "replies", r["id"], {"status": "failed", "attempts": r["attempts"],
                                                             "error": r["error"]}, {"status": "queued"})
     con.commit()
-    return len(rows)
+    return n

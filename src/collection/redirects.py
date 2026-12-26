@@ -12,7 +12,8 @@ config.REDIRECTS says which are used, in which order ("proxy"), and whether Goog
 ("obey_robots", the default): it disallows these links, so they are then `given_up` at once. One attempt per call of
 resolve(), MAX_ATTEMPTS in all; then the redirect is `failed` and its source stays out. When no route can be used
 (Google refuses us, Oxylabs isn't available), resolve() stops without using an attempt, and they wait: until the
-provider's next collection opens (replies.close_older()), which gives them up."""
+provider's next collection opens (replies.close_older()), which gives them up. Those of a reply that arrived after that
+have nothing to wait for: they are given up when resolve() stops, so that their collection can end."""
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -103,7 +104,9 @@ def resolve(con, seconds=None, direct=None):
     """Look up the pending redirects, newest replies first, for up to `seconds` (None: all of them), and read each
     reply as soon as its own are done. Commits per reply. Returns counts."""
     rows = con.execute(
-        "SELECT x.id, x.reply_id, x.url, x.attempts, r.engine, c.provider FROM reply_redirects x "
+        "SELECT x.id, x.reply_id, x.url, x.attempts, r.engine, r.collection_id, c.provider, "
+        "CASE WHEN c.ended_at IS NULL AND c.id NOT IN (SELECT MAX(id) FROM collections GROUP BY provider) "
+        "THEN 1 ELSE 0 END AS late FROM reply_redirects x "
         "JOIN replies r ON r.id = x.reply_id JOIN collections c ON c.id = r.collection_id "
         "WHERE x.status = 'pending' ORDER BY x.reply_id DESC, x.id").fetchall()
     counts = Counter()
@@ -139,17 +142,21 @@ def resolve(con, seconds=None, direct=None):
             counts["to retry" if status == "pending" else status] += 1
             left += status == "pending"
         if not left and len(looked_up) == len(group):
-            reading.read(con, {**group[0], "id": reply_id}, brands)
+            counts["not read"] += reading.read(con, {**group[0], "id": reply_id}, brands) == "not read"
+        con.commit()
+    if refused and (late := sorted({r["collection_id"] for r in rows if r["late"]})):
+        give_up(con, "not looked up: no route could be used, and the next collection has started", late)
         con.commit()
     counts["left"] = con.execute("SELECT COUNT(*) FROM reply_redirects WHERE status = 'pending'").fetchone()[0]
     con.commit()
+    counts = Counter({k: v for k, v in counts.items() if v or k == "left"})
     print("[redirects] " + ", ".join(f"{k} {v}" for k, v in counts.items()))
     return counts
 
 
-def give_up(con, why, collection_ids=None):
-    """Stop waiting for the pending redirects (of these collections; None: all) and read their replies without them.
-    The caller commits."""
+def give_up(con, why, collection_ids=None, last=False):
+    """Stop waiting for the pending redirects (of these collections; None: all) and read their replies without them
+    (last: reading.read()'s). The caller commits."""
     where, args = "x.status = 'pending'", []
     if collection_ids is not None:
         where += f" AND r.collection_id IN ({','.join('?' * len(collection_ids))})"
@@ -161,5 +168,5 @@ def give_up(con, why, collection_ids=None):
     for r in replies:
         con.execute("UPDATE reply_redirects SET status = 'given_up', error = ?, checked_at = ? "
                     "WHERE reply_id = ? AND status = 'pending'", (why, _now(), r["id"]))
-        reading.read(con, r, brands)
+        reading.read(con, r, brands, last)
     return len(replies)

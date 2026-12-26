@@ -205,7 +205,9 @@ writes nothing else.
 
 **A running tick**, in order:
 
-1. **Reads** the replies that are stored and not read yet, if the last tick was killed before it did.
+1. **Reads** the replies that are stored and not read yet, because the last tick was killed or met an error. While such
+   an error lasts (a deadlock, not a reply the parser can't read), each tick ends as an error naming "reading replies"
+   ([development.md](development.md#collection)).
 2. **Opens a collection** when its slot is due (below), for every provider with a key. From then on the provider's
    earlier one sends nothing more ([database.md](database.md#reply)).
 3. **Sends** what is queued, for the first time or again, **polls** every reply under way for up to

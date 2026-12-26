@@ -139,6 +139,7 @@ def tick(con, dry_run):
         stored, left = replies.poll_pending(con, providers, config.TICK["collect_poll_s"])
         if stored or left:
             summary.append(f"{stored} replies finished, {left} pending")
+        looked_up = {}
         try:
             looked_up = redirects.resolve(con, config.TICK["redirects_s"])
             if looked_up:
@@ -150,6 +151,9 @@ def tick(con, dry_run):
             summary.append(f"redirects: ERROR {type(e).__name__}: {str(e)[:200]}")
         replies.end(con)
         con.commit()
+        if (n := reading.not_read(con)) or looked_up.get("not read"):   # an error, not the replies' own fault
+            FAILED.append("reading replies")
+            summary.append(f"reading replies: ERROR, {n} wait for the next tick")
         if undeclared := config_tables.undeclared_types(con):   # seed() printed the line that explains it
             summary.append("labels of undeclared types: " + ", ".join(f"{t} {n}" for t, n in undeclared.items()))
         for row in health.alerts(con):   # an engine whose answers lost their sources (storage/health.py)
