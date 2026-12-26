@@ -54,7 +54,7 @@ def over_time(fn, f, label, **kw):
         return
     c.trend_chart(t.assign(series=label), "series", None, f"{label}, {how}", c.q(m.annotations, None, f.window.end))
     if t["week"].nunique() < 3:
-        st.caption("Few weeks of data yet: the line fills in as weekly collections come in.")
+        st.caption("Few weeks of data yet: the line fills in as collections come in.")
 
 
 def table(df, cols, kind, key, column_config=None):

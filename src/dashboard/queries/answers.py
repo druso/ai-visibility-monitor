@@ -6,7 +6,7 @@ import pandas as pd
 
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
-from storage import config_tables, db
+from storage import config_tables, db, schedule
 
 ROLES = {"cited": "Cited", "listed": "Listed, not cited"}
 ROLE_UNKNOWN = "Cited or only listed: the reply doesn't tell"   # role NULL
@@ -29,7 +29,7 @@ def prompt_grid(con, f):
            .agg(lambda s: s.value_counts().index[0]).rename("first_brand"))
     out = out.merge(top, on=["prompt_id", "engine"], how="left")
     out["share"] = out["k"] / out["n"]
-    latest = ans.sort_values(["collected_on", "answer_id"]).drop_duplicates("prompt_id", keep="last")
+    latest = ans.sort_values(["due_at", "answer_id"]).drop_duplicates("prompt_id", keep="last")
     out = out.merge(latest[["prompt_id", "branded"]], on="prompt_id")   # as its latest answer was read
     texts = prompts(con, f)[["prompt_id", "number", "text", "group_code"]]
     out = texts.merge(out, on="prompt_id").sort_values(["number", "engine"], ignore_index=True)
@@ -49,9 +49,10 @@ def prompt_answers(con, f, prompt_id):
     """What came back to a prompt in the window, collections under way and replies without an answer included:
     reply_id, answer_id (None without an answer), collected_on, engine, outcome (health.QUESTIONS), error."""
     sql, params = m.questions_sql(f)
-    df = frame(con, f"SELECT reply_id, answer_id, collected_on, engine, outcome, error FROM ({sql}) b "
-                    "WHERE prompt_id = ? ORDER BY collected_on DESC, reply_id DESC, engine", [*params, prompt_id])
-    return df.assign(answer_id=df["answer_id"].astype("Int64"))
+    df = frame(con, f"SELECT reply_id, answer_id, due_at AS collected_on, engine, outcome, error FROM ({sql}) b "
+                    "WHERE prompt_id = ? ORDER BY due_at DESC, reply_id DESC, engine", [*params, prompt_id])
+    return df.assign(answer_id=df["answer_id"].astype("Int64"),
+                     collected_on=df["collected_on"].map(schedule.shown(con)))
 
 
 def answer(con, f, answer_id):
@@ -63,7 +64,7 @@ def answer(con, f, answer_id):
     names_us, us = m.branded_sql(f, "a.id")
     a = con.execute(
         "SELECT a.id, r.id AS reply_id, r.engine, a.has_answer, a.model, a.answer_md, r.prompt_id, c.due_at, "
-        "substr(c.due_at, 1, 10) AS collected_on, c.provider, "
+        "c.provider, "
         "CASE WHEN r.answer_id = a.id THEN NULL ELSE r.answer_id END AS replaced_by, "
         f"p.number, p.text AS prompt, {names_us} AS branded FROM answers a JOIN replies r ON r.id = a.reply_id "
         "JOIN collections c ON c.id = r.collection_id JOIN prompts p ON p.id = r.prompt_id WHERE a.id = ?",
@@ -71,6 +72,7 @@ def answer(con, f, answer_id):
     if not a:
         return None
     a = dict(zip(a.keys(), a))
+    a["collected_on"] = schedule.shown(con)(a["due_at"])
     results = [dict(zip(r.keys(), r)) for r in con.execute(
         "SELECT analysis, version, status, model, output FROM analysis_results WHERE item_type = 'answer' "
         "AND answer_id = ? ORDER BY analysis", (answer_id,))]
@@ -128,6 +130,7 @@ def search(con, f, q, advanced=False):
         match = q if advanced else '"' + q.replace('"', '""') + '"'
     hits = frame(con, sql, [match])
     base_sql, params = m.base_sql(f, None)
-    base = frame(con, f"SELECT b.answer_id, b.collected_on, b.engine, b.number, p.text AS prompt FROM ({base_sql}) b "
-                      "JOIN prompts p ON p.id = b.prompt_id", params)
+    base = frame(con, f"SELECT b.answer_id, b.due_at AS collected_on, b.engine, b.number, p.text AS prompt "
+                      f"FROM ({base_sql}) b JOIN prompts p ON p.id = b.prompt_id", params)
+    base["collected_on"] = base["collected_on"].map(schedule.shown(con))
     return hits.merge(base, on="answer_id")

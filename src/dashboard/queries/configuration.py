@@ -141,7 +141,7 @@ def unlabelled(con, limit=50):
                     "JOIN pages p ON p.id = s.page_id WHERE s.role = 'cited' GROUP BY p.domain "
                     "ORDER BY answers DESC, p.domain")
     latest = dict(con.execute("SELECT w.domain, w.site_type FROM answer_sites w JOIN current_answers a "
-                              "ON a.answer_id = w.answer_id ORDER BY a.collected_on, a.answer_id").fetchall())
+                              "ON a.answer_id = w.answer_id ORDER BY a.due_at, a.answer_id").fetchall())
     labels_ = config_tables.labels(con)
     return df[[latest.get(d) == config.UNCLASSIFIED and not urls.most_specific(d, labels_) for d in df["domain"]]] \
         .head(limit).reset_index(drop=True)
