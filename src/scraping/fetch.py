@@ -13,7 +13,6 @@ from common import urls
 from common.urls import in_domains
 from connectors import oxylabs, web
 from connectors.retry import KeyRejected
-from common.brands import load_brands
 from scraping import sites
 from scraping.extract import extract
 
@@ -131,7 +130,7 @@ def fetch_page(page, ctx, start_route=None):
     out = {"page_id": page["id"], "status": None, "route": None, "http_status": None, "error": None, "cost": 0.0,
            "final_url": None, "extracted": None, "body": None, "tried": tried, "location": None}
     if hit := sites.find(url, ctx.sites):
-        return {**out, **sites.fetch(hit, ctx.oxylabs, ctx.brands)}
+        return {**out, **sites.fetch(hit, ctx.oxylabs)}
     if reason := skip_reason(url):
         return {**out, "status": reason}
     refused, reason, _ = web.unsafe(url, ctx.direct.resolve)
@@ -182,7 +181,7 @@ def fetch_page(page, ctx, start_route=None):
         if ctype and "html" not in ctype and "xml" not in ctype:
             return {**out, "status": "skipped:pdf" if "pdf" in ctype else "skipped:binary"}
         try:
-            ex = extract(r["body"], r["final_url"] or url, ctx.brands)
+            ex = extract(r["body"], r["final_url"] or url)
         except Exception as e:   # untrusted HTML must not stop the run: this page fails, the others go on
             return {**out, "status": "failed", "error": f"extraction: {type(e).__name__}: {e}"[:300]}
         if ex["word_count"] < cfg()["min_words"] and route != "oxylabs_js":
@@ -198,13 +197,12 @@ def fetch_page(page, ctx, start_route=None):
 
 
 class Context:
-    """What a run's workers share: the fetchers, robots.txt cache, brands, the site methods that are on and each
-    domain's starting route."""
+    """What a run's workers share: the fetchers, robots.txt cache, the site methods that are on and each domain's
+    starting route."""
     def __init__(self, con, oxylabs_key=None, oxylabs_allowance=0, direct=None):
         self.direct = direct or web.Direct()
         self.robots = web.Robots(self.direct)
         self.oxylabs = OxylabsRoute(oxylabs_key, oxylabs_allowance)
-        self.brands = load_brands(con) if con else []
         self.sites = sites.active()
         self.unread = {}   # clean address -> outcome, of the videos and threads this run asked for in vain
         self.routes = {r["domain"]: r["route"] for r in con.execute(

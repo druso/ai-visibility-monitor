@@ -127,6 +127,35 @@ def test_a_reply_whose_redirects_the_export_lacks_waits_for_them(old_export, tar
     assert tuple(target.execute("SELECT reply_id, status FROM reply_redirects").fetchone()) == (16, "pending")
 
 
+def test_an_export_of_the_release_before(tmp_path, target):
+    """Its replies are in `replies` already, and `confirmed_false_matches` says it is not today's."""
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.executescript("""
+        CREATE TABLE prompts (id INTEGER PRIMARY KEY, number INTEGER, text TEXT NOT NULL UNIQUE, branded INTEGER NOT NULL);
+        CREATE TABLE collections (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, due_at TEXT NOT NULL, kind TEXT NOT NULL,
+            started_at TEXT NOT NULL, ended_at TEXT);
+        CREATE TABLE replies (id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, prompt_id INTEGER NOT NULL,
+            engine TEXT NOT NULL, location TEXT NOT NULL, sample_no INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 1, error TEXT, answer_id INTEGER, raw_json BLOB);
+        CREATE TABLE confirmed_false_matches (item_type TEXT, item_id INTEGER, brand TEXT, editor TEXT, at TEXT);
+        INSERT INTO prompts VALUES (7, 1, 'What is the best garden?', 0);
+        INSERT INTO collections VALUES (3, 'oxylabs', '2026-12-01', 'scheduled', '2026-12-01', '2026-12-01');
+        INSERT INTO confirmed_false_matches VALUES ('answer', 90, 'X', 'someone', '2026-12-02');
+    """)
+    con.executemany("INSERT INTO replies (id, collection_id, prompt_id, engine, location, status, error, answer_id, "
+                    "raw_json) VALUES (?, 3, 7, ?, 'US', ?, ?, ?, ?)", [
+                        (11, "gemini", "read", None, 90, gzip.compress(json.dumps(gemini(BASE)).encode())),
+                        (12, "chatgpt", "failed", "HTTP 500", None, None)])
+    con.commit()
+    con.close()
+    with zipfile.ZipFile(tmp_path / "old.zip", "w") as z:
+        z.write(path, "geo.db")
+    assert load_export.load(tmp_path / "old.zip") == {"prompts": 1, "collections": 1, "replies": 2, "read": 1}
+    assert {r["id"]: r["status"] for r in target.execute("SELECT id, status FROM replies")} == {11: "read", 12: "failed"}
+    assert target.execute("SELECT COUNT(*) FROM answer_light").fetchone()[0] == 1
+
+
 def test_only_an_older_export_and_only_into_an_empty_database(old_export, target, tmp_path):
     load_export.load(old_export)
     with pytest.raises(SystemExit, match="already has rows"):

@@ -16,20 +16,18 @@ database.
 import argparse
 from pathlib import Path
 
-import analysis
 import config
 from extraction import store
 from storage import db, export
 
 
 def restore(zip_path):
-    """Restore an export locally (storage.export.restore_file) and rebuild the light analyses: the local BRANDS may
-    differ from the host's. Its answers stay as they are (`rebuild.py extract` reads the replies again)."""
+    """Restore an export locally (storage.export.restore_file). Its answers and their light analysis stay as they are
+    (`rebuild.py extract` reads the replies again, `rebuild.py light` makes the light analysis again)."""
     n_logs = export.restore_file(zip_path)
     con = db.connect()
     db.seed(con)
     store.write_coverage(con)
-    analysis.rebuild(con)
     first, last, n = con.execute("SELECT MIN(due_at), MAX(due_at), COUNT(*) FROM collections").fetchone()
     answers = con.execute("SELECT COUNT(*) FROM current_answers").fetchone()[0]
     print(f"Restored {answers} answers from {n} collections" + (f" ({first[:10]} to {last[:10]})" if n else "")

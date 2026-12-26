@@ -16,11 +16,9 @@ definitions. A running tick:
 4. looks up Google's redirects among the replies' sources for up to TICK["redirects_s"]; a reply is read once its own
    are done (collection/redirects.py). Then ends the collections with nothing left to wait for, and names, in its
    summary, each engine whose latest ended collection lost its sources or can't be read (storage/health.py);
-5. rebuilds what is derived from the answers when a deploy changed a rule (collection/derived.py: mentions, light
-   analyses), or when the configuration (brands, domain labels, declared types and words, active prompts:
-   storage/config_tables.py) changed; reads stored pages again when the page-extraction rules changed
-   (tasks/fetch_page.reextract(), for up to TICK["pages_reextract_s"], later ticks carry on); queues the backfills
-   requested in the app. The rebuild runs while the pipeline is paused too (it calls nothing outside the database);
+5. brings the pages' keys to url_key()'s rules when a deploy changed them (collection/reading.remap(); while the
+   pipeline is paused too: it calls nothing outside the database); queues the backfills requested in the app. A changed
+   brand, label or rule touches no past record: it reads what arrives from then on (analysis/light.py);
 6. queues each task's new items and works the queue until TICK["time_budget_s"] is up (jobqueue.py); the LLM
    tasks come first, and their sync work (a pool of parallel calls) gets at most TICK["llm_sync_s"] each, so
    fetch_page keeps its share of the time;
@@ -45,17 +43,16 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 
-import analysis
 import config
 import connectors
-from collection import derived, reading, redirects, replies
+from collection import reading, redirects, replies
 from extraction.store import write_coverage
 from storage import alerts, config_tables, db, health, logs, spend
 from storage.lock import tick_lock
 import jobqueue
 import tasks  # noqa: F401  (registers the queue tasks)
 from llm import definitions
-from tasks import analyse, fetch_page
+from tasks import analyse
 
 FAILED = []           # queue tasks that crashed in this tick (tick() carries on with the others)
 SLACK = timedelta(minutes=10)   # a collection is due this much before its slot: ticks start a few seconds early or late
@@ -161,17 +158,10 @@ def tick(con, dry_run):
             summary.append(f"source health: {row['engine']} {row['state']} ({row['provider']} collection "
                            f"{row['collection_id']})")
 
-    if not dry_run and derived.due(con):
-        counts = derived.rebuild(con)   # a rule changed in a deploy: past data follows it (configuration too)
-        summary.append("rebuilt (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
-    elif not dry_run and analysis.config_changed(con):
-        counts = analysis.apply_config(con)   # brands, labels or prompts edited in the app
-        summary.append("configuration applied (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
-    if not dry_run and fetch_page.reextract_due(con):
-        # the page-extraction rules changed in a deploy: read stored pages again; later ticks do the rest
-        counts = fetch_page.reextract(con, seconds=config.TICK["pages_reextract_s"])
-        summary.append("pages re-extracted (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
-
+    if not dry_run and reading.remap_due(con):   # url_key()'s rules changed in a deploy
+        if counts := reading.remap(con):
+            summary.append("pages' keys (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
+        con.commit()
     if not dry_run:
         load_definitions(con)
     if backfills := analyse.run_backfills(con, dry_run=dry_run):
@@ -323,19 +313,17 @@ def main():
         if paused:
             print("Paused (start the pipeline on the dashboard's Pipeline page): no collection or queue work.")
             load_definitions(con)
-        if paused and not (derived.due(con) or spend.due(con) or fetch_page.reextract_due(con)):
+        if paused and not (reading.remap_due(con) or spend.due(con)):
             con.close()
             return
         if paused:   # a deploy changed a rule or a price: past data brought up to date, which spends nothing
             with logs.capture("rebuild"):
                 print("Paused: bringing past data up to date after a code change.")
                 print(f"Costs added to {spend.fill(con)} rows.")
-                if derived.due(con):
-                    counts = derived.rebuild(con)
-                    print("Rebuilt: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".")
-                if fetch_page.reextract_due(con):
-                    counts = fetch_page.reextract(con, seconds=config.TICK["pages_reextract_s"])
-                    print("Pages re-extracted: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".")
+                if reading.remap_due(con):
+                    counts = reading.remap(con)
+                    con.commit()
+                    print("Pages' keys: " + (", ".join(f"{k} {v}" for k, v in counts.items()) or "none moved") + ".")
             con.close()
             return
         if args.dry_run:

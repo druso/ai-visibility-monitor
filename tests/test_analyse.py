@@ -6,7 +6,7 @@ import builders
 import config
 from builders import FakeAzure
 from conftest import DATABASES, database, external
-from storage import alerts, config_tables, db, retries
+from storage import alerts, config_tables, db, false_matches, retries
 
 HEADER = "number,group_code,group_name,text,external_id,analyses\n"
 
@@ -330,20 +330,23 @@ def test_a_false_match_flag_is_an_alert_until_confirmed(con, fake):
     swept(con)
     jobqueue.work(con, "analyse_answer", mode="sync")
     assert con.execute("SELECT status FROM analysis_results").fetchone()[0] == "ok"        # flagged, not dropped
-    assert config_tables.confirm_false_match(con, "tester", "answer", rid, "Orchard Hall")
+    assert false_matches.confirm(con, "tester", "answer", rid, "Orchard Hall")
     assert con.execute("SELECT status FROM analysis_results").fetchone()[0] == "false_match"
-    assert con.execute("SELECT editor FROM config_changes WHERE table_name = 'confirmed_false_matches'").fetchone()
-    assert config_tables.confirm_false_match(con, "tester", "answer", rid, "Orchard Hall", confirmed=False)
+    assert con.execute("SELECT editor FROM config_changes WHERE table_name = 'false_matches'").fetchone()
+    assert false_matches.confirm(con, "tester", "answer", rid, "Orchard Hall", confirmed_=False)
     assert con.execute("SELECT status FROM analysis_results").fetchone()[0] == "ok"
-    assert not config_tables.confirm_false_match(con, "tester", "answer", rid, "Orchard Hall", confirmed=False)
+    assert not false_matches.confirm(con, "tester", "answer", rid, "Orchard Hall", confirmed_=False)
 
 
-def test_result_status_needs_every_trigger_brand_found_confirmed():
-    trigger, found = ["Orchard Hall", "The Gatehouse"], ["Orchard Hall", "The Gatehouse", "Rosewood Gardens"]
-    assert config_tables.result_status(trigger, found, {"Orchard Hall"}) == "ok"            # The Gatehouse is real
-    assert config_tables.result_status(trigger, found, {"Orchard Hall", "The Gatehouse"}) == "false_match"
-    assert config_tables.result_status(trigger, ["Orchard Hall"], {"Orchard Hall"}) == "false_match"
-    assert config_tables.result_status([], found, {"Orchard Hall"}) == "ok"                 # trigger: always
+def test_a_result_is_a_false_match_when_every_trigger_brand_found_is_confirmed(con):
+    both = add_answer(con, builders.collection(con), 1, "Orchard Hall, The Gatehouse and Rosewood Gardens.")
+    cfg = {"trigger": {"brands": ["Orchard Hall", "The Gatehouse"]}}
+    assert false_matches.status(con, "answer", both, cfg) == "ok"
+    false_matches.confirm(con, "tester", "answer", both, "Orchard Hall")
+    assert false_matches.status(con, "answer", both, cfg) == "ok"                 # The Gatehouse is real
+    false_matches.confirm(con, "tester", "answer", both, "The Gatehouse")
+    assert false_matches.status(con, "answer", both, cfg) == "false_match"
+    assert false_matches.status(con, "answer", both, {"trigger": "always"}) == "ok"
 
 
 def test_batch_submit_poll_collect(con, fake):

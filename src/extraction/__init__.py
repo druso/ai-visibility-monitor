@@ -5,7 +5,7 @@ when that parser changes (or google.py or chatgpt.py, which it uses), parsers/co
 (source(), usable(), text_fragment(), the quote rules, model.py, store.by_page()). Nothing already read changes by it:
 new replies are read with the new parser, and `python src/rebuild.py extract` reads the stored ones again. A change to
 url_key()'s rules bumps common/urls.py's VERSION: store.remap_pages() then brings pages.url_key to them
-(collection/derived.py)."""
+(collection/reading.py, remap())."""
 from extraction import parsers
 from extraction.model import Unreadable
 from extraction.parsers import common

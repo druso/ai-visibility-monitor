@@ -1,70 +1,50 @@
-"""Brand mentions per answer and per page text: which tracked brands a text names, in which order; and the tracked
-brands of an answer's products, ads and places, which are never mentions. Rebuildable from the texts at any time;
-rebuilt when the brands change (analysis.apply_config())."""
-from common.brands import brand_mentions, load_brands
+"""Brand mentions per answer and per page text: which tracked brands a text names, in which order, less the confirmed
+false matches; and the tracked brands of an answer's question, products, ads and places, which are never mentions. Each
+is kept with the brand's kind of the day. Part of the light analysis (light.py), which calls all of it."""
+from common.brands import brand_mentions
+from storage import false_matches
 
-VERSION = 2   # bump after changing a matching rule (here or in common/brands.py): the tick then rebuilds mentions
+VERSION = 2   # bump after changing a matching rule (here or in common/brands.py): light.version() then changes
 
 
 def _in(ids):
     return ",".join("?" * len(ids))
 
 
-def mentions(con, answer_ids=None, brands=None):
-    """(Re)write mentions from the text of these answers, or of all that count. The caller commits."""
-    brands = brands if brands is not None else load_brands(con)
-    if answer_ids is None:
-        con.execute("DELETE FROM mentions")
-        rows = con.execute("SELECT answer_id, answer_md FROM current_answers WHERE answer_md IS NOT NULL").fetchall()
-    else:
-        ids = list(answer_ids)
-        con.execute(f"DELETE FROM mentions WHERE answer_id IN ({_in(ids)})", ids)
-        rows = con.execute(f"SELECT answer_id, answer_md FROM current_answers WHERE answer_id IN ({_in(ids)}) "
-                           "AND answer_md IS NOT NULL", ids).fetchall()
-    con.executemany(
-        "INSERT INTO mentions (answer_id, brand_id, first_pos, mention_count, snippet) VALUES (?,?,?,?,?)",
-        [(r["answer_id"], h["brand_id"], h["first_pos"], h["count"], h["snippet"])
-         for r in rows for h in brand_mentions(r["answer_md"], brands)])
-    return len(rows)
+def _found(text, setup):
+    """The mentions in a text, as false_matches.MENTION names them."""
+    return [{"brand_id": h["brand_id"], "kind": setup.kinds[h["brand_id"]], "first_pos": h["first_pos"],
+             "mention_count": h["count"], "snippet": h["snippet"]} for h in brand_mentions(text or "", setup.brands)]
 
 
-def page_mentions(con, text_ids=None, brands=None):
-    """(Re)write page_mentions from page_texts.text_md, for these texts or all. The scraper writes them when it
-    stores a text; this brings them in line with brands edited since. The caller commits."""
-    brands = brands if brands is not None else load_brands(con)
-    if text_ids is None:
-        con.execute("DELETE FROM page_mentions")
-        ids = [r[0] for r in con.execute("SELECT id FROM page_texts WHERE text_md IS NOT NULL ORDER BY id")]
-    else:
-        ids = list(text_ids)
-        if ids:
-            con.execute(f"DELETE FROM page_mentions WHERE text_id IN ({_in(ids)})", ids)
-    for i in range(0, len(ids), 200):
-        chunk = ids[i:i + 200]
-        rows = con.execute(f"SELECT id, text_md FROM page_texts WHERE id IN ({_in(chunk)}) AND text_md IS NOT NULL",
-                           chunk).fetchall()
-        con.executemany(
-            "INSERT INTO page_mentions (text_id, brand_id, first_pos, mention_count, snippet) "
-            "VALUES (?,?,?,?,?)",
-            [(r["id"], h["brand_id"], h["first_pos"], h["count"], h["snippet"])
-             for r in rows for h in brand_mentions(r["text_md"], brands)])
-    return len(ids)
+def mentions(con, item_type, rows, setup):
+    """(Re)write the mentions of these answers or page texts: rows of (its id, the id its confirmed false matches go by,
+    its text). The caller commits."""
+    confirmed = false_matches.confirmed(con, item_type, [key for _, key, _ in rows])
+    for item_id, key, text in rows:
+        found = _found(text, setup)
+        if key in confirmed:
+            found = false_matches.leave_out(con, item_type, key, found, confirmed[key])
+        false_matches.write(con, item_type, item_id, found)
+
+
+def question_brands(con, answers, setup):
+    """(Re)write question_brands of these answers: rows of (answer id, its question). The caller commits."""
+    con.execute(f"DELETE FROM question_brands WHERE answer_id IN ({_in(answers)})", [a for a, _ in answers])
+    con.executemany("INSERT INTO question_brands (answer_id, brand_id, kind) VALUES (?,?,?)",
+                    [(a, m["brand_id"], m["kind"]) for a, question in answers for m in _found(question, setup)])
 
 
 OBJECTS = (("products", "product", ("name",)), ("ads", "ad", ("advertiser", "title")), ("places", "place", ("name",)))
 
 
-def object_brands(con, answer_ids=None, brands=None):
-    """(Re)write product_brands, ad_brands and place_brands from the names in products, ads and places, for these
-    answers or all. Each text is matched on its own. The caller commits. Returns the number of objects read."""
-    brands = brands if brands is not None else load_brands(con)
-    ids = list(answer_ids or [])
-    where = "" if answer_ids is None else f" WHERE answer_id IN ({_in(ids)})"
-    n = 0
+def object_brands(con, answer_ids, setup):
+    """(Re)write product_brands, ad_brands and place_brands from the names in the products, ads and places of these
+    answers. Each text is matched on its own. The caller commits."""
+    ids = list(answer_ids)
+    where = f"WHERE answer_id IN ({_in(ids)})"
     for table, item, texts in OBJECTS:
-        rows = con.execute(f"SELECT id, {', '.join(texts)} FROM {table}{where}", ids).fetchall()
-        con.execute(f"DELETE FROM {item}_brands WHERE {item}_id IN (SELECT id FROM {table}{where})", ids)
-        found = {(r["id"], h["brand_id"]) for r in rows for t in texts for h in brand_mentions(r[t] or "", brands)}
-        con.executemany(f"INSERT INTO {item}_brands ({item}_id, brand_id) VALUES (?,?)", sorted(found))
-        n += len(rows)
-    return n
+        rows = con.execute(f"SELECT id, {', '.join(texts)} FROM {table} {where}", ids).fetchall()
+        con.execute(f"DELETE FROM {item}_brands WHERE {item}_id IN (SELECT id FROM {table} {where})", ids)
+        found = {(r["id"], m["brand_id"], m["kind"]) for r in rows for t in texts for m in _found(r[t], setup)}
+        con.executemany(f"INSERT INTO {item}_brands ({item}_id, brand_id, kind) VALUES (?,?,?)", sorted(found))

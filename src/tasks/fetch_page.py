@@ -13,8 +13,8 @@ addresses that are due (one_read()). Any other page: skip rules (social hosts, P
 (SCRAPER["obey_robots"]) -> routes in order `direct` (requests, SSRF-checked on every redirect hop, pinned to the
 checked IP, a delay per host) -> `oxylabs` (Web Scraper API, when direct is blocked) -> `oxylabs_js` (rendered, when
 the text is too thin). A domain where direct was blocked twice starts at the route that worked (`domains.route`).
-Extraction: trafilatura (main text as Markdown, tables kept) plus metadata, outbound links, a content hash and brand
-mentions. Fetch errors are recorded on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never
+Extraction: trafilatura (main text as Markdown, tables kept) plus metadata, outbound links and a content hash. Fetch
+errors are recorded on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never
 raise.
 
 By hand: src/scraper.py. Fetching and extraction of one page: scraping/.
@@ -22,7 +22,6 @@ By hand: src/scraper.py. Fetching and extraction of one page: scraping/.
 import gzip
 import json
 import re
-import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -33,12 +32,11 @@ import requests
 import config
 from storage import alerts, db
 import jobqueue
-from analysis import light, quotes
+from analysis import light
 from common import urls
 from connectors import oxylabs
 from scraping.fetch import REFUSED, Context, cfg, fetch_page, skip_reason
 from scraping import extract, sites
-from common.brands import load_brands
 
 
 TASK = "fetch_page"
@@ -71,19 +69,16 @@ def refetch(con, page_ids=None):
 
 
 def leave_target(con, page):
-    """Make an alias a page of its own again, due now, with the text it had itself, if any: what was derived from its
-    target's goes. One that no answer cites stays an alias, since nothing would fetch it. Returns whether it left."""
+    """Make an alias a page of its own again, due now, with the text it had itself, if any: its citations let go of its
+    target's (light.let_go()). One that no answer cites stays an alias, since nothing would fetch it. Returns whether
+    it left."""
     if not con.execute("SELECT 1 FROM sources s JOIN current_answers c ON c.answer_id = s.answer_id "
                        "WHERE s.page_id = ? AND s.role = 'cited' AND c.collected_on >= ? LIMIT 1",
                        (page["id"], cfg()["since"])).fetchone():
         return False
     con.execute("UPDATE pages SET alias_of = NULL, status = ?, next_fetch = ? WHERE id = ?",
                 ("ok" if page["current_text_id"] else None, now(), page["id"]))
-    con.execute("DELETE FROM quote_checks WHERE quote_id IN (SELECT q.id FROM quotes q JOIN sources s "
-                "ON s.id = q.source_id WHERE s.page_id = ?) AND text_id IN (SELECT id FROM page_texts "
-                "WHERE page_id = ?)", (page["id"], page["alias_of"]))
-    quotes.check_quotes(con, [page["id"]])
-    light.page(con, page["id"])
+    light.let_go(con, page["id"], light.load(con))
     return True
 
 
@@ -119,10 +114,10 @@ def alias_target(page, out):
     return None
 
 
-def store(con, page, out):
-    """Write one fetch's outcome: page state, a new version if the content is new, its brand mentions, and what
-    the domain taught us. The caller commits."""
-    ts = now()
+def store(con, page, out, setup=None):
+    """Write one fetch's outcome: page state, a new version if the content is new, its light analysis and that of the
+    citations that waited for it (setup: light.load()), and what the domain taught us. The caller commits."""
+    ts, setup = now(), setup or light.load(con)
     status, domain = out["status"], page["domain"]
     if status == "ok":
         target = page
@@ -140,8 +135,7 @@ def store(con, page, out):
                 if target["current_text_id"]:
                     # The page it points to is already fetched: done. Another version of a dynamic page fetched
                     # minutes later would only queue a second analysis of near-identical text.
-                    quotes.check_quotes(con, [target["id"]])
-                    light.page(con, target["id"])
+                    light.page(con, target["id"], setup)
                     return
         ex = out["extracted"]
         row = con.execute("SELECT id FROM page_texts WHERE page_id = ? AND content_hash = ?",
@@ -157,15 +151,13 @@ def store(con, page, out):
                  ex["site_name"], ex["lang"], ex["published"], ex["modified"], ex["word_count"], ex["text_md"],
                  json.dumps(ex["links"], ensure_ascii=False), json.dumps(ex.get("meta_types") or []),
                  gzip.compress(out["body"]), out["route"], out["location"], extract.VERSION)).fetchone()[0]
-            add_mentions(con, text_id, ex["mentions"])
         # The raw page is kept for the current version only.
         con.execute("UPDATE page_texts SET html_gz = NULL WHERE page_id = ? AND id != ? AND html_gz IS NOT NULL",
                     (target["id"], text_id))
         con.execute("UPDATE pages SET status = 'ok', route = ?, http_status = ?, last_fetched = ?, next_fetch = NULL, "
                     "attempts = 0, last_error = NULL, current_text_id = ? WHERE id = ?",
                     (out["route"], out["http_status"], ts, text_id, target["id"]))
-        quotes.check_quotes(con, [target["id"]])
-        light.page(con, target["id"])   # its facts, and those of pages that are aliases of it (this one included)
+        light.page(con, target["id"], setup)   # and the pages that are aliases of it (this one included)
         if out["tried"][:1] == ["direct"] and out["route"] != "direct":
             learn_route(con, domain, out["route"])
     elif status in ("blocked", "failed"):
@@ -187,50 +179,32 @@ def store(con, page, out):
                     (status, out["route"], out["http_status"], ts, out["error"], page["id"]))
 
 
-def add_mentions(con, text_id, found):
-    """A page version's brand mentions (common.brands.brand_mentions() of its text)."""
-    con.executemany(
-        "INSERT INTO page_mentions (text_id, brand_id, first_pos, mention_count, snippet) VALUES (?,?,?,?,?)",
-        [(text_id, h["brand_id"], h["first_pos"], h["count"], h["snippet"]) for h in found])
-
-
 STALE = "html_gz IS NOT NULL AND (extractor_version IS NULL OR extractor_version != ?)"
 
 
-def reextract_due(con):
-    """Whether a stored page version was read by older extraction rules (scraping/extract.py VERSION)."""
-    return con.execute(f"SELECT 1 FROM page_texts WHERE {STALE} LIMIT 1", (extract.VERSION,)).fetchone() is not None
-
-
-def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
-    """Read the stored page of the versions that older extraction rules read (all of them with everything) again, a
-    site method's reply with that method, on or off, and any other as HTML, in place: the page didn't change, only the
-    reading of it, so the version keeps its id, date and route, and gets the new text, word count, hash, metadata,
-    links, brand mentions, quote checks and page facts. Only versions with their stored page (each page's current one)
-    can be read again; older versions keep their text. A new text equal to another version of the same page (its hash
-    taken) keeps the old text, stamped as read. Makes no request. Commits after every `batch` versions, so the
-    stamp (extractor_version) keeps what is done; with seconds, stops once they are up (the tick:
-    TICK["pages_reextract_s"]) and a later call carries on. With dry_run, reads everything and rolls it all back.
-    Returns counts ("left": versions not reached)."""
-    brands = load_brands(con)
+def reextract(con, everything=False, dry_run=False, batch=50):
+    """Read the stored page of the versions that older extraction rules read (all of them with everything) again, by
+    hand (rebuild.py pages), a site method's reply with that method, on or off, and any other as HTML, in place: the
+    page didn't change, only the reading of it, so the version keeps its id, date and route, and gets the new text,
+    word count, hash, metadata, links and light analysis, as do the citations read with it (light.text_changed()). Only
+    versions with their stored page (each page's current one) can be read again; older versions keep their text. A new
+    text equal to another version of the same page (its hash taken) keeps the old text, stamped as read. Makes no
+    request. Commits after every `batch` versions, so the stamp (extractor_version) keeps what is done. With dry_run,
+    reads everything and rolls it all back. Returns counts."""
+    setup = light.load(con)
     where = "html_gz IS NOT NULL" if everything else STALE
     ids = [r[0] for r in con.execute(f"SELECT id FROM page_texts WHERE {where} ORDER BY id",
                                      () if everything else (extract.VERSION,))]
     counts = Counter()
     min_words = cfg()["min_words"]
-    until = time.monotonic() + seconds if seconds is not None and not dry_run else None
     for n, vid in enumerate(ids):
         if n and n % batch == 0 and not dry_run:
             con.commit()
-            if until and time.monotonic() > until:
-                counts["left"] = len(ids) - n
-                break
         v = con.execute("SELECT v.id, v.page_id, v.route, v.final_url, v.content_hash, v.word_count, v.html_gz, p.url "
                         "FROM page_texts v JOIN pages p ON p.id = v.page_id WHERE v.id = ?", (vid,)).fetchone()
         try:
             body, method = gzip.decompress(v["html_gz"]), sites.by_route(v["route"])
-            ex = sites.read(method, body, brands) if method else extract.extract(body, v["final_url"] or v["url"],
-                                                                                 brands)
+            ex = sites.read(method, body) if method else extract.extract(body, v["final_url"] or v["url"])
         except Exception as e:   # one bad stored page must not stop the rebuild
             print(f"[{TASK}] page version {vid}: extraction failed ({type(e).__name__}: {e}); left as it was.")
             counts["failed"] += 1
@@ -258,11 +232,7 @@ def reextract(con, everything=False, dry_run=False, seconds=None, batch=50):
                      ex["published"], ex["modified"], ex["word_count"], ex["text_md"],
                      json.dumps(ex["links"], ensure_ascii=False), json.dumps(ex.get("meta_types") or []),
                      extract.VERSION, vid))
-        con.execute("DELETE FROM page_mentions WHERE text_id = ?", (vid,))
-        add_mentions(con, vid, ex["mentions"])
-        con.execute("DELETE FROM quote_checks WHERE text_id = ?", (vid,))
-        quotes.check_quotes(con, [v["page_id"]])
-        light.page(con, v["page_id"])
+        light.text_changed(con, vid, setup)
     (con.rollback if dry_run else con.commit)()
     return dict(counts)
 
@@ -420,7 +390,7 @@ def submit(con, ctx_args, jobs):
             out = {**out, "page_id": i, "cost": 0.0}
         paid.add(read_as[i])
         outcomes.append(out)
-    counts = Counter()
+    counts, setup = Counter(), light.load(con)
     for job, out in zip(jobs, outcomes):
         if isinstance(out, Exception):
             jobqueue.item_failed(con, job, "fetch", out)
@@ -435,7 +405,7 @@ def submit(con, ctx_args, jobs):
             continue   # left running: released by the Stop below without using an attempt
         try:
             with db.savepoint(con):
-                store(con, pages[int(job["item_key"].split(":")[0])], out)
+                store(con, pages[int(job["item_key"].split(":")[0])], out, setup)
                 jobqueue.complete(con, job, json.dumps({"status": out["status"], "route": out["route"]}))
         except Exception as e:
             jobqueue.item_failed(con, job, "store", e)

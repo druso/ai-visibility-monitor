@@ -9,11 +9,10 @@ import sqlite3
 import builders
 import pytest
 
-import analysis
 import config
 import export
 import rebuild
-from analysis import domains, mentions
+from analysis import light
 from card_replies import ACLK, AI_MODE, CHATGPT, GUIDE, OVERVIEW, SHOP, VIEWER
 from collection import reading
 from conftest import DATABASES, database, needs_postgres, postgres
@@ -267,9 +266,9 @@ def test_products_ads_and_places_are_no_mention_and_no_source(con):
     assert rows(con, "SELECT s.answer_id, p.url_key, s.role FROM sources s JOIN pages p ON p.id = s.page_id "
                      "ORDER BY 1") == [(i, GUIDE, "cited") for i in (1, 2, 3)]
     assert rows(con, "SELECT url_key FROM pages") == [(GUIDE,)]   # nothing of theirs is ever fetched
-    analysis.rebuild(con)
+    light.rebuild(con)
     assert rows(con, "SELECT COUNT(*) FROM mentions") == [(0,)]
-    assert rows(con, "SELECT DISTINCT n_cited FROM answer_facts") == [(1,)]
+    assert rows(con, "SELECT DISTINCT n_cited FROM answer_light") == [(1,)]
 
 
 @pytest.mark.parametrize("kind", ["shopping_products", "ads", "places"])
@@ -285,13 +284,13 @@ def test_a_page_the_text_also_cites_is_a_source_for_that_alone(con, kind):
 
 
 def test_their_sites_get_the_same_labels_as_any_other(con):
-    types = dict(rows(con, "SELECT domain, type FROM domains"))
+    types = dict(rows(con, "SELECT domain, site_type FROM answer_sites"))
     assert types["orchardhall.com"] == types["rosewoodgardens.com"] == "official"
     assert types["potting-shed.example"] == types["supplies.example"] == types["tours.example"] == "unclassified"
-    before = rows(con, "SELECT domain, type, brand_id FROM domains ORDER BY 1")
-    con.execute("DELETE FROM domains")
-    domains.sync(con)
-    assert rows(con, "SELECT domain, type, brand_id FROM domains ORDER BY 1") == before
+    before = everything(con, ("answer_sites",))
+    con.execute("DELETE FROM answer_sites")
+    light.rebuild(con)
+    assert everything(con, ("answer_sites",)) == before
 
 
 def test_a_card_with_an_unreadable_url_is_stored_without_its_page(con):
@@ -324,7 +323,7 @@ def test_a_parser_change_leaves_out_what_is_gone(con):
     j["shopping_products"][0]["title"] = "Cliffside Seed Box"
     del j["ads"], j["places"], j["search_queries"]
     new = store.extract(con, 1, "chatgpt", "oxylabs", raw)
-    mentions.object_brands(con, [new])
+    light.answers(con, [new], light.load(con))
     (box, name), = rows(con, "SELECT id, name FROM products WHERE answer_id = ?", new)
     assert name == "Cliffside Seed Box" and rows(con, "SELECT COUNT(*) FROM offers WHERE product_id = ?", box) == [(1,)]
     for t in ("ads", "places", "search_queries"):
@@ -344,23 +343,24 @@ def test_brands_are_matched_as_in_an_answer(con):
     assert named(con, "place") == {("Rosewood Gardens", "Rosewood Gardens"), ("Hidden Garden", "Hidden Garden")}
     con.execute("UPDATE products SET name = 'Orchard Hall Cider'")            # excluded by the brand's pattern
     con.execute("UPDATE ads SET advertiser = 'Orchard', title = 'Hall seeds'")   # a name across two fields is none
-    mentions.object_brands(con)
+    light.rebuild(con)
     assert not named(con, "product") and not named(con, "ad")
 
 
 def test_brands_are_matched_again_when_they_change(con):
-    analysis.apply_config(con)
+    light.rebuild(con)
     before = everything(con, ("product_brands", "ad_brands", "place_brands"))
     config_tables.save_brand(con, "Tester", "Potting Shed", "competitor", ["potting shed"])
-    assert analysis.config_changed(con)
-    analysis.apply_config(con)
+    assert everything(con, tuple(before)) == before     # by new answers, or by hand
+    light.rebuild(con)
     assert ("Potting Shed", "The Cliffside Trowel") in named(con, "ad")
     config_tables.delete_brand(con, "Tester", "Potting Shed")
+    light.rebuild(con)
     assert everything(con, tuple(before)) == before
 
 
 def test_the_command_matches_brands_again(tmp_path, monkeypatch, con):
-    """python src/rebuild.py mentions: also the brands of products, ads and places."""
+    """python src/rebuild.py light: also the brands of products, ads and places."""
     if not isinstance(con, db.PgConnection):
         monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
     tables = ("product_brands", "ad_brands", "place_brands")
@@ -368,7 +368,7 @@ def test_the_command_matches_brands_again(tmp_path, monkeypatch, con):
     for table in tables:
         con.execute(f"DELETE FROM {table}")
     con.commit()
-    monkeypatch.setattr("sys.argv", ["rebuild.py", "mentions"])
+    monkeypatch.setattr("sys.argv", ["rebuild.py", "light"])
     rebuild.main()
     assert everything(con, tables) == before
 

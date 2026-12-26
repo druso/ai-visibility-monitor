@@ -1,5 +1,5 @@
 """The logs zip (Pipeline page), the export zip (a SQLite snapshot plus logs; CLI), restoring one into the local
-SQLite file, and copying SQLite into Postgres. File and copy work only: the export.py CLI rebuilds after a restore."""
+SQLite file, and copying SQLite into Postgres. File and copy work only."""
 import gzip
 import io
 import sqlite3
@@ -80,7 +80,7 @@ def _write_logs(z, con):
 def restore_file(zip_path):
     """Overwrite the local SQLite database with an export's (the current one archived to data/archive/) and copy
     its logs. Returns the number of log files. An export an earlier release made is refused before anything changes.
-    The rebuild is the caller's (export.py restore)."""
+    The rest is the caller's (export.py restore)."""
     if db.is_postgres():
         raise SystemExit("restore replaces the local SQLite file, but DATABASE_URL is set. Run it with DATABASE_URL= "
                          "(empty), then `python src/export.py to-postgres` to load it into an empty Postgres database.")
