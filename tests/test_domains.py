@@ -1,5 +1,5 @@
 """Domain types and owners (analysis/domains.py): the CSV, its matching, the rules, the sync.
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+Run with:  .venv/bin/pytest"""
 import pytest
 
 import config
@@ -28,7 +28,7 @@ def test_the_csv_loads_and_names_only_tracked_brands(labels):
     assert labels["orchardhall.com"] == ("official", "Orchard Hall")
     assert labels["glassdome.eu"] == ("official", "Ashby Botanic Park")
     assert {b for _, b in labels.values() if b} <= set(config.BRANDS)
-    assert {t for t, _ in labels.values()} <= set(domains.TYPES)
+    assert {t for t, _ in labels.values()} <= set(config_tables.label_types())
 
 
 @pytest.mark.parametrize("row, error", [

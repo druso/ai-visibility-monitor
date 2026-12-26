@@ -53,6 +53,19 @@ def test_seed_fills_empty_tables_from_the_files(con):
     assert "natural origin" in ct.setting(con, "explain.orchard_hall")["values"]["keys"]["nature"]
 
 
+def test_a_repeated_prompt_number_is_refused_naming_both_lines(tmp_path):
+    path = tmp_path / "prompts.csv"
+    head = "number,group_code,group_name,text,external_id,analyses\n"
+    path.write_text(head + "1,A,G,First garden?,,\n2,A,G,Second garden?,,\n\n1,B,G,Third garden?,,\n")
+    with pytest.raises(ValueError, match=r"prompts\.csv, line 5: prompt number 1 is already on line 2"):
+        ct.read_prompts_file(path)
+    path.write_text(head + '1,A,G,"First\ngarden?",,\n2,A,G,Second garden?,,\n1,B,G,"Third\n\ngarden?",,\n')
+    with pytest.raises(ValueError, match=r"line 5: prompt number 1 is already on line 2"):   # where each starts
+        ct.read_prompts_file(path)
+    path.write_text(head + "1,A,G,First garden?,,\n2,A,G,Second garden?,,\n")
+    assert [r["number"] for r in ct.read_prompts_file(path)] == [1, 2]
+
+
 def test_seed_leaves_tables_with_rows_alone(con):
     ct.delete_label(con, ED, "rosewoodgardens.com")
     con.execute("UPDATE brands SET patterns = '[\"rose\"]' WHERE name = 'Rosewood Gardens'")
@@ -225,28 +238,13 @@ def test_a_backfill_request_is_queued_by_the_tick(con):
     con.execute("UPDATE responses SET extracted_hash = 'x' WHERE id = ?", (rid,))
     analysis.apply_config(con)
     req = ct.request_backfill(con, ED, "orchard_hall", prompt_ids=[1], date_from="2026-11-01")
-    assert analyse.run_backfills(con) == {req: 1}
+    assert analyse.run_backfills(con) == {req: {"new": 1, "failed": 0, "older": 0}}
     assert con.execute("SELECT item_key FROM jobs").fetchone()[0] == f"orchard_hall:{rid}:{analyse.answer_hash('The Orchard Hall is lovely.')}"
     assert analyse.run_backfills(con) == {}
     assert con.execute("SELECT n_queued FROM analysis_backfills").fetchone()[0] == 1
 
 
-# ---- Domain type groups --------------------------------------------------------------------------------------------
-
-def test_the_view_groups_types_as_config_does(con):
-    assert set(ct.LABEL_TYPES) | {"unclassified"} == set(config.DOMAIN_TYPE_GROUPS)
-    rid = add_answer(con, "x")
-    for i, t in enumerate(config.DOMAIN_TYPE_GROUPS):
-        d = f"d{i}.eu"
-        page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?,?,?, '2026-11-02') "
-                           "RETURNING id", (d, f"https://{d}/", d)).fetchone()[0]
-        con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
-                    (rid, page, i))
-        if t != "unclassified":
-            con.execute("INSERT INTO domains (domain, type) VALUES (?,?)", (d, t))
-    got = {r[0]: r[1] for r in con.execute("SELECT domain_type, type_group FROM source_details")}
-    assert got == config.DOMAIN_TYPE_GROUPS
-
+# ---- Settings ------------------------------------------------------------------------------------------------------
 
 def test_the_collection_interval_is_a_logged_setting_with_a_default(con):
     assert ct.collect_every_days(con) == config.SCHEDULE["collect_every_s"] // 86400   # no setting: the default

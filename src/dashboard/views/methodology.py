@@ -14,8 +14,9 @@ from storage import config_tables
 def render(f=None):
     st.title("Methodology")
     st.markdown(
-        "**Approach.** Each week the same prompts are sent to the AI engines through a scraping provider, as a US "
-        f"user, one sample per prompt and engine ({', '.join(config.ENGINES)}). The answers, their sources and "
+        f"**Approach.** Every {c.q(config_tables.collect_every_days)} days the same prompts are sent to the AI engines "
+        f"through a scraping provider, as a user in {', '.join(config.LOCATIONS)}, {definitions.SAMPLES} per prompt and "
+        f"engine ({', '.join(config.ENGINES)}). The answers, their sources and "
         "the pages they cite are stored; tracked brands are found by text search (name patterns per brand), "
         "sources are classified by owner and site type, and LLM analyses read answers and pages for prominence, "
         "tone, risks and stances. Every figure on these pages is computed from the stored data by fixed rules: "
@@ -41,8 +42,8 @@ def render(f=None):
                 "**competitor's** when it is a competitor's official site, else **third party**. Third-party sites "
                 "are grouped by type:")
     groups = {}
-    for t, g in config.DOMAIN_TYPE_GROUPS.items():
-        groups.setdefault(g, []).append(t)
+    for t, d in config.DOMAIN_TYPES.items():
+        groups.setdefault(d["group"], []).append(t)
     st.dataframe(pd.DataFrame([{"group": g, "domain types": ", ".join(ts)} for g, ts in groups.items()]),
                  hide_index=True, width="stretch")
 

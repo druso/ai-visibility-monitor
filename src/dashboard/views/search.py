@@ -10,9 +10,9 @@ def render(f):
     st.title("Search")
     q = st.text_input("Search answers", placeholder='e.g. overpriced, "man-made", hair', key="search_q")
     if db.is_postgres():
-        advanced = st.checkbox('Web search syntax ("phrase", OR, -word)', help='e.g. "grand hotel" price -hostel')
+        advanced = st.checkbox('Web search syntax ("phrase", OR, -word)', help='e.g. "free returns" price -used')
     else:
-        advanced = st.checkbox("FTS5 syntax (AND / OR / NEAR, prefix*)", help='e.g. "grand hotel" NEAR(price, 10)')
+        advanced = st.checkbox("FTS5 syntax (AND / OR / NEAR, prefix*)", help='e.g. "free returns" NEAR(price, 10)')
     if not q:
         st.caption(f"Searches every answer of the filters ({f.window.label}, {f.provider}), branded prompts included.")
         return

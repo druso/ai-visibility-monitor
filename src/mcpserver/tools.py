@@ -141,6 +141,16 @@ def _applies(con, f, analysis):
                       f"figures would mix in the prompts naming {about}. Use perspective {m.US!r}, or {about}.")
 
 
+def _known_brands(con, f, brands):
+    """Refuse a brand that isn't tracked, and our brands as one under the perspective of one of them, where no figure
+    has them."""
+    if bad := [b for b in brands if b not in {*config_tables.brand_names(con), m.US}]:
+        raise Invalid(f"unknown brands {bad}; see list_brands (and '{m.US}')")
+    if f.perspective and m.US in brands:
+        raise Invalid(f"these figures are read as {f.perspective}'s, and have no {m.US!r}: pass perspective: "
+                      f"\"{m.US}\" for all ours as one")
+
+
 def _field(con, analysis, field):
     fields = qa.fields(con, analysis)
     hit = next((x for x in fields if x["name"] == field), None)
@@ -221,8 +231,9 @@ def get_metric(con, metric: Annotated[str, Field(description="Metric key (see th
                by: Annotated[list[Literal["engine", "group_code", "prompt_id", "week"]] | None,
                              Field(description="Group by these (not in trend; 'week' only in window).")] = None,
                brands: Annotated[list[str] | None, Field(description="Brands to keep (brand metrics); 'Our brands' "
-                                                                     "= all ours as one. Default: every brand "
-                                                                     "named.")] = None,
+                                                                     "= all ours as one (not from the "
+                                                                     "perspective of one of them). Default: every "
+                                                                     "brand named.")] = None,
                analysis: Annotated[str | None, Field(description="For headline_rate: the LLM analysis. Default: the "
                                                                     "main one.")] = None,
                since: Annotated[str | None, Field(description="Trend start (ISO date). Default: first data.")] = None,
@@ -236,10 +247,7 @@ def get_metric(con, metric: Annotated[str, Field(description="Metric key (see th
     kw = {}
     if "brands" in params:
         if brands:
-            known = set(config_tables.brand_names(con)) | {m.US}
-            bad = [b for b in brands if b not in known]
-            if bad:
-                raise Invalid(f"unknown brands {bad}; see list_brands (and '{m.US}')")
+            _known_brands(con, f, brands)
         kw["brands"] = brands or None
     elif brands:
         raise Invalid(f"{metric} is not per brand; brands apply to {list(BRAND_METRICS)}")
@@ -283,7 +291,7 @@ def get_sources(con, view: Literal["top_domains", "top_pages", "mix", "gap_matri
         if types:
             raise Invalid("gap_matrix takes no types")
         df = qs.gap_matrix(con, f, limit=limit)
-    return {**scope(f), "view": view, **table(df, limit)}
+    return {**scope(f), "view": view, **table(df, limit, df.attrs.get("total"))}
 
 
 def get_page(con, page_id: int, max_chars: Annotated[int, Field(description="Cut the page text here.")] = 4000):
@@ -348,7 +356,8 @@ def get_analysis(con, analysis: Annotated[str | None, Field(description="Default
                                    keys=x.get("keys"), values=x["values"], **kw)
         out["rates"], out["quotes"] = table(rates, limit), table(quotes, limit)
     else:
-        out["rates"] = table(qa.top_values(con, f, analysis, x["record"], x["field"], limit=limit, **kw), limit)
+        df = qa.top_values(con, f, analysis, x["record"], x["field"], limit=limit, **kw)
+        out["rates"] = table(df, limit, df.attrs.get("total"))
     return out
 
 
@@ -377,8 +386,7 @@ def get_examples(con, kind: Literal["brand", "field", "citation"],
     branded, out = _prompts_scope(f, prompts, item_type if kind == "field" else "answer")
     if kind == "brand":
         brand = brand or m.us(f)
-        if brand not in set(config_tables.brand_names(con)) | {m.US}:
-            raise Invalid(f"unknown brand {brand!r}; see list_brands (and '{m.US}')")
+        _known_brands(con, f, [brand])
         df = qev.brand_answers(con, f, brand, condition, branded)
     elif kind == "field":
         analysis = _analysis(con, analysis)

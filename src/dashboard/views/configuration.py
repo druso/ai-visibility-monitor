@@ -276,8 +276,9 @@ def analyses(editor):
         with st.form(f"cfg_backfill_{name}"):
             prompts_ = st.multiselect("Prompts (empty: those switched on)", list(label), format_func=label.get)
             since = st.date_input("Runs on or after (empty: all)", value=None)
-            st.caption("The next tick queues the earlier answers and their cited pages (it costs Azure tokens, within "
-                       "the monthly limit if one is set).")
+            st.caption("The next tick queues the earlier answers and their cited pages that have no result of the "
+                       "current version: never analysed, failed, or analysed by an older version (it costs Azure "
+                       "tokens, within the monthly limit if one is set).")
             if st.form_submit_button("Request the backfill"):
                 _write(config_tables.request_backfill, name, prompts_ or None,
                        since.isoformat() if since else None)
@@ -302,8 +303,8 @@ def analyses(editor):
 
     st.subheader("Definition")
     st.caption("Editing the analysis's configuration, prompt or schema makes a new version: new items are analysed "
-               "with it; items already analysed keep their results (re-analysing them is a CLI choice: "
-               "`llm_analysis.py --reanalyse`). Validated before saving.")
+               "with it, and the next tick analyses again those of the switched-on prompts since their switch date "
+               "(a backfill takes earlier ones). Validated before saving.")
     if not editor:
         with st.expander("analysis.yaml, prompt.md, schema.json"):
             st.code(parts["config"], language="yaml")
@@ -337,6 +338,8 @@ def analyses(editor):
 def labels(editor):
     st.markdown("What kind of site each domain is (and, for official and reseller sites, whose). Every tracked "
                 "brand's own site needs a label, or the lookalike rule calls it a reseller.")
+    if note := _fresh(config_tables.undeclared_note):
+        st.warning(note)
     un = c.q(qc.unlabelled)
     st.markdown("**Most used unlabelled domains** (select one to label it)")
     event = st.dataframe(un, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
@@ -349,7 +352,7 @@ def labels(editor):
         with st.form("cfg_label"):
             cols = st.columns([2, 1, 1, 2])
             domain = cols[0].text_input("Domain", key="cfg_l_domain")
-            type_ = cols[1].selectbox("Type", config_tables.LABEL_TYPES, help=definitions.tooltip("type_group"))
+            type_ = cols[1].selectbox("Type", config_tables.label_types(), help=definitions.tooltip("type_group"))
             brand = cols[2].selectbox("Brand", ["", *sorted(brand_names)],
                                       help="Official: its owner; reseller: the brand it resells. Else empty.")
             note = cols[3].text_input("Note")
@@ -414,7 +417,7 @@ def schedule(editor):
     st.caption("Each collection spends on the providers (one request per prompt and engine) and on Azure for the "
                "analyses: a shorter interval multiplies both. The LLM tasks pause at Azure's monthly limit, if one is "
                "set (settings.yaml); what was spent is on the Pipeline page.")
-    low, high = config_tables.COLLECT_EVERY_DAYS
+    low, high = config.COLLECT_EVERY_DAYS
     with st.form("cfg_schedule"):
         days = st.number_input("Collect every (days)", low, high, int(every), 1)
         if st.form_submit_button("Save", type="primary", disabled=not editor):
@@ -473,8 +476,8 @@ def downloads(editor):
 
 
 def change_log(editor):
-    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "analysis_backfills", "domain_labels",
-              "settings", "annotations"]
+    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "analysis_backfills", "jobs", "pages",
+              "domain_labels", "settings", "annotations"]
     table = st.selectbox("Table", tables, format_func=lambda t: t or "all")
     log = _fresh(qc.changes, 500, table or None)
     st.dataframe(log, hide_index=True, width="stretch",

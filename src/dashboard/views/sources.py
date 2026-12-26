@@ -4,6 +4,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+import config
 from dashboard import definitions
 from dashboard.queries import sources as qs
 from dashboard.queries.answers import ROLES
@@ -14,19 +15,17 @@ ROLES_HELP = "Cited: a source mark or a link in the answer. Listed: a page the e
 
 
 def mix_chart(mix):
-    # Groups without a colour of their own (untracked brands' sites, resellers, other) fold into "other" here; the
-    # table keeps them apart.
-    mix = mix.assign(group=mix["group"].where(~mix["group"].isin(["untracked brand site", "reseller"]), "other"))
+    # Groups without a colour of their own (untracked brands' sites, resellers, those beyond the palette) fold into
+    # "other" here; the table keeps them apart.
+    mix = mix.assign(group=mix["group"].where(mix["group"].isin(list(c.GROUP_COLORS)), config.OTHER_GROUP))
     mix = mix.groupby(["engine", "group"], as_index=False)[["sites", "share"]].sum()
-    order = [g for g in c.GROUP_ORDER if g in set(mix["group"])]
-    colors = {"ours": c.PALETTE[0], "competitor": c.PALETTE[1], "editorial": c.PALETTE[2], "review": c.PALETTE[3],
-              "forum": c.PALETTE[4], "social": c.PALETTE[5], "reference": c.PALETTE[6], "commerce": c.PALETTE[7]}
+    order = [g for g in (*c.GROUP_COLORS, config.OTHER_GROUP) if g in set(mix["group"])]
     mix = mix.assign(group_rank=mix["group"].map({g: i for i, g in enumerate(order)}))
     st.altair_chart(alt.Chart(mix).mark_bar().encode(
         y=alt.Y("engine:N", title=None),
         x=alt.X("share:Q", stack="normalize", axis=alt.Axis(format="%"), title="Share of cited sites"),
         color=alt.Color("group:N", sort=order, title=None, legend=alt.Legend(orient="bottom"),
-                        scale=alt.Scale(domain=order, range=[colors.get(g, c.OTHER) for g in order])),
+                        scale=alt.Scale(domain=order, range=[c.GROUP_COLORS.get(g, c.OTHER) for g in order])),
         order=alt.Order("group_rank:Q"),
         tooltip=["engine:N", "group:N", "sites:Q", alt.Tooltip("share:Q", format=".0%")]
     ).properties(height=alt.Step(34)), width="stretch")

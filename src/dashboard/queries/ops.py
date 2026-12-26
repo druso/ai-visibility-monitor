@@ -88,10 +88,11 @@ def checks(con):
          "detail": f"no price in llm_prices for {', '.join(unpriced)}: its cost is unknown, and the monthly limit "
                    "doesn't count it" if unpriced else "every running analysis's cost is counted"},
         # Not required: only a running pipeline makes the call that clears it.
-        {"check": "No provider rejected its key or used up its quota", "required": False,
+        {"check": "Every provider takes our key and can be reached", "required": False,
          "ok": not (rejected := alerts.rejected_keys(con)),
          "detail": "; ".join(f"{p}: {v.get('reason', 'key rejected')} since {v['since'][:16]} (last {v['last'][:16]}): "
-                             f"{v['error']}" for p, v in rejected.items()) or "every call so far was accepted"},
+                             f"{v['error']}" for p, v in rejected.items())
+                   or "no provider is refusing our calls or out of reach"},
         # Not required: an engine losing its sources is a data problem, not a reason to stop (storage/health.py).
         {"check": "Every engine's latest run has its usual sources", "required": False,
          "ok": not (flagged := health.alerts(con)),

@@ -1,7 +1,7 @@
 """An analysis read on branded prompts and per prompt (docs/llm_analysis.md, "Results"): the queries, the Analysis
 explorer, Examples, Perception and the MCP tools. On the fixture of tests/metrics_db.py plus `visit_verdict`, an
 answers-only analysis with two lists (objections, strengths), and more answers to the branded prompts.
-Run with: DATABASE_URL= .venv/bin/pytest"""
+Run with: .venv/bin/pytest"""
 import json
 
 import metrics_db

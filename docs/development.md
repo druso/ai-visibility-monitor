@@ -7,9 +7,9 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 
 ## Code layout
 
-`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `rebuild`, `scraper`, `llm_analysis`,
-`export`, `mcp_server`; `streamlit run src/app.py`), `config.py` (the settings we choose), `jobqueue.py` (the queue)
-and one package per layer. `scripts/` holds the maintainer's tools, which are not in the image: `release_check.py`
+`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `rebuild`, `labels`, `scraper`,
+`llm_analysis`, `export`, `mcp_server`; `streamlit run src/app.py`), `config.py` (the settings we choose), `jobqueue.py`
+(the queue) and one package per layer. `scripts/` holds the maintainer's tools, which are not in the image: `release_check.py`
 ([testing.md](testing.md#before-and-after-a-release)) and `check_neutral.py`
 ([testing.md](testing.md#brand-neutrality)).
 
@@ -22,7 +22,7 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`; `migrations.py`: changes to existing tables), configuration tables, recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
+| `storage/` | Connection and schemas (`db.py`; `migrations.py`: changes to existing tables), configuration tables, failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), export / restore / replay. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -60,7 +60,7 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   `ENGINES` and its price in `config.PROVIDER_PRICES`, its branch in the provider's parser (`parse()`) with an entry in that module's
   `VERSION` and `COVERS`, a reply in `tests/test_contract.py`, which every parser must pass, and fixtures in
   `tests/fixtures/`; its row in [database.md](database.md#where-each-reply-gives-its-sources);
-  its name and colour in the dashboard (`ENGINE_NAMES` in `views/home.py` and `views/actions.py`, `ENGINE_COLORS` in
+  its name and colour in the dashboard (`ENGINE_NAMES` in `definitions.py` and `views/actions.py`, `ENGINE_COLORS` in
   `views/common.py`). **Adding a queue task** = a module in `tasks/`, its import line in `tasks/__init__.py`, its
   rules in `config.TASKS`.
 
@@ -78,7 +78,11 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   use of a page, *cited* only the role `cited`; a *mention* is a tracked brand named in a text, never a link.
   `page_versions.links` are a page's outbound links, not sources.
 - **Nothing brand- or industry-specific in code or views.** The brands, prompts and labels are configuration; one
-  deployment tracks one brand set.
+  deployment tracks one brand set. **The core has no list of categories,** not even a neutral one: site types, their groups
+  and an industry's words are declared by the instance ([configuration.md](configuration.md#site-types)). Code that treats
+  some sites differently asks for a role (`config.role()`, `config.types_with()`, `source_details.domain_role`); a new
+  behaviour adds a role to `config.ROLES`, never a type. `tests/test_categories.py` runs a second industry and fails when a
+  category or a word of one industry comes back into the code.
 - **Configuration lives in the database** (`storage/config_tables.py`): brands, prompts, domain labels, settings,
   annotations, every change logged in `config_changes`. `brands.json`, `prompts.csv`, `domain_types.csv` and
   `analyses/<name>/report.yaml` only seed empty tables: editing a file changes nothing in a database that has rows.
@@ -86,8 +90,10 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
   The Docker image holds no configuration folder ([configuration.md](configuration.md)): an instance builds `FROM`
   it and copies its own into `/app/config`, or mounts one there.
 - **A configuration change** moves `config_tables.config_version()`; the tick (or `rebuild.py`) then runs
-  `analysis.apply_config()`: answer and page mentions, `prompts.branded`, light analyses. The dashboard writes only
-  configuration tables (through `config_tables`, after `common.editor_form()`); rebuilds and backfills are the tick's.
+  `analysis.apply_config()`: answer and page mentions, `prompts.branded`, light analyses. The declared site types and
+  words are part of that version. The dashboard writes only
+  configuration tables (through `config_tables`, after `common.editor_form()`) and, on the Pipeline page, queues failed
+  work again (`storage/retries.py`, logged); rebuilds, backfills and the retried work are the tick's.
 - **Secrets** come from the service's variables when hosted and, locally, from the environment, the instance's `.env`,
   then the checkout's `.env` (`config.secret()`; [configuration.md](configuration.md#secrets); list in
   `.env.example`). Never print or commit them.
@@ -96,7 +102,7 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 
 - **One code path for both engines** (`storage/db.py`): `DATABASE_URL` set → Postgres through `PgConnection`, which
   takes SQLite-style SQL (`?` placeholders, rewritten to `%s`; a literal `%` is escaped for you); otherwise SQLite at
-  `config.DB_PATH`, created if missing. `DATABASE_URL=` (empty) forces SQLite: tests use it.
+  `config.DB_PATH`, created if missing. `DATABASE_URL=` (empty) forces SQLite.
   The data folder is the instance folder's `data/` when `GEO_CONFIG_DIR` names one, else the checkout's `data/`;
   `GEO_DATA_DIR` / `GEO_DB` override the data folder and the SQLite path
   ([configuration.md](configuration.md#several-instances-on-one-checkout)).
@@ -129,7 +135,8 @@ and one package per layer. `scripts/` holds the maintainer's tools, which are no
 - **A new column on an existing table:** add it to the `CREATE TABLE` in both schemas, to `db.ADDED_COLUMNS` (SQLite
   has no `ADD COLUMN IF NOT EXISTS`, so `db.py` adds missing ones) and as `ALTER TABLE … ADD COLUMN IF NOT EXISTS` in
   `schema_pg.sql`. `CREATE TABLE IF NOT EXISTS` alone adds new tables, never columns.
-- **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version`: a copy gets its own).
+- **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version` and `domain_types`: a copy
+  gets its own, the latter from the configuration it is opened with).
 - **Any other change to an existing table** (a renamed column, a new unique key, rows to merge) is a function in
   `storage/migrations.py`, run before the schema file is applied. It looks at what the database has and does nothing
   where it doesn't apply. The figures read from the migrated rows must hold until the next tick extracts the answers
@@ -239,7 +246,8 @@ place that knows the shape of its replies; what belongs to an engine whoever scr
 
 - **Where they run:** `light.answer()` from `collection.runs.store_result()`, `light.page()` after each page fetch,
   `light.rebuild()` in full (`rebuild.py light`, the tick after a version change, `apply_config()`).
-- **Version** = `light.VERSION` + a hash of the `brands` and `domain_labels` tables. Bump `VERSION` after changing a
+- **Version** = `light.VERSION` + a hash of the `brands` and `domain_labels` tables and of the declared types and
+  words. Bump `VERSION` after changing a
   rule (in any of the four modules); the tick then rebuilds. Mentions, and the brands of products, ads and places, have
   `analysis/mentions.VERSION` (bump after changing a matching rule, there or in `common/brands.py`).
 - Pure functions take plain values; only `light.py` and `domains.sync()` touch the database.
@@ -260,11 +268,14 @@ there). The module docstring describes the cycle; the rules a task must respect:
 - **Jobs are unique per (task, `item_key`, version).** A task's `version(con)` may return several current versions
   (the LLM tasks: one per analysis); queued jobs of an old version are skipped *before* items are listed.
 - **Sweeps** list the items that qualify and have no job; filter with `jobqueue.not_queued()` (skipped jobs don't
-  count). Follow-ups need no hook: each sweep reads what other tasks produced. Analysis names are SQL literals in the
+  count, though a skipped job of the same version still holds its key: only a backfill queues it again). Follow-ups need no hook: each sweep reads what other tasks produced. Analysis names are SQL literals in the
   sweep: `llm.definitions.NAME` keeps them `[a-z0-9_]`. The sweeps' correlated SQL is fine at today's volume; check
   the Postgres plans when it grows.
+- **A failed job stays failed** until its version changes, a backfill or a retry by hand
+  (`storage/retries.py`: the same row, attempts starting over; [llm_analysis.md](llm_analysis.md#backfills-and-retries)).
 - **Claims:** `running` + `locked_until` (now + `TICK["lease_s"]`) + an attempt counted; `FOR UPDATE SKIP LOCKED` on
-  Postgres. A job left `running` by a tick that died is queued again once its lock expires (at the start of `work()`).
+  Postgres. A job left `running` by a tick that died is queued again, after its `backoff_s`, once its lock
+  expires (at the start of `work()`).
 - **Exceptions:**
   - one of the task's declared `errors`: retried with backoff up to `max_attempts`, then `failed`;
   - `Permanent`: fails at once;
@@ -276,6 +287,8 @@ there). The module docstring describes the cycle; the rules a task must respect:
     attempt and the pool halves;
   - anything else is a bug: in sync mode that job fails; in batch mode the whole claim is released without an
     attempt; either way the task stops for the run, so a bug can't burn every job's attempts.
+- **The end of a run:** a task's `ended(con)` is called at the end of each `work()`, after a `Stop` too, on the main
+  thread. The LLM tasks record there what Azure answered to the run's calls (`tasks/llm.py`, `record_access()`).
 - **Modes per version:** a task's `modes(con)` gives the versions not on its mode (an LLM analysis with only `sync`
   models); `work()` works the batch versions, then the sync ones through `work_pool()`.
 - **The sync pool** (`work_pool()`): the task registers `prepare` (main thread), `call` (a worker thread: never the
@@ -293,28 +306,44 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 
 - **The scrape list:** pages with role `cited` (not only `listed`) in answers from runs on or after
   `SCRAPER["since"]`, not aliases (an alias's citations count for the page it points to). A new kind of page to fetch
-  is its own explicit rule there. One job per page and due date (`<page id>:new` / `<page id>:<next_fetch>`), ordered round-robin by domain (`scatter()`).
-- **A fetched page is done:** nothing refetches on a schedule. `refetch()` (`scraper.py --refetch-page <id or url>`,
-  an alias refetches its target) makes it due; unchanged text reuses the version, changed text is a new version,
+  is its own explicit rule there. One job per page and due date (`<page id>:<next_fetch>`, or `<page id>:new` without
+  one), ordered round-robin by domain (`scatter()`).
+- **A fetched page is done:** nothing refetches on a schedule. `refetch()` (`scraper.py --refetch-page <id or url>`)
+  makes it due; unchanged text reuses the version, changed text is a new version,
   analysed again. `scraper.py --versions <page>` prints a page's versions and how each differs from the previous.
+- **An alias refetched by hand** asks for its own address, not its target's: `leave_target()` makes it a page of its own
+  again (with the text it had itself, if any), and the fetch decides: an alias again if it still leads there, `gone`, or
+  a page with its own text. One that no answer cites stays an alias, since it isn't on the scrape list. An address of a
+  video or thread refetches the page that holds the text.
 - **Per page:** its site's method, if one reads it ([below](#site-methods)). Otherwise: skip rules (social hosts in
   `skip_hosts`, PDFs and other files, `skipped:*`) → SSRF check → robots.txt → routes.
 - **Routes** escalate `direct` → `oxylabs` → `oxylabs_js` (`SCRAPER["proxy"]`: `never` keeps only `direct`, `first`
-  puts it last). Blocked (401/403/429, a challenge page) or failed →
-  the next route. Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no
-  route does better. 404/410 → `gone`. A domain where direct was blocked twice starts at the route that worked
-  (`domains.route`); `SCRAPER["domain_routes"]` presets some. Oxylabs routes run within the run's allowance
-  (`max_oxylabs_per_run`).
+  puts it last). The site's own status decides on each of them, before anything of the page is read, so an error page
+  is never stored nor makes an alias: 401/403/429 or a challenge page is blocked, any other error failed → the next
+  route; 404/410 → `gone`. An Oxylabs reply that names no status is judged by its text, and `http_status` stays NULL.
+  Thin text (under `min_words`) → straight to `oxylabs_js`, the thin result kept as a fallback if no route does better;
+  a 404/410 there is `gone` all the same. A domain where direct was blocked twice starts at the route that worked
+  (`domains.route`); `SCRAPER["domain_routes"]` presets some, and an instance adds its own.
+- **Routes that can't be used** (no Oxylabs key, `--direct-only`, `proxy: never`, a `max_oxylabs_per_run` of 0) aren't in
+  the list (`routes()`), and a site that would start at one starts at the first there is: every page has a route.
+- **Put off:** Oxylabs routes run within the run's allowance (`max_oxylabs_per_run`). When it is used up before a route
+  a page still needed, the page is *deferred*, also after a refused direct request: it keeps its status (NULL if it was
+  never fetched), uses no attempt and is due for the next run. A thin text already in hand is stored instead. A page that
+  had a whole run's allowance to itself isn't put off, since no later run has more for it. When Oxylabs refuses the
+  account, the pages it refused or kept from a route give their jobs back, unless another route reads them.
 - **Challenge pages** count as blocked: on an error status, a challenge pattern anywhere in the page's start; on a
   200, only in its `<title>` (real pages mention captchas).
 - **Retries:** a failed or blocked page is retried by the sweep after 1, 3, 7 days (`retry_after_days`), then given
-  up. Fetch errors are stored on the page and never raise. Queue retries (`max_attempts` 2) are only for crashes.
+  up. A failed name lookup is such a failure, on the page's address or on a redirect's, and no other route is asked for
+  it. The Pipeline page lists those given up and makes them due for one more fetch. Fetch errors are stored on the
+  page and never raise. Queue retries (`max_attempts` 2) are only for crashes.
 - **Direct route limits:** 15 s timeout, ≤5 redirects followed by hand, 4 tries (network errors, 5xx, 429/503 with
   `Retry-After` up to 60 s, longer gives up), 5 MB (`skipped:too_large`), browser-like headers from a small pool of
   user agents, at least 1.5 s between requests to one host (slot reserved under a lock), 5 workers, 40 pages per claim.
 - **SSRF guard** (`web.unsafe()`): the URLs come from AI answers and the cron service shares a private network with
   Postgres. http/https only, ports 80/443, no credentials, no `localhost`/`*.internal`/`*.local`, and no loopback,
-  private, link-local, CGNAT, multicast or ULA address. Checked on every redirect hop and on every route (so all
+  private, link-local, CGNAT, multicast or ULA address: `unsafe`, so the page is `skipped:unsafe`, for good. A name
+  that can't be looked up is `unresolved`, a failure to retry. Checked on every redirect hop and on every route (so all
   routes refuse the same URLs); the connection goes to the checked IP (SNI and certificate checked against the
   host). Keep it that way.
 - **robots.txt** is obeyed on every route unless `SCRAPER["obey_robots"]` is off: `*` rules, cached per host. A
@@ -369,7 +398,7 @@ and replies: [providers.md](providers.md#pages).
   a request, the clean address's own job is completed without one unless it was refetched by hand, and one asked for in
   vain earlier in the run shares that outcome. `url_key()` knows nothing of this.
 - **Allowance:** a read reserves all its requests or isn't made. Without room for it (or with `--direct-only`) the
-  page is *deferred*: it keeps its status (`blocked` if it had none), uses no attempt and is due for the next run.
+  page is put off, like any other.
 - **All or nothing:** a video whose metadata came and whose subtitles request failed is `failed` and retried, both
   requests, like any page; what was paid is recorded. A video or thread that no longer exists is `gone`.
 - **YouTube's text** is the title, the description, then the transcript: automatic captions misspell names that the

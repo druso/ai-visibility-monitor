@@ -27,6 +27,7 @@ class QuotaFull(RequestFailed):
 
 
 QUOTA_CODE = "token_limit_exceeded"
+CONTENT_FILTER = "content_filter"   # the error code of a refused request, the finish_reason of a cut reply
 
 
 def describe(e):

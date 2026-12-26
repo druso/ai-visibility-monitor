@@ -82,10 +82,11 @@ image `FROM` this one that copies it to `/app/config`: [configuration.md](docs/c
 .venv/bin/python src/tick.py --dry-run         # what the next tick would do; no API calls (deployment.md, "The tick")
 .venv/bin/python src/collect.py --dry-run      # what a collection would do and cost; without it, collect today
 .venv/bin/python src/rebuild.py                # re-derive past data after a parser or rule change (development.md)
+.venv/bin/python src/labels.py --dry-run       # what domain_types.csv would add to the labels (configuration.md)
 .venv/bin/python src/llm_analysis.py --status  # LLM analyses: queue, tokens, batches (llm_analysis.md)
 .venv/bin/python src/scraper.py --status       # cited pages: fetch progress (development.md, "Page scraper")
 .venv/bin/python src/mcp_server.py --check     # the MCP server's start-up checks (mcp.md)
-DATABASE_URL= .venv/bin/pytest                 # tests on SQLite; on Postgres too: testing.md
+.venv/bin/pytest                               # tests on SQLite; on Postgres too: testing.md
 ```
 
 Each script's `--help` lists its options. A command that spends money (`collect.py`, `tick.py` while the pipeline is

@@ -1,5 +1,5 @@
 """Site methods (scraping/sites.py): YouTube videos and Reddit threads through Oxylabs, without the network.
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+Run with:  .venv/bin/pytest"""
 import gzip
 import json
 import re
@@ -451,10 +451,15 @@ def test_a_page_that_becomes_an_alias_takes_its_aliases_along(con, oxy, monkeypa
     assert state(con, kept)["alias_of"] == main and state(con, other)["alias_of"] == main
 
 
-def test_a_read_page_is_refetched_through_any_of_its_addresses(con, oxy, monkeypatch):
+@pytest.mark.parametrize("on", [True, False])
+def test_a_read_page_is_refetched_through_any_of_its_addresses(con, oxy, monkeypatch, on):
     timed, = cite(con, WATCH + VIDEO + "&t=10")
     work(con, monkeypatch)
     main = page_at(con, WATCH + VIDEO)
+    if not on:
+        monkeypatch.setitem(config.SCRAPER, "site_methods", {"youtube": "off", "reddit": "off"})
+        assert fetch_page.refetch(con, [timed]) == 1 and state(con, timed)["alias_of"] == main["id"]
+        return
     assert fetch_page.refetch(con, [timed]) == 1 and due(con) == [main["id"]]
     con.commit()
     oxy.subtitles[VIDEO] = reply(json={"auto_generated": {"en": words("the roses are out")}})
@@ -468,7 +473,7 @@ def test_what_a_run_cannot_ask_waits_without_an_attempt(con, oxy, monkeypatch):
     first, second = cite(con, WATCH + VIDEO, WATCH + OTHER)
     work(con, monkeypatch, allowance=3)
     done, waits = sorted((state(con, i) for i in (first, second)), key=lambda p: p["status"] != "ok")
-    assert (done["status"], waits["status"], waits["attempts"]) == ("ok", "blocked", 0) and len(oxy.asked) == 2
+    assert (done["status"], waits["status"], waits["attempts"]) == ("ok", None, 0) and len(oxy.asked) == 2
     fetch_page.refetch(con, [done["id"]])
     con.commit()
     work(con, monkeypatch, key=None)                              # --direct-only
@@ -619,6 +624,16 @@ def test_the_list_says_what_a_method_reads(con, oxy, monkeypatch, capsys):
     scraper.print_list(con)
     out = capsys.readouterr().out
     assert "skipped:social 1; 2 to fetch" in out and "oxylabs_youtube 1" in out and "oxylabs_reddit 1" in out
+
+
+@pytest.mark.parametrize("key, start", [("test", "oxylabs_js"), ("off", "direct")])
+def test_the_list_says_where_a_site_starts(con, oxy, monkeypatch, capsys, key, start):
+    monkeypatch.setenv("oxylab_key", key)
+    cite(con, "https://guide.example/best-gardens")
+    con.execute("INSERT INTO domains (domain, route) VALUES ('guide.example', 'oxylabs_js') "
+                "ON CONFLICT (domain) DO UPDATE SET route = excluded.route")
+    scraper.print_list(con)
+    assert f"Starting route: {start} 1" in capsys.readouterr().out
 
 
 def test_the_command_line_dry_run_writes_nothing(tmp_path, oxy, monkeypatch, capsys):

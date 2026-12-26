@@ -1,5 +1,5 @@
 """Answer facts, source facts, the source_details view, and incremental = full (analysis/light.py), on a temporary
-SQLite database. Run with:  DATABASE_URL= .venv/bin/pytest"""
+SQLite database. Run with:  .venv/bin/pytest"""
 import pytest
 
 from analysis import light, mentions

@@ -278,8 +278,8 @@ tables ([development.md](development.md#conventions)).
 | `domain_labels` | labelled domain | `domain` (applies to subdomains), `type` (domain types below), `brand` (name: owner of an official site, brand resold), `source` (where the label came from: the CSV's own value, e.g. `hand`; `app` when set in the app), `note` |
 | `settings` | setting | `key`, `value` (JSON); the keys are below |
 | `annotations` | note on trend charts | `date`, `engine` (NULL = all), `text`. The trend charts also mark each analysis version's creation (`analyses.created_at`) |
-| `analysis_backfills` | backfill asked in the app | `analysis`, `prompt_ids` (JSON; NULL = those switched on), `date_from`, `requested_at`, `editor`, `done_at`, `n_queued` (set by the tick) |
-| `config_changes` | configuration change | `at`, `editor`, `table_name`, `key`, `old`, `new` (JSON; NULL = added / deleted) |
+| `analysis_backfills` | backfill asked in the app | `analysis`, `prompt_ids` (JSON; NULL = those switched on), `date_from`, `requested_at`, `editor`, `done_at`, `n_queued` (set by the tick; how many of each kind: in `config_changes`) |
+| `config_changes` | configuration change, backfill or retry by hand | `at`, `editor`, `table_name`, `key`, `old`, `new` (JSON; NULL = added / deleted) |
 
 The `settings` keys:
 
@@ -313,7 +313,7 @@ The `scheduler_state` rows:
 |---|---|
 | `collect` | `last_started`: the current collection slot, the first scheduled collection's time moved forward by whole intervals, so late ticks and manual runs don't shift the schedule |
 | `tick_heartbeat` | the last tick's time, commit, database and the keys it sees (never their values), as JSON in `version` |
-| `key_rejected` | the providers whose key was rejected or whose quota is used up, and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected` or `quota used up` (`storage/alerts.py`) |
+| `key_rejected` | the providers whose key was rejected, whose quota is used up or that can't be reached (Azure), and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected`, `quota used up` or `not reachable` (`storage/alerts.py`) |
 | `rebuild` | `version`: the code version of the derived data (`collection.derived.code_version()`: a hash of every parser's extractor version and `COVERS`, `light.VERSION` and `mentions.VERSION`); when the code's differs, the tick re-extracts, writes `coverage` and rebuilds brand matches, light analyses and quote checks |
 | `config` | `version`: `config_tables.config_version()` the last `analysis.apply_config()` applied |
 | `light` | when the light analyses were last rebuilt in full, and `analysis.light.version()` of that rebuild |
@@ -363,7 +363,8 @@ SQLite the FTS5 query syntax as typed, so the same query can behave differently 
 | `mentions` | tracked brand named in an answer | `response_id`, `brand_id`, `first_pos` (1 = first tracked brand named), `first_char`, `mention_count`, `snippet` (text around the first match) |
 | `product_brands`, `ad_brands`, `place_brands` | tracked brand in a product, an ad or a place | `product_id` / `ad_id` / `place_id`, `brand_id`. Same patterns as `mentions` (`analysis.mentions.object_brands()`); an ad's advertiser and title are matched each on its own |
 | `quote_checks` | page quote × version of its page | `quote_id`, `version_id`, `found` (0/1): whether the passage is on that version (`analysis.quotes.check_quotes()`, against the source's page or the page it is an alias of) |
-| `domains` | domain of a page, organic result, offer, ad, place or fetch | `type` (see [Domain types](#domain-types)), `brand_id` (`official`: its owner; `reseller`: the brand it resells), `type_source` (`csv`, `rule:institution`, `rule:lookalike`, NULL = unclassified). Also the scraper's `route` (learned start route: Oxylabs after direct was blocked twice), `blocked_count`, `last_ok` |
+| `domains` | domain of a page, organic result, offer, ad, place or fetch | `type` (see [Domain types](#domain-types)), `brand_id` (role `official`: its owner; `reseller`: the brand it resells), `type_source` (`csv`, `rule:institution`, `rule:lookalike`, NULL = unclassified). Also the scraper's `route` (learned start route: Oxylabs after direct was blocked twice), `blocked_count`, `last_ok` |
+| `domain_types` | domain type the instance declares | `type`, `type_group`, `role`: a copy of `settings.yaml`'s declaration, made equal to it at every start, so that `source_details` can join it. Not copied between databases |
 | `page_facts` | page | see [Light analyses](#light-analyses) |
 | `answer_facts` | answer with status `done` | see [Light analyses](#light-analyses) |
 | `source_facts` | source | `age_days`, `organic_rank`: see [Light analyses](#light-analyses) |
@@ -373,7 +374,7 @@ the scraper's content) survives.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `pages` | page that is a source of an answer (organic results, offers, ads and places don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`, `first_seen` (run date of the first answer using it). The scraper's state: `status` (NULL = not fetched, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`; `oxylabs_youtube`, `oxylabs_reddit`: a [site method](development.md#site-methods)), `http_status`, `last_fetched`, `next_fetch` (due again: a failed fetch's retry, a run without Oxylabs requests left, or made due by hand; no scheduled refetch), `attempts` (failed fetches in a row), `last_error`, `current_version_id`, `alias_of` (the page a redirect or canonical link points to, or the one with the clean address of the same video or thread) |
+| `pages` | page that is a source of an answer (organic results, offers, ads and places don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`, `first_seen` (run date of the first answer using it). The scraper's state: `status` (NULL = never fetched, also when put off for want of Oxylabs requests, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`; `oxylabs_youtube`, `oxylabs_reddit`: a [site method](development.md#site-methods)), `http_status` (the site's own; NULL when an Oxylabs reply names none), `last_fetched`, `next_fetch` (due again: a failed fetch's retry, a page put off by a run without Oxylabs requests left, whatever its status, or made due by hand; no scheduled refetch), `attempts` (failed fetches in a row), `last_error`, `current_version_id`, `alias_of` (the page a redirect or canonical link points to, or the one with the clean address of the same video or thread) |
 
 `url_key` (`common.urls.url_key()`) is the URL with `https`, a lower-case host without `www.` or a default port, no
 fragment, tracking tags or shop state (`common.urls.TRACKING`: `utm_*`, `gclid`, `fbclid`, `srsltid`, `mc_*`, `ref`,
@@ -535,7 +536,7 @@ from the full markdown. An answer without images is stored as it is.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: `<analysis>:<response id>:<md5 of answer_md, 16 hex>`, `<analysis>:<page id>:<version id>`, `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = queued under an older version), `priority`, `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `output` (validated JSON), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at`, `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
+| `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: `<analysis>:<response id>:<md5 of answer_md, 16 hex>`, `<analysis>:<page id>:<version id>`, `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue since its version was no longer current), `priority`, `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `output` (validated JSON), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at`, `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
 | `ticks` | run of `tick.py` | `started_at`, `finished_at` (NULL = killed), `summary` |
 | `logs` | run of the tick or a CLI script | `source` (`tick`, `collect`, `scraper`, `llm_analysis`, `rebuild`), `started_at`, `finished_at` (NULL = running or killed), `status` (`running`, `ok`, `error`), `summary`, `text` (all its output; `storage/logs.py`) |
 | `llm_batches` | Azure OpenAI batch | `batch_id`, `task`, `model`, `n_jobs`, `submitted_at`, `status` (Azure's, as last polled; `gone` = Azure answered 404, its jobs queued again), `polled_at`, `finished_at`, `request_counts` (JSON), `errors`, `input_gz` / `output_gz` (the request and result lines, gzip) |
@@ -544,7 +545,8 @@ from the full markdown. An answer without images is stored as it is.
 reply that couldn't be stored), `request: …` (an LLM request that couldn't be built), `reply rejected: …` (a reply
 that failed a check; this reason is fed back to the model on the retry), `batch <status>: …` (an Azure batch that
 ended without a reply for the job), "the run working on this job stopped before it finished" (its lock expired:
-the tick died); otherwise the exception, or Azure's status, body and request id.
+the tick died); otherwise the exception, or Azure's status, body and request id (`content_filter` in it: the job
+failed at once). A retry by hand keeps it.
 
 **The schema's version.** `schema_version`: one row, `version`, the `db.SCHEMA_VERSION` whose schema the database has.
 Written by the process that applied it. `db.copy()` leaves it out, since the target has its own, and the MCP server's
@@ -584,18 +586,21 @@ rules): `version_id`, `page_type`, `type_rule` (the rule that set it), `is_home`
 `/en`, `/en-us/`, `/index.html`), `path_depth`, text facts, brand order, `links_to_ours` (outbound links to our own
 sites).
 
-`page_type` (`analysis/pages.py`), the first rule that matches:
+`page_type` (`analysis/pages.py`), the first rule that matches. The instance's words are those of its `page_words`
+([configuration.md](configuration.md#page-type-words)):
 
-1. On a `social` domain: `video` (YouTube, TikTok, Instagram reels, Facebook videos, Vimeo URLs), else `social_post`.
-2. On a `forum` domain, unless `is_home`: `thread`.
+1. On a domain whose type has the role `social`: `video` (YouTube, TikTok, Instagram reels, Facebook videos, Vimeo
+   URLs), else `social_post`.
+2. On one whose type has the role `forum`, unless `is_home`: `thread`.
 3. `is_home`: `home`.
-4. `product`: a path segment is, or starts with followed by `-`, one of `tour(s)`, `ticket(s)`, `book`,
-   `booking(s)`, `product(s)`, `activity`, `activities`, `package(s)`, `day-tour(s)` (so `tickets-t1`); or the page's
-   types (`meta_types`) include Product, Offer, AggregateOffer, TouristTrip, Event, Hotel or LodgingBusiness and no
-   article type (a Product nested in a blog post's JSON-LD is no shop).
+4. `product`: a path segment is, or starts with followed by `-`, `product`, `products` or one of the instance's
+   `product_paths` (so `products-from-the-north`); or the page's types (`meta_types`) include Product, Offer,
+   AggregateOffer or one of the instance's `product_schemas`, and no article type (a Product nested in a blog post's
+   JSON-LD is no shop).
 5. Not fetched: `unknown` (rules 1–4 work from the URL and the domain alone).
 6. `listing`: a ranking title ("best …" except best time/way/month/season/price/deal, "top 5", "5 best", "10 … to
-   visit", "most relaxing … hotels", "… vs …", "versus", "compar…", "alternatives"), or 3 or more tracked brands
+   try", "the finest … picks", "… vs …", "versus", "compar…", "alternatives"; also "10 … to" one of the instance's
+   `listing_verbs`, and "most …", "top …" or a number before one of its `listing_nouns`), or 3 or more tracked brands
    named in its headings (a section per brand; a review naming others in passing isn't one).
 7. `article`: types Article, NewsArticle, BlogPosting or `og:type` article; or dated (`published`) with 300+ words.
 8. Otherwise `other`.
@@ -614,14 +619,16 @@ the one the engine saw; known only for fetched, dated pages), `organic_rank` (AI
 the same search's organic results, matched on `url_key`).
 
 The view **`source_details`** joins every source with its answer (engine, provider, run date), page, domain
-(`domain_type`, `domain_brand`, `owner`), `page_type` and source facts.
+(`domain_type`, `type_group`, `domain_role`, `domain_brand`, `owner`), `page_type` and source facts.
 
 ### Domain types
 
 From `domain_labels` (one row per domain, applying to its subdomains unless a more specific row exists; seeded from
-the configuration's `domain_types.csv`, then edited in the app); each type has a generic group
-(`config.DOMAIN_TYPE_GROUPS`, `source_details.type_group`) the dashboard uses. A domain without a label goes through
-two rules (`analysis/domains.py`, `classify()`):
+the configuration's `domain_types.csv`, then edited in the app). The types are the instance's own, declared in its
+`settings.yaml` with a group, which the figures show, and where the code must do something with them a role
+([configuration.md](configuration.md#site-types)); the table `domain_types` holds them for `source_details`
+(`type_group`, `domain_role`). The code asks for a type's role, never for its name. A domain without a label goes through
+two rules (`analysis/domains.py`, `classify()`), which give types named after a role:
 
 1. **Institution:** `.gov`, `.edu`, `.mil`, `.int`, or `.gov.<cc>`, `.govt.<cc>`, `.edu.<cc>`, `.ac.<cc>`,
    `.mil.<cc>` → `institution`.
@@ -634,41 +641,24 @@ Else `unclassified`.
 
 **Labelling** (Configuration › Domain labels, or the seed CSV): `python src/rebuild.py domains --unclassified` lists
 the unclassified domains by the answers citing them, the worklist. **Every tracked brand's own site needs a label**,
-or the lookalike rule calls it a reseller of itself (so do other businesses named after a brand or its place, e.g. a
-hotel called after a tracked brand). Check a lookalike hit's homepage before trusting it: other businesses share
-brand names (a restaurant abroad, a place with a similar name); a wrong hit becomes a label (`official`, no brand).
+or the lookalike rule calls it a reseller of itself (so do other businesses named after a brand or its
+place). Check a lookalike hit's homepage before trusting it: other businesses share brand names (a restaurant abroad, a
+place with a similar name); a wrong hit becomes a label (`official`, no brand).
 
-| Type | Group | What it is |
-|---|---|---|
-| `official` | official | a business's own site; `brand_id` = its owner when tracked |
-| `reseller` | reseller | unofficial seller or lookalike trading on a brand's name; `brand_id` = that brand |
-| `booking` | commerce | OTA or booking marketplace |
-| `tour_operator` | commerce | sells its own tours or transfers |
-| `transport` | commerce | airlines, airports, car and camper rental |
-| `review` | review | review platform |
-| `forum` | forum | discussion and Q&A |
-| `social` | social | social and video platforms |
-| `editorial` | editorial | magazines, newspapers, guidebooks |
-| `local_guide` | editorial | local travel guide sites |
-| `blog` | editorial | personal or small travel blogs |
-| `institution` | reference | tourism boards, government, science |
-| `other` | other | labelled, none of the above |
-| `unclassified` | other | no label, no rule |
-
-**Owner** (in `source_details` and `answer_facts`, never stored): `ours` = `official` with a brand of kind `own` or
-`own_property`; `competitor` = `official` with a competitor brand; `third_party` = everything else, resellers of our
-brands included.
+**Owner** (in `source_details` and `answer_facts`, never stored): `ours` = a type with the role `official` and
+a brand of kind `own` or `own_property`; `competitor` = the same with a competitor brand; `third_party` = everything
+else, resellers of our brands included.
 
 ## Known limits
 
 - **Domain labels** cover only the domains labelled so far (and the two rules); the rest is `unclassified` until
   labelled, so owner and type shares are of the labelled part.
 - **Page types** are rules on the URL, the page's metadata and its headings: reliable for `home` and `listing`,
-  rougher for `article` and `other`, where guide, attraction and FAQ pages blur.
+  rougher for `article` and `other`, where guides, company pages and FAQs blur.
 - **`age_days`** is known for about a fifth of sources (fetched pages with a published date).
 - **An engine's error message can be stored as an answer** (a Gemini "Sorry, something went wrong" as `done`): it
   counts as an answer naming no brand.
-- **An ad card inside an answer can count as a mention** (a Tripadvisor "<Brand> Tours & Tickets" card in
+- **An ad card inside an answer can count as a mention** (a marketplace's "<Brand> offers" card in
   ChatGPT's answer text). The ads ChatGPT gives apart (`ads`) never do.
 - **Products, offers, ads and places are stored and in no figure yet:** no dashboard page or MCP tool reads them.
 - **An offer's or ad's `domain` can be a tracker's:** some links go through an ad network, and the shop behind isn't

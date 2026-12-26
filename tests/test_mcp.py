@@ -1,7 +1,7 @@
 """The read-only MCP server: the read-only connection, JSON conversion, every tool on the hand-made
 database of tests/metrics_db.py (the figures are the dashboard's, the tables read are all granted), bad parameters,
 the descriptions, the role SQL, the start-up refusal of a writable role, and one session over stdio.
-Run with: DATABASE_URL= .venv/bin/pytest"""
+Run with: .venv/bin/pytest"""
 import asyncio
 import json
 import re
@@ -43,12 +43,12 @@ def call_log(tmp_path, monkeypatch):
 
 def run(path, calls, reads=None):
     """[(is_error, text)] of the calls [(tool, args)] through an in-process client. `reads`, a set, collects the
-    tables the queries read (SQLite authorizer)."""
+    tables the queries read (SQLite authorizer), less those a view reads for them: on Postgres that needs no grant."""
     def connect():
         con = db.connect_readonly(path)
         if reads is not None:
-            def auth(action, table, *_):
-                if action == sqlite3.SQLITE_READ and table:
+            def auth(action, table, _column, _database, view):
+                if action == sqlite3.SQLITE_READ and table and not view:
                     reads.add(table)
                 return sqlite3.SQLITE_OK
             con.set_authorizer(auth)
@@ -192,6 +192,76 @@ def test_compare_by_engine_and_the_cap(path):
     out = call(path, "get_metric", metric="visibility", by=["engine"], end="2026-11-08", limit=1)
     assert out["truncated"] and out["total"] > 1 and len(out["rows"]) == 1
     assert {"prev_k", "change", "small", "engine", "brand"} <= set(out["rows"][0])
+
+
+@pytest.fixture(scope="module")
+def cut_path(tmp_path_factory):
+    """metrics_db plus two third-party pages, b.example (2 answers; names Orchard Hall and Rosewood Gardens) and
+    h.example (1 answer; names Rosewood Gardens), and three values of a list field of the analysis."""
+    p = tmp_path_factory.mktemp("cut") / "t.db"
+    con = metrics_db.build(p)
+    ids = {text: con.execute("SELECT id FROM responses WHERE answer_md LIKE ?", (text + "%",)).fetchone()[0]
+           for text in ("Visit the Orchard", "The Hidden Garden")}
+    for host, text, cited_by in (("b.example", "The Orchard Hall, then Rosewood Gardens.", ids.values()),
+                                 ("h.example", "Rosewood Gardens in spring.", [ids["Visit the Orchard"]])):
+        page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?, ?, ?, '2026-11-02') "
+                           "RETURNING id", (host + "/", f"https://{host}/", host)).fetchone()[0]
+        version = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, "
+                              "route) VALUES (?, '2026-11-03', ?, 9, ?, 'direct') RETURNING id",
+                              (page, host, text)).fetchone()[0]
+        con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (version, page))
+        con.executemany("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
+                        [(r, page, 5 + page) for r in cited_by])
+    result = con.execute("SELECT id FROM analysis_results WHERE response_id = ?",
+                         (ids["Visit the Orchard"],)).fetchone()[0]
+    con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) "
+                    "VALUES (?, 'missed_brands', 0, '', ?, ?)",
+                    [(result, i, b) for i, b in enumerate(("Bramble Hollow", "Garden Zeta", "Oak Pavilion"), 1)])
+    con.commit()
+    metrics_db.analysis.apply_config(con)
+    con.close()
+    return p
+
+
+@pytest.mark.parametrize("view, total", [("top_domains", 5), ("top_pages", 5)])
+def test_the_total_of_sources_is_counted_before_the_cut(cut_path, view, total):
+    out = call(cut_path, "get_sources", view=view, end="2026-11-08", limit=2)
+    assert (len(out["rows"]), out["total"], out["truncated"]) == (2, total, True)
+    out = call(cut_path, "get_sources", view=view, end="2026-11-08", limit=5)
+    assert (len(out["rows"]), out["total"], out["truncated"]) == (5, total, False)
+
+
+def test_the_total_of_values_is_counted_before_the_cut(cut_path):
+    args = {"field": "missed_brands", "end": "2026-11-08"}
+    rates = call(cut_path, "get_analysis", limit=2, **args)["rates"]
+    assert (len(rates["rows"]), rates["total"], rates["truncated"]) == (2, 3, True)
+    rates = call(cut_path, "get_analysis", **args)["rates"]
+    assert (len(rates["rows"]), rates["total"], rates["truncated"]) == (3, 3, False)
+
+
+def test_gap_matrix_counts_pages_and_never_cuts_a_pages_brands(cut_path):
+    args = {"view": "gap_matrix", "end": "2026-11-08"}
+    out = call(cut_path, "get_sources", limit=2, **args)
+    assert (out["total"], out["truncated"]) == (3, True)                    # pages, not rows
+    assert [(r["url"], r["brand"], r["first_pos"]) for r in out["rows"]] == [
+        ("https://b.example/", "Orchard Hall", 1), ("https://b.example/", "Rosewood Gardens", 2),
+        ("https://guide.example/x", "Orchard Hall", 1), ("https://guide.example/x", "Rosewood Gardens", None)]
+    out = call(cut_path, "get_sources", limit=3, **args)
+    assert (len(out["rows"]), out["total"], out["truncated"]) == (6, 3, False)
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("get_metric", {"metric": "visibility", "brands": ["Orchard Hall", m.US]}),
+    ("get_metric", {"metric": "share_of_voice", "brands": [m.US], "mode": "trend"}),
+    ("get_examples", {"kind": "brand", "brand": m.US}),
+])
+def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
+    call(path, tool, **args)                                                  # our brands as one: it answers
+    said = error(path, tool, perspective="River Cabins", **args)
+    assert "River Cabins" in said and 'perspective: "Our brands"' in said and "one by one" not in said
+    monkeypatch.setattr(tools.config, "PERSPECTIVE", "River Cabins")          # the instance opens on that brand
+    assert error(path, tool, **args) == said
+    assert call(path, tool, perspective=m.US, **args)["filters"]["us"] == m.US
 
 
 def test_answer_text_is_cut(path):

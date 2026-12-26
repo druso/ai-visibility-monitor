@@ -115,15 +115,50 @@ BRANDS = ({name: (b["kind"], b["patterns"]) for name, b in json.loads(BRANDS_FIL
           if BRANDS_FILE.exists() else {})
 
 
-# Generic groups of domain types (analysis/domains.py TYPES), so views and action rules never use an industry type.
-# Official and reseller sites are shown by owner (ours / competitor / third party) instead. The source_details view
-# holds the same mapping in SQL (a test checks they agree).
-DOMAIN_TYPE_GROUPS = {
-    "editorial": "editorial", "local_guide": "editorial", "blog": "editorial",
-    "review": "review", "forum": "forum", "social": "social", "institution": "reference",
-    "booking": "commerce", "tour_operator": "commerce", "transport": "commerce",
-    "official": "official", "reseller": "reseller", "other": "other", "unclassified": "other",
+# ---- What the instance declares: its site types and its industry's words ------------------------------------------
+# The core has no list of categories. A site's type (domain_labels.type) is one the instance declares in settings.yaml,
+# `domain_types`: {type: {"group": the group the figures show it under, "role": optional}}. The code asks only for a
+# type's role, and there is one per behaviour that needs it:
+#   official      the business's own site: with a brand of ours it is "ours", with a competitor's "competitor"
+#   reseller      sells a tracked brand (its brand column): not a page to get onto; the action "Reseller cited"
+#   forum         its pages are threads
+#   social        its pages are posts and videos
+#   institution   given to government and education suffixes; not a page a brand gets onto
+#   unclassified  no label and no rule: the labelling worklist
+# Each role is also a type, of the same name, that is always there: the rules of analysis/domains.py assign some of
+# them, and an instance that declares nothing has these. docs/configuration.md, "Site types".
+UNCLASSIFIED = "unclassified"
+ROLES = ("official", "reseller", "forum", "social", "institution", UNCLASSIFIED)
+OTHER_GROUP = "other"         # the group of what has no declared type
+ROLE_TYPES = {r: {"group": OTHER_GROUP if r == UNCLASSIFIED else r, "role": r} for r in ROLES}
+DOMAIN_TYPES = ROLE_TYPES
+
+# Words of the instance's industry, added to the page-type rules true of any site (analysis/pages.py). Plain words, not
+# patterns. docs/configuration.md, "Page-type words".
+PAGE_WORDS = {
+    "product_paths": [],      # a path segment that is one, or starts with it and "-", makes a page a product page
+    "product_schemas": [],    # schema.org types of what the industry sells, next to Product and Offer
+    "listing_nouns": [],      # what a ranking title counts: "the most … <noun>", "7 … <noun>"
+    "listing_verbs": [],      # "10 … to <verb>"
 }
+
+
+def role(type_):
+    """The role of a domain type, or None: a type without one, one that isn't declared, no type."""
+    return DOMAIN_TYPES.get(type_, {}).get("role")
+
+
+def types_with(*roles):
+    """The domain types that have one of these roles."""
+    return [t for t, d in DOMAIN_TYPES.items() if d["role"] in roles]
+
+
+def type_groups():
+    """The groups the figures split third-party sites into, in the order the types are declared, `other` last. Not
+    those of official and reseller sites, which are shown by owner."""
+    by_owner = types_with("official", "reseller")
+    groups = dict.fromkeys(d["group"] for t, d in DOMAIN_TYPES.items() if t not in by_owner)
+    return [g for g in groups if g != OTHER_GROUP] + [OTHER_GROUP]
 
 
 # ---- Tick (src/tick.py, a cron service every 15 minutes) ---------------------------------------------------------------
@@ -136,6 +171,7 @@ DOMAIN_TYPE_GROUPS = {
 SCHEDULE = {
     "collect_every_s": 7 * 24 * 3600,     # weekly: the default; the app's setting `schedule` (Configuration › Schedule)
 }
+COLLECT_EVERY_DAYS = (1, 60)   # the interval's range, in whole days, here and in the app: a run is known by its date
 
 TICK = {
     "time_budget_s": 600,     # stop claiming queue jobs after this; the next tick carries on
@@ -155,7 +191,8 @@ TICK = {
 # Rules per task; the code is registered by the module named in the comment. Defaults in jobqueue.DEFAULTS:
 #   mode          "sync" (a pool of parallel calls, jobqueue.work_pool) or "batch" (submit a group, poll it in later
 #                 ticks); an LLM analysis whose `models` has only `sync` runs sync whatever the task's mode
-#   max_attempts  attempts per job, the first included; backoff_s: wait before a retry, doubled each time
+#   max_attempts  attempts per job, the first included; backoff_s: seconds before the first retry, doubled for each
+#                 further one, whatever the failure (docs/llm_analysis.md, "On the queue")
 #   limit         jobs claimed per tick (None = no cap); batch_size: jobs per claim in batch mode
 #   reanalyse     True = a new task version (prompt or schema change) queues again the items an older one did
 TASKS = {
@@ -168,6 +205,7 @@ TASKS = {
     "analyse_answer": {
         "mode": "batch",                  # 24 h window; fine at weekly volume
         "max_attempts": 3,
+        "backoff_s": 1800,                # tries about 0, 30 and 90 minutes after the first failure
         "batch_size": 10_000,             # per Azure batch file (limit 100,000 / 200 MB)
         "reanalyse": True,                # a new analysis version re-analyses earlier items
         "batch_models": ["gpt-4.1-mini-global-batch"],   # the evaluated model; others after their own eval
@@ -176,6 +214,7 @@ TASKS = {
     "analyse_page": {
         "mode": "batch",
         "max_attempts": 3,
+        "backoff_s": 1800,
         "batch_size": 10_000,
         "reanalyse": True,                # a new analysis version re-analyses earlier items
         "batch_models": ["gpt-4.1-mini-global-batch"],   # the evaluated model; others after their own eval
@@ -239,7 +278,7 @@ SCRAPER = {
     # Sites read in their own way (src/scraping/sites.py): the provider that reads each, or "off". They need an Oxylabs
     # key. Turning reddit on means not obeying Reddit's robots.txt (docs/configuration.md, "Site methods").
     "site_methods": {"youtube": "oxylabs", "reddit": "off"},
-    "domain_routes": {"tripadvisor.com": "oxylabs_js", "reddit.com": "oxylabs"},   # start there; learned ones in `domains`
+    "domain_routes": {"reddit.com": "oxylabs"},   # start there; learned ones in `domains`; an instance adds its own
     "skip_hosts": ["facebook.com", "instagram.com", "tiktok.com", "youtube.com", "youtu.be", "x.com", "twitter.com",
                    "linkedin.com", "pinterest.com", "threads.net"],
     "user_agents": [
@@ -313,8 +352,9 @@ def llm_cost(model, input_tokens, output_tokens):
 # typo can't be ignored silently. docs/configuration.md, "settings.yaml".
 OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PERSPECTIVE", "PROVIDER_PRICES",
                "SCHEDULE", "TICK", "TASKS", "SCRAPER", "REDIRECTS", "LLM_MODELS", "LLM_BATCH", "LLM_SYNC",
-               "LLM_PRICES", "LLM_MONTHLY_LIMIT_USD"]
-CLOSED = {"PROVIDER_PRICES", "TASKS", "REDIRECTS"}   # their keys are fixed by the code: an override can't add one
+               "LLM_PRICES", "LLM_MONTHLY_LIMIT_USD", "DOMAIN_TYPES", "PAGE_WORDS"]
+# Their keys are fixed by the code: an override can't add one.
+CLOSED = {"PROVIDER_PRICES", "TASKS", "REDIRECTS", "PAGE_WORDS"}
 
 
 class SettingsError(ValueError):
@@ -323,12 +363,13 @@ class SettingsError(ValueError):
 
 
 PROXY = ("never", "fallback", "first")
+ROUTES = ("direct", "oxylabs", "oxylabs_js")   # how a page is fetched (scraping/fetch.py)
 SITE_METHODS = {"youtube": ("oxylabs",), "reddit": ("oxylabs",)}   # the providers that can read each site
 
 
 def _check_web(path, key, value):
-    """proxy, obey_robots and site_methods, of scraper and redirects: a typo must not switch robots.txt off or spend
-    money."""
+    """proxy, obey_robots, site_methods and domain_routes, of scraper and redirects: a typo must not switch robots.txt
+    off or spend money."""
     if not isinstance(value, dict):
         raise SettingsError(f"{path}: {key} must be a mapping")
     if "proxy" in value and value["proxy"] not in PROXY:
@@ -346,6 +387,20 @@ def _check_web(path, key, value):
         if provider not in (*SITE_METHODS[site], OFF, False):   # YAML reads a bare off as false
             raise SettingsError(f"{path}: {key}.site_methods.{site} must be one of "
                                 f"{', '.join((*SITE_METHODS[site], OFF))}")
+    presets = value.get("domain_routes", {})
+    if not isinstance(presets, dict) or not all(r in ROUTES for r in presets.values()):
+        raise SettingsError(f"{path}: {key}.domain_routes must map each domain to one of {', '.join(ROUTES)}")
+
+
+def _check_schedule(path, key, value):
+    if not isinstance(value, dict):
+        raise SettingsError(f"{path}: {key} must be a mapping")
+    if "collect_every_s" not in value:
+        return
+    every, (low, high) = value["collect_every_s"], COLLECT_EVERY_DAYS
+    if type(every) is not int or every % 86400 or not low <= every // 86400 <= high:
+        raise SettingsError(f"{path}: {key}.collect_every_s must be whole days in seconds, {low} to {high} days "
+                            f"({low * 86400} to {high * 86400})")
 
 
 def _amount(value):
@@ -371,6 +426,55 @@ def _check_costs(path, key, value, known):
             raise SettingsError(f"{path}: {key}.{name} must give prices for {', '.join(allowed)}")
         if key == "llm_prices" and set(prices) | set(known.get(name, {})) != set(allowed):
             raise SettingsError(f"{path}: {key}.{name} needs both input and output")
+
+
+# Names the figures give to sites shown by owner: a group of the same name would be added to them.
+OWNER_GROUPS = ("ours", "competitor", "third_party", "untracked brand site")
+TYPE_NAME = re.compile(r"[a-z][a-z0-9_]*")
+WORDS = {   # what an entry of each `page_words` list looks like
+    "product_paths": (re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*"), "a word of an address, lower case (garden-tools)"),
+    "product_schemas": (re.compile(r"[A-Z][A-Za-z0-9]*"), "a schema.org type (Book)"),
+    "listing_nouns": (re.compile(r"[^\W\d_]+(?:[ '’-][^\W\d_]+)*"), "a word or two (garden tools)"),
+    "listing_verbs": (re.compile(r"[^\W\d_]+(?:[ '’-][^\W\d_]+)*"), "a word or two (look at)"),
+}
+
+
+def _domain_types(path, value):
+    """DOMAIN_TYPES from `domain_types`: the declared types in their order (the figures' order of groups), then the
+    roles' own types that are not among them."""
+    if not isinstance(value, dict):
+        raise SettingsError(f"{path}: domain_types must be a mapping of types")
+    out = {}
+    for name, d in value.items():
+        where = f"{path}: domain_types.{name}"
+        if not isinstance(name, str) or not TYPE_NAME.fullmatch(name):
+            raise SettingsError(f"{where}: a type is a lower-case word (letters, digits, _)")
+        if name == UNCLASSIFIED:
+            raise SettingsError(f"{where} is the core's: what has no type yet")
+        if not isinstance(d, dict) or set(d) - {"group", "role"}:
+            raise SettingsError(f"{where} must be a mapping of group and, where it has one, role")
+        role_ = d.get("role", name if name in ROLES else None)
+        if name in ROLES and role_ != name:
+            raise SettingsError(f"{where}: the role of this type is its name")
+        if role_ is not None and (role_ not in ROLES or role_ == UNCLASSIFIED):
+            raise SettingsError(f"{where}.role must be one of {', '.join(r for r in ROLES if r != UNCLASSIFIED)}")
+        group = d.get("group", name if name in ROLES else None)
+        if not isinstance(group, str) or not group.strip():
+            raise SettingsError(f"{where} needs a group, a text")
+        if group.strip() in OWNER_GROUPS:
+            raise SettingsError(f"{where}: {group.strip()!r} is no group: figures use it for sites shown by owner")
+        out[name] = {"group": group.strip(), "role": role_}
+    return {**out, **{t: d for t, d in ROLE_TYPES.items() if t not in out}}
+
+
+def _check_words(path, value):
+    for name, words in value.items():
+        pattern, what = WORDS[name]
+        if not isinstance(words, list):
+            raise SettingsError(f"{path}: page_words.{name} must be a list")
+        for w in words:
+            if not isinstance(w, str) or not pattern.fullmatch(w):   # YAML reads a bare yes, no, on, off as true/false
+                raise SettingsError(f"{path}: page_words.{name}: {w!r} is not {what}")
 
 
 def _merge(base, over):
@@ -399,10 +503,17 @@ def apply_settings(path=SETTINGS_FILE, target=None):
                 raise SettingsError(f"{path}: unknown {key} entry {unknown[0]!r} (known: {', '.join(target[name])})")
         if name == "PERSPECTIVE" and value is not None and not (isinstance(value, str) and value.strip()):
             raise SettingsError(f"{path}: perspective must be one of our brands' names, or null")
+        if name == "SCHEDULE":
+            _check_schedule(path, key, value)
         if name in ("SCRAPER", "REDIRECTS"):
             _check_web(path, key, value)
         if name in ("PROVIDER_PRICES", "LLM_PRICES", "LLM_MONTHLY_LIMIT_USD", "TASKS"):
             _check_costs(path, name.lower(), value, target[name])
+        if name == "DOMAIN_TYPES":
+            target[name] = _domain_types(path, value)
+            continue
+        if name == "PAGE_WORDS":
+            _check_words(path, value)
         target[name] = _merge(target[name], value)
     return data
 

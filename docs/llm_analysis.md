@@ -27,9 +27,7 @@ the pipeline collects and the dashboard shows the text-search figures, and the P
   the sweep, which looks for items without a job, tells new content from the history. Switching off deletes the row;
   the stored results stay. `prompts.csv`'s `analyses` column seeds the switches only of prompts inserted for the first
   time; after that the table is edited in the app (Configuration) or with `llm_analysis.py --switch`. Earlier content
-  is analysed only on purpose: `llm_analysis.py --backfill`, or a backfill requested in the app
-  (`analysis_backfills`, queued by the next tick). A backfill ignores `since` (default: the prompts switched on) and
-  uses the same job keys, so nothing is analysed twice.
+  is analysed only on purpose, by a [backfill](#backfills-and-retries).
 - **Items.** Answers: `done`, of a switched-on prompt, from a run on or after the switch date, once the run has
   nothing queued or pending (one batch per collection). Pages: the current version of a page (not an alias, at least
   `SCRAPER["min_words"]` words) cited by such an answer; for a video or thread read by a
@@ -42,8 +40,8 @@ analysis × item. Job key `<analysis>:<response id>:<answer hash>` (16 hex of `m
 text changes, not when re-extraction changes only its sources) or
 `<analysis>:<page id>:<version id>` (a page is analysed again when its text changes); job version = the analysis's
 version. A new version is used for new items; with `reanalyse` (`config.TASKS`: on for both tasks, or
-`--reanalyse`) the items an older version analysed are queued again, so the figures stay on one version (a prompt
-saved in the app too); queued jobs of an old version are dropped and requeued under the current one. Each
+`--reanalyse`) the items an older version analysed since the switch date are queued again (a prompt saved in the app
+too; earlier ones wait for a backfill); queued jobs of an old version are dropped and requeued under the current one. Each
 job keeps its tokens and their cost in USD; `llm_monthly_limit_usd` caps both tasks together per month, counted on the jobs
 updated that month: once reached, they wait for the next month ([deployment.md](deployment.md#spending)).
 
@@ -115,12 +113,30 @@ run rule counts only half the words, because faithful quotes with broken charact
 additions break their runs. Text written without spaces between words (Japanese, Chinese) reads as one "word" per
 clause, so a verbatim quote from such a page can still fail when the page's markup or line breaks split a clause.
 
-A reply that fails, or a request that errors, is requeued, up to `max_attempts` (3), then `failed`. Attempt *n* goes to
+A reply that fails, or a request that errors, is requeued, up to `max_attempts` (3), then `failed`; Azure's content
+filter (a refused request, or a reply it cut off) fails the job at once, since the same request would be refused
+again. Nothing tries a failed job again by itself under the same version ([retries by hand](#backfills-and-retries)).
+
+**The wait between tries** is `backoff_s` of the task (`config.TASKS`: 1800 s), doubled for each further one: a job's
+three tries fall at about 0, 30 and 90 minutes, each at the first tick after its time. It holds for every failed try: a
+request that errored, a reply refused by a check, the jobs of an expired batch, those a tick that died left running. A
+retry by hand starts at once. `llm_analysis.py` run by hand ends with such jobs still queued, and says how many wait and
+until when.
+
+**When Azure can't be reached** (a lost connection, a timeout, HTTP 5xx, after the client's own retries), a sync request
+uses one of its job's tries; a batch submission or a poll uses none, and the next tick repeats it. A run of a task that
+met such errors and not one call that worked records the alert *not reachable*; the end of the next run with a call that
+worked clears it ([deployment.md](deployment.md#the-tick), "Alerts"). An outage longer than about 90 minutes fails the
+sync jobs first tried at its start: queue them again from the Pipeline page, or give the tasks a fourth try
+(`max_attempts: 4`: about 3.5 hours).
+
+Attempt *n* goes to
 the *n*-th of the analysis's models (the last one for every attempt after), so with one model a
 retry goes to the same model: a second model would give output no eval has measured. Only a
 rejected reply's reason is fed back to the model (`last_error` starting "reply rejected: "); after a request error
 the retry is the plain request. The rejected reply is kept in `jobs.rejected`. A refused request keeps Azure's status, body and
-request id in `last_error`. Auth, permission and not-found errors stop the run without using an attempt. Tokens are summed on the job.
+request id in `last_error`. Auth, permission and not-found errors stop the run without using an attempt; a rejected key
+(401, 403) raises its alert on both paths. Tokens are summed on the job.
 
 Models: the analysis's `models`, else `config.TASKS[...]` `batch_models` /
 `sync_models` (default gpt-4.1-mini); request parameters per model family in
@@ -130,6 +146,29 @@ Models: the analysis's `models`, else `config.TASKS[...]` `batch_models` /
 **The outputs stay as evaluated.** Anything that changes what the model receives on a first attempt (the prompt, the
 content sent, the model, the checks) needs an eval run that holds the current pass rates first
 ([Evaluation](#evaluation)).
+
+## Backfills and retries
+
+Both only add to the queue, on purpose; the sweep never does either.
+
+**Backfill** (`llm_analysis.py --backfill`, or Configuration › Analyses). Takes the items the analysis's trigger
+selects, whatever its switch date, of the prompts switched on (or the ones named), from the runs dated `--from` to
+`--to`, that have no result of the current version and none on its way: **new** (never analysed), **failed** (the job
+failed, under this version or an older one) and **older version** (only results of an older one). An item done on the
+current version is never analysed again, and asking twice queues nothing twice. How many of each kind it queued is
+printed and kept in the change log (the app's backfill table shows them). The CLI then works the queue; with
+`--request` it only stores the request, for the next tick (a stored request has no `--to`).
+
+**Retry** (`llm_analysis.py --retry`, or the Pipeline page). Queues again the failed jobs of the current versions
+whose item is still what their key names (the answer's text, the page's current version); `--analysis` keeps to one.
+With job keys (`--retry <key> ...`; the keys are on the Pipeline page and in `--retry --dry-run`) it also runs DONE
+items again, and the new reply replaces the result. A retry keeps the job's row: its attempts start over and its
+`last_error` stays, so if the last reply was rejected, the next request says what was refused, as every retry of a
+rejected reply does. A request never tried before is the plain one. A done item's request is the plain one too, so a
+model at temperature 0 may well reply the same. Each job retried is logged in the change log.
+
+The Pipeline page also lists page fetches that crashed out of their attempts, and the failed or blocked pages whose
+automatic retries are used up ([development.md](development.md#page-scraper)); a retry there fetches each once more.
 
 ## Results
 
@@ -205,7 +244,7 @@ example case with its control, and the principles.
 
 - `cases.yaml`: one entry per case: `id`, `problem` (the class of error it tests, e.g. `P1`; the report groups by
   it), `why`, `source` (where its text comes from), `control: true` when the label it tests *should* fire, and
-  `expect`, what we expect. A case asserts only what it tests (e.g. `risks: {absent: [booking]}`); unset fields are
+  `expect`, what we expect. A case asserts only what it tests (e.g. `risks: {absent: [price]}`); unset fields are
   not checked.
 - `cases/<id>.md`: the text, with YAML front matter: `item_type` (`answer`, `page`), `context` (the template
   variables: question and engine, or URL, title and date; neutral defaults for the ones left out) and
@@ -263,7 +302,7 @@ so); `--model <deployment>` (every attempt to that deployment, to score another 
 the draft goes live only if no problem's pass rate falls below the current one's and it improves what it targets
 (keep the report's table with the change). Then publish the run of the version that went live:
 `llm_analysis.py --eval <name> --publish data/eval/<name>/<time>` (with `DATABASE_URL` set to the target database;
-`--editor` names the change) writes the setting `eval.<name>` (logged): its pass rate per field, for that version.
+`--editor` names the change, as for `--switch`, `--backfill` and `--retry`) writes the setting `eval.<name>` (logged): its pass rate per field, for that version.
 
 **Scoring one analysis on another's cases.** An analysis without cases of its own (e.g. the same questions on another
 model, in a second folder) is run as a variant on another analysis's cases and published from that run with
@@ -294,6 +333,10 @@ python src/llm_analysis.py --sync --workers 1           # ... one request at a t
 python src/llm_analysis.py --analysis my_analysis --item 3087       # one request on an answer, printed, not stored
 python src/llm_analysis.py --analysis my_analysis --switch on --prompts 1-25
 python src/llm_analysis.py --analysis my_analysis --backfill --from 2026-11-01 [--to 2026-11-30]
+python src/llm_analysis.py --analysis my_analysis --backfill --request [--from 2026-11-01]   # for the tick
+python src/llm_analysis.py --retry [--analysis my_analysis] --dry-run    # the failed jobs, and their keys
+python src/llm_analysis.py --retry [--analysis my_analysis]              # queue them again
+python src/llm_analysis.py --retry <job key> [<job key> ...]             # these, failed or done
 python src/llm_analysis.py --eval my_analysis [--variant <folder> ...]   # score prompts on the eval cases
 python src/llm_analysis.py --eval my_analysis --publish data/eval/my_analysis/<time>   # its pass rates go live
 ```

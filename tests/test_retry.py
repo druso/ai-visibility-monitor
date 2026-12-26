@@ -1,5 +1,5 @@
 """The paid APIs' retry policy (connectors/retry.py), with a fake session: no network. Run with:
-DATABASE_URL= .venv/bin/pytest"""
+.venv/bin/pytest"""
 import pytest
 import requests
 

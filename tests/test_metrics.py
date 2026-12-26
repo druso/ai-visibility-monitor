@@ -1,6 +1,6 @@
 """The dashboard's statistics (dashboard/stats.py) and metrics (dashboard/queries/metrics.py) on the hand-made
 database of tests/metrics_db.py, whose every numerator and denominator is counted there; and the definitions'
-coverage. Run with: DATABASE_URL= .venv/bin/pytest"""
+coverage. Run with: .venv/bin/pytest"""
 import json
 
 import metrics_db

@@ -1,5 +1,6 @@
 """What Claude reads to choose a tool and explain a figure: the server's instructions and each tool's description.
 The metric and term texts come from dashboard/definitions.py, so they are the dashboard's."""
+import config
 from dashboard import definitions
 from dashboard.queries import metrics as m
 
@@ -9,9 +10,10 @@ def _metrics():
                      f"{d.prompts})" for k, d in sorted(definitions.METRICS.items()) if k in m.METRICS)
 
 
-INSTRUCTIONS = f"""Read-only access to this instance's AI visibility tracking data: AI answers (ChatGPT, Gemini, Google AI Overview,
-Google AI Mode) to a fixed set of prompts, collected weekly, with the brands they name, the sources they cite and LLM
-analyses of them. The figures are the tracking dashboard's own, computed with its definitions.
+INSTRUCTIONS = f"""Read-only access to this instance's AI visibility tracking data: AI answers
+({definitions.ENGINES}) to a fixed set of prompts, asked as a user in {", ".join(config.LOCATIONS)}
+on a schedule (get_overview: `collect_every_days`), with the brands they name, the sources they cite and LLM analyses
+of them. The figures are the tracking dashboard's own, computed with its definitions.
 
 How to read the figures:
 - {definitions.TERMS['window'].short} Every window tool says the window and filters it used: state them.
@@ -45,8 +47,8 @@ TOOLS = {
                   "brand metrics have a row per brand. Metrics:\n" + _metrics(),
     "get_sources": "Who supplies the answers: top_domains and top_pages (by answers using them, with owner: ours / "
                    "competitor / third party, label group and page type), mix (per engine, the share of cited sites "
-                   "by owner and type), gap_matrix (top third-party pages × the brands they name). Use get_page for "
-                   "one page.",
+                   "by owner and type), gap_matrix (top third-party pages × the brands they name: here `limit` and "
+                   "`total` count pages, each with a row per brand). Use get_page for one page.",
     "get_page": "One cited page: its URL, fetched text (cut at max_chars), brands it names, links to us, the answers "
                 "citing it with quotes, and its LLM results.",
     "get_analysis": "An LLM analysis of the answers (default: the main analysis, named by get_overview). Without "

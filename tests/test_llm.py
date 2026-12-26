@@ -1,5 +1,5 @@
 """The pure LLM package (src/llm/): definitions and their validation, templates, quote match, flattening, triggers.
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+Run with:  .venv/bin/pytest"""
 import copy
 import json
 import shutil

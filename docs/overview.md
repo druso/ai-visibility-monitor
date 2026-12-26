@@ -159,8 +159,9 @@ the [README](../README.md).
 
 **Failures** stay with the item that caused them and are visible on its row (`responses.error`, `jobs.last_error`)
 and in the tick's log. An answer the parser can't read keeps its raw reply and is re-extracted after the fix, never
-bought again; an unreachable provider, a rejected key or a used-up quota leaves the work for a later tick (the
-Pipeline page shows the last two as alerts). An engine whose answers keep arriving without their sources is flagged
+bought again. A job or page that used up its attempts is listed on the Pipeline page and tried again only by hand. An
+unreachable provider, a rejected key or a used-up quota leaves the work for a later tick (the
+Pipeline page shows the last two as alerts, and Azure out of reach). An engine whose answers keep arriving without their sources is flagged
 by **source health** against its own earlier runs, on the Pipeline, Overview and Sources pages and in the MCP server's
 `get_overview` ([deployment.md](deployment.md#the-tick)). The rules:
 [development.md](development.md#collection), [development.md](development.md#job-queue).

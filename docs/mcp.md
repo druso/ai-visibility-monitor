@@ -36,7 +36,8 @@ to wake up: if the first call fails, ask again.
 the latest run) and come with `k` of `n` and a 95% interval (none on share of voice and citation share); a change is
 shown only when it is statistically significant; "us" is your brands as one, or the instance's default perspective
 when it sets one (`get_overview` and `list_brands` say `default_perspective`; every window tool's `filters.us` says
-whose figures they are; `perspective` picks another brand of yours, or `"Our brands"` for all of them as one);
+whose figures they are; `perspective` picks another brand of yours, or `"Our brands"` for all of them as one; under one brand,
+`get_metric` and `get_examples` refuse `"Our brands"` as a brand and name that `perspective`);
 headline figures leave out the prompts that name us and the searches where Google showed no AI answer; `get_analysis`
 and `get_examples` read the prompts that name us with `prompts: "branded"` (default `"non-branded"`; the reply's
 `filters.prompts` says which; answers only, not cited pages or citations), and the two are never pooled or compared;
@@ -60,7 +61,8 @@ citation figures:
   ([The database roles](#the-database-roles)); the rest of the reply is normal.
 
 **Sizes.** Results are compact JSON. A tool's `limit` defaults to 50 rows, at most 500; a capped result says
-`truncated: true` and gives the total. Long texts come only from `get_answer` (cut at 6,000 characters by default) and
+`truncated: true`, and `total` is how many rows there were before the cut. In `get_sources`' `gap_matrix` both count
+pages, and a page keeps its row for every brand. Long texts come only from `get_answer` (cut at 6,000 characters by default) and
 `get_page` (4,000), with their full length; `max_chars` moves the cut, up to 50,000. Rates are rounded to 4 decimals.
 Large results fill Claude's context fast: ask for fewer rows rather than more.
 
@@ -148,4 +150,5 @@ instance's `.env` first
 `.venv/bin/python -c "import psycopg,sys; psycopg.connect(sys.argv[1], autocommit=True).execute(open('role.sql').read())" "${RAILWAY_DB:?}"`.
 The file holds a password: delete it once run. Remove a login with `DROP ROLE geo_mcp_<name>;`. The view
 `source_details` is dropped and recreated whenever the schema is applied, which a new schema version does
-([development.md](development.md#database-code)); `schema_pg.sql` grants it to `geo_mcp` again each time.
+([development.md](development.md#database-code)); `schema_pg.sql` grants it to `geo_mcp` again each time. What
+only the view reads (`domain_types`) needs no grant.

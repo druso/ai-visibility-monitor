@@ -62,11 +62,36 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("scraper:\n  site_methods: oxylabs\n", "scraper.site_methods must be a mapping"),
     ("scraper:\n  site_methods: {redit: oxylabs}\n", "unknown scraper.site_methods entry 'redit'"),
     ("scraper:\n  site_methods: {reddit: on}\n", "scraper.site_methods.reddit must be one of oxylabs, off"),
+    ("scraper:\n  domain_routes: {hard.example: js}\n", "scraper.domain_routes must map each domain to one of direct"),
+    ("domain_types: [dealer]\n", "domain_types must be a mapping"),
+    ("domain_types:\n  dealer: commerce\n", "domain_types.dealer must be a mapping of group"),
+    ("domain_types:\n  dealer: {groups: commerce}\n", "domain_types.dealer must be a mapping of group"),
+    ("domain_types:\n  dealer: {role: reseller}\n", "domain_types.dealer needs a group"),
+    ("domain_types:\n  dealer: {group: commerce, role: shop}\n", "domain_types.dealer.role must be one of official"),
+    ("domain_types:\n  dealer: {group: ours}\n", "'ours' is no group"),
+    ("domain_types:\n  Bike Shop: {group: commerce}\n", "a type is a lower-case word"),
+    ("domain_types:\n  forum: {group: talk, role: social}\n", "the role of this type is its name"),
+    ("domain_types:\n  unclassified: {group: rest}\n", "unclassified is the core's"),
+    ("page_words:\n  product_words: [bikes]\n", "unknown page_words entry 'product_words'"),
+    ("page_words:\n  product_paths: bikes\n", "page_words.product_paths must be a list"),
+    ("page_words:\n  product_paths: ['bikes?']\n", "is not a word of an address"),
+    ("page_words:\n  product_schemas: [vehicle]\n", "is not a schema.org type"),
+    ("page_words:\n  listing_nouns: [on]\n", "True is not a word or two"),
+    ("schedule: 7\n", "schedule must be a mapping"),
+    *[(f"schedule:\n  collect_every_s: {v}\n", "schedule.collect_every_s must be whole days in seconds, 1 to 60 days")
+      for v in (43_200, 129_600, 0, -86_400, 61 * 86_400, "weekly", "true")],   # half a day, a day and a half, ...
     ("scraper:\n  site_methods: {youtube: oxylab}\n", "scraper.site_methods.youtube must be one of oxylabs, off"),
 ])
 def test_unknown_names_stop_the_start(tmp_path, text, message):
     with pytest.raises(config.SettingsError, match=message):
         config.apply_settings(write(tmp_path, text), settings())
+
+
+@pytest.mark.parametrize("days", [1, 7, 60])
+def test_the_collection_interval_is_whole_days(tmp_path, days):
+    target = settings()
+    config.apply_settings(write(tmp_path, f"schedule:\n  collect_every_s: {days * 86_400}\n"), target)
+    assert target["SCHEDULE"]["collect_every_s"] == days * 86_400
 
 
 def test_site_methods_merge_site_by_site(tmp_path):

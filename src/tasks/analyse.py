@@ -5,31 +5,30 @@ cited pages, one job per analysis × item. docs/llm_analysis.md has the whole pi
   version becomes the current one); the sweep and the jobs read the table, so a version saved by the app is used too.
 - Sweep: for each current analysis whose `applies_to` has the item type, the items its trigger selects (and its
   stopper doesn't), of prompts that have it switched on (prompt_analyses), from the day it was switched on, with no
-  job yet. Answers wait until their run has nothing queued or pending (one batch per collection). backfill_items()
-  selects earlier items on purpose. Job keys: `<analysis>:<response id>:<answer hash>` (ANSWER_HASH, of answer_md:
-  an answer is analysed again when its text changes, not when only its sources do),
-  `<analysis>:<page id>:<version id>` (a page is analysed again when its text changes). The job's
-  version is the analysis's.
+  job yet. Answers wait until their run has nothing queued or pending (one batch per collection). backfill() queues,
+  on purpose, earlier items with no result of the current version. Job keys: `<analysis>:<response id>:<answer hash>`
+  (ANSWER_HASH, of answer_md: an answer is analysed again when its text changes, not when only its sources do),
+  `<analysis>:<page id>:<version id>` (a page is analysed again when its text changes). The job's version is the
+  analysis's.
 - Request: the analysis's prompt and message templates filled from the item's context (contexts()).
 - Check: the quotes (`quote_fields`) are the content's own words.
 - Store: analysis_results (status `false_match` when every trigger brand found is a false match confirmed by hand) and
   analysis_fields (the reply flattened). A re-analysis replaces the item's row.
 """
 import json
+from collections import defaultdict
 from datetime import datetime, timezone
 
 import config
 import jobqueue
 from llm import checks, definitions, flatten, templates, triggers
 from scraping import sites
-from storage import config_tables, db
+from storage import config_tables, db, retries
+from storage.retries import ANSWER_HASH, ITEM_TASKS
 from tasks import llm
 
-ITEM_TASKS = {"answer": "analyse_answer", "page": "analyse_page"}
 PAGE_MAX_CHARS = 40_000
-# The answer part of an answer job's key: what the prompt gets of the answer that re-extraction can change (question
-# and engine are fixed per response). md5() is Postgres's; storage.db registers it on SQLite.
-ANSWER_HASH = "substr(md5(coalesce(r.answer_md, '')), 1, 16)"
+BACKFILL_KINDS = ("new", "failed", "older")
 KEYS_STATE = "answer_job_keys"   # scheduler_state row: answer job keys moved from extracted_hash to ANSWER_HASH
 
 
@@ -98,18 +97,21 @@ def parse_key(key, item_type):
     return name, int(item if item_type == "answer" else rest)
 
 
-def _answer_sql(d, scope, scope_params, extra=""):
+def _answer_sql(d, scope, scope_params, todo):
+    """The answers (id, k: job key) of `scope` the analysis's trigger selects and whose key passes todo(key) -> an
+    SQL condition, its parameters appended by the caller."""
     name = d["name"]
     key = f"'{name}:' || r.id || ':' || {ANSWER_HASH}"
     where, params = triggers.where(d["config"]["trigger"], d["config"].get("stopper"), "answer")
     sql = (f"SELECT r.id, {key} AS k FROM responses r JOIN runs u ON u.id = r.run_id "
            "WHERE r.status = 'done' AND r.extracted_hash IS NOT NULL "
            "AND NOT EXISTS (SELECT 1 FROM responses x WHERE x.run_id = r.run_id AND x.status IN ('queued', 'pending')) "
-           f"AND {scope} AND ({where}) {extra} AND {jobqueue.not_queued(key)} ORDER BY r.id")
+           f"AND {scope} AND ({where}) AND {todo(key)} ORDER BY r.id")
     return sql, [*scope_params, *params]
 
 
-def _page_sql(d, answer_scope, scope_params, extra=""):
+def _page_sql(d, answer_scope, scope_params, todo):
+    """_answer_sql() for the current page versions cited by answers of `answer_scope` (id: the version's)."""
     name = d["name"]
     key = f"'{name}:' || p.id || ':' || v.id"
     where, params = triggers.where(d["config"]["trigger"], d["config"].get("stopper"), "page")
@@ -121,7 +123,7 @@ def _page_sql(d, answer_scope, scope_params, extra=""):
            "WHERE p.alias_of IS NULL AND v.word_count >= ? "
            f"AND ({cited.format('sources s', 's.page_id')} OR (v.route IN ({','.join('?' * len(routes))}) AND "
            f"{cited.format('pages a JOIN sources s ON s.page_id = a.id', 'a.alias_of')})) "
-           f"AND ({where}) {extra} AND {jobqueue.not_queued(key)} ORDER BY v.id")
+           f"AND ({where}) AND {todo(key)} ORDER BY v.id")
     return sql, [config.SCRAPER["min_words"], *scope_params, *routes, *scope_params, *params]
 
 
@@ -162,15 +164,16 @@ def items(con, item_type, d, reanalyse):
     if item_type == "answer":
         migrate_answer_keys(con)
     build = _answer_sql if item_type == "answer" else _page_sql
-    sql, params = build(d, SWITCHED_ON, [d["name"]])
+    sql, params = build(d, SWITCHED_ON, [d["name"]], jobqueue.not_queued)
     rows = con.execute(sql, (*params, ITEM_TASKS[item_type], d["version"], reanalyse)).fetchall()
     return [(r["k"], d["version"]) for r in rows]
 
 
 def backfill_items(con, item_type, d, date_from=None, date_to=None, prompt_ids=None):
-    """Earlier items an analysis's trigger selects, from runs dated date_from..date_to (inclusive; None = open), of
-    the given prompts (default: those that have the analysis switched on, whatever the date). Pairs (key, version),
-    skipping items that already have a job."""
+    """The earlier items a backfill takes: those the analysis's trigger selects, from runs dated date_from..date_to
+    (inclusive; None = open), of the given prompts (default: those that have the analysis switched on, whatever the
+    date), with no job of the current version that is queued, running, waiting or done. Their job keys by kind:
+    {"new": [...], "failed": [...] (the job failed), "older": [...] (only results of an older version)}."""
     if item_type == "answer":
         migrate_answer_keys(con)
     if prompt_ids is None:
@@ -185,10 +188,51 @@ def backfill_items(con, item_type, d, date_from=None, date_to=None, prompt_ids=N
     if date_to:
         scope += " AND u.run_date <= ?"
         params.append(date_to)
+    task, name, version = ITEM_TASKS[item_type], d["name"], d["version"]
     build = _answer_sql if item_type == "answer" else _page_sql
-    sql, params = build(d, scope, params)
-    rows = con.execute(sql, (*params, ITEM_TASKS[item_type], d["version"], False)).fetchall()
-    return [(r["k"], d["version"]) for r in rows]
+    sql, params = build(d, scope, params, jobqueue.not_current)
+    rows = con.execute(sql, (*params, task, version)).fetchall()
+    failed = defaultdict(set)   # job key -> the versions it failed under
+    for j in con.execute("SELECT item_key, version FROM jobs WHERE task = ? AND status = 'failed'", (task,)):
+        failed[j["item_key"]].add(j["version"])
+    col = "response_id" if item_type == "answer" else "version_id"
+    older = {r[0] for r in con.execute(f"SELECT {col} FROM analysis_results WHERE analysis = ? AND version != ?",
+                                       (name, version))}
+    out = {kind: [] for kind in BACKFILL_KINDS}
+    for r in rows:
+        if version in failed.get(r["k"], ()):
+            kind = "failed"
+        elif r["id"] in older:
+            kind = "older"
+        else:
+            kind = "failed" if r["k"] in failed else "new"
+        out[kind].append(r["k"])
+    return out
+
+
+def backfill(con, d, date_from=None, date_to=None, prompt_ids=None, dry_run=False):
+    """Queue backfill_items() of each item type of the analysis under its current version: a new job, or the failed
+    or skipped job of this version again. So a repeated backfill queues nothing twice, and an item done on this
+    version is never analysed again. The caller commits. Returns {task: {kind: how many}}."""
+    out = {}
+    for item_type in d["config"]["applies_to"]:
+        task = ITEM_TASKS[item_type]
+        found = backfill_items(con, item_type, d, date_from, date_to, prompt_ids)
+        out[task] = {kind: len(keys) for kind, keys in found.items()}
+        if not dry_run:
+            keys = [k for ks in found.values() for k in ks]
+            jobqueue.enqueue(con, task, keys, d["version"])
+            wanted = set(keys)
+            retries.requeue(con, [j["id"] for j in con.execute(
+                "SELECT id, item_key FROM jobs WHERE task = ? AND version = ? AND status IN ('failed', 'skipped')",
+                (task, d["version"])).fetchall() if j["item_key"] in wanted])
+    return out
+
+
+def kinds(counts):
+    """A backfill's counts in words: `12 (new 5, failed 4, older version 3)`."""
+    return (f"{sum(counts.values())} (new {counts['new']}, failed {counts['failed']}, "
+            f"older version {counts['older']})")
 
 
 def brands_found(con, item_type, item_id):
@@ -304,41 +348,19 @@ for _t in ITEM_TASKS:
     _register(_t)
 
 
-def today():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
-
-def switch(con, analysis, on, prompt_ids):
-    """Switch an analysis on (from today) or off for prompts. Returns the number of rows changed."""
-    if on:
-        n = 0
-        for pid in prompt_ids:
-            n += con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?) "
-                             "ON CONFLICT DO NOTHING", (pid, analysis, today())).rowcount
-    else:
-        n = con.execute(f"DELETE FROM prompt_analyses WHERE analysis = ? AND prompt_id IN "
-                        f"({','.join('?' * len(prompt_ids)) or 'NULL'})", (analysis, *prompt_ids)).rowcount
-    con.commit()
-    return n
-
-
-
 def run_backfills(con, dry_run=False):
-    """Queue the backfills requested in the app (analysis_backfills): each request's earlier items, for each item type
-    of the analysis, then mark it done. Returns {request id: jobs queued}."""
+    """Queue the backfills requested in the app or with --request (analysis_backfills), then mark each done, with
+    how many items of each kind it queued. Returns {request id: {kind: how many}}."""
     out = {}
     for req in config_tables.pending_backfills(con):
         d = definition(con, req["analysis"])
-        n = 0
+        total = dict.fromkeys(BACKFILL_KINDS, 0)
         if d is not None:
             prompt_ids = json.loads(req["prompt_ids"]) if req["prompt_ids"] else None
-            for item_type in d["config"]["applies_to"]:
-                keys = backfill_items(con, item_type, d, req["date_from"], None, prompt_ids)
-                if not dry_run:
-                    jobqueue.enqueue(con, ITEM_TASKS[item_type], keys, None)
-                n += len(keys)
+            for counts in backfill(con, d, req["date_from"], None, prompt_ids, dry_run).values():
+                total = {kind: total[kind] + counts[kind] for kind in BACKFILL_KINDS}
         if not dry_run:
-            config_tables.finish_backfill(con, req["id"], n)
+            config_tables.finish_backfill(con, req["id"], req["editor"], total)
             con.commit()
-        out[req["id"]] = n
+        out[req["id"]] = total
     return out

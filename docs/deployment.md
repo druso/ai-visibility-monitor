@@ -49,8 +49,9 @@ when `develop` holds unreleased work, that fix starts from `main` and is merged 
 
 **In this order** (the script: [testing.md](testing.md#before-and-after-a-release)):
 
-1. `scripts/release_check.py <instance folder>...` on `develop`, with every instance that will take the release.
-2. Merge `develop` into `main` and tag it. The tag's message says what is new and what an instance must change, starting
+1. `scripts/release_check.py <instance folder>...` on `develop`, with every instance that will take the release. To
+   release an earlier commit than its tip, add `--commit REF`.
+2. Merge `develop`, or that commit, into `main` and tag it. The tag's message says what is new and what an instance must change, starting
    from the draft the script prints.
 3. Once the image is published, raise `CORE_VERSION` in each instance and run
    `scripts/release_check.py --image vX.Y.Z <instance folder>...`.
@@ -85,6 +86,8 @@ itself for a moment, so on Postgres:
   - An earlier one, on SQLite, starts, puts its own `source_details` view back and leaves the version at 3; its queries
     fail, and so do the new release's afterwards (`no such column: s.source_type`). No data is lost: apply the schema
     again (next point) with the new release.
+  Schema version 4 only adds to 3 (the table `domain_types`, which `source_details` reads), so a release that works on 3
+  works on it.
 - **Applying it again:** a database with the current version isn't checked, so a view or an index dropped or replaced
   by other code stays so. `DELETE FROM schema_version;` makes the next process that starts apply the whole schema, on
   SQLite and on Postgres; tables that are already in the current shape keep their rows.
@@ -209,7 +212,7 @@ start it creates the schema and seeds empty configuration tables, but it calls n
    the pages they lead to ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
    ([configuration.md](configuration.md#proxy-and-robotstxt)).
 5. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version)
-   and queues the backfills asked for in the app.
+   and queues the backfills asked for in the app or with `--backfill --request`.
 6. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as
    batches until `TICK["time_budget_s"]`. The LLM tasks come first; their sync analyses (a pool of parallel requests)
    get at most `TICK["llm_sync_s"]` (180 s) each, so a sync backlog leaves `fetch_page` its share of the time. Each
@@ -218,8 +221,9 @@ start it creates the schema and seeds empty configuration tables, but it calls n
 7. **Drains the LLM queue.** While Azure batches are out or sync LLM jobs are queued, it stays (`drain_llm()`), up to
    `TICK["llm_drain_s"]`, in rounds: a round runs the sync jobs until the next batch check is due
    (`TICK["llm_poll_s"]`), then collects the finished batches and sends the next jobs that fit; with only batches
-   out, it waits `TICK["llm_poll_s"]` first. A round in which no queued sync job could run (backoff, the monthly
-   limit, a configuration stop) waits too, or ends the drain when no batch is out. The drain is longer than the cron interval
+   out, it waits `TICK["llm_poll_s"]` first. A round that moved no job on (none finished, failed, was queued again or
+   sent: a wait before the next try, a rate limit, the monthly limit, a configuration stop, Azure out of reach) is
+   followed by a wait too, or ends the drain when no batch is out. The drain is longer than the cron interval
    on purpose: Azure's enqueued-token limit lets only about one batch out at a time
    ([llm_analysis.md](llm_analysis.md#on-the-queue)), so without the drain a run's batches would go out one per tick;
    and a week of sync analysis at ~500 prompts takes one or two drains. The cron's runs are skipped meanwhile.
@@ -244,13 +248,18 @@ the SQLite file locally); a second tick, or `collect.py` (which takes the same l
 
 **Records.** Each tick is a row in `ticks` (start, end, a summary line) and its whole output a row in `logs`
 ([Logs and backups](#logs-and-backups)). The Pipeline page shows the checks, the next collection, runs, source health
-per engine, costs, the queue, the thin pages, Azure batches and the logs.
+per engine, costs, the queue, the thin pages, the failed work (with a retry for each, behind the admin password like
+start and pause), Azure batches and the logs.
 
-**Alerts.** Above them, the Pipeline page shows a red alert per provider that refuses the account
-(`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"
+**Alerts.** Above them, the Pipeline page shows an alert per provider whose calls don't work. Red when it refuses the
+account (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"
 (Oxylabs' HTTP 429 `QUOTA_EXCEEDED`, Bright Data's HTTP 402: the plan must renew or be raised;
 [providers.md](providers.md#retries)). The provider's work waits untouched, each tick sends one request to try
-again, and the first call that works clears the alert. The tick's summary line names them too.
+again, and the first call that works clears the alert. Amber for Azure: "azure can't be reached", since when and when it
+was last met: a run of an LLM task met lost connections, timeouts or HTTP 5xx and not one call that worked. It clears at
+the next call that works. Queued work is tried again by itself ([llm_analysis.md](llm_analysis.md#on-the-queue)); work
+whose tries ran out must be queued again under Failed work, and with nothing else queued the alert stays until then. The
+tick's summary line and the page's checks name them all.
 
 **Source health.** An engine can keep answering while its answers stop carrying their sources (a provider changes the
 shape of its reply, a parser no longer finds them): every run looks healthy, and only that engine's citation figures

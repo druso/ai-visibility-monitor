@@ -1,0 +1,20 @@
+# The test world's settings: the site types and words of its industry, gardens and houses open to visitors.
+domain_types:
+  editorial: {group: editorial}
+  local_guide: {group: editorial}
+  blog: {group: editorial}
+  review: {group: review}
+  forum: {group: forum}
+  social: {group: social}
+  institution: {group: reference}
+  booking: {group: commerce}
+  tour_operator: {group: commerce}
+  official: {group: official}
+  reseller: {group: reseller}
+  other: {group: other}
+
+page_words:
+  product_paths: [tour, tours, day-tour, day-tours, ticket, tickets]
+  product_schemas: [TouristTrip, Hotel]
+  listing_nouns: [gardens, houses, hotels, tours]
+  listing_verbs: [visit, see]

@@ -159,7 +159,7 @@ def test_only_cited_pages_are_fetched_and_analysed(db_):
     d = analyse.definition(con, "orchard_hall")
     key = [(f"orchard_hall:{db_.pages[CITED]}:{db_.versions[CITED]}", d["version"])]
     assert analyse.items(con, "page", d, False) == key
-    assert analyse.backfill_items(con, "page", d) == key
+    assert analyse.backfill_items(con, "page", d) == {"new": [], "failed": [], "older": [key[0][0]]}   # its result: old
 
 
 def test_an_answer_shows_each_role_under_its_own_label(tmp_path, monkeypatch):

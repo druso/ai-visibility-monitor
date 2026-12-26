@@ -25,8 +25,8 @@ ENGINE_SCALE = alt.Scale(domain=list(ENGINE_COLORS), range=list(ENGINE_COLORS.va
 PALETTE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 OTHER = "#8a8984"
 OWNER_COLORS = {"ours": "#2a78d6", "competitor": "#eb6834"}
-GROUP_ORDER = ["ours", "competitor", "editorial", "review", "forum", "social", "reference", "commerce",
-               "untracked brand site", "reseller", "other"]
+# A site's owner, then the groups the instance declares, in its order; beyond the palette, and for `other`, grey.
+GROUP_COLORS = dict(zip(["ours", "competitor", *(g for g in config.type_groups() if g != config.OTHER_GROUP)], PALETTE))
 
 
 # ---- Cached queries ------------------------------------------------------------------------------------------------

@@ -32,16 +32,18 @@ def value(v):
     return v
 
 
-def records(df, limit=None):
-    """(rows, total, truncated): the frame's first `limit` rows as dicts."""
-    total = len(df)
-    if limit is not None:
-        df = df.head(limit)
+def records(df, limit=None, total=None):
+    """(rows, total, truncated): the frame's first `limit` rows as dicts. total: given for a frame its query cut to
+    `limit` itself, what there was before; its rows are all kept."""
+    if total is None:
+        total = len(df)
+        if limit is not None:
+            df = df.head(limit)
     rows = [{str(c): value(x) for c, x in zip(df.columns, r)} for r in df.itertuples(index=False, name=None)]
     return rows, total, limit is not None and total > limit
 
 
-def table(df, limit=None):
-    """A frame as {rows, total, truncated}."""
-    rows, total, truncated = records(df, limit)
+def table(df, limit=None, total=None):
+    """A frame as {rows, total, truncated} (records())."""
+    rows, total, truncated = records(df, limit, total)
     return {"rows": rows, "total": total, "truncated": truncated}

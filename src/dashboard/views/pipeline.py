@@ -6,7 +6,7 @@ import streamlit as st
 import config
 from dashboard.queries import ops
 from dashboard.views import common as c
-from storage import config_tables, db, export
+from storage import alerts, config_tables, db, export, retries
 
 
 def _fresh(fn, *args):
@@ -16,6 +16,41 @@ def _fresh(fn, *args):
         return fn(con, *args)
     finally:
         con.close()
+
+
+def _retry_table(rows, columns, key, editor, action, what):
+    """Rows to pick from and a button that queues them (all of them when none is picked), as the editor."""
+    event = st.dataframe(pd.DataFrame(rows)[columns], hide_index=True, width="stretch", on_select="rerun",
+                         selection_mode="multi-row", key=key,
+                         column_config={"reason": st.column_config.TextColumn(width="large")})
+    picked = [rows[i]["id"] for i in (event.selection.rows if event and event.selection else []) if i < len(rows)]
+    label = f"Retry the selected {what} ({len(picked)})" if picked else f"Retry all {what} ({len(rows)})"
+    if st.button(label, disabled=not editor, key=f"{key}_retry", icon=":material/replay:"):
+        con = db.connect()
+        try:
+            n = action(con, editor, picked or [r["id"] for r in rows])
+        finally:
+            con.close()
+        st.session_state["retried"] = f"{n} {what} queued: the next tick of a running pipeline does the work."
+        st.rerun()
+
+
+def _failed(editor):
+    st.subheader("Failed work")
+    if done := st.session_state.pop("retried", None):
+        st.success(done)
+    jobs, pages = _fresh(retries.failed_jobs), _fresh(retries.exhausted_pages)
+    if not jobs and not pages:
+        st.caption("Nothing to retry.")
+    if jobs:
+        st.caption("Jobs that used up their attempts, or were refused by the content filter. Nothing tries them again "
+                   "by itself. A retry starts their attempts over and tells the model why a reply was rejected.")
+        _retry_table(jobs, ["task", "analysis", "item", "reason", "at", "key"], "failed_jobs", editor,
+                     retries.retry_jobs, "jobs")
+    if pages:
+        st.caption("Failed or blocked pages whose automatic retries are used up. A retry fetches each once more.")
+        _retry_table(pages, ["url", "status", "attempts", "reason", "at"], "failed_pages", editor,
+                     retries.retry_pages, "pages")
 
 
 def render(f=None):
@@ -37,6 +72,11 @@ def render(f=None):
             st.error(f"**{provider}: quota used up** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
                      "untouched, and each tick tries again with one request; it carries on once the plan renews or "
                      "is raised.", icon=":material/money_off:")
+        elif v.get("reason") == alerts.NOT_REACHABLE:
+            st.warning(f"**{provider} can't be reached** since {v['since'][:16]} UTC, last met {v['last'][:16]} UTC "
+                       f"({v['error']}). There is nothing to fix on our side: this clears at the next call that works. "
+                       "Queued work is tried again by itself; work whose tries ran out must be queued again under "
+                       "Failed work, below.", icon=":material/cloud_off:")
         else:
             st.error(f"**{provider} rejected its key** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
                      "untouched, and each tick tries again; fix the key (Railway variables) and it carries on.",
@@ -162,6 +202,8 @@ def render(f=None):
                        "the rendered route couldn't read either; `python src/scraper.py --refetch-page <id or URL>` "
                        "tries again.")
             st.dataframe(thin, hide_index=True, width="stretch")
+
+    _failed(editor)
 
     st.subheader("Azure OpenAI batches")
     b = _fresh(ops.batches)

@@ -1,6 +1,6 @@
 """A whole tick on fakes at the transport (requests, the Azure client, time.sleep), so the code runs down to its
 last line before the network: no transaction may be open while it waits, and another process can still start.
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+Run with:  .venv/bin/pytest"""
 import functools
 import io
 import json
@@ -71,7 +71,7 @@ def world(monkeypatch):
     monkeypatch.setattr(requests.Session, "send", lambda self, request, **kw: net.send(request, **kw))
     monkeypatch.setattr(time, "sleep", lambda s: external("sleep"))
     monkeypatch.setattr(tick, "drain_llm", functools.partial(tick.drain_llm, sleep=time.sleep))
-    monkeypatch.setattr(web, "unsafe", lambda url, resolve=None: (None, ["192.0.2.1"]))
+    monkeypatch.setattr(web, "unsafe", lambda url, resolve=None: (None, None, ["192.0.2.1"]))
     monkeypatch.setitem(config.REDIRECTS, "obey_robots", False)
     monkeypatch.setenv(oxylabs.KEY, "k")
     return net

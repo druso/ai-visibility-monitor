@@ -1,6 +1,6 @@
 """Page facts: page type rules (analysis/pages.py), what the scraper records about a page's type
 (scraping/extract.meta_types) and page_facts in the database (analysis/light.py).
-Run with:  DATABASE_URL= .venv/bin/pytest"""
+Run with:  .venv/bin/pytest"""
 import json
 
 import pytest
