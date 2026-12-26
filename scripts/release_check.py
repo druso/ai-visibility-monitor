@@ -3,7 +3,8 @@ and deploying stay with whoever releases.
 
     .venv/bin/python scripts/release_check.py [--commit REF] <instance folder>...
         before the tag, from the develop checkout: brand neutrality (check_neutral.py), the core's tests on SQLite and
-        Postgres, each instance's instance_tests against this code, then a draft of the tag's message. It checks the tip
+        Postgres, each instance's configuration folder (src/check_config.py) and its instance_tests against this code,
+        then a draft of the tag's message. It checks the tip
         of develop, or with --commit an earlier commit of it, in a temporary clone: no .env, no uncommitted file
     .venv/bin/python scripts/release_check.py --image vX.Y.Z <instance folder>...
         once the release's image is published: each instance's image built on it, its tests run inside
@@ -140,11 +141,17 @@ def core_tests(steps, core, container):
                                     TEST_DATABASE_URL=url))
 
 
+def instance_folder(steps, core, folder):
+    """An instance's configuration folder is valid for the core's code."""
+    code, output = steps.run(sys.executable, "src/check_config.py", str(folder / "config"), cwd=core)
+    return code == 0, output.strip().rpartition("\n")[2], output
+
+
 def instance_tests(steps, core, folder):
     """An instance's own tests against the core's code, writing nothing in its folder. Every secret is `off`, which its
     .env can't override."""
     off = {name: "off" for name in SECRETS if name != "DATABASE_URL"}   # that one is empty already: SQLite
-    return pytest_result(*steps.run(*PYTEST, "instance_tests", cwd=folder, GEO_CORE_DIR=str(core),
+    return pytest_result(*steps.run(*PYTEST, "instance_tests", cwd=folder, PYTHONPATH=str(core / "src"),
                                     GEO_CONFIG_DIR=str(folder / "config"),
                                     GEO_DATA_DIR=tempfile.mkdtemp(dir=steps.scratch), PYTHONDONTWRITEBYTECODE="1",
                                     **off))
@@ -157,7 +164,7 @@ def image_tests(steps, folder, version, name):
     if code != 0:
         return False, "the image did not build", output
     return pytest_result(*steps.run(
-        "docker", "run", "--rm", "--name", name, "-e", "DATABASE_URL=",
+        "docker", "run", "--rm", "--name", name, "-e", "DATABASE_URL=", "-e", "PYTHONPATH=/app/src",
         "-v", f"{folder}/instance_tests:/app/instance_tests:ro", "-w", "/app", name,
         "sh", "-c", "pip install --user -q pytest && python -m pytest -q -p no:cacheprovider instance_tests"))
 
@@ -269,8 +276,8 @@ def main(argv=None):
             print(f"core: {commit[:7]}", flush=True)
             checks = [("brand neutrality", partial(neutrality, steps, core, args.instances)),
                       ("core tests", partial(core_tests, steps, core, names[0])),
-                      *[(f"{folder.name} tests", partial(instance_tests, steps, core, folder))
-                        for folder in args.instances]]
+                      *[(f"{folder.name} {what}", partial(check, steps, core, folder)) for folder in args.instances
+                        for what, check in (("folder", instance_folder), ("tests", instance_tests))]]
         passed = run_checks(checks)
         changed = [folder.name for folder, state in states.items() if steps.state(folder) != state]
         if changed:

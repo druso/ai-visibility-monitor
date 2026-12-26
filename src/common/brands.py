@@ -1,4 +1,4 @@
-"""Tracked brands (config.BRANDS, synced into the brands table) and matching them in a text: answers, page
+"""Tracked brands (the brands table) and matching them in a text: answers, page
 versions, LLM inputs."""
 import json
 import re

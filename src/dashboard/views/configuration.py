@@ -15,6 +15,7 @@ from dashboard.queries import configuration as qc
 from dashboard.queries import ops
 from dashboard.views import common as c
 from llm import definitions as llm_definitions
+from llm import flatten
 from storage import config_tables, db
 
 SECTIONS = ["Brands", "Prompts", "Analyses", "Domain labels", "Actions", "Schedule", "Annotations", "Downloads",
@@ -293,13 +294,16 @@ def analyses(editor):
         current = _fresh(config_tables.setting, f"{kind}.{name}") or {}
         text = st.text_area(f"{kind}.yaml", yaml.safe_dump(current, sort_keys=False, allow_unicode=True, width=110),
                             height=220 if kind == "report" else 360, key=f"cfg_{kind}_{name}", disabled=not editor)
+        for w in config_tables.report_warnings(current) if kind == "report" else ():
+            st.warning(w, icon=":material/warning:")
         if editor and st.button(f"Save {kind}", key=f"cfg_save_{kind}"):
             try:
                 value = yaml.safe_load(text) or {}
             except yaml.YAMLError as e:
                 st.error(f"Not valid YAML: {e}")
             else:
-                _write(config_tables.set_setting, f"{kind}.{name}", value)   # checked: report/explain_problems
+                _write(config_tables.set_setting, f"{kind}.{name}", value,   # checked: report/explain_problems()
+                       flatten.fields(json.loads(parts["schema"])))
 
     st.subheader("Definition")
     st.caption("Editing the analysis's configuration, prompt or schema makes a new version: new items are analysed "

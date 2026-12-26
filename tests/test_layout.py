@@ -6,7 +6,8 @@ from pathlib import Path
 SRC = Path(__file__).parent.parent / "src"
 
 # Entry scripts: run as `python src/<name>.py`; may import anything, imported by nothing in src/.
-ENTRY = {"tick", "app", "collect", "rebuild", "labels", "scraper", "llm_analysis", "export", "mcp_server"}
+ENTRY = {"tick", "app", "collect", "rebuild", "labels", "scraper", "llm_analysis", "export", "mcp_server",
+         "check_config"}
 
 # Layer -> the first-party modules it may import (besides itself). Keys are packages or top-level modules;
 # "extraction.parsers" is stricter than the rest of extraction: parsers are pure, and return extraction.model's objects.
@@ -23,6 +24,7 @@ ALLOWED = {
     "scraping": {"connectors", "common", "config"},
     "collection": {"extraction", "extraction.parsers", "analysis", "connectors", "storage", "common", "config"},
     "llm": {"common", "config"},                   # pure: no connection
+    "instance": {"llm", "storage", "analysis", "common", "config"},   # a configuration folder as a whole
     "tasks": {"jobqueue", "llm", "scraping", "analysis", "connectors", "storage", "common", "config"},
     "dashboard": {"llm", "storage", "common", "config"},   # llm: validate an edited analysis; field kinds
     "mcpserver": {"dashboard", "storage", "config"},       # dashboard: its queries only (test_mcp.py checks)

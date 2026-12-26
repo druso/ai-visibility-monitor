@@ -39,8 +39,6 @@ from datetime import datetime, timedelta, timezone
 import config
 from storage import db
 
-DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000,
-            "priority": 0, "reanalyse": False}
 TASKS = {}   # name -> the task's functions, filled by register()
 
 
@@ -86,7 +84,7 @@ def register(name, *, version, sweep, errors=(), setup=None, modes=None, workers
 
 
 def rules(name):
-    return {**DEFAULTS, **config.TASKS.get(name, {})}
+    return {**config.TASK_DEFAULTS, **config.TASKS.get(name, {})}
 
 
 def now(offset_s=0):

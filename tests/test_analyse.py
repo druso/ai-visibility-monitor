@@ -21,7 +21,10 @@ def switches(con):
         "SELECT p.number, a.analysis FROM prompt_analyses a JOIN prompts p ON p.id = a.prompt_id"))
 
 
-def test_csv_seeds_prompts_and_switches_of_an_empty_table_only(tmp_path, prompts_file):
+def test_csv_seeds_prompts_and_switches_of_an_empty_table_only(tmp_path, prompts_file, monkeypatch):
+    for name in ("orchard_hall", "other"):
+        shutil.copytree(config.ANALYSES_DIR / "orchard_hall", tmp_path / "analyses" / name)
+    monkeypatch.setattr(config, "ANALYSES_DIR", tmp_path / "analyses")
     prompts_file.write_text(HEADER + "1,A,G,First?,,orchard_hall\n2,A,G,Second?,,orchard_hall; other\n3,A,G,Third?,,\n")
     con = db.connect(tmp_path / "t.db")
     assert db.seed(con) == 3
@@ -488,7 +491,7 @@ def test_new_version_skips_queued_jobs_of_the_old_one(con, tmp_path):
     rows = {r["version"]: r["status"] for r in con.execute("SELECT version, status FROM jobs")}
     assert rows == {old: "skipped", new: "queued"}
     # The files changed back to the old content: that version is known, so nothing changes (the app's save stays).
-    assert analyse.sync_definitions(con, ANALYSES)["orchard_hall"] == "unchanged"
+    assert analyse.sync_definitions(con, ANALYSES)["orchard_hall"] == "older"
     assert analyse.definition(con, "orchard_hall")["version"] == new
 
 

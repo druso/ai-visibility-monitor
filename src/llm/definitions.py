@@ -42,15 +42,15 @@ def read_folder(path):
     parts = {"name": path.name}
     try:
         parts["config"] = yaml.safe_load((path / "analysis.yaml").read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as e:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
         raise DefinitionError(f"{path / 'analysis.yaml'}: {e}") from None
     try:
         parts["prompt"] = (path / "prompt.md").read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         raise DefinitionError(f"{path / 'prompt.md'}: {e}") from None
     try:
         parts["schema"] = json.loads((path / "schema.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:   # ValueError: not JSON, or not UTF-8
         raise DefinitionError(f"{path / 'schema.json'}: {e}") from None
     views = path / "views.sql"
     parts["views"] = views.read_text(encoding="utf-8") if views.exists() else None
@@ -89,7 +89,7 @@ def from_parts(name, config, prompt, schema, views=None, where=None, brand_names
     if missing := REQUIRED - set(cfg):
         err("analysis.yaml", f"missing keys {sorted(missing)}")
     applies = cfg["applies_to"]
-    if not isinstance(applies, list) or not applies or set(applies) - set(ITEM_TYPES):
+    if not isinstance(applies, list) or not applies or any(t not in ITEM_TYPES for t in applies):
         err("analysis.yaml", f"`applies_to` must be a non-empty list of {', '.join(ITEM_TYPES)}")
     try:
         triggers.check("trigger", cfg["trigger"], allow_always=True, brand_names=brand_names)
@@ -131,6 +131,8 @@ def from_parts(name, config, prompt, schema, views=None, where=None, brand_names
             check_strict(filled)
     except (ValueError, jsonschema.SchemaError) as e:
         err("schema.json", getattr(e, "message", None) or str(e))
+    except TypeError as e:   # a keyword with a value of another kind, met before the schema's own check
+        err("schema.json", f"not a JSON schema: {e}")
 
     quote_fields = cfg.get("quote_fields") or []
     if not isinstance(quote_fields, list) or not all(isinstance(q, str) for q in quote_fields):
@@ -140,7 +142,7 @@ def from_parts(name, config, prompt, schema, views=None, where=None, brand_names
             err("analysis.yaml", f"`quote_fields` {q}: {problem}")
     fm = cfg.get("false_match_field")
     if fm is not None:
-        node = schema.get("properties", {}).get(fm)
+        node = schema.get("properties", {}).get(fm) if isinstance(fm, str) else None
         if not (isinstance(node, dict) and node.get("type") == "array"
                 and isinstance(node.get("items"), dict) and node["items"].get("type") == "string"):
             err("analysis.yaml", f"`false_match_field` {fm}: must be a top-level list of strings in the schema")

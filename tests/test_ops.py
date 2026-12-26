@@ -73,6 +73,57 @@ def test_a_paused_tick_records_its_heartbeat_and_does_nothing(con, monkeypatch, 
     assert [r["source"] for r in rows(con)] == ["rebuild"]   # nothing else logged while paused
 
 
+def test_a_paused_tick_loads_the_definitions_and_queues_nothing(con, monkeypatch, capsys, tmp_path):
+    con.execute("INSERT INTO runs (run_date, provider, started_at) VALUES ('2026-11-02', 'oxylabs', 'x')")
+    con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status, answer_md) "
+                "VALUES (1, 1, 'chatgpt', 'US', 'done', 'The Orchard Hall is lovely.')")
+    con.commit()
+    monkeypatch.setattr(sys, "argv", ["tick.py"])
+    current = lambda: con.execute("SELECT name, version FROM analyses WHERE is_current = 1").fetchall()   # noqa: E731
+    tick.main()
+    first = [tuple(r) for r in current()]
+    assert [n for n, _ in first] == ["orchard_hall"] and "Analyses in use" not in capsys.readouterr().out
+    # a newer version made in the app: the folder holds an earlier one; and an analysis without a folder
+    con.execute("UPDATE analyses SET is_current = 0")
+    con.executemany("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
+                    "VALUES (?, 'v9', 1, '{\"applies_to\": [\"answer\"]}', 'p', '{}')", [("orchard_hall",), ("gone",)])
+    con.commit()
+    tick.main()
+    assert ("Analyses in use that differ from the configuration folder: orchard_hall (its folder holds an earlier "
+            "version), gone (no folder).") in capsys.readouterr().out
+    assert {tuple(r) for r in current()} == {("orchard_hall", "v9"), ("gone", "v9")}
+    assert con.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
+
+
+@pytest.fixture
+def bad_folder(monkeypatch, tmp_path):
+    """A brand with two problems, for a fresh database."""
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "geo.db")
+    monkeypatch.setattr(config, "BRANDS_FILE", tmp_path / "brands.json")
+    config.BRANDS_FILE.write_text('{"Foo Garden": {"kind": "rival", "patterns": ["foo("]}}', encoding="utf-8")
+
+
+def test_the_dashboard_shows_the_problems_of_a_bad_folder(bad_folder):
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    st.cache_resource.clear()
+    try:
+        at = AppTest.from_file(str(config.ROOT / "src" / "app.py"), default_timeout=60).run()
+    finally:
+        st.cache_resource.clear()
+    assert not at.exception and "Nothing was loaded" in at.error[0].value
+    assert "kind must be one of" in at.code[0].value and "not a valid regular expression" in at.code[0].value
+    assert db.connect().execute("SELECT COUNT(*) FROM prompts").fetchone()[0] == 0
+
+
+def test_a_tick_refuses_a_bad_folder_on_a_fresh_database(bad_folder, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["tick.py"])
+    with pytest.raises(SystemExit) as e:
+        tick.main()
+    assert "kind must be one of" in str(e.value) and "not a valid regular expression" in str(e.value)   # so exit code 1
+    assert db.connect().execute("SELECT COUNT(*) FROM ticks").fetchone()[0] == 0
+
+
 def test_a_started_tick_runs_and_logs(con, monkeypatch):
     config_tables.set_scheduler(con, "Tester", True)
     monkeypatch.setattr(sys, "argv", ["tick.py"])
@@ -100,6 +151,40 @@ def test_checks_gate_the_start(con, monkeypatch):
     assert after["Tick service is running (heartbeat in the last 2 hours)"]
     assert after["Tick service uses this same database"] and after["Tick service has the Azure OpenAI settings"]
     assert not ops.ready(ops.checks(con))               # SQLite
+
+
+SECRETS = ("oxylab_key", "brightdata_key", "AZURE_OPENAI_ENDPOINT", "AZURE_API_KEY")
+
+
+@pytest.mark.parametrize("keys, analysis_on, missing", [
+    (["oxylab_key"], False, None),
+    (["brightdata_key"], False, None),                  # any one provider
+    ([], False, "a collecting provider's key"),
+    (["oxylab_key"], True, "the Azure OpenAI settings"),
+    (["oxylab_key", "AZURE_API_KEY"], True, "the Azure OpenAI settings"),
+    (SECRETS, True, None),
+])
+def test_the_keys_the_start_requires(con, monkeypatch, keys, analysis_on, missing):
+    if not analysis_on:                                 # switches of an inactive prompt don't count
+        con.execute("UPDATE prompts SET active = 0 WHERE number > 1")
+        con.execute("DELETE FROM prompt_analyses WHERE prompt_id = (SELECT id FROM prompts WHERE number = 1)")
+    con.commit()
+    for k in SECRETS:
+        monkeypatch.delenv(k, raising=False)
+    for k in keys:
+        monkeypatch.setenv(k, "x")
+    monkeypatch.setattr(sys, "argv", ["tick.py"])
+    tick.main()
+    con.execute("DELETE FROM domain_labels")            # a warning only
+    checks = [c for c in ops.checks(con) if c["check"] != "The database is Postgres"]
+    assert [c["check"] for c in checks if c["required"] and not c["ok"]] == \
+        ([f"Tick service has {missing}"] if missing else [])
+    assert ops.ready(checks) is (missing is None)
+    detail = {c["check"]: c["detail"] for c in checks}
+    collects = [p for p, k in (("oxylabs", "oxylab_key"), ("brightdata", "brightdata_key")) if k in keys]
+    assert detail["Tick service has a collecting provider's key"] == (
+        f"Collects with: {', '.join(collects)}" if collects else "no key of oxylabs or brightdata on the tick service")
+    assert detail["Domains are labelled"].startswith("no domain label")
 
 
 def test_analyses_are_optional_for_the_start(con):

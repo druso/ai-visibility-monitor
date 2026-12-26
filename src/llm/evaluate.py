@@ -34,23 +34,61 @@ import config
 from llm import checks, flatten, templates
 
 LISTED = {"present", "absent"}
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)   # the C one, where it is built: an eval has many small files
 
 
 # ---- Cases ------------------------------------------------------------------------------------------------------------
 
-def load_cases(eval_dir, only=None):
-    """The cases of an eval folder, each with `text`, `item_type`, `context`, `brands_found`. only: id prefixes."""
-    eval_dir = Path(eval_dir)
-    cases = yaml.safe_load((eval_dir / "cases.yaml").read_text(encoding="utf-8")) or []
-    out = []
-    for c in cases:
+def _give(found, problems, head):
+    """found, a list of messages, goes to the caller's list; without one it is raised."""
+    if problems is not None:
+        problems += found
+    elif found:
+        raise ValueError("\n  ".join([head, *found]))
+
+
+def load_cases(eval_dir, only=None, problems=None):
+    """The cases of an eval folder, each with `text`, `item_type`, `context`, `brands_found`. only: id prefixes. What is
+    wrong with a case that can't be read goes to the list `problems`; without one it raises ValueError."""
+    eval_dir, out, found, ids = Path(eval_dir), [], [], set()
+    try:
+        cases = yaml.load((eval_dir / "cases.yaml").read_text(encoding="utf-8"), LOADER) or []
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+        cases = []
+        found.append(f"can't be read: {' '.join(str(e).split())}")
+    if not isinstance(cases, list):
+        cases = []
+        found.append("must be a list of cases")
+    for n, c in enumerate(cases, 1):
+        if not isinstance(c, dict) or not all(isinstance(c.get(k), str) and c[k] for k in ("id", "problem")):
+            found.append(f"entry {n}: a case is a mapping with an id and a problem, both texts")
+            continue
         if only and not any(c["id"].startswith(p) for p in only):
             continue
-        raw = (eval_dir / "cases" / f"{c['id']}.md").read_text(encoding="utf-8")
-        _, front, text = raw.split("---\n", 2)
-        meta = yaml.safe_load(front)
-        out.append({**c, "expect": c.get("expect") or {}, "text": text.strip(), "item_type": meta["item_type"],
-                    "context": meta.get("context") or {}, "brands_found": meta.get("brands_found") or []})
+        if c["id"] in ids:
+            found.append(f"case {c['id']}: its id is used twice")
+            continue
+        ids.add(c["id"])
+        try:
+            out.append(_load_case(eval_dir / "cases" / f"{c['id']}.md", c))
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            found.append(f"case {c['id']}: {' '.join(str(e).split())}")
+    _give(found, problems, f"{eval_dir / 'cases.yaml'}:")
+    return out
+
+
+def _load_case(path, case):
+    parts = path.read_text(encoding="utf-8").split("---\n", 2)
+    meta = yaml.load(parts[1], LOADER) if len(parts) == 3 else None
+    if not isinstance(meta, dict) or meta.get("item_type") not in templates.VARIABLES:
+        raise ValueError(f"cases/{path.name} must start with YAML front matter between two lines of ---, with "
+                         f"item_type: {' or '.join(templates.VARIABLES)}")
+    out = {**case, "expect": case.get("expect") or {}, "text": parts[2].strip(), "item_type": meta["item_type"],
+           "context": meta.get("context") or {}, "brands_found": meta.get("brands_found") or []}
+    if not isinstance(out["expect"], dict) or not isinstance(out["context"], dict):
+        raise ValueError("expect and context must be mappings")
+    if not isinstance(out["brands_found"], list) or not all(isinstance(b, str) for b in out["brands_found"]):
+        raise ValueError("brands_found must be a list of names")
     return out
 
 
@@ -149,12 +187,13 @@ def _quote_misfit(field, want):
     return None if ok else "expected a list of phrases"
 
 
-def check(cases, schemas):
-    """Refuse (ValueError, naming every case and field) the expectations no scored variant can express: a field none
-    has, or a form that fits none. schemas: {variant: schema}. Returns the ones that are n/a in every variant because
-    none has the key or value (`<case>: <field>`): maybe a value still to come, maybe a typo."""
+def check(cases, schemas, problems=None):
+    """Refuse the expectations no scored variant can express, naming every case and field: a field none has, or a form
+    that fits none. They go to the list `problems`; without one it raises ValueError. schemas: {variant: schema}.
+    Returns the ones that are n/a in every variant because none has the key or value (`<case>: <field>`): maybe a value
+    still to come, maybe a typo."""
     variants = [testable(s) for s in schemas.values()]
-    problems, never = [], []
+    found, never = [], []
     for case in cases:
         for field, want in case["expect"].items():
             if field in ("quotes", "not_quoted"):
@@ -165,13 +204,12 @@ def check(cases, schemas):
                 misfits = [misfit(f, want) for f in have]
                 problem = misfits[0] if all(misfits) else None
             if problem:
-                problems.append(f"case {case['id']}: {field}: {problem}")
+                found.append(f"case {case['id']}: {field}: {problem}")
                 continue
             per_variant = [score({**case, "expect": {field: want}}, {"data": None}, s, []) for s in schemas.values()]
             never += [f"{case['id']}: {rows[0]['field']}" for rows in zip(*per_variant)
                       if all(r["ok"] is None for r in rows)]
-    if problems:
-        raise ValueError("bad expectations:\n  " + "\n  ".join(problems))
+    _give(found, problems, "bad expectations:")
     return never
 
 

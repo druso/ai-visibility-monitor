@@ -3,7 +3,8 @@
 On Railway it runs as its own cron service, every 15 minutes (`python src/tick.py`); Railway skips a scheduled run while the
 previous one is still going, so a tick must exit. Every tick first records a heartbeat (scheduler_state
 `tick_heartbeat`: time, core version, commit, database, which keys it sees), which the dashboard's Pipeline page shows;
-then nothing runs while the pipeline is paused (setting `scheduler`, started and paused on that page). A running tick:
+while the pipeline is paused (setting `scheduler`, started and paused on that page) it then only loads the analyses'
+definitions. A running tick:
 1. starts a collection (collection/runs.py, for every provider with a key) when its slot is due: the interval
    (setting `schedule`, Configuration › Schedule; default config.SCHEDULE) after the current slot, give or take
    SLACK, or at once if there has been none. The slot is kept in scheduler_state and moves forward by whole
@@ -92,6 +93,23 @@ def collect_args(**kw):
                                  "retry_failed": False, **kw})
 
 
+def load_definitions(con):
+    """Load analyses/<name>/: a folder edited since the last deploy is a new version. Says which analyses in use are not
+    what the folder holds. Queues nothing."""
+    try:
+        loaded = analyse.sync_definitions(con)
+    except definitions.DefinitionError as e:
+        con.rollback()
+        print(f"Bad analysis, definitions not loaded (the previous ones stay in use): {e}")
+        return
+    current = [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]
+    con.commit()
+    differ = [f"{n} (its folder holds an earlier version)" for n, state in loaded.items() if state == "older"]
+    differ += [f"{n} (no folder)" for n in current if n not in loaded]
+    if differ:
+        print(f"Analyses in use that differ from the configuration folder: {', '.join(differ)}.")
+
+
 def tick(con, dry_run):
     FAILED.clear()
     deadline = time.time() + config.TICK["time_budget_s"]
@@ -154,12 +172,8 @@ def tick(con, dry_run):
             FAILED.append("redirects")
             summary.append(f"redirects: ERROR {type(e).__name__}: {str(e)[:200]}")
 
-    try:
-        if not dry_run:
-            analyse.sync_definitions(con)   # analyses/<name>/ edited since the last deploy: a new version
-    except definitions.DefinitionError as e:
-        con.rollback()
-        print(f"Bad analysis, definitions not loaded (the previous ones stay in use): {e}")
+    if not dry_run:
+        load_definitions(con)
     if backfills := analyse.run_backfills(con, dry_run=dry_run):
         summary.append("backfills " + ", ".join(f"#{k}: {analyse.kinds(v)} queued" for k, v in backfills.items()))
     for name in jobqueue.TASKS:
@@ -293,22 +307,27 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="show what is due; call no API, write only the schema and seeds")
     args = ap.parse_args()
     con = db.connect()
-    db.seed(con)
+    try:
+        db.seed(con)
+    except config_tables.ConfigError as e:
+        raise SystemExit(f"Nothing loaded, the configuration folder has problems:\n{e}")
     enabled = config_tables.scheduler_enabled(con)
     if not args.dry_run:
         heartbeat(con, enabled)
     paused = not (enabled or args.force or args.dry_run)
-    if paused and not (derived.due(con) or spend.due(con) or fetch_page.reextract_due(con)):
-        print("Paused (start the pipeline on the dashboard's Pipeline page): no collection or queue work.")
-        con.close()
-        return
     with tick_lock() as got:
         if not got:
             print("Another tick is running; exiting.")
             return
+        if paused:
+            print("Paused (start the pipeline on the dashboard's Pipeline page): no collection or queue work.")
+            load_definitions(con)
+        if paused and not (derived.due(con) or spend.due(con) or fetch_page.reextract_due(con)):
+            con.close()
+            return
         if paused:   # a deploy changed a parser, a rule or a price: past data brought up to date, which spends nothing
             with logs.capture("rebuild"):
-                print("Paused: no collection or queue work; bringing past data up to date after a code change.")
+                print("Paused: bringing past data up to date after a code change.")
                 print(f"Costs added to {spend.fill(con)} rows.")
                 if derived.due(con):
                     counts = derived.rebuild(con)
