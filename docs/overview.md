@@ -130,6 +130,10 @@ about.
 The share of answers citing a site is out of the answers that cite any source. A site is the domain as cited, its
 subdomains apart; a page counts once, under its main address, when several addresses lead to it.
 
+On the SEO vs AI page, the share of pages naming us reads a cited page with the text it was cited with, and an organic
+result with the text its page has now: no citation records which text it had then. So the organic side of a past week can
+move when a page is [fetched again](configuration.md#fetching-again).
+
 - **Start here:** a landing page ("About this project": the aim, how it works, live counts, a map of the pages).
 - **Analysis:** **Overview** (KPI strip, what changed in our own set-up, visibility trend with bands, engine × prompt
   group), **Prompts** (prompt × engine grid and the answer inspector), **Perception** (an LLM analysis's report

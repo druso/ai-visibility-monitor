@@ -13,8 +13,9 @@ import jobqueue
 import tick
 from analysis import light
 from connectors import azure_openai, retry
+from dashboard import definitions
 from dashboard.queries import metrics as m
-from dashboard.queries import sources
+from dashboard.queries import seo, sources
 from scraping import extract, fetch, sites
 from storage import alerts, db, retries
 from storage import config_tables as ct
@@ -897,6 +898,33 @@ def test_the_page_shows_its_texts_and_the_one_each_citation_was_read_with(con, w
          "current": True},
         {"address": NEWS, "first fetched": day(40), "words": len(OLD.split()), "citations read with it": 1,
          "current": False}]
+
+
+def test_the_organic_side_of_the_pages_naming_us_follows_the_current_text_and_says_so(con, web):
+    """A past week: the cited page keeps the text it was cited with, the organic result takes the page's new one."""
+    from streamlit.testing.v1 import AppTest
+    page_id = read_page(con, web, text="No brand here." + " Quiet paths." * 60)
+    past = one(con, "SELECT MIN(id) FROM answers")
+    con.execute("UPDATE replies SET engine = ? WHERE answer_id = ?", (seo.ENGINE, past))
+    builders.organic(con, past, 1, NEWS)
+    con.commit()
+    then = m.Filters("oxylabs", day(40), 1)
+
+    def naming():
+        return list(seo.naming_us(con, then)["naming_us"])
+    assert naming() == [0, 0]
+    web.pages[NEWS] = NEW
+    ask(con, "Go.", NEWS, collection=collected(con))
+    fetches(con)
+    assert texts_read(con, page_id)[1] == NEW and naming() == [1, 0]
+
+    def view(end):
+        from dashboard.queries import metrics as m
+        from dashboard.views import seo as view
+        view.render(m.Filters("oxylabs", end, 1))
+    shown = AppTest.from_function(view, args=(day(40),), default_timeout=60).run()
+    assert not shown.exception
+    assert any(definitions.tooltip("pages_naming_us") in c.value for c in shown.caption)
 
 
 def test_a_page_that_moved_shows_the_texts_of_its_earlier_address(con, web):

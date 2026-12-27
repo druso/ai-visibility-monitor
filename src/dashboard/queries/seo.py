@@ -51,8 +51,8 @@ def quadrants(con, f, top=None):
 
 def naming_us(con, f, top=None):
     """Organic top-N results vs AI Overview cited pages: for each side, the results (search × page), how many have a
-    fetched page (its current text; a citation's: the one it was read with), and how many of those name us
-    (metrics.versions_naming_us()): side, results, fetched, naming_us."""
+    fetched page (its current text, for past weeks too; a citation's: the one it was read with), and how many of those
+    name us (metrics.versions_naming_us(); definitions.TERMS["pages_naming_us"]): side, results, fetched, naming_us."""
     top = top or config_tables.actions_settings(con)["organic_top"]
     ids = searches(con, f, top)["answer_id"].tolist()
     if not ids:

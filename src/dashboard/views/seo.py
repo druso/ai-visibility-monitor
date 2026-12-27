@@ -2,6 +2,7 @@
 one figure."""
 import streamlit as st
 
+from dashboard import definitions
 from dashboard.queries import answers as qa
 from dashboard.queries import seo
 from dashboard.views import common as c
@@ -36,7 +37,7 @@ def render(f):
                                                                                     "Overview without an organic top rank")})
     st.markdown(f"**Pages naming {f.perspective or 'us'}: organic top results vs AI Overview sources**")
     st.caption(f"Of each side's results with a fetched page, how many name "
-               f"{f.perspective or 'one of our brands'}. Counted separately.")
+               f"{f.perspective or 'one of our brands'}. Counted separately. {definitions.tooltip('pages_naming_us')}")
     n = c.q(seo.naming_us, f)
     n["share of fetched"] = [c.pct(a / b) if b else "–" for a, b in zip(n["naming_us"], n["fetched"])]
     st.dataframe(n, hide_index=True, width="stretch")
