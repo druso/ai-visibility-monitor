@@ -151,6 +151,9 @@ def tick(con, dry_run):
             FAILED.append(name)
             summary.append(f"{name}: ERROR {type(e).__name__}: {str(e)[:200]}")
             continue
+        if name == tasks.fetch_page.TASK and (left := tasks.fetch_page.unsettled(con)):   # its errors are printed
+            FAILED.append(name)
+            summary.append(f"{name}: ERROR, {len(left)} pages' citations wait for the next tick to take their text")
         again = tasks.fetch_page.fetched_again(counts)
         line = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
         print(f"[{name}] {line or 'nothing to do'}")

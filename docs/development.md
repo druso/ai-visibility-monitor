@@ -366,7 +366,9 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
     in `last_error`, isn't retried and isn't under Failed work. Whatever it was, the page has been tried
     (`last_fetched`), so its citations take the text there is, as new ones of it.
   - **Every wait ends:** `settle()`, at each sweep, gives the text to the citations without one whose page isn't awaited
-    (any more), and takes a job that crashed out of its attempts for a try. `submit()` asks once more before it fetches.
+    (any more), and takes a job that crashed out of its attempts for a try. A page that raises there is left for the
+    next sweep and the others go on; while one is left (`unsettled()`), each tick ends as an error naming `fetch_page`.
+    `submit()` asks once more before it fetches.
   - A gone page that is still cited is tried again like any other.
 - **Fetched again by hand:** `refetch()` (`scraper.py --refetch-page <id or url>`) makes a page due. A failure then is a
   failure like that of a new page: its status, and its retries. `scraper.py --versions <page>` prints a page's versions

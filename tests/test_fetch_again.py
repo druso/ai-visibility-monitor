@@ -16,7 +16,7 @@ from connectors import azure_openai, retry
 from dashboard.queries import metrics as m
 from dashboard.queries import sources
 from scraping import extract, fetch, sites
-from storage import alerts, retries
+from storage import alerts, db, retries
 from storage import config_tables as ct
 from tasks import fetch_page
 from test_redo import (ALL, ENGINE, FERNLEY, HALL, NEWS, ask, azure, con, llm, newer, raw, receive,  # noqa: F401
@@ -601,6 +601,81 @@ def test_a_video_that_no_run_can_read_any_more(con, web, monkeypatch, setting):
     assert texts_read(con, page_id) == [OLD, OLD] and page(con, page_id)["status"] == "ok"
 
 
+def raises_on(monkeypatch, *page_ids):
+    real = light.page
+
+    def page(con, page_id, *args, **more):
+        real(con, page_id, *args, **more)
+        if page_id in page_ids:
+            raise ValueError("a text no one can read")
+    monkeypatch.setattr(light, "page", page)
+    return real
+
+
+def ticks(monkeypatch):
+    """tick.tick() without what else a tick does."""
+    monkeypatch.setattr(tick.replies, "authorize", lambda provider: False)
+    monkeypatch.setattr(tick, "open_due", lambda con, now, dry_run: (None, {}))
+    monkeypatch.setattr(tick.schedule, "ends_wait", lambda turns: None)
+    monkeypatch.setattr(tick, "drain_llm", lambda con, until: None)
+    return lambda con: tick.tick(con, False).split("; ")
+
+
+def test_a_page_whose_text_cannot_be_given_stops_no_other(con, web, azure, monkeypatch):
+    good = read_page(con, web, GUIDE)
+    bad, _ = waiting(con, web)
+    ask(con, "Go.", GUIDE, collection=collected(con))
+    crashed = page(con, bad)["last_fetched"]
+    con.execute("INSERT INTO jobs (task, item_key, version, status, last_error) VALUES ('fetch_page', ?, ?, 'failed', "
+                "'fetch: ValueError')", (fetch_page.again_key(page(con, bad)), fetch_page.VERSION))
+    con.commit()
+    monkeypatch.setitem(config.SCRAPER, "refetch_domains", {"guide.example": "never"})       # both take what there is
+    late = "https://late.example/"
+    web.pages[late] = NEW
+    ask(con, "Go.", late, collection=collected(con))
+    real, run = raises_on(monkeypatch, bad), ticks(monkeypatch)
+    summary = run(con)
+    assert web.asked == [late] and texts_read(con, good) == [OLD, OLD] and texts_read(con, bad) == [OLD, None]
+    assert tick.FAILED == ["fetch_page"] == [t for t in jobqueue.TASKS if any(f"{t}: ERROR" in s for s in summary)]
+    p = page(con, bad)
+    assert p["last_fetched"] > crashed and p["last_error"] == "fetch: ValueError"   # tried, whatever came after
+    assert fetch_page.unsettled(con) == [bad]
+    monkeypatch.setattr(light, "page", real)
+    run(con)
+    assert texts_read(con, bad) == [OLD, OLD] and not tick.FAILED and not fetch_page.unsettled(con)
+
+
+def test_a_lost_connection_is_no_pages_error(con, web, monkeypatch):
+    waiting(con, web)
+    monkeypatch.setitem(config.SCRAPER, "refetch_days", None)
+
+    def lost(*args, **more):
+        raise db.TransactionLost("gone")
+    monkeypatch.setattr(light, "page", lost)
+    with pytest.raises(db.TransactionLost):
+        fetch_page.settle(con)
+    con.rollback()
+
+
+def test_a_page_that_cannot_be_given_up_stops_no_other(con, web, monkeypatch):
+    bad, _ = waiting(con, web)
+    ask(con, "Go.", GUIDE, collection=collected(con))
+    ct.set_scheduler(con, "tester", True)
+    refuses(web, monkeypatch)
+    fetches(con)
+    refused_since(con, 8)
+    waited(con, 8)
+    real = raises_on(monkeypatch, bad)
+    fetches(con)
+    assert one(con, "SELECT status FROM pages WHERE url = ?", GUIDE) == "failed"
+    job = con.execute("SELECT * FROM jobs WHERE item_key LIKE ? AND version = ? ORDER BY id DESC LIMIT 1",
+                      (f"{bad}:again:%", fetch_page.VERSION)).fetchone()
+    assert job["status"] == "failed" and "give up: ValueError" in job["last_error"]
+    monkeypatch.setattr(light, "page", real)
+    fetches(con)
+    assert texts_read(con, bad) == [OLD, OLD]
+
+
 # ---- Off -------------------------------------------------------------------------------------------------------------
 
 def test_a_failed_refetch_by_hand_is_tried_again_as_ever(con, web, monkeypatch):
@@ -692,14 +767,11 @@ def test_the_ticks_summary(con, web, azure, monkeypatch):
     for url, said in zip(urls, (OLD, OLD, NEW, "failed")):
         web.pages[url] = said
         ask(con, "Go.", url, collection=now)
-    monkeypatch.setattr(tick.replies, "authorize", lambda provider: False)
-    monkeypatch.setattr(tick, "open_due", lambda con, now, dry_run: (None, {}))
-    monkeypatch.setattr(tick.schedule, "ends_wait", lambda turns: None)
-    monkeypatch.setattr(tick, "drain_llm", lambda con, until: None)
-    summary = tick.tick(con, False).split("; ")
+    run = ticks(monkeypatch)
+    summary = run(con)
     assert "4 pages fetched again: 2 same, 1 changed, 1 failed" in summary
     assert "fetch_page: 4 queued, submitted=4" in summary
-    assert not any("fetched again" in line for line in tick.tick(con, False).split("; "))
+    assert not any("fetched again" in line for line in run(con))
 
 
 def test_the_page_shows_its_texts_and_the_one_each_citation_was_read_with(con, web, monkeypatch, tmp_path):

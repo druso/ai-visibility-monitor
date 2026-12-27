@@ -23,6 +23,7 @@ By hand: src/scraper.py. Fetching and extraction of one page: scraping/.
 import gzip
 import json
 import re
+import traceback
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -223,8 +224,8 @@ def give_up(con, page, setup, again):
 def settle(con):
     """See that no citation waits for a fetch that won't come. A page whose job crashed out of its attempts was tried;
     then every page with a text gives it to its citations without one, but for those it is still to be fetched again
-    for: not when it was fetched meanwhile, no answer that counts cites it any more, or the settings say never. The
-    caller commits."""
+    for: not when it was fetched meanwhile, no answer that counts cites it any more, or the settings say never. One that
+    raises is left as it was, for the next sweep, and the others go on (unsettled()). The caller commits."""
     waiting = set(light.without_text(con))
     if not waiting:
         return
@@ -238,7 +239,20 @@ def settle(con):
                         (now(), crashed[key], p["id"]))
     setup = light.load(con)
     for page_id in sorted(waiting - light.awaited(con, waiting)):
-        light.page(con, page_id, setup, new=True)
+        try:
+            with db.savepoint(con):
+                light.page(con, page_id, setup, new=True)
+        except db.TransactionLost:
+            raise
+        except Exception:
+            traceback.print_exc()
+            print(f"[{TASK}] page {page_id}: its citations could not take its text; tried again at the next sweep.")
+
+
+def unsettled(con):
+    """The pages whose text a citation should have and doesn't: settle() met an error on them. Asked after the work."""
+    waiting = set(light.without_text(con))
+    return sorted(waiting - light.awaited(con, waiting)) if waiting else []
 
 
 def stale(con, where="1 = 1", params=(), after=0):
@@ -507,8 +521,13 @@ def submit(con, ctx_args, jobs):
         given_up = refused_too_long(con, [job for _, job in refused])
         for i, job in refused:
             if job["id"] in given_up:
-                give_up(con, pages[i], setup, i in again)
-                jobqueue.complete(con, job, json.dumps({"status": "failed", "route": None}))
+                try:
+                    with db.savepoint(con):
+                        give_up(con, pages[i], setup, i in again)
+                        jobqueue.complete(con, job, json.dumps({"status": "failed", "route": None}))
+                except Exception as e:
+                    jobqueue.item_failed(con, job, "give up", e)
+                    continue
                 if i in again:
                     came[AGAIN["failed"]] += 1
         con.commit()
