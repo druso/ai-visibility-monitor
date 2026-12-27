@@ -422,7 +422,14 @@ def actions(editor):
 # ---- Schedule -------------------------------------------------------------------------------------------------------
 
 def schedule(editor):
+    stored = _fresh(config_tables.setting, "schedule")   # before the state: a change in between is then seen as one
     state = _fresh(ops.status)
+    fields, drawn = {"cfg_every", "cfg_start"} <= st.session_state.keys(), st.session_state.get("cfg_schedule_from", "")
+    if changed := drawn != stored or not fields:   # the first time, after a save, or stored by a tick or another editor
+        st.session_state.update(cfg_schedule_from=stored, cfg_every=state["collect_every"],
+                                cfg_start=(state["start"] or "")[:19].replace("T", " "))
+        if fields and drawn != "":
+            st.warning(rhythm.CHANGED)
     last, nxt = (rhythm.minute(state[k] or "none yet") for k in ("last_collection", "next_collection"))
     st.markdown(f"A collection (every active prompt on every engine, then the cited pages and the LLM analyses) "
                 f"starts **{_fresh(rhythm.phrase)}**, on a fixed slot: current slot {last}, next {nxt} (UTC). Late ticks "
@@ -432,11 +439,13 @@ def schedule(editor):
                "analyses: a shorter interval multiplies both. The LLM tasks pause at Azure's monthly limit, if one is "
                "set (settings.yaml); what was spent is on the Pipeline page.")
     cols = st.columns(2)
-    every = cols[0].text_input("Collect every", state["collect_every"], key="cfg_every",
+    every = cols[0].text_input("Collect every", key="cfg_every",
                                help="A whole number of hours or days, at least 1 hour: 6 hours, 7 days")
-    start = cols[1].text_input("Counting from (UTC)", (state["start"] or "")[:19].replace("T", " "), key="cfg_start",
-                               help="A date and time: 2027-01-04 17:45. Later than now, nothing opens before it. Empty: "
-                                    "the next collection opens at once, and the following ones count from it.")
+    start = cols[1].text_input("Counting from (UTC)", key="cfg_start",
+                               help="A date and time: 2027-01-04 17:45. Later than now, nothing opens before it. Not "
+                                    "later than a provider's last scheduled collection, it changes nothing: that one "
+                                    "is counted from. Empty: the next collection opens at once, and the following ones "
+                                    "count from it.")
     try:
         new = rhythm.parse(every, start)
         st.markdown(f"With this, the next collection would open: **{rhythm.minute(_fresh(ops.next_collection, new))}**"
@@ -444,8 +453,12 @@ def schedule(editor):
     except config_tables.ConfigError as e:
         new = None
         st.error(str(e))
-    if st.button("Save", type="primary", disabled=not (editor and new), key="cfg_schedule_save"):
-        _write(rhythm.save, every, start)
+    if st.button("Save", type="primary", disabled=not (editor and new), key="cfg_schedule_save") and not changed:
+        def save(con, by):
+            rhythm.save_over(con, by, stored, every, start)
+            st.session_state["cfg_schedule_from"] = ""   # what was saved is shown anew
+        if _write(save) is False:   # changed just now
+            st.rerun()
     if not editor:
         st.caption("Unlock editing above to change it.")
 

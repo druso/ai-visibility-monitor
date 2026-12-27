@@ -11,11 +11,12 @@ from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 
 import config
-from storage import config_tables
+from storage import config_tables, db
 
 SLACK = timedelta(minutes=10)   # a collection is due this much before its slot: ticks start a few seconds early or late
 DAY = timedelta(days=1)
 AT_ONCE = "at once"             # with the next running tick
+CHANGED = "Not saved: the schedule was changed after this page showed it. The fields have it as it is now: look again."
 
 Rhythm = namedtuple("Rhythm", "every start")   # timedelta, datetime or None
 Turn = namedtuple("Turn", "due next")          # the slot to open now (None: none is due), and the one after it
@@ -74,6 +75,18 @@ def save(con, editor, every, start=None):
     config_tables.set_setting(con, editor, "schedule", {"every": text(r.every), "start": r.start and iso(r.start)})
 
 
+def save_over(con, editor, was, every, start=None):
+    """save(), if the stored setting still is `was` (config_tables.setting()), what the editor was shown; else raises
+    config_tables.ConfigError: a tick keeps its first collection's time there, and without it the next would be at
+    once."""
+    db.lock_table(con, "settings")
+    if config_tables.setting(con, "schedule") != was:
+        con.rollback()
+        raise config_tables.ConfigError(CHANGED)
+    save(con, editor, every, start)
+    con.commit()   # nothing to change: the lock goes
+
+
 def parse(every, start=None):
     """The Rhythm of these texts; an empty start is none. Raises config_tables.ConfigError."""
     out = []
@@ -86,9 +99,12 @@ def parse(every, start=None):
 
 
 def keep_start(con, start):
-    """Count from the first collection's time from now on. Logged and committed, with the collections opened for it."""
-    config_tables.set_setting(con, "tick", "schedule",
-                              {**(config_tables.setting(con, "schedule") or {}), "start": iso(start)})
+    """Count from the first collection's time from now on, unless a start was set meanwhile. Logged and committed, with
+    the collections opened for it."""
+    db.lock_table(con, "settings")
+    stored = config_tables.setting(con, "schedule") or {}
+    if not stored.get("start"):
+        config_tables.set_setting(con, "tick", "schedule", {**stored, "start": iso(start)})
 
 
 # ---- As text --------------------------------------------------------------------------------------------------------
