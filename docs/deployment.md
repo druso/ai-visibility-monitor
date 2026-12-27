@@ -253,7 +253,8 @@ collections, and nothing else is stored:
 - With no `start`, a collection is due at once, and the tick that opens it stores its time as `start`, in the same
   transaction.
 - A collection by hand (`collect.py`) uses no slot: on a scheduled day both are made, and both count. It holds the ticks'
-  lock, so while the pipeline runs it stops polling 10 minutes before the next slot, and the ticks go on with the rest.
+  lock, so while the pipeline runs it stops polling and looking up redirects 10 minutes before the next slot, and the ticks
+  go on with the rest.
 - **Several under way.** When replies take longer than the interval, older collections go on receiving what was sent
   while the new one opens; what they hadn't sent is given up ([database.md](database.md#reply)). Each ends by itself.
 - A tick still fetching or analysing when a slot comes delays its collection, by about 10 minutes plus the task under

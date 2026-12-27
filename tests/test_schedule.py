@@ -6,6 +6,7 @@ import functools
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,9 +18,9 @@ import collect
 import config
 import tick
 from collection import reading, redirects, replies
-from conftest import DATABASES, database, external
+from conftest import DATABASES, database, external, needs_postgres
 from connectors import retry
-from dashboard.queries import actions, answers, evidence, metrics, ops, sources
+from dashboard.queries import actions, answers, configuration, evidence, metrics, ops, sources
 from extraction import store
 from mcpserver import tools
 from storage import alerts, config_tables, db, health, retries, schedule
@@ -118,6 +119,7 @@ class Clock:
             monkeypatch.setattr(module, "datetime", Datetime)
         monkeypatch.setattr(time, "time", lambda: clock.now.timestamp())
         monkeypatch.setattr(time, "sleep", self.sleep)
+        monkeypatch.setattr(redirects, "time", SimpleNamespace(monotonic=time.time))
         monkeypatch.setattr(tick, "drain_llm", functools.partial(tick.drain_llm, sleep=self.sleep))
 
     def sleep(self, seconds):
@@ -289,6 +291,15 @@ def test_a_provider_without_a_key_holds_up_nobody_and_keeps_its_slot_due(world):
     assert world.slots() == [START, START + DAY]
 
 
+def test_without_any_key_a_tick_says_a_collection_is_due_only_when_one_is(world, capsys):
+    world.keys.clear()
+    world.rhythm("7 days", START + 5 * DAY)
+    assert "collection opened" not in world.tick()
+    out = capsys.readouterr().out
+    assert "is due" not in out and f"Next collection: {schedule.iso(START + 5 * DAY)}." in out
+    assert "collection opened (none)" in world.tick(START + 5 * DAY)
+
+
 def test_a_rejected_key_opens_one_collection_per_slot(world):
     world.rhythm("1 hour")
     world.oxylabs.takes = retry.KeyRejected("HTTP 401: bad key")
@@ -321,6 +332,53 @@ def test_by_hand_between_two_slots_the_next_one_is_unchanged(world, monkeypatch,
     assert world.slots() == [START, START + 6 * HOUR]
     check_replies(world, world.oxylabs)
     assert one(world.con, "SELECT COUNT(*) FROM collections WHERE ended_at IS NULL") == 0
+
+
+def test_by_hand_when_a_slot_is_due_it_sends_and_leaves_the_rest_to_the_ticks(world, monkeypatch):
+    world.rhythm("6 hours")
+    world.tick()
+    world.oxylabs.after = lambda n: 20 * MINUTE
+    world.clock.now = START + 6 * HOUR - 5 * MINUTE
+    run_collect(world, monkeypatch)
+    assert world.clock.now < START + 6 * HOUR - 4 * MINUTE and len(world.oxylabs.sent) == 4
+    world.run(START + 11 * HOUR)
+    assert world.slots() == [START, START + 6 * HOUR]
+    check_replies(world, world.oxylabs)
+
+
+@pytest.fixture
+def slow_redirects(world, monkeypatch):
+    """A collection of earlier with 20 replies, each waiting for a redirect whose lookup takes 10 minutes."""
+    monkeypatch.setitem(config.REDIRECTS, "obey_robots", False)
+    monkeypatch.setattr(reading, "read", lambda *args: "read")
+    c = builders.collection(world.con, "2026-11-01", ended_at=None)
+    for i in range(20):
+        reply = builders.reply(world.con, c, status="received", received_at="2026-11-01T01:00:00+00:00")
+        world.con.execute("INSERT INTO reply_redirects (reply_id, url) VALUES (?, ?)",
+                          (reply, f"https://www.google.com/goto?url={i}"))
+
+    def lookup(self, url):
+        world.clock.sleep(600)
+        return "https://guide.example/gardens", None, 0
+    monkeypatch.setattr(redirects.Resolver, "lookup", lookup)
+    return lambda: one(world.con, "SELECT COUNT(*) FROM reply_redirects WHERE status = 'pending'")
+
+
+@pytest.mark.parametrize("before, left", [(65 * MINUTE, 14), (5 * MINUTE, 20)])
+def test_by_hand_the_lookups_of_redirects_end_before_the_next_slot_too(world, monkeypatch, slow_redirects, before, left):
+    """None is looked up once the slot is due."""
+    world.rhythm("6 hours", START + 6 * HOUR)
+    world.clock.now = START + 6 * HOUR - before
+    run_collect(world, monkeypatch, "--resume")
+    assert slow_redirects() == left
+    assert world.clock.now < START + 6 * HOUR
+
+
+def test_by_hand_while_the_pipeline_is_paused_every_redirect_is_looked_up(world, monkeypatch, slow_redirects):
+    world.rhythm("1 hour")
+    config_tables.set_scheduler(world.con, "tester", False)
+    run_collect(world, monkeypatch, "--resume")
+    assert slow_redirects() == 0
 
 
 def test_by_hand_while_the_pipeline_is_paused_it_polls_to_the_end(world, monkeypatch):
@@ -454,13 +512,12 @@ def test_lists_show_the_time_when_the_rhythm_is_under_a_day(shown, every, times)
     con, ids = shown.con, shown.ids
     schedule.save(con, "tester", every)
     both = [ids[18], ids[6]]
-    lists = [evidence.brand_answers(con, F, metrics.US), evidence.citations(con, F, "page", shown.page),
-             actions.evidence(con, both), answers.prompt_answers(con, F, 1), answers.search(con, F, "lovely")]
-    for df in lists:
-        assert sorted(df["collected_on"], reverse=True) == times
-        if len(set(times)) == 2:
-            assert dict(zip(df["answer_id"], df["collected_on"])) == dict(zip(both, times))
-    assert answers.prompt_answers(con, F, 1)["answer_id"].tolist() == both             # the latest first, always
+    by_time = [actions.evidence(con, both), answers.prompt_answers(con, F, 1)]             # the latest first, always
+    as_shown = [evidence.brand_answers(con, F, metrics.US), evidence.citations(con, F, "page", shown.page)]
+    for df in by_time + (as_shown if len(set(times)) == 2 else []):
+        assert (df["answer_id"].tolist(), df["collected_on"].tolist()) == (both, times)
+    for df in [*as_shown, answers.search(con, F, "lovely")]:                               # a search: by match
+        assert dict(zip(df["answer_id"], df["collected_on"])) == dict(zip(both, times))
     assert [answers.answer(con, F, i)["answer"]["collected_on"] for i in both] == times
     assert answers.answer(con, F, ids[18])["previous_id"] == ids[6]                      # by time, not by id
     assert answers.answer(con, F, ids[6])["previous_id"] is None
@@ -470,6 +527,22 @@ def test_lists_show_the_time_when_the_rhythm_is_under_a_day(shown, every, times)
     assert answers.prompt_grid(con, F)["branded"].tolist() == [1]                        # as the latest one was asked
     assert [s["collected_on"] for s in sources.page(con, F, shown.page)["context"]["sources"]] == times[::-1]
     assert metrics.answers(con, F, None)["collected_on"].tolist() == ["2026-11-02"] * 2   # what figures group by
+
+
+def test_a_site_is_as_the_latest_answer_of_the_day_had_it(shown):
+    con, ids = shown.con, shown.ids
+    for hour, type_, role in ((18, config.UNCLASSIFIED, "reseller"), (6, "guide", None)):
+        con.execute("UPDATE answer_sites SET site_type = ?, site_role = ? WHERE answer_id = ?",
+                    (type_, role, ids[hour]))
+    assert metrics.page_sites(con, F)["domain_role"].tolist() == ["reseller"]
+    assert sources._sources(con, F)["answer_id"].tolist() == [ids[18], ids[6]]
+    assert configuration.unlabelled(con)["domain"].tolist() == ["guide.example"]
+
+
+def test_an_actions_answers_are_by_time_whatever_their_engines(shown):
+    con, both = shown.con, [shown.ids[18], shown.ids[6]]
+    con.execute("UPDATE replies SET engine = 'gemini' WHERE answer_id = ?", both[:1])   # after the other's, by name
+    assert actions.evidence(con, both)["answer_id"].tolist() == both
 
 
 def test_the_pipelines_tables_name_each_collection_by_its_time(shown):
@@ -531,25 +604,107 @@ def test_the_overview_tool_says_the_rhythm_and_the_next_collection(world, heard)
     assert (out["last_collection"], out["next_collection"]) == (schedule.iso(START), schedule.iso(START + 6 * HOUR))
 
 
-def test_the_configuration_page_says_when_the_next_would_open_before_saving(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", DATABASES)
+def test_a_schedule_is_not_saved_over_one_stored_meanwhile(kind, tmp_path):
+    with database(kind, tmp_path / "t.db") as con:
+        db.seed(con)
+        schedule.keep_start(con, START)                                       # a tick, after the page showed no start
+        with pytest.raises(config_tables.ConfigError, match="look again"):
+            schedule.save_over(con, "tester", None, "1 day")
+        assert not con.in_transaction
+        kept = config_tables.setting(con, "schedule")
+        assert kept == {"start": schedule.iso(START)}
+        schedule.save_over(con, "tester", kept, "1 day", kept["start"])
+        assert schedule.rhythm(con) == schedule.Rhythm(DAY, START)
+        schedule.save_over(con, "tester", config_tables.setting(con, "schedule"), "1 day", "")   # cleared on purpose
+        assert schedule.rhythm(con).start is None
+        schedule.save(con, "tester", "1 day", schedule.iso(START + DAY))      # an editor, while a tick opens the first
+        schedule.keep_start(con, START)
+        assert schedule.rhythm(con).start == START + DAY
+
+
+@needs_postgres
+def test_a_save_waits_for_a_tick_storing_the_first_start_and_is_refused(tmp_path):
+    """The check and the write are one: a start stored between them would be lost."""
+    with database("postgres", tmp_path / "t.db") as con:
+        db.seed(con)
+        con.commit()
+        other = db.connect()
+        try:
+            other.execute("INSERT INTO settings (key, value) VALUES ('schedule', ?)",
+                          ('{"start": "2026-11-02T17:45"}',))
+            with ThreadPoolExecutor(1) as pool:
+                saved = pool.submit(schedule.save_over, con, "tester", None, "1 day")
+                waiting = "SELECT COUNT(*) FROM pg_stat_activity WHERE pid = ? AND wait_event_type = 'Lock'"
+                while not saved.done() and not other.execute(waiting, (con.raw.info.backend_pid,)).fetchone()[0]:
+                    other.execute("SELECT pg_stat_clear_snapshot()")   # else the view stays as it was first read
+                other.commit()
+                with pytest.raises(config_tables.ConfigError, match="look again"):
+                    saved.result(30)
+        finally:
+            other.close()
+
+
+@pytest.fixture
+def page(tmp_path, monkeypatch):
+    """Configuration › Schedule, for an editor: page.at (run it first) on page.con's database."""
     from streamlit.testing.v1 import AppTest
     monkeypatch.setattr(config, "DATABASE_URL", None)
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
     monkeypatch.setattr(config, "PROVIDERS", ["oxylabs"])
     con = db.connect()
     db.seed(con)
-    slot = datetime.now(timezone.utc).replace(microsecond=0) - 2 * DAY
-    schedule.save(con, "tester", "7 days", schedule.iso(slot))
-    builders.collection(con, due_at=schedule.iso(slot))
-    con.commit()
 
-    def page():
+    def script():
         import streamlit as st
 
         from dashboard.views import configuration
         st.session_state["editor"] = "tester"
         configuration.schedule("tester")
-    at = AppTest.from_function(page, default_timeout=60).run()
+    yield SimpleNamespace(con=con, at=AppTest.from_function(script, default_timeout=60))
+    con.close()
+
+
+@pytest.mark.parametrize("when", ["before the click", "during the save"])
+def test_the_configuration_page_keeps_a_start_stored_after_it_was_drawn(page, monkeypatch, when):
+    """Else the next collection would be at once again, and paid twice."""
+    con, at = page.con, page.at.run()
+    every, start = at.text_input(key="cfg_every"), at.text_input(key="cfg_start")
+    assert (every.value, start.value) == ("7 days", "") and not at.warning
+    if when == "before the click":
+        schedule.keep_start(con, START)
+    else:
+        real = schedule.save_over
+
+        def save_over(*args):
+            monkeypatch.setattr(schedule, "save_over", real)
+            other = db.connect()   # the page runs in a thread of its own
+            schedule.keep_start(other, START)
+            other.close()
+            return real(*args)
+        monkeypatch.setattr(schedule, "save_over", save_over)
+    every.set_value("1 day")
+    at.button(key="cfg_schedule_save").click().run()
+    assert not at.exception and [w.value for w in at.warning] == [schedule.CHANGED]
+    assert schedule.rhythm(con) == schedule.Rhythm(7 * DAY, START)
+    assert [at.text_input(key=k).value for k in ("cfg_every", "cfg_start")] == ["7 days", "2026-11-02 17:45:00"]
+    at.text_input(key="cfg_every").set_value("1 day")
+    at.button(key="cfg_schedule_save").click().run()                          # looked again
+    assert not at.exception and not at.warning
+    assert schedule.rhythm(con) == schedule.Rhythm(DAY, START)
+    at.text_input(key="cfg_start").set_value("").run()
+    at.button(key="cfg_schedule_save").click().run()                          # cleared on purpose
+    assert not at.exception and not at.warning and at.text_input(key="cfg_start").value == ""
+    assert schedule.rhythm(con) == schedule.Rhythm(DAY, None)
+
+
+def test_the_configuration_page_says_when_the_next_would_open_before_saving(page):
+    con = page.con
+    slot = datetime.now(timezone.utc).replace(microsecond=0) - 2 * DAY
+    schedule.save(con, "tester", "7 days", schedule.iso(slot))
+    builders.collection(con, due_at=schedule.iso(slot))
+    con.commit()
+    at = page.at.run()
 
     def said():
         assert not at.exception
@@ -569,7 +724,6 @@ def test_the_configuration_page_says_when_the_next_would_open_before_saving(tmp_
     assert not at.exception
     assert config_tables.setting(con, "schedule") == {"every": "12 hours",
                                                       "start": f"{future:%Y-%m-%dT%H:%M}:00+00:00"}
-    con.close()
 
 
 # ---- No day or week in the code -------------------------------------------------------------------------------------

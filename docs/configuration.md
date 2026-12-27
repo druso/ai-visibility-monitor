@@ -132,12 +132,15 @@ schedule:
 - **`every`** is a whole number with its unit. Minutes are refused (a tick can last most of an hour, so collections would
   be skipped), and so is a month, which isn't an interval: write 28 or 30 days.
 - **`start`** is a date and time, UTC unless it says otherwise. Without it, the first tick of a running pipeline collects
-  at once, and its time is stored as the start. In the future, nothing opens before it; in the past, it gives the hour
-  (and, for whole weeks, the weekday) of every collection.
+  at once, and its time is stored as the start. In the future, nothing opens before it. In the past, it gives the hour
+  (and, for whole weeks, the weekday) of the collections of a provider that has none scheduled yet.
+- **A `start` at or before a provider's last scheduled collection changes nothing** for that provider: it goes on
+  counting from that collection. To move the hour or the weekday, give a `start` later than it.
 - **The app wins.** Configuration › Schedule sets both, and what is saved there (the stored start included) is used
   instead of this file: afterwards change it there. Before saving, the page says when the next collection would open.
-- **Changing `every`** counts on from each provider's last scheduled collection; **changing `start`** moves the rhythm.
-  A collection by hand never does. The exact rule: [deployment.md](deployment.md#the-tick).
+  What was stored meanwhile by a tick or another editor isn't overwritten: the page shows it and asks to look again.
+- **Changing `every`** counts on from each provider's last scheduled collection; **changing `start`** moves the
+  rhythm only as above, and a collection by hand never does. The exact rule: [deployment.md](deployment.md#the-tick).
 - **What it costs:** every collection asks every active prompt on every engine, and its answers go through the LLM
   analyses, so a shorter interval multiplies the spending ([Spending](deployment.md#spending)).
 - **Under a day**, lists of answers show the time next to the date. Figures are read per ISO week whatever the rhythm.
