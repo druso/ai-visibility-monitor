@@ -16,7 +16,7 @@ import streamlit as st
 import config
 from dashboard import definitions, stats
 from dashboard.queries import metrics as m
-from storage import config_tables, db, health
+from storage import config_tables, db, health, redo_requests, schedule
 
 TTL = 600
 ENGINE_COLORS = {"chatgpt": "#2a78d6", "gemini": "#eb6834", "google_ai_overview": "#1baf7a",
@@ -75,17 +75,19 @@ def q_trend(key, f, **kwargs):
 
 
 def _options(con):
-    runs = con.execute("SELECT provider, run_date FROM runs ORDER BY run_date").fetchall()
+    ended = con.execute("SELECT provider, substr(due_at, 1, 10) FROM collections WHERE ended_at IS NOT NULL "
+                        "ORDER BY due_at").fetchall()
     groups = con.execute("SELECT DISTINCT group_code, group_name FROM prompts WHERE active = 1 "
                          "ORDER BY group_code").fetchall()
-    return {"runs": [tuple(r) for r in runs], "groups": [tuple(g) for g in groups]}
+    return {"ended": [tuple(r) for r in ended], "groups": [tuple(g) for g in groups]}
 
 
 def _brand_slots(con, f):
     """{brand: colour}: us (metrics.is_ours()) and US slot 1; the 7 competitors most named over all data slots 2-8;
     under a brand, our other brands the colour of their sites."""
-    rows = con.execute("SELECT b.name, b.kind, COUNT(m.response_id) AS n FROM brands b "
-                       "LEFT JOIN mentions m ON m.brand_id = b.id GROUP BY b.name, b.kind "
+    rows = con.execute("SELECT b.name, b.kind, COUNT(a.answer_id) AS n FROM brands b "
+                       "LEFT JOIN mentions m ON m.brand_id = b.id "
+                       "LEFT JOIN current_answers a ON a.answer_id = m.answer_id GROUP BY b.name, b.kind "
                        "ORDER BY n DESC, b.name").fetchall()
     out = {m.US: PALETTE[0]}
     comp = [r[0] for r in rows if r[1] == "competitor"]
@@ -106,16 +108,16 @@ def brand_scale(f, brands):
 
 def sidebar_filters():
     """The global filters (sidebar): provider, engines, prompt groups, window end and length, perspective (opening on
-    the instance's default). Returns a Filters, None when there are no runs yet, or the ConfigError of a bad default
+    the instance's default). Returns a Filters, None when no collection has ended yet, or the ConfigError of a bad default
     perspective (shown in the sidebar; the data pages show it instead of figures)."""
     opts = q(_options)
-    if not opts["runs"]:
-        st.sidebar.info("No data yet: no collection has run.")
+    if not opts["ended"]:
+        st.sidebar.info("No data yet: no collection has ended.")
         return None
     sb = st.sidebar
-    providers = [p for p in config.PROVIDERS if p in {r[0] for r in opts["runs"]}]
+    providers = [p for p in config.PROVIDERS if p in {r[0] for r in opts["ended"]}]
     provider = sb.selectbox("Data source", providers, help=definitions.tooltip("provider"), key="f_provider")
-    weeks = sorted({stats.week_start(d).isoformat() for p, d in opts["runs"] if p == provider}, reverse=True)
+    weeks = sorted({stats.week_start(d).isoformat() for p, d in opts["ended"] if p == provider}, reverse=True)
     end = sb.selectbox("Window ends with week", weeks, format_func=lambda w: f"{stats.week_label(w)} (from {w})",
                        help="Latest week by default. " + definitions.tooltip("window"), key="f_end")
     length = sb.select_slider("Window length (weeks)", [1, 2, 4, 8, 12], value=4, key="f_weeks",
@@ -249,13 +251,27 @@ def not_evaluated(field_ok):
         st.caption("⚠ LLM figure, not yet evaluated", help=definitions.tooltip("not_evaluated"))
 
 
+def under_way_note(f):
+    """The line saying that the figures don't count the collection under way yet, of the filters' provider (None: any)."""
+    if line := q(health.under_way_line, f and f.provider):
+        st.caption(f":material/hourglass_top: {line}")
+
+
+def light_versions_note(f):
+    """The line saying that the window's answers were read with different brands, labels or rules."""
+    if (n := q(m.light_versions, f)) > 1:
+        st.caption(f":material/tune: This window's answers and pages were read with {n} versions of the brands, labels "
+                   "or rules: an edit applies to new answers only (Configuration).")
+
+
 def source_health_note(f):
-    """A small note where an engine's figures are shown, for its runs in the window that lost their sources
-    or whose roles are unknown (storage/health.py): its citation figures read low there."""
+    """A small note where an engine's figures are shown, for its collections in the window that lost their sources,
+    can't be read or whose roles are unknown (storage/health.py): its citation figures read low there."""
     rows = q(health.flagged, f.provider, f.window.start, f.window.end, f.engines)
     if rows:
         st.caption(":material/link_off: **Source health:** " + "; ".join(
-            f"{r['engine']}, run of {r['run_date']}: {r['state']}, {health.figures(r)}" for r in rows)
+            f"{r['engine']}, collection of {schedule.minute(r['due_at'])}: {r['state']}, {health.figures(r)}"
+            for r in rows)
             + ". That engine's citation figures in this window rest on fewer citations (Pipeline › Source health).")
 
 
@@ -374,16 +390,58 @@ def _n(n, word):
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def llm_marks(df):
+    """How far each LLM analysis is (queries/quality.py, llm_marks())."""
+    if df.empty:
+        return st.caption("No record needs an LLM analysis yet.")
+    st.dataframe(df, hide_index=True, width="stretch", column_config={
+        "state": st.column_config.TextColumn(help="Of the version each answer or page wants"),
+        "with_rejection": st.column_config.NumberColumn(
+            "with a rejected reply", help="A check (schema, quotes found in the text, brands) rejected a reply at least "
+                                          "once; the job was retried on the next model"),
+        "other_version": st.column_config.NumberColumn(
+            "read from another version", help="The output in the figures is of another version than the one wanted"),
+        "out_of_step": st.column_config.NumberColumn(
+            "out of step", help="The output was made from what the answer or page no longer says (its text, or a brand "
+                                "its prompt names)")})
+
+
+def output_note(r):
+    """What an output shown on its own says of itself (queries/answers.py, outputs())."""
+    return (", no longer needed: in no figure" if not r["needed"] else "") + \
+        (", made before this text was read as it is now" if r["out_of_step"] else "")
+
+
+def _progress(cov, what):
+    """': 178 done, 2 under way, 1 failed. 45 more wait for an OK on the Pipeline page. 12 were made with an earlier
+    version.' of metrics.mark_counts()."""
+    if not cov["needed"]:
+        return ""
+    states = cov["states"]
+    text = ": all done." if set(states) == {"done"} else ": " + (", ".join(
+        f"{n} {s}" for s, n in states.items() if s not in ("waiting for OK", "declined")) or "none done") + "."
+    if n := states.get("waiting for OK"):
+        text += f" {n} more {'waits' if n == 1 else 'wait'} for an OK on the Pipeline page."
+    for day, n in cov["declined_on"].items():
+        text += f" {n} {'was' if n == 1 else 'were'} not analysed: declined on {redo_requests.day(day)}."
+    if n := cov["other_version"]:
+        text += f" {n} {'was' if n == 1 else 'were'} made with an earlier version."
+    if n := cov["out_of_step"]:
+        text += f" {n} {'was' if n == 1 else 'were'} made before {what} was read as it is now."
+    return text
+
+
 def coverage_caption(analysis, cov, branded=0):
-    """'Read from 261 answers naming <brand> (of 319 answers to non-branded prompts); all analysed'."""
-    text = (f"Read from {_n(cov['eligible'], 'answer')}{naming_text(analysis)} (of {_n(cov['answers'], 'answer')} to "
-            f"{'branded' if branded else 'non-branded'} prompts)")
-    waiting = cov["eligible"] - cov["ok"]
-    return text + (f"; {cov['ok']} analysed so far, {waiting} waiting for the LLM" if waiting > 0 else "; all analysed")
+    """'181 answers naming <brand> need this analysis (of 319 answers to non-branded prompts): 178 done, 2 under way, 1
+    failed. 12 were made with an earlier version.'"""
+    n = cov["needed"]
+    return (f"{_n(n, 'answer')}{naming_text(analysis)} need{'s' if n == 1 else ''} this analysis (of "
+            f"{_n(cov['answers'], 'answer')} to {'branded' if branded else 'non-branded'} prompts)"
+            + _progress(cov, "the answer"))
 
 
 def page_coverage_caption(analysis, cov):
-    """'Read from 520 cited pages naming <brand> (fetched, with enough text); 502 analysed so far'."""
-    text = f"Read from {_n(cov['eligible'], 'cited page')}{naming_text(analysis)} (fetched, with enough text)"
-    waiting = cov["eligible"] - cov["analysed"]
-    return text + (f"; {cov['analysed']} analysed so far" if waiting > 0 else "; all analysed")
+    """'520 cited pages naming <brand> need this analysis: 502 done, 18 under way.'"""
+    n = cov["needed"]
+    return (f"{_n(n, 'cited page')}{naming_text(analysis)} need{'s' if n == 1 else ''} this analysis"
+            + _progress(cov, "the page"))

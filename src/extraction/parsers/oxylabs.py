@@ -4,11 +4,11 @@ import re
 from urllib.parse import unquote
 
 from common.urls import domain, url_key
-from extraction.model import ANSWER, CITED, LISTED, RESULTS_PAGE, Ad, Answer, Place, Product
+from extraction.model import ANSWER, CITED, LISTED, RESULTS_PAGE, Ad, Answer, Place, Product, Unreadable
 from extraction.parsers import chatgpt, common, google
 
-# Bump an engine's number after changing its parser: its answers are then re-extracted (extraction/__init__.py).
-VERSION = {"chatgpt": 4, "gemini": 4, "google_ai_overview": 5, "google_ai_mode": 7}
+# Bump an engine's number after changing its parser: extraction/__init__.py.
+VERSION = {"chatgpt": 4, "gemini": 4, "google_ai_overview": 6, "google_ai_mode": 7}
 
 FIRST = "2026-11-11"   # the first reply read
 # Oxylabs leaves an empty field out, so a reply without one doesn't tell "none" from "not provided": these dates do.
@@ -23,7 +23,7 @@ TRUNCATED = "AI Overview truncated"
 
 
 def incomplete(engine, resp):
-    """Why a finished reply should be collected again instead of stored, or None (database.md, "Google answer text"): an
+    """Why a finished reply should be collected again while attempts are left, or None (database.md, "Google answer text"): an
     AI Overview Google had started but not loaded when Oxylabs captured the page (its json then shows no overview), or
     one Google showed only part of (it stops on a title)."""
     if engine != "google_ai_overview":
@@ -220,7 +220,7 @@ def _chatgpt(j):
             chatgpt.mark_quotes(stream.marks, marked, md)
         used = marked + links + sources(found or [], common.IN_LIST)
         not_told = [LISTED] if found is None else []
-    return Answer(md, j.get("response_text") or "", j.get("llm_model"), common.usable(used), not_told=not_told,
+    return Answer(md, j.get("llm_model"), common.usable(used), not_told=not_told,
                   products=_chatgpt_products(j), ads=_chatgpt_ads(j), places=_places(j),
                   search_queries=common.texts(j.get("search_queries")))
 
@@ -264,7 +264,7 @@ def _gemini(j):
     used = common.cits(j.get("citations"), common.MARKED, quote_field="text") \
         + _md_links(j.get("markdown_text") or "") \
         + common.cits((j.get("additional_results") or {}).get("sources_results"), common.IN_LIST)
-    return Answer(gemini_md_clean(raw), j.get("response_text") or "", j.get("model"), common.usable(used))
+    return Answer(gemini_md_clean(raw), j.get("model"), common.usable(used))
 
 
 def _ai_mode(j, page):
@@ -283,7 +283,7 @@ def _ai_mode(j, page):
                         offers=common.offer(p.get("merchant"), p.get("url"), (p.get("price"), p.get("price_str")),
                                             (p.get("price_old"), p.get("price_old_str")), p.get("currency")))
                 for p in common.cards(j.get("products")) if (name := common.text(p.get("title")))]
-    return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used), products=products,
+    return Answer(md or text, sources=common.usable(used), products=products,
                   ads=_sponsored(j), places=_places(j))
 
 
@@ -322,8 +322,10 @@ def _ai_overview(j, page):
         text = "\n".join(_flatten_text(aio)) if aio else ""
         used = common.collect_links(aio, common.MARKED)
     md = google.answer_md(page)
+    if not (md or text).strip() and google.unloaded(page):   # not "no AI Overview": Google had one
+        raise Unreadable(UNLOADED)
     serp = j.get("results") if isinstance(j.get("results"), dict) else {}
-    return Answer(md or text, common.plain(md) if md else text, sources=common.usable(used),
+    return Answer(md or text, sources=common.usable(used),
                   organic=common.organic(serp.get("organic")), products=_popular_products(serp), ads=_paid(serp))
 
 

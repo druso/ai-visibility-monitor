@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import pytest
 import requests
+from builders import FakeAzure
 
 import config
 import scraper
@@ -20,9 +21,9 @@ from collection import oxylabs as submitter
 from connectors import azure_openai, oxylabs, retry, web
 from conftest import DATABASES, database, external, needs_postgres, postgres
 from llm import definitions
-from storage import db
+from storage import db, marks
 from tasks import analyse
-from test_analyse import REPLY, TEXT, FakeAzure
+from test_analyse import REPLY, TEXT
 
 GOTO = "https://www.google.com/goto?url="
 PAGE = "<html><head><title>Gardens</title></head><body><article>" + f"<p>{TEXT}</p>" * 8 + "</article></body></html>"
@@ -82,7 +83,7 @@ def world(monkeypatch):
 def test_a_tick_waits_on_nothing_with_a_transaction_open(kind, mode, world, tmp_path, monkeypatch):
     azure = FakeAzure(lambda body: REPLY)
     monkeypatch.setattr(azure_openai, "client", lambda: azure)
-    for name in analyse.ITEM_TASKS.values():
+    for name in marks.TASKS.values():
         monkeypatch.setitem(tick.jobqueue.TASKS[name], "setup", lambda: azure)
     if mode == "sync":
         root = tmp_path / "analyses"
@@ -96,7 +97,7 @@ def test_a_tick_waits_on_nothing_with_a_transaction_open(kind, mode, world, tmp_
         con.commit()
         tick.tick(con, False)
         assert not tick.FAILED
-        assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0]
+        assert con.execute("SELECT COUNT(*) FROM outputs").fetchone()[0]
     assert all(world.seen[k] for k in ("submit", "poll", "redirect", "robots", "page")), world.seen
     # conftest's no_transaction_while_waiting fails the test if any of these waits found a transaction open
 
@@ -115,7 +116,9 @@ def test_a_process_applies_the_schema_while_a_provider_blocks(world, monkeypatch
     with postgres() as url:
         con = db.connect()
         db.seed(con)
-        t = threading.Thread(target=tick.runs.start, args=(con, tick.collect_args()))
+        tick.replies.open_collections(con, ["oxylabs"], "manual", tick.replies.now(), {1})
+        con.commit()
+        t = threading.Thread(target=tick.replies.submit_queued, args=(con, "oxylabs"))
         t.start()
         try:
             assert blocked.wait(30)

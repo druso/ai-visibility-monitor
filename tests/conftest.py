@@ -1,6 +1,7 @@
 import atexit
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import sys
@@ -122,6 +123,35 @@ def database(kind, sqlite_path):
             yield con
         finally:
             con.close()
+
+
+@contextmanager
+def mcp_reader(url):
+    """The URL of a login of the MCP server's role, made by role_sql() on the test Postgres at url. Roles belong to the
+    whole server: names of their own, so test processes sharing it don't meet, dropped whatever happens. The caller has
+    no transaction open. Yields (the login's URL, the group role)."""
+    import mcpserver
+    group = f"geo_mcp_test_{secrets.token_hex(6)}"
+    login = f"{group}_reader"
+    admin = db.connect_postgres(url)
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(mcpserver, "GROUP", group)
+            sql = mcpserver.role_sql("reader")
+        admin.raw.execute(sql)
+        admin.commit()
+        password = re.search(r"PASSWORD '([^']+)'", sql)[1]
+        u = urlsplit(url)
+        yield urlunsplit(u._replace(netloc=f"{login}:{password}@{u.hostname}:{u.port or 5432}")), group
+    finally:
+        admin.rollback()
+        for role in (login, group):
+            if admin.execute("SELECT 1 FROM pg_roles WHERE rolname = ?", (role,)).fetchone():
+                admin.execute(f"GRANT {role} TO CURRENT_USER")   # only a superuser may do the next without it
+                admin.execute(f"DROP OWNED BY {role}")   # its grants, which would keep the role
+                admin.execute(f"DROP ROLE {role}")
+        admin.commit()
+        admin.close()
 
 
 # ---- No transaction while waiting (docs/development.md, "Database code") -------------------------------------------

@@ -74,7 +74,7 @@ def test_every_provider_and_engine_is_read_here():
 @every_reply
 def test_a_parser_returns_typed_objects(provider, engine, raw):
     out = parsers.parse(provider, engine, raw)
-    assert type(out) is model.Answer and isinstance(out.answer_md, str) and isinstance(out.answer_text, str)
+    assert type(out) is model.Answer and isinstance(out.answer_md, str)
     assert out.model is None or isinstance(out.model, str)
     assert all(type(x) is model.Source for x in out.sources) and all(type(x) is model.Organic for x in out.organic)
     for name, kind in CARDS.items():
@@ -119,7 +119,7 @@ def test_a_source_has_a_role_that_fits_its_use(provider, engine, raw):
 def test_an_answers_page_is_stored_once_and_ranked_within_its_role(provider, engine, raw):
     pages = store.by_page(parsers.parse(provider, engine, raw).sources)
     assert len({p["url_key"] for p in pages}) == len(pages)
-    assert all(p["url_key"] == url_key(u) for p in pages for u in p["urls"])
+    assert all(p["url_key"] == url_key(p["url"]) for p in pages)
     for role in ("cited", "listed", None):
         ranks = [p["rank"] for p in pages if p["role"] == role]
         assert ranks == list(range(1, len(ranks) + 1))

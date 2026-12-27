@@ -129,7 +129,7 @@ def publish(con, analysis, run_dir, editor, target=None):
     cases_of, analysis = analysis, target or analysis
     run_dir = Path(run_dir)
     results = [json.loads(line) for line in (run_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()]
-    row = con.execute("SELECT version, schema FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
+    row = con.execute("SELECT version, schema FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
     if not row:
         raise ValueError(f"no current version of {analysis} in the database")
     mine = [r for r in results if r["version"] == row[0]]

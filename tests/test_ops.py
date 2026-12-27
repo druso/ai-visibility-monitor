@@ -10,6 +10,7 @@ import time
 import zipfile
 from contextlib import contextmanager
 
+import builders
 import pytest
 
 import config
@@ -17,6 +18,7 @@ from dashboard.queries import ops
 from storage import config_tables, db, export, logs
 
 sys.path.insert(0, str(config.ROOT / "src"))
+from test_extract import BASE, gemini  # noqa: E402
 import tick  # noqa: E402  (an entry script, imported here to test its main())
 
 
@@ -34,6 +36,11 @@ def rows(con):
     return [dict(zip(r.keys(), r)) for r in con.execute("SELECT * FROM logs ORDER BY id")]
 
 
+def no_key(monkeypatch):
+    """No provider can be asked: a tick opens no collection, sends and polls nothing."""
+    monkeypatch.setattr(tick.replies, "authorize", lambda provider: False)
+
+
 def test_capture_keeps_the_output_and_the_outcome(con, capsys):
     with logs.capture("collect") as run:
         print("hello")
@@ -45,7 +52,7 @@ def test_capture_keeps_the_output_and_the_outcome(con, capsys):
             print("before")
             raise RuntimeError("boom")
     with pytest.raises(SystemExit):
-        with logs.capture("rebuild"):
+        with logs.capture("redo"):
             sys.exit("Bad analysis")
     ok, err, exited = rows(con)
     assert (ok["status"], ok["summary"], ok["finished_at"] is not None) == ("ok", "1 run", True)
@@ -65,30 +72,27 @@ def test_a_paused_tick_records_its_heartbeat_and_does_nothing(con, monkeypatch, 
     monkeypatch.setattr(sys, "argv", ["tick.py"])
     monkeypatch.setenv("oxylab_key", "x")
     monkeypatch.setattr(tick, "tick", lambda *a: pytest.fail("a paused tick must not run"))
-    tick.main()   # a fresh database: the code version was never recorded, so it re-derives (spends nothing)
+    tick.main()   # a fresh database: the code version was never recorded, so it loads the definitions
     assert "Paused" in capsys.readouterr().out
     beat = config_tables.heartbeat(con)
     assert beat["database"] == db.location() and beat["keys"]["oxylabs"] and beat["enabled"] is False
-    assert [r["source"] for r in rows(con)] == ["rebuild"]
+    assert [r["source"] for r in rows(con)] == ["tick"]
     tick.main()
     assert "Paused" in capsys.readouterr().out
-    assert [r["source"] for r in rows(con)] == ["rebuild"]   # nothing else logged while paused
+    assert [r["source"] for r in rows(con)] == ["tick"]   # nothing else logged while paused
 
 
 def test_a_paused_tick_loads_the_definitions_and_queues_nothing(con, monkeypatch, capsys, tmp_path):
-    con.execute("INSERT INTO runs (run_date, provider, started_at) VALUES ('2026-11-02', 'oxylabs', 'x')")
-    con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status, answer_md) "
-                "VALUES (1, 1, 'chatgpt', 'US', 'done', 'The Orchard Hall is lovely.')")
+    builders.answer(con, builders.collection(con), text="The Orchard Hall is lovely.")
     con.commit()
     monkeypatch.setattr(sys, "argv", ["tick.py"])
-    current = lambda: con.execute("SELECT name, version FROM analyses WHERE is_current = 1").fetchall()   # noqa: E731
+    current = lambda: con.execute("SELECT name, version FROM current_analyses ORDER BY name DESC").fetchall()   # noqa: E731
     tick.main()
     first = [tuple(r) for r in current()]
     assert [n for n, _ in first] == ["orchard_hall"] and "Analyses in use" not in capsys.readouterr().out
     # a newer version made in the app: the folder holds an earlier one; and an analysis without a folder
-    con.execute("UPDATE analyses SET is_current = 0")
-    con.executemany("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
-                    "VALUES (?, 'v9', 1, '{\"applies_to\": [\"answer\"]}', 'p', '{}')", [("orchard_hall",), ("gone",)])
+    for name in ("orchard_hall", "gone"):
+        builders.analysis(con, name, version="v9")
     con.commit()
     tick.main()
     assert ("Analyses in use that differ from the configuration folder: orchard_hall (its folder holds an earlier "
@@ -108,7 +112,7 @@ def test_the_paused_load_holds_the_tick_lock(con, monkeypatch):
         held.pop()
     loads = []
     monkeypatch.setattr(tick, "tick_lock", lock)
-    monkeypatch.setattr(tick, "load_definitions", lambda c: loads.append(bool(held)))
+    monkeypatch.setattr(tick.analyse, "load_definitions", lambda c: loads.append(bool(held)))
     monkeypatch.setattr(sys, "argv", ["tick.py"])
     tick.main()
     tick.main()          # the second has no past data to bring up to date
@@ -129,6 +133,20 @@ def test_a_views_file_the_database_refuses_does_not_end_the_tick(con, monkeypatc
     out = capsys.readouterr().out
     assert "Bad analysis, definitions not loaded (the previous ones stay in use): OperationalError" in out
     assert con.execute("SELECT status FROM logs ORDER BY id DESC").fetchone()[0] == "ok"   # past data, or the tick
+
+
+def test_the_definitions_load_before_stored_replies_are_read(con, monkeypatch):
+    """A reply kept from a tick that was killed is marked for the versions of this deploy."""
+    for k in SECRETS:                                              # no key: nothing to collect with
+        monkeypatch.delenv(k, raising=False)
+    con.execute("DELETE FROM analyses")
+    raw = {"results": [{"json": {"markdown_text": "Orchard Hall is lovely.", "response_text": "Orchard Hall is lovely.",
+                                 "citations": []}}]}
+    builders.received(con, builders.collection(con), raw, engine="gemini")
+    con.commit()
+    tick.tick(con, False)
+    assert con.execute("SELECT COUNT(*) FROM marks JOIN current_analyses v ON v.name = marks.analysis "
+                       "AND v.version = marks.wanted_version").fetchone()[0]
 
 
 @pytest.fixture
@@ -157,7 +175,7 @@ def test_a_tick_refuses_a_bad_folder_on_a_fresh_database(bad_folder, monkeypatch
     with pytest.raises(SystemExit) as e:
         tick.main()
     assert "kind must be one of" in str(e.value) and "not a valid regular expression" in str(e.value)   # so exit code 1
-    assert db.connect().execute("SELECT COUNT(*) FROM ticks").fetchone()[0] == 0
+    assert db.connect().execute("SELECT COUNT(*) FROM logs").fetchone()[0] == 0
 
 
 def test_a_started_tick_runs_and_logs(con, monkeypatch):
@@ -167,7 +185,6 @@ def test_a_started_tick_runs_and_logs(con, monkeypatch):
     tick.main()
     log = rows(con)[0]
     assert (log["source"], log["status"], log["summary"]) == ("tick", "ok", "all done") and "working" in log["text"]
-    assert con.execute("SELECT summary FROM ticks").fetchone()[0] == "all done"
     assert con.execute("SELECT editor FROM config_changes WHERE table_name = 'settings' AND key = 'scheduler'"
                        ).fetchone()[0] == "Tester"
 
@@ -230,12 +247,11 @@ def test_analyses_are_optional_for_the_start(con):
     assert checks["Configuration seeded"]["ok"] and checks["Configuration seeded"]["required"]
     llm = checks["LLM analyses"]
     assert not llm["ok"] and not llm["required"] and llm["detail"].startswith("no LLM analysis")
-    con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
-                "VALUES ('garden_tone', 'v1', 1, '{\"applies_to\": [\"answer\"]}', 'p', '{}')")
+    builders.analysis(con, "garden_tone")
     llm = by_name()["LLM analyses"]
     assert not llm["ok"] and "none switched on" in llm["detail"]   # loaded but never runs
     prompt = con.execute("SELECT MIN(id) FROM prompts").fetchone()[0]
-    con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?, 'garden_tone', '2026-12-01')",
+    con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?, 'garden_tone')",
                 (prompt,))
     assert by_name()["LLM analyses"]["ok"]
 
@@ -264,9 +280,7 @@ def test_a_crashing_task_does_not_stop_the_others_and_the_run_ends_as_an_error(c
     logged, the other tasks run, the tick row is closed with the error and the run log says error."""
     config_tables.set_scheduler(con, "Tester", True)
     monkeypatch.setattr(sys, "argv", ["tick.py"])
-    monkeypatch.setattr(tick.runs, "start", lambda *a, **k: {})
-    monkeypatch.setattr(tick.runs, "pending_runs", lambda *a, **k: {})
-    monkeypatch.setattr(tick.analysis, "config_changed", lambda c: False)
+    no_key(monkeypatch)
     worked, slices = [], {}
 
     def work(c, name, deadline=None, sync_s=None):
@@ -282,9 +296,9 @@ def test_a_crashing_task_does_not_stop_the_others_and_the_run_ends_as_an_error(c
         tick.main()
     assert worked == ["analyse_answer", "fetch_page"]
     assert slices == {"analyse_answer": config.TICK["llm_sync_s"], "fetch_page": None}   # the LLM tasks' sync slice
-    summary = con.execute("SELECT summary FROM ticks").fetchone()[0]
-    assert "analyse_page: ERROR ValueError" in summary and "fetch_page: 0 queued, done=1" in summary
     log = rows(con)[0]
+    summary = log["summary"]
+    assert "analyse_page: ERROR ValueError" in summary and "fetch_page: 0 queued, done=1" in summary
     assert log["status"] == "error" and "Traceback" in log["text"] and "Tasks that crashed: analyse_page" in log["text"]
 
 
@@ -292,8 +306,8 @@ def test_the_tick_drains_llm_batches_while_they_are_out(tmp_path, monkeypatch):
     """Step 6: while jobs are out in a batch, the tick waits, works the LLM tasks again (collect, submit the next),
     and stops when none is waiting; a tick with nothing out returns at once."""
     con = db.connect(tmp_path / "geo.db")
-    con.execute("INSERT INTO jobs (task, item_key, version, status) VALUES ('analyse_page', 'a', 'v', 'waiting'), "
-                "('analyse_page', 'b', 'v', 'queued')")
+    builders.job(con, "analyse_page", status="waiting")
+    builders.job(con, "analyse_page")
     con.commit()
     calls = []
 
@@ -313,7 +327,7 @@ def test_the_tick_drains_llm_batches_while_they_are_out(tmp_path, monkeypatch):
     assert len(slept) == 2 and calls.count("analyse_page") == 2 and "2 rounds" in line and "done=2" in line
     assert con.execute("SELECT COUNT(*) FROM jobs WHERE status = 'done'").fetchone()[0] == 2
     assert tick.drain_llm(con, time.time() + 3600, sleep=slept.append) == "" and len(slept) == 2   # nothing out
-    con.execute("INSERT INTO jobs (task, item_key, version, status) VALUES ('analyse_page', 'c', 'v', 'waiting')")
+    builders.job(con, "analyse_page", status="waiting")
     con.commit()
     assert "still out" in tick.drain_llm(con, time.time() + 30, sleep=slept.append)   # no time left: no wait
     con.close()
@@ -323,8 +337,8 @@ def test_the_drain_runs_sync_work_while_jobs_are_queued_and_stops_at_its_deadlin
     """Step 6 with sync analyses: no batch out, sync jobs queued: rounds run them without waiting, each with at most
     llm_poll_s of sync time; a round where nothing could run ends the drain; no time left: no round."""
     con = db.connect(tmp_path / "geo.db")
-    con.executemany("INSERT INTO jobs (task, item_key, version, status) VALUES ('analyse_answer', ?, 's', 'queued')",
-                    [(k,) for k in "abc"])
+    for _ in range(3):
+        builders.job(con)
     con.commit()
     monkeypatch.setattr(tick, "queued_sync", lambda c, tasks: c.execute(
         "SELECT COUNT(*) FROM jobs WHERE status = 'queued'").fetchone()[0])
@@ -345,7 +359,7 @@ def test_the_drain_runs_sync_work_while_jobs_are_queued_and_stops_at_its_deadlin
     line = tick.drain_llm(con, time.time() + 3600, sleep=slept.append)
     assert not slept and "3 rounds" in line and "done=3" in line and "pool lowest=4" in line
     assert all(0 <= s <= config.TICK["llm_poll_s"] for s in slices)
-    con.execute("INSERT INTO jobs (task, item_key, version, status) VALUES ('analyse_answer', 'd', 's', 'queued')")
+    builders.job(con)
     con.commit()
     assert "1 sync queued" in tick.drain_llm(con, time.time() - 1, sleep=slept.append)   # deadline passed
     monkeypatch.setattr(tick.jobqueue, "work", lambda c, name, deadline=None, sync_s=None: {"stopped": 1})
@@ -354,83 +368,32 @@ def test_the_drain_runs_sync_work_while_jobs_are_queued_and_stops_at_its_deadlin
     con.close()
 
 
-def test_the_tick_collects_on_the_interval_set_in_the_app(con, monkeypatch):
-    from datetime import datetime, timedelta, timezone
-    started = []
-    monkeypatch.setattr(tick.runs, "start", lambda c, a: started.append(a.retry_failed) or {})
-    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
-    monkeypatch.setattr(tick.jobqueue, "TASKS", {})
-    tick.mark_collection(con, datetime.now(timezone.utc) - timedelta(days=4))
-    tick.tick(con, False)
-    assert started == [True]                     # weekly default: not due after 4 days, only retries
-    config_tables.set_collect_every_days(con, "tester", 3)
-    tick.tick(con, False)
-    assert started == [True, False]              # every 3 days: due
-    assert ops.status(con)["collect_every_days"] == 3
-
-
-def test_the_schedule_keeps_its_slot():
-    """P8: due SLACK before the slot; the slot moves by whole intervals, whatever time the tick starts."""
-    from datetime import datetime, timedelta, timezone
-    slot, week = datetime(2026, 11, 11, 17, 49, tzinfo=timezone.utc), timedelta(days=7)
-    assert tick.is_due(None, week, slot)
-    assert tick.is_due(slot, week, slot + week - timedelta(minutes=9))
-    assert not tick.is_due(slot, week, slot + week - timedelta(minutes=11))
-    assert tick.next_slot(None, week, slot) == slot
-    assert tick.next_slot(slot, week, slot + week - timedelta(minutes=9)) == slot + week     # a tick a bit early
-    assert tick.next_slot(slot, week, slot + week + timedelta(hours=5)) == slot + week      # a late one
-    assert tick.next_slot(slot, week, slot + 3 * week + timedelta(hours=2)) == slot + 3 * week   # paused 3 weeks
-
-
-def test_a_collection_that_did_not_start_keeps_the_slot_due(con, monkeypatch):
-    """P9: the slot is used only once a run exists for the day."""
-    from datetime import datetime, timedelta, timezone
-    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
-    monkeypatch.setattr(tick.jobqueue, "TASKS", {})
-    slot = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=7, hours=1)
-    tick.mark_collection(con, slot)
-    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})   # no key, key rejected
-    tick.tick(con, False)
-    assert tick.last_collection(con) == slot
-
-    def start(c, a):
-        run = c.execute("INSERT INTO runs (run_date, provider, started_at) VALUES (?, 'oxylabs', ?) RETURNING id",
-                        (datetime.now(timezone.utc).date().isoformat(), tick.jobqueue.now())).fetchone()[0]
-        c.commit()
-        return {run: "oxylabs"}
-    monkeypatch.setattr(tick.runs, "start", start)
-    tick.tick(con, False)
-    assert tick.last_collection(con) == slot + timedelta(days=7)
-
-
-def test_a_run_whose_submits_all_failed_is_finished(con, monkeypatch):
-    """P17: every run the tick touched is finished, not only those with jobs pending."""
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES "
-                      "('2026-11-18', 'oxylabs', '2026-11-18T17:49:00+00:00', 'running') RETURNING id").fetchone()[0]
-    prompt = con.execute("SELECT id FROM prompts LIMIT 1").fetchone()[0]
-    con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status, attempts) "
-                "VALUES (?, ?, 'chatgpt', 'US', 'failed', 1)", (run, prompt))
+def test_a_tick_reads_what_was_stored_and_ends_the_collection_even_without_a_key(con, monkeypatch):
+    """What a tick killed in between left behind: a stored reply not read, a collection with nothing left to do."""
+    collection = builders.collection(con, "2026-11-18", ended_at=None)
+    builders.reply(con, collection, status="failed", attempts=5)
+    builders.received(con, collection, gemini(BASE), engine="gemini")
     con.commit()
-    monkeypatch.setattr(tick.runs, "start", lambda c, a: {run: "oxylabs"})
-    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
+    no_key(monkeypatch)
     monkeypatch.setattr(tick.jobqueue, "TASKS", {})
-    tick.tick(con, False)
-    assert con.execute("SELECT status, n_failed FROM runs WHERE id = ?", (run,)).fetchone()[:] == ("partial", 1)
+    assert "stored replies read (read 1)" in tick.tick(con, False)
+    assert con.execute("SELECT ended_at FROM collections").fetchone()[0]
+    assert con.execute("SELECT COUNT(*) FROM current_answers WHERE ended_at IS NOT NULL").fetchone()[0] == 1
 
 
 def test_collect_waits_for_a_running_tick(con, monkeypatch, capsys):
-    """P13: collect.py takes the tick lock, so it can't submit the rows a tick is submitting."""
+    """collect.py takes the tick lock, so it can't send the questions a tick is sending."""
     import collect
     from storage.lock import tick_lock
     called = []
-    monkeypatch.setattr(collect, "collect", called.append)
-    monkeypatch.setattr(sys, "argv", ["collect.py", "--retry-failed"])
+    monkeypatch.setattr(collect, "collect", lambda c, args: called.append(args.resume))
+    monkeypatch.setattr(sys, "argv", ["collect.py", "--resume"])
     with tick_lock() as got:
         assert got
         collect.main()
     assert called == [] and "A tick is running" in capsys.readouterr().out
     collect.main()
-    assert len(called) == 1
+    assert called == [True]
 
 
 def test_a_rejected_key_shows_on_the_pipeline_page(con):
@@ -460,8 +423,7 @@ def test_a_provider_that_cannot_be_reached_shows_since_when(con, monkeypatch):
     check = next(x for x in ops.checks(con) if x["check"] == "Every provider takes our key and can be reached")
     assert not check["ok"] and not check["required"] and f"azure: not reachable since {since}" in check["detail"]
 
-    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})
-    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
+    no_key(monkeypatch)
     monkeypatch.setattr(tick.jobqueue, "TASKS", {})
     assert f"azure not reachable (since {since})" in tick.tick(con, False)
 
@@ -473,14 +435,13 @@ def test_a_provider_that_cannot_be_reached_shows_since_when(con, monkeypatch):
     text = next(w.value for w in at.warning if "azure" in w.value)
     assert "can't be reached" in text and since in text and "last met 2026-12-24T09:30 UTC" in text
     assert "nothing to fix on our side" in text and "clears at the next call that works" in text
-    assert "Queued work is tried again by itself" in text and "must be queued again under Failed work" in text
+    assert "Queued work is tried again by itself" in text and "waited 7 days is given up" in text
     assert not any("rejected its key" in e.value for e in at.error)
 
 
 def test_the_ticks_summary_names_what_its_own_queue_work_met(con, monkeypatch):
     from storage import alerts
-    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})
-    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
+    no_key(monkeypatch)
     monkeypatch.setattr(tick.jobqueue, "TASKS", {"analyse_answer": {}})
     monkeypatch.setattr(tick.jobqueue, "sweep", lambda *a, **kw: 0)
     monkeypatch.setattr(tick, "drain_llm", lambda c, until: "")
@@ -489,8 +450,7 @@ def test_the_ticks_summary_names_what_its_own_queue_work_met(con, monkeypatch):
 
 
 def test_the_tick_looks_up_redirects_and_survives_their_crash(con, monkeypatch):
-    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})
-    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
+    no_key(monkeypatch)
     monkeypatch.setattr(tick.jobqueue, "TASKS", {})
     monkeypatch.setattr(tick.redirects, "resolve", lambda c, seconds: {"resolved": seconds})
     assert f"source redirects (resolved {tick.config.TICK['redirects_s']})" in tick.tick(con, False)

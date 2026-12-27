@@ -1,5 +1,5 @@
-"""The configuration tables (storage/config_tables.py): seeding, the downloads round trip, edits and their log,
-rebuild on change (analysis.apply_config()), backfill requests. On a temporary SQLite database."""
+"""The configuration tables (storage/config_tables.py): seeding, the downloads round trip, edits and their log.
+On a temporary SQLite database."""
 import csv
 import io
 import json
@@ -8,14 +8,14 @@ import shutil
 import zipfile
 from datetime import date
 
+import builders
 import pytest
 
-import analysis
 import config
 from conftest import DATABASES, database
 from llm import definitions, flatten, triggers
 from storage import config_tables as ct
-from storage import db
+from storage import db, schedule
 from tasks import analyse
 
 ED = "Tester"
@@ -31,18 +31,14 @@ def con(tmp_path):
 
 
 def add_answer(con, text, prompt_number=1):
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at) VALUES ('2026-11-02', 'oxylabs', "
-                      "'2026-11-02T10:00:00') RETURNING id").fetchone()[0]
-    pid = con.execute("SELECT id FROM prompts WHERE number = ?", (prompt_number,)).fetchone()[0]
-    rid = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status, answer_md) "
-                      "VALUES (?,?,'chatgpt','US','done',?) RETURNING id", (run, pid, text)).fetchone()[0]
+    rid = builders.answer(con, builders.collection(con), prompt_number, text=text)
     con.commit()
     return rid
 
 
-def brands_of(con, response_id):
+def brands_of(con, answer_id):
     return {r[0] for r in con.execute("SELECT b.name FROM mentions m JOIN brands b ON b.id = m.brand_id "
-                                      "WHERE m.response_id = ?", (response_id,))}
+                                      "WHERE m.answer_id = ?", (answer_id,))}
 
 
 # ---- Seeding and downloads -----------------------------------------------------------------------------------------
@@ -136,7 +132,7 @@ def test_a_database_in_use_does_not_read_the_files_it_has_the_rows_of(empty, fol
 
 
 @pytest.mark.parametrize("name, clear", [
-    ("brands.json", "DELETE FROM brands"), ("prompts.csv", "DELETE FROM prompts"),
+    ("brands.json", "UPDATE domain_labels SET brand_id = NULL; DELETE FROM brands"), ("prompts.csv", "DELETE FROM prompts"),
     ("domain_types.csv", "DELETE FROM domain_labels"),
     ("analyses/orchard_hall/report.yaml", "DELETE FROM settings WHERE key = 'report.orchard_hall'"),
     ("analyses/orchard_hall/explain.yaml", "DELETE FROM settings WHERE key = 'explain.orchard_hall'")])
@@ -144,7 +140,8 @@ def test_a_database_in_use_goes_on_without_a_bad_file(empty, folder, capsys, nam
     db.seed(empty)
     if name == "prompts.csv":
         empty.execute("DELETE FROM prompt_analyses")
-    empty.execute(clear)
+    for sql in clear.split("; "):
+        empty.execute(sql)
     empty.commit()
     before, (text, message) = rows(empty), BAD_FILES[name]
     (folder / name).write_text(text, encoding="utf-8")
@@ -289,41 +286,11 @@ def test_the_default_perspective_cant_be_deleted_or_made_a_competitor(con, monke
 
 def test_a_new_prompt_is_branded_from_our_brands_and_switched_on(con):
     pid = ct.add_prompt(con, ED, "Is Linden Hotel worth it?", "Z", "New", weight=1.5, analyses=["orchard_hall"])
-    row = con.execute("SELECT number, branded, weight FROM prompts WHERE id = ?", (pid,)).fetchone()
-    assert tuple(row) == (21, 1, 1.5)
-    assert con.execute("SELECT since FROM prompt_analyses WHERE prompt_id = ?", (pid,)).fetchone()[0] == ct.today()
+    row = con.execute("SELECT number, weight FROM prompts WHERE id = ?", (pid,)).fetchone()
+    assert tuple(row) == (21, 1.5) and pid in ct.prompts_naming(con)
+    assert ct.switched_on_since(con, "orchard_hall")[pid] is None                # with the prompt itself
     with pytest.raises(ct.ConfigError, match="exists already"):
         ct.add_prompt(con, ED, "Is Linden Hotel worth it?", "Z", "New")
-
-
-# ---- Rebuild on change ---------------------------------------------------------------------------------------------
-
-def test_a_brand_edit_rebuilds_mentions_pages_and_branded(con):
-    analysis.apply_config(con)
-    rid = add_answer(con, "Try Foo Garden, then the Orchard Hall.")
-    page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen) VALUES ('a.eu/x', 'https://a.eu/x', "
-                       "'a.eu', '2026-11-02') RETURNING id").fetchone()[0]
-    con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                "VALUES (?, '2026-11-03', 'h', 3, 'Foo Garden is lovely', 'direct')", (page,))
-    con.commit()
-    analysis.apply_config(con)
-    assert brands_of(con, rid) == {"Orchard Hall"} and not analysis.config_changed(con)
-
-    ct.save_brand(con, ED, "Foo Garden", "own_property", ["foo garden"])
-    con.execute("UPDATE prompts SET text = 'Is Foo Garden good?' WHERE number = 1")   # a test shortcut: never in the app
-    con.commit()
-    assert analysis.config_changed(con)
-    counts = analysis.apply_config(con)
-    assert brands_of(con, rid) == {"Foo Garden", "Orchard Hall"}
-    assert con.execute("SELECT COUNT(*) FROM page_mentions").fetchone()[0] == 1
-    assert counts["branded_changed"] == 1
-    assert not analysis.config_changed(con)
-
-
-def test_a_label_edit_changes_the_config_version(con):
-    v = ct.config_version(con)
-    ct.save_label(con, ED, "example.eu", "review")
-    assert ct.config_version(con) != v
 
 
 # ---- Analyses ------------------------------------------------------------------------------------------------------
@@ -345,29 +312,20 @@ def test_a_definition_is_checked_against_the_brands_table(con):
     assert not ct.save_analysis(con, ED, "orchard_hall", new["version"], cfg, new["prompt"], new["schema"])
 
 
-def test_a_backfill_request_is_queued_by_the_tick(con):
-    analysis.apply_config(con)
-    con.execute("UPDATE responses SET extracted_hash = 'x'")
-    rid = add_answer(con, "The Orchard Hall is lovely.")
-    con.execute("UPDATE responses SET extracted_hash = 'x' WHERE id = ?", (rid,))
-    analysis.apply_config(con)
-    req = ct.request_backfill(con, ED, "orchard_hall", prompt_ids=[1], date_from="2026-11-01")
-    assert analyse.run_backfills(con) == {req: {"new": 1, "failed": 0, "older": 0}}
-    assert con.execute("SELECT item_key FROM jobs").fetchone()[0] == f"orchard_hall:{rid}:{analyse.answer_hash('The Orchard Hall is lovely.')}"
-    assert analyse.run_backfills(con) == {}
-    assert con.execute("SELECT n_queued FROM analysis_backfills").fetchone()[0] == 1
-
-
 # ---- Settings ------------------------------------------------------------------------------------------------------
 
-def test_the_collection_interval_is_a_logged_setting_with_a_default(con):
-    assert ct.collect_every_days(con) == config.SCHEDULE["collect_every_s"] // 86400   # no setting: the default
-    ct.set_collect_every_days(con, "tester", 3)
-    assert ct.collect_every_days(con) == 3
+def test_the_rhythm_is_a_logged_setting_with_a_default(con, monkeypatch):
+    assert schedule.collect_every(con) == "7 days" and schedule.rhythm(con).start is None   # no setting: the default
+    schedule.save(con, "tester", "3 days", "2026-11-02 17:45")
+    assert ct.setting(con, "schedule") == {"every": "3 days", "start": "2026-11-02T17:45:00+00:00"}
     assert con.execute("SELECT editor FROM config_changes WHERE key = 'schedule'").fetchone()[0] == "tester"
-    for bad in (0, 61, "often"):
-        with pytest.raises(ct.ConfigError):
-            ct.set_collect_every_days(con, "tester", bad)
+    monkeypatch.setattr(config, "SCHEDULE", {"every": "1 day", "start": None})
+    assert schedule.collect_every(con) == "3 days"   # the app's wins
+    for every, start, name in (("0 days", None, "every"), ("often", None, "every"), ("1 day", "monday", "start")):
+        with pytest.raises(ct.ConfigError, match=f"^{name} must be"):
+            schedule.save(con, "tester", every, start)
+    schedule.save(con, "tester", "1 hour")
+    assert schedule.phrase(con) == "every hour" and schedule.rhythm(con).start is None
 
 
 def test_report_and_explain_settings_are_checked(con):

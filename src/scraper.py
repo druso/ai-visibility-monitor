@@ -1,18 +1,18 @@
 """Fetch the pages AI answers cite, extract their main text, and keep each distinct version.
 
 Queue task `fetch_page` (jobqueue.py, worked by tick.py): one job per page and due date. The scrape list is the
-`pages` cited (not only listed) by answers from runs on or after SCRAPER["since"],
+`pages` cited (not only listed) by answers collected on or after SCRAPER["since"],
 minus aliases; a page is due when new, when made due by hand (--refetch, --refetch-page, --retry-skipped), when a
-failed or blocked fetch's retry is due, or when an earlier run had no Oxylabs requests left for it (there is no
-scheduled refetch). Each claimed group is fetched in parallel
-(SCRAPER["workers"]), then stored.
+failed or blocked fetch's retry is due, when an earlier run had no Oxylabs requests left for it, or when a new
+collection cites it and its text is as old as SCRAPER["refetch_days"] and ["refetch_domains"] say (by default never).
+Each claimed group is fetched in parallel (SCRAPER["workers"]), then stored.
 
 A video or thread its site's method reads (scraping/sites.py) goes to that method, once whatever the number of its
 addresses. Any other page: skip rules (social hosts, PDFs and other files) -> robots.txt (SCRAPER["obey_robots"]) ->
 routes in order `direct` (requests, SSRF-checked on every redirect hop, pinned to the checked IP, a delay per host) ->
 `oxylabs` (Web Scraper API, when direct is blocked) -> `oxylabs_js` (rendered, when the text is too thin). A domain
 where direct was blocked twice starts at the route that worked (`domains.route`). Extraction: trafilatura (main text
-as Markdown, tables kept) plus metadata, outbound links, a content hash and brand mentions. Fetch errors are recorded
+as Markdown, tables kept) plus metadata, outbound links and a content hash. Fetch errors are recorded
 on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never raise.
 
     python src/scraper.py --list                # the scrape list, with skip reasons, before anything is fetched
@@ -27,8 +27,8 @@ on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never r
     python src/scraper.py --retry-skipped       # make them due now and fetch
     python src/scraper.py --versions 740        # a page's versions and how each differs from the one before
 
-A fetched page is done: nothing refetches it on a schedule. Refetch by hand, then compare with --versions; a new
-version becomes the page's current one and is analysed by the LLM analyses like any new version.
+A new version becomes the page's current one and is analysed by the LLM analyses like any new version; --versions
+compares them.
     python src/scraper.py --status
 """
 import argparse
@@ -42,8 +42,9 @@ from storage import db, logs, spend
 import jobqueue
 from scraping.fetch import Context, cfg, fetch_page
 from common import urls
+from common.brands import brand_mentions, load_brands
 from scraping import diff, sites
-from tasks.fetch_page import TASK, oxylabs_allowance, refetch, register, retry_skipped, scrape_list
+from tasks.fetch_page import TASK, fetched_again, oxylabs_allowance, refetch, register, retry_skipped, scrape_list
 
 
 # ---- CLI ---------------------------------------------------------------------------------------------------------
@@ -73,9 +74,9 @@ def print_list(con, csv_path=None):
 def print_status(con):
     for r in con.execute("SELECT COALESCE(status, 'not fetched') s, COUNT(*) n FROM pages GROUP BY 1 ORDER BY 2 DESC"):
         print(f"  {r['s']}: {r['n']}")
-    v = con.execute("SELECT COUNT(*) n, COUNT(DISTINCT page_id) p, SUM(cost) c, "
-                    "SUM(CASE WHEN word_count >= ? THEN 1 ELSE 0 END) usable FROM page_versions",
-                    (cfg()["min_words"],)).fetchone()
+    v = con.execute("SELECT COUNT(*) n, COUNT(DISTINCT page_id) p, "
+                    "SUM(CASE WHEN word_count >= ? THEN 1 ELSE 0 END) usable FROM page_texts "
+                    "WHERE replaced_by IS NULL", (cfg()["min_words"],)).fetchone()
     print(f"  {v['n']} versions of {v['p']} pages, {v['usable'] or 0} with ≥{cfg()['min_words']} words; "
           f"Oxylabs spend ${spend.jobs_this_month(con, llm=False):.3f} this month")
     for r in con.execute("SELECT route, COUNT(*) n FROM pages WHERE status = 'ok' GROUP BY 1"):
@@ -105,17 +106,17 @@ def page_ids(con, refs):
 def print_versions(con, ref):
     pid = page_ids(con, [ref])[0]
     page = con.execute("SELECT COALESCE(alias_of, id) AS id FROM pages WHERE id = ?", (pid,)).fetchone()
-    p = con.execute("SELECT id, url, status, current_version_id FROM pages WHERE id = ?", (page["id"],)).fetchone()
+    p = con.execute("SELECT id, url, status, current_text_id FROM pages WHERE id = ?", (page["id"],)).fetchone()
     print(f"Page {p['id']} {p['url']} ({p['status']})")
-    vs = con.execute("SELECT id, fetched_at, route, word_count, text_md FROM page_versions WHERE page_id = ? "
-                     "ORDER BY id", (p["id"],)).fetchall()
+    vs = con.execute("SELECT id, fetched_at, route, word_count, text_md FROM page_texts WHERE page_id = ? "
+                     "AND replaced_by IS NULL ORDER BY id", (p["id"],)).fetchall()
     prev = None
     for v in vs:
         brands = [r[0] for r in con.execute("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id "
-                                            "WHERE m.version_id = ? ORDER BY m.first_pos", (v["id"],))]
-        analysed = [r[0] for r in con.execute("SELECT DISTINCT analysis FROM analysis_results WHERE version_id = ?",
+                                            "WHERE m.text_id = ? ORDER BY m.first_pos", (v["id"],))]
+        analysed = [r[0] for r in con.execute("SELECT analysis FROM mark_outputs WHERE text_id = ? ORDER BY 1",
                                               (v["id"],))]
-        print(f"\nVersion {v['id']}{' (current)' if v['id'] == p['current_version_id'] else ''}: {v['fetched_at']}, "
+        print(f"\nVersion {v['id']}{' (current)' if v['id'] == p['current_text_id'] else ''}: {v['fetched_at']}, "
               f"{v['route']}, {v['word_count']} words; brands {brands or 'none'}; analysed by {analysed or 'none'}")
         if prev:
             d = diff.compare(prev["text"], v["text_md"])
@@ -139,7 +140,7 @@ def fetch_one_url(con, url, direct_only):
         ex = out["extracted"]
         print(json.dumps({k: ex[k] for k in ("title", "description", "site_name", "lang", "published", "modified",
                                              "canonical", "word_count")}, indent=1, ensure_ascii=False))
-        print(f"{len(ex['links'])} links; brands: {[m['brand'] for m in ex['mentions']]}")
+        print(f"{len(ex['links'])} links; brands: {[m['brand'] for m in brand_mentions(ex['text_md'], load_brands(con))]}")
         print("-" * 80 + "\n" + ex["text_md"][:3000])
 
 
@@ -191,7 +192,10 @@ def main():
         print(f"[{TASK}] {n} new pages{' would be' if args.dry_run else ''} queued; {waiting} jobs queued.")
         if not args.dry_run:
             counts = jobqueue.work(con, TASK, limit=args.limit)
+            again = fetched_again(counts)
             print(f"[{TASK}] " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "nothing to do"))
+            if again:
+                print(f"[{TASK}] {again}")
             print_status(con)
 
 

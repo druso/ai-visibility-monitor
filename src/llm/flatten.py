@@ -6,7 +6,7 @@ or lists of objects; an object holds scalars, lists of scalars or objects of sca
 - position: the index (1…) in a top-level list of objects, else 0;
 - field: the path inside the record, dots between levels ('' for the items of a top-level list of scalars);
 - n: the index (1…) in a list of scalars, else 0;
-- value: the value as text (booleans `true` / `false`); number: numbers and booleans (1 / 0) as a float.
+- value: the value as text (booleans `true` / `false`).
 Empty lists give no rows.
 
 The same rule read from the schema: fields() gives each field's kind, what the dashboard and the eval go by:
@@ -27,7 +27,7 @@ def text(value):
 
 
 def _row(record, position, field, n, value):
-    return (record, position, field, n, text(value), float(value) if isinstance(value, (int, float)) else None)
+    return (record, position, field, n, text(value))
 
 
 def _inside(record, position, prefix, node, rows):
@@ -43,7 +43,7 @@ def _inside(record, position, prefix, node, rows):
 
 
 def flatten(data):
-    """Rows (record, position, field, n, value, number), in the reply's order."""
+    """Rows (record, position, field, n, value), in the reply's order."""
     rows = []
     for k, v in data.items():
         if isinstance(v, dict):

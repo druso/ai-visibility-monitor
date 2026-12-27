@@ -1,8 +1,8 @@
 """Apply the configuration's domain labels to a database that has labels already. The first start fills an empty table
 from domain_types.csv; after that the file is only read by this command. It adds the domains the database has no label
 for and, with --changed, gives those labelled otherwise the file's type, brand and note. Each goes through the check and
-the change log of the Configuration page. Labels the file doesn't have are left alone. The next tick rebuilds what
-follows from them (rebuild.py does it at once).
+the change log of the Configuration page. Labels the file doesn't have are left alone. They apply to new answers;
+`redo.py light` applies them to the past ones.
 
     python src/labels.py --dry-run                    # what the file would add and change; writes no label
     python src/labels.py --editor "Data team"         # add the new ones

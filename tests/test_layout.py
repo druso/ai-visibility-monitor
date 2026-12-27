@@ -1,12 +1,13 @@
 """The import directions between src/'s packages (docs/development.md, "Code layout"). A new import that
 breaks them fails here: move the code to the right layer instead of widening the rule."""
 import ast
+import re
 from pathlib import Path
 
 SRC = Path(__file__).parent.parent / "src"
 
 # Entry scripts: run as `python src/<name>.py`; may import anything, imported by nothing in src/.
-ENTRY = {"tick", "app", "collect", "rebuild", "labels", "scraper", "llm_analysis", "export", "mcp_server",
+ENTRY = {"tick", "app", "collect", "redo", "labels", "scraper", "llm_analysis", "export", "mcp_server",
          "check_config"}
 
 # Layer -> the first-party modules it may import (besides itself). Keys are packages or top-level modules;
@@ -15,7 +16,7 @@ ALLOWED = {
     "config": set(),
     "common": {"config"},
     "connectors": {"common", "config"},
-    "storage": {"connectors", "config"},          # spend.py reads the connectors' prices
+    "storage": {"connectors", "llm", "config"},   # spend.py: the connectors' prices; marks.py: the triggers
     "jobqueue": {"storage", "config"},
     "extraction.model": set(),
     "extraction.parsers": {"extraction.model", "common"},
@@ -26,6 +27,7 @@ ALLOWED = {
     "llm": {"common", "config"},                   # pure: no connection
     "instance": {"llm", "storage", "analysis", "common", "config"},   # a configuration folder as a whole
     "tasks": {"jobqueue", "llm", "scraping", "analysis", "connectors", "storage", "common", "config"},
+    "past": {"collection", "tasks", "analysis", "storage"},    # a request about the past, record by record
     "dashboard": {"llm", "storage", "common", "config"},   # llm: validate an edited analysis; field kinds
     "mcpserver": {"dashboard", "storage", "config"},       # dashboard: its queries only (test_mcp.py checks)
 }
@@ -87,3 +89,72 @@ def test_dashboard_reads_never_import_streamlit():
                     [node.module or ""] if isinstance(node, ast.ImportFrom) else []
             bad += [f"{path.relative_to(SRC)} imports {n}" for n in names if n.split(".")[0] == "streamlit"]
     assert not bad, "\n".join(bad)
+
+
+# ---- Which tables a module names in its SQL ---------------------------------------------------------------------------
+
+SQL_NAME = r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE|REFERENCES|ON|EXISTS)\s+{}\b"
+# replies and answers hold what doesn't count too: replies without an answer, answers replaced since, collections under
+# way. Whoever reads them says why here; the rest reads the view current_answers.
+WRITE = {"collection/replies.py", "collection/reading.py", "collection/redirects.py", "extraction/store.py"}
+READ = {"dashboard/queries/ops.py": "the Pipeline page's collections and costs",
+        "dashboard/queries/answers.py": "any answer by its id, a replaced one too",
+        "analysis/light.py": "the light analysis of an answer as it is stored",
+        "storage/false_matches.py": "a confirmation belongs to the reply",
+        "storage/marks.py": "what an output was made from, whichever answer counts now",
+        "storage/health.py": "what failed or can't be read, and the questions asked whatever came back",
+        "storage/spend.py": "money hangs off replies", "storage/retries.py": "failed replies tried again",
+        "storage/export.py": "the search index of a whole copy"}
+
+
+def sql_of(path):
+    """The file with its adjacent string literals joined, so a statement over several lines is one text."""
+    return re.sub(r"[\"']\s*\n\s*[fr]?[\"']", "", path.read_text())
+
+
+def naming(names):
+    pattern = re.compile(SQL_NAME.format(f"(?:{'|'.join(names)})"))
+    return {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if pattern.search(sql_of(p))}
+
+
+def test_only_these_modules_read_replies_and_answers_past_the_view():
+    assert naming(["replies", "answers"]) == WRITE | set(READ)
+
+
+# Where the dashboard and the MCP server read a brand's kind or a domain's label of today, and why. A figure takes them
+# from the record: mentions.kind, question_brands.kind, answer_sites.
+OF_TODAY = {"dashboard/queries/configuration.py": "the Configuration page shows the setup as it is",
+            "dashboard/queries/quality.py": "false_matches(): a brand once, with its kind of today",
+            "dashboard/queries/ops.py": "how many labels the database has",
+            "dashboard/views/common.py": "one colour per brand"}
+
+
+def test_no_figure_reads_todays_kinds_or_labels():
+    today = re.compile(r"\b(?:b|br|brands)\.kind\b|" + SQL_NAME.format("domain_labels"))
+    found = {str(p.relative_to(SRC)) for folder in ("dashboard", "mcpserver") for p in (SRC / folder).rglob("*.py")
+             if today.search(sql_of(p))}
+    assert found == set(OF_TODAY)
+
+
+def test_the_names_of_earlier_releases_are_gone():
+    """The tables, and the columns that named them. One place knows an old one: the check that refuses its database."""
+    assert not naming(["runs", "responses", "source_redirects", "page_versions"])
+    old = re.compile(r"\b(?:source_redirects|page_versions|response_id|version_id|current_version_id|run_id|"
+                     r"extracted_hash)\b|[\"']responses[\"']")
+    found = [(str(p.relative_to(SRC)), m.group()) for p in SRC.rglob("*") if p.suffix in (".py", ".sql")
+             for m in old.finditer(p.read_text())]
+    assert found == [("storage/db.py", '"responses"')]
+    facts = re.compile(r"\b(?:page_facts|answer_facts|source_facts|p(?:rompts)?\.branded)\b")
+    assert not [str(p.relative_to(SRC)) for p in SRC.rglob("*") if p.suffix in (".py", ".sql")
+                and facts.search(p.read_text())]
+    schemas = "".join((SRC / "storage" / f).read_text() for f in ("schema.sql", "schema_pg.sql"))
+    assert not re.search(SQL_NAME.format("(?:runs|responses)"), schemas)
+
+
+def test_one_module_says_which_record_needs_which_analysis():
+    """A trigger is evaluated where the marks are written; whoever else needs to know reads the marks."""
+    calls = re.compile(r"\btriggers\.where\(|\bfrom llm\.triggers import\b.*\bwhere\b")
+    assert {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if calls.search(p.read_text())} == {"storage/marks.py"}
+    gone = re.compile(r"\b(?:analysis_results|is_current|reanalyse)\b")
+    assert not [str(p.relative_to(SRC)) for p in SRC.rglob("*") if p.suffix in (".py", ".sql")
+                and gone.search(p.read_text())]

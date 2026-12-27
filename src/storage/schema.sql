@@ -10,7 +10,6 @@ CREATE TABLE IF NOT EXISTS prompts (
     group_name  TEXT,
     text        TEXT NOT NULL UNIQUE,    -- never edit in place: a reworded prompt is a new row
     external_id TEXT,                    -- the same prompt's id in another tracking tool, for comparison
-    branded     INTEGER NOT NULL,        -- 1 if the prompt names one of our brands
     active      INTEGER NOT NULL DEFAULT 1,
     intent      TEXT,                    -- free label (informational, commercial, …), edited in the app
     weight      REAL NOT NULL DEFAULT 1, -- importance in the actions' score
@@ -21,7 +20,8 @@ CREATE TABLE IF NOT EXISTS brands (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE,
     kind        TEXT NOT NULL CHECK (kind IN ('own', 'own_property', 'competitor')),
-    patterns    TEXT NOT NULL            -- JSON list of case-insensitive regexes
+    patterns    TEXT NOT NULL, -- JSON list of case-insensitive regexes
+    deleted_at  TEXT -- UTC ISO 8601; NULL = tracked. A deleted brand's past mentions stay
 );
 
 -- Configuration (storage/config_tables.py). The database is the source of truth: prompts.csv, domain_types.csv,
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS brands (
 CREATE TABLE IF NOT EXISTS domain_labels (
     domain      TEXT PRIMARY KEY,
     type        TEXT NOT NULL,         -- one of config.DOMAIN_TYPES
-    brand       TEXT,                  -- brands.name: official = its owner, reseller = the brand resold
+    brand_id    INTEGER REFERENCES brands(id),   -- official = its owner, reseller = the brand resold
     source      TEXT,                  -- where the label came from: domain_types.csv's own value, hand or app
     note        TEXT
 );
@@ -50,18 +50,6 @@ CREATE TABLE IF NOT EXISTS annotations (
     text        TEXT NOT NULL
 );
 
--- Backfills of an analysis requested in the app; the tick queues them and sets done_at.
-CREATE TABLE IF NOT EXISTS analysis_backfills (
-    id           INTEGER PRIMARY KEY,
-    analysis     TEXT NOT NULL,
-    prompt_ids   TEXT,                 -- JSON list; NULL = the prompts that have the analysis switched on
-    date_from    TEXT,                 -- runs on or after it; NULL = all
-    requested_at TEXT NOT NULL,
-    editor       TEXT,
-    done_at      TEXT,
-    n_queued     INTEGER
-);
-
 -- Every configuration change made in the app (or by a seed): who, when, which row, before and after (JSON).
 CREATE TABLE IF NOT EXISTS config_changes (
     id          INTEGER PRIMARY KEY,
@@ -73,77 +61,132 @@ CREATE TABLE IF NOT EXISTS config_changes (
     new         TEXT                   -- NULL = deleted
 );
 
--- Collection: one run per provider per collection day, one response per prompt x engine x location x sample
+-- Collected: what we bought -------------------------------------------------
 
-CREATE TABLE IF NOT EXISTS runs (
+-- One provider asked every prompt x engine x location x sample. It ends when none of its replies is queued, pending or
+-- received (collection/replies.py, end()); the figures read the ended ones.
+CREATE TABLE IF NOT EXISTS collections (
     id           INTEGER PRIMARY KEY,
-    run_date     TEXT NOT NULL,          -- UTC date, YYYY-MM-DD
-    provider     TEXT NOT NULL DEFAULT 'oxylabs',   -- oxylabs | brightdata: one run per provider per day
+    provider     TEXT NOT NULL,          -- one of config.PROVIDERS
+    due_at       TEXT NOT NULL,          -- the time it stands for, UTC ISO 8601: what the figures group by
+    kind         TEXT NOT NULL CHECK (kind IN ('scheduled', 'manual')),
     started_at   TEXT NOT NULL,
-    finished_at  TEXT,
-    status       TEXT NOT NULL DEFAULT 'running',   -- running | done | partial
-    n_jobs       INTEGER NOT NULL DEFAULT 0,
-    n_failed     INTEGER NOT NULL DEFAULT 0
+    ended_at     TEXT,                   -- NULL = under way
+    UNIQUE (provider, kind, due_at)
 );
 
-CREATE TABLE IF NOT EXISTS responses (
+-- What a provider sent back for one question, stored once and never changed. States: docs/database.md, "Reply".
+CREATE TABLE IF NOT EXISTS replies (
     id            INTEGER PRIMARY KEY,
-    run_id        INTEGER NOT NULL REFERENCES runs(id),
+    collection_id INTEGER NOT NULL REFERENCES collections(id),
     prompt_id     INTEGER NOT NULL REFERENCES prompts(id),
     engine        TEXT NOT NULL,         -- one of config.ENGINES
     location      TEXT NOT NULL,         -- 2-letter country
     sample_no     INTEGER NOT NULL DEFAULT 1,
+    status        TEXT NOT NULL DEFAULT 'queued'
+                  CHECK (status IN ('queued', 'pending', 'received', 'read', 'unreadable', 'failed')),
+    attempts      INTEGER NOT NULL DEFAULT 0,   -- times sent so far, up to config.MAX_ATTEMPTS
+    error         TEXT,                  -- why the last attempt failed, or why it can't be read
     request_id    TEXT,                  -- Oxylabs async job id, or Bright Data snapshot id (shared by a batch)
-    status        TEXT NOT NULL DEFAULT 'queued',  -- queued | pending | done | no_answer | failed
-    attempts      INTEGER NOT NULL DEFAULT 0,      -- submissions so far; --retry-failed stops at config.MAX_ATTEMPTS
     submitted_at  TEXT,
-    completed_at  TEXT,
-    error         TEXT,
-    model         TEXT,
-    answer_md     TEXT,
-    answer_text   TEXT,
+    received_at   TEXT,
+    answer_id     INTEGER,               -- the answer that counts (answers.id); NULL = none read from it
     raw_json      BLOB,                  -- gzip of the full Oxylabs response, or the Bright Data record minus its HTML
-    not_told      TEXT,                  -- JSON list of what the reply doesn't tell (model.OBJECTS); NULL = not read
-    extractor_version TEXT,              -- extraction.extractor_version() that wrote the extracted rows; NULL = never
-    extracted_hash    TEXT,              -- hash of the extraction output: unchanged = nothing rewritten
-    cost          REAL,                  -- of every attempt, at the price of the day (storage/spend.py); NULL = not finished yet
+    cost          REAL,                  -- of every attempt, at the price of the day (storage/spend.py); NULL = never sent
     cost_unit     TEXT,                  -- USD | credits
-    UNIQUE (run_id, prompt_id, engine, location, sample_no)
+    UNIQUE (collection_id, prompt_id, engine, location, sample_no)
 );
-CREATE INDEX IF NOT EXISTS ix_responses_status ON responses(status);
+CREATE INDEX IF NOT EXISTS ix_replies_status ON replies(status);
+CREATE INDEX IF NOT EXISTS ix_replies_answer ON replies(answer_id);
 
--- When the scheduler last started each recurring task ('collect'), so a restart doesn't move the schedule
+-- What was asked to be made again of the past (storage/redo_requests.py): which records, by whom, how far it is, and
+-- whether the LLM work it brings (marks.waits) was approved or declined. docs/database.md, "Requests".
+CREATE TABLE IF NOT EXISTS redo_requests (
+    id           INTEGER PRIMARY KEY,
+    kind         TEXT NOT NULL CHECK (kind IN ('extraction', 'light', 'llm')),
+    date_from    TEXT,                 -- answers collected on this day or later; NULL = all
+    date_to      TEXT,                 -- on this day or earlier; NULL = all
+    prompts      TEXT,                 -- JSON list of prompts.id; NULL = all (llm: those the analysis is switched on for)
+    analysis     TEXT,                 -- llm: analyses.name
+    version      TEXT,                 -- llm: the version wanted
+    editor       TEXT NOT NULL,        -- who asked
+    requested_at TEXT NOT NULL,        -- UTC ISO 8601, like the other three
+    approved_at  TEXT,                 -- the last yes to its LLM work; llm: from the start
+    declined_at  TEXT,                 -- no: what waits for it is not analysed, and its own work stops
+    done_at      TEXT,                 -- nothing left to do and nothing waiting
+    step         TEXT CHECK (step IN ('replies', 'pages', 'redirects', 'answers', 'marks')),   -- its own work: what
+                                       -- it is at (src/past.py); NULL = done
+    last_id      INTEGER NOT NULL DEFAULT 0,   -- the last record done in this step
+    counts       TEXT,                 -- JSON: what it did so far
+    agreed       INTEGER,              -- how many LLM analyses the last yes was for
+    est_cost     REAL                  -- USD, estimated for them; NULL = unknown
+);
+
+-- Google's redirects (google.com/goto) among a reply's sources, and the page each leads to: extraction adds them,
+-- collection/redirects.py looks them up. The raw reply holds only the redirect.
+CREATE TABLE IF NOT EXISTS reply_redirects (
+    id           INTEGER PRIMARY KEY,
+    reply_id     INTEGER NOT NULL REFERENCES replies(id) ON DELETE CASCADE,
+    url          TEXT NOT NULL,          -- the redirect
+    target       TEXT,                   -- the page's URL, once resolved
+    status       TEXT NOT NULL DEFAULT 'pending'   -- failed: no attempt left; given_up: not looked up
+                 CHECK (status IN ('pending', 'resolved', 'failed', 'given_up')),
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    error        TEXT,                   -- of the last attempt
+    cost         REAL NOT NULL DEFAULT 0,          -- USD, Oxylabs lookups
+    checked_at   TEXT,
+    request_id   INTEGER REFERENCES redo_requests(id),   -- what had it looked up for a reply read before
+    UNIQUE (reply_id, url)
+);
+
+-- Read: one row per reading of a reply, written once and never changed. A reply read again gets a new row beside the
+-- old; replies.answer_id says which one counts.
+CREATE TABLE IF NOT EXISTS answers (
+    id             INTEGER PRIMARY KEY,
+    reply_id       INTEGER NOT NULL REFERENCES replies(id) ON DELETE CASCADE,
+    parser_version TEXT NOT NULL,        -- extraction.parser_version()
+    extracted_at   TEXT NOT NULL,
+    has_answer     INTEGER NOT NULL,     -- 0 = Google showed no AI Overview for the search
+    answer_md      TEXT,
+    model          TEXT,
+    not_told       TEXT,                 -- JSON list of what the reply doesn't tell (extraction.model.OBJECTS)
+    request_id     INTEGER REFERENCES redo_requests(id),   -- what had the reply read again; NULL = read as it came in
+    CHECK (has_answer IN (0, 1))
+);
+CREATE INDEX IF NOT EXISTS ix_answers_reply ON answers(reply_id);
+
+-- What the ticks keep between them, a row each: the last heartbeat, the rejected keys, the version of the pages' keys
 CREATE TABLE IF NOT EXISTS scheduler_state (
     task          TEXT PRIMARY KEY,
-    last_started  TEXT NOT NULL,         -- UTC, ISO 8601
-    version       TEXT                   -- light: light.version() of the last full rebuild
+    last_started  TEXT NOT NULL,         -- when the row was last written: UTC, ISO 8601
+    version       TEXT                   -- the row's content (docs/database.md), e.g. common.urls.VERSION for urls
 );
 
 -- Durable (only added to by extraction and the scraper, never deleted) ------------
 
 -- One row per page cited or listed by an AI answer (organic results don't create pages). The scraper's
--- state and content hang off it, so a rebuild of sources keeps it.
+-- state and content hang off it, so a reply read again keeps it.
 CREATE TABLE IF NOT EXISTS pages (
     id          INTEGER PRIMARY KEY,
     url_key     TEXT NOT NULL UNIQUE,
     url         TEXT NOT NULL,           -- to fetch: the first cited form, minus fragment and tracking parameters
     domain      TEXT NOT NULL,
-    first_seen  TEXT NOT NULL,           -- run_date of the first answer citing it
     -- The scraper's state (scraper.py)
     status              TEXT,                 -- NULL = never fetched | ok | alias | gone | blocked | failed | skipped:<reason>
     route               TEXT,                 -- of the last fetch: direct | oxylabs | oxylabs_js, or a site method's
     http_status         INTEGER,
-    last_fetched        TEXT,                 -- UTC ISO 8601
+    last_fetched        TEXT,                 -- the last try, UTC ISO 8601
+    checked_at          TEXT,                 -- the last fetch that gave a text, the same one too
     next_fetch          TEXT,                 -- due again (retry, put off, or refetch by hand); NULL = not scheduled
     attempts            INTEGER NOT NULL DEFAULT 0,   -- failed fetches in a row
     last_error          TEXT,
-    current_version_id  INTEGER,              -- page_versions.id of the latest content
+    current_text_id     INTEGER,              -- page_texts.id of the latest content
     alias_of            INTEGER               -- pages.id this page redirects to or names as canonical
 );
 
 -- Page content, one row per page x distinct content (scraper.py). A refetch with the same content_hash only
 -- updates pages.last_fetched.
-CREATE TABLE IF NOT EXISTS page_versions (
+CREATE TABLE IF NOT EXISTS page_texts (
     id            INTEGER PRIMARY KEY,
     page_id       INTEGER NOT NULL REFERENCES pages(id),
     fetched_at    TEXT NOT NULL,
@@ -159,34 +202,23 @@ CREATE TABLE IF NOT EXISTS page_versions (
     text_md       TEXT,                  -- main content as Markdown (trafilatura, or a site method)
     links         TEXT,                  -- JSON list of {url, text}: outbound links, resolved against final_url
     meta_types    TEXT,                  -- JSON list: "og:<og:type>" and the JSON-LD @type values (Article, Product, …)
-    html_gz       BLOB,                  -- gzip of the HTML, or of a site method's JSON (by route); current version only
+    html_gz       BLOB,                  -- gzip of the HTML, or of a site method's JSON (by route); NULL: replaced_by has it
     route         TEXT NOT NULL,
     location      TEXT,                  -- Oxylabs routes: the country asked for (SCRAPER["location"]); NULL on the direct route
-    cost          REAL NOT NULL DEFAULT 0,
-    extractor_version TEXT,              -- scraping/extract.py VERSION that read the text; NULL = before versions
+    extractor_version TEXT,              -- scraping/extract.py VERSION that read the text; another = stale
+    replaced_by   INTEGER,               -- page_texts.id of the same page read by newer rules, with another text
     UNIQUE (page_id, content_hash)
 );
 
--- Tracked brands named in a page version (common.brands.brand_mentions on text_md).
-CREATE TABLE IF NOT EXISTS page_mentions (
-    version_id     INTEGER NOT NULL REFERENCES page_versions(id) ON DELETE CASCADE,
-    brand_id       INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
-    first_pos      INTEGER NOT NULL,
-    first_char     INTEGER NOT NULL,
-    mention_count  INTEGER NOT NULL,
-    snippet        TEXT,
-    PRIMARY KEY (version_id, brand_id)
-);
-
--- Extracted (extraction.store.extract()): written once per answer, rewritten in place only by a new extractor version, so
--- ids are stable and analyses can point at them. --------------------------------
+-- The parts of an answer (extraction.store.extract()): written with it, once, so analyses can point at them. ------
 
 -- An answer's use of a page (a source): one row per answer x page. Never organic results (SEO).
 -- docs/database.md, "Source".
 CREATE TABLE IF NOT EXISTS sources (
     id            INTEGER PRIMARY KEY,
-    response_id   INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    answer_id     INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
     page_id       INTEGER NOT NULL REFERENCES pages(id),
+    url           TEXT NOT NULL,         -- the first address the engine gave for it, raw (tracking tags, #:~:text=)
     role          TEXT,                  -- cited | listed; NULL = the reply doesn't tell: in no figure
     marked        INTEGER,               -- a source mark in the text; NULL = cited, but not told how
     linked        INTEGER,               -- a link in the text; NULL likewise
@@ -194,18 +226,9 @@ CREATE TABLE IF NOT EXISTS sources (
     title         TEXT,                  -- only linked: the link's text
     source_name   TEXT,                  -- the engine's label for the source ("The City Gazette")
     description   TEXT,                  -- the page summary the engine showed
-    UNIQUE (response_id, page_id)
+    UNIQUE (answer_id, page_id)
 );
 CREATE INDEX IF NOT EXISTS ix_sources_page ON sources(page_id);
-
--- Every distinct URL the engine gave for a source's page, raw (tracking tags, #:~:text= fragments).
-CREATE TABLE IF NOT EXISTS source_urls (
-    id            INTEGER PRIMARY KEY,
-    source_id     INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-    url           TEXT NOT NULL,
-    position      INTEGER NOT NULL,      -- 1 = first seen
-    UNIQUE (source_id, url)
-);
 
 -- Quotes per source: page = a passage of the page the engine pointed at (#:~:text=); answer = answer text the
 -- page backs.
@@ -221,34 +244,19 @@ CREATE TABLE IF NOT EXISTS quotes (
 -- Google organic results of each AI Overview search (SEO, kept apart from AI sources).
 CREATE TABLE IF NOT EXISTS organic_results (
     id           INTEGER PRIMARY KEY,
-    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
-    rank         INTEGER NOT NULL,       -- Google's position
+    answer_id    INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
+    rank         INTEGER NOT NULL,       -- the order among the results kept, not Google's own position number
     url          TEXT NOT NULL,
     url_key      TEXT NOT NULL,          -- to compare with pages.url_key; no pages row
     domain       TEXT NOT NULL,
     title        TEXT,
-    UNIQUE (response_id, rank)
-);
-
--- Google's redirects (google.com/goto) among an answer's sources, and the page each leads to. extract() adds them,
--- collection/redirects.py resolves them. Durable: the raw reply holds only the redirect.
-CREATE TABLE IF NOT EXISTS source_redirects (
-    id           INTEGER PRIMARY KEY,
-    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
-    url          TEXT NOT NULL,          -- the redirect
-    target       TEXT,                   -- the page's URL, once resolved
-    status       TEXT NOT NULL DEFAULT 'pending',  -- pending | resolved | failed (no attempt left: no source)
-    attempts     INTEGER NOT NULL DEFAULT 0,
-    error        TEXT,                   -- of the last attempt
-    cost         REAL NOT NULL DEFAULT 0,          -- USD, Oxylabs lookups
-    checked_at   TEXT,
-    UNIQUE (response_id, url)
+    UNIQUE (answer_id, rank)
 );
 
 -- The product cards of an answer, or of Google's results page around it (placement); docs/database.md, "Product".
 CREATE TABLE IF NOT EXISTS products (
     id           INTEGER PRIMARY KEY,
-    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    answer_id    INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
     placement    TEXT NOT NULL CHECK (placement IN ('answer', 'results_page')),
     position     INTEGER NOT NULL,       -- order in the reply, within the placement
     name         TEXT NOT NULL,
@@ -256,7 +264,7 @@ CREATE TABLE IF NOT EXISTS products (
     rating       REAL,
     reviews      INTEGER,
     badge        TEXT,                   -- the engine's label on the card ("Gardener's choice")
-    UNIQUE (response_id, placement, position)
+    UNIQUE (answer_id, placement, position)
 );
 
 -- One merchant's price for a product: the only place a product's price is.
@@ -277,7 +285,7 @@ CREATE TABLE IF NOT EXISTS offers (
 -- The ads shown in an answer, or on Google's results page around it.
 CREATE TABLE IF NOT EXISTS ads (
     id            INTEGER PRIMARY KEY,
-    response_id   INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    answer_id     INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
     placement     TEXT NOT NULL CHECK (placement IN ('answer', 'results_page')),
     position      INTEGER NOT NULL,
     kind          TEXT,                  -- product | text, as the engine says; NULL = it doesn't
@@ -290,13 +298,13 @@ CREATE TABLE IF NOT EXISTS ads (
     url           TEXT,
     url_key       TEXT,
     domain        TEXT,
-    UNIQUE (response_id, placement, position)
+    UNIQUE (answer_id, placement, position)
 );
 
 -- The places on an answer's map.
 CREATE TABLE IF NOT EXISTS places (
     id           INTEGER PRIMARY KEY,
-    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    answer_id    INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
     placement    TEXT NOT NULL CHECK (placement IN ('answer', 'results_page')),
     position     INTEGER NOT NULL,
     name         TEXT NOT NULL,
@@ -309,16 +317,16 @@ CREATE TABLE IF NOT EXISTS places (
     url_key      TEXT,
     domain       TEXT,
     url          TEXT,                   -- the listing the engine took the place from
-    UNIQUE (response_id, placement, position)
+    UNIQUE (answer_id, placement, position)
 );
 
 -- The searches the assistant ran for an answer.
 CREATE TABLE IF NOT EXISTS search_queries (
     id           INTEGER PRIMARY KEY,
-    response_id  INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
+    answer_id    INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
     position     INTEGER NOT NULL,
     text         TEXT NOT NULL,
-    UNIQUE (response_id, position)
+    UNIQUE (answer_id, position)
 );
 
 -- What each parser declares its replies hold (COVERS): written from the code by extraction.store.write_coverage().
@@ -330,45 +338,130 @@ CREATE TABLE IF NOT EXISTS coverage (
     PRIMARY KEY (provider, engine, object)
 );
 
--- Analysis (rebuildable: never touches the extracted tables) -----------------------
+-- Light analysis (analysis/light.py): what the code itself finds, kept with each record as it was found, with the version
+-- of the rules and the configuration it was made with. docs/database.md, "Light analysis".
 
+-- One row per version of the light analysis: what light.version() is a hash of.
+CREATE TABLE IF NOT EXISTS light_versions (
+    version     TEXT PRIMARY KEY,
+    rules       TEXT,                  -- the rules' own versions (analysis/light.py, analysis/mentions.py)
+    config      TEXT,                  -- JSON: the brands, labels, domain types and page words they read
+    first_used  TEXT NOT NULL          -- UTC ISO 8601
+);
+
+-- One row per answer, with a text or without.
+CREATE TABLE IF NOT EXISTS answer_light (
+    answer_id      INTEGER PRIMARY KEY REFERENCES answers(id) ON DELETE CASCADE,
+    light_version  TEXT NOT NULL REFERENCES light_versions(version),
+    words          INTEGER NOT NULL,   -- of answer_md (analysis/text.py); 0 without a text
+    n_cited        INTEGER NOT NULL    -- pages it cites (sources)
+);
+
+-- The tracked brands an answer's question names. kind, here and below: the brand's when the record was analysed.
+CREATE TABLE IF NOT EXISTS question_brands (
+    answer_id      INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
+    brand_id       INTEGER NOT NULL REFERENCES brands(id),
+    kind           TEXT NOT NULL,
+    PRIMARY KEY (answer_id, brand_id)
+);
+
+-- The tracked brands an answer's text names, less the confirmed false matches.
 CREATE TABLE IF NOT EXISTS mentions (
-    response_id    INTEGER NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
-    brand_id       INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    answer_id      INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
+    brand_id       INTEGER NOT NULL REFERENCES brands(id),
+    kind           TEXT NOT NULL,
     first_pos      INTEGER NOT NULL,     -- 1 = first tracked brand named in the answer
-    first_char     INTEGER NOT NULL,
     mention_count  INTEGER NOT NULL,
     snippet        TEXT,                 -- text around the first match, to spot false positives
-    PRIMARY KEY (response_id, brand_id)
+    PRIMARY KEY (answer_id, brand_id)
 );
 
 -- Tracked brands in a product's name, an ad's advertiser or title, a place's name (common.brands.brand_mentions).
 -- Never mentions: those are the answer's text.
 CREATE TABLE IF NOT EXISTS product_brands (
     product_id  INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id),
+    kind        TEXT NOT NULL,
     PRIMARY KEY (product_id, brand_id)
 );
 
 CREATE TABLE IF NOT EXISTS ad_brands (
     ad_id       INTEGER NOT NULL REFERENCES ads(id) ON DELETE CASCADE,
-    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id),
+    kind        TEXT NOT NULL,
     PRIMARY KEY (ad_id, brand_id)
 );
 
 CREATE TABLE IF NOT EXISTS place_brands (
     place_id    INTEGER NOT NULL REFERENCES places(id) ON DELETE CASCADE,
-    brand_id    INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id),
+    kind        TEXT NOT NULL,
     PRIMARY KEY (place_id, brand_id)
 );
 
--- Whether a page quote is on a page version (scraper.check_quotes): every version of the source's page, or of
--- the page it is an alias of.
+-- Every domain an answer has (its sources, organic results, ads, places and offers, and the main address of a page
+-- cited through another one): what the site was when the answer was analysed.
+CREATE TABLE IF NOT EXISTS answer_sites (
+    answer_id   INTEGER NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
+    domain      TEXT NOT NULL,
+    site_type   TEXT NOT NULL,           -- one of domain_types, or a label's that isn't: docs/database.md
+    site_role   TEXT,                    -- what the code does with the type: config.ROLES; NULL = nothing of its own
+    brand_id    INTEGER REFERENCES brands(id),   -- official: its owner; reseller: the brand resold
+    brand_kind  TEXT,
+    PRIMARY KEY (answer_id, domain)
+);
+
+-- One row per source: the page as it was for this citation.
+CREATE TABLE IF NOT EXISTS source_light (
+    source_id      INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+    light_version  TEXT NOT NULL REFERENCES light_versions(version),
+    text_id        INTEGER REFERENCES page_texts(id),   -- the text it was read with; NULL = none fetched yet
+    page_type      TEXT NOT NULL,        -- video | social_post | thread | home | product | listing | article | other | unknown
+    age_days       INTEGER               -- collected_on - the text's published date; NULL if unknown or later
+);
+CREATE INDEX IF NOT EXISTS ix_source_light_text ON source_light(text_id);
+
+-- One row per page text analysed.
+CREATE TABLE IF NOT EXISTS text_light (
+    text_id            INTEGER PRIMARY KEY REFERENCES page_texts(id) ON DELETE CASCADE,
+    light_version      TEXT NOT NULL REFERENCES light_versions(version),
+    words              INTEGER NOT NULL,   -- of text_md (analysis/text.py), as question_headings
+    question_headings  INTEGER NOT NULL,   -- headings ending in "?"
+    site_type          TEXT NOT NULL       -- of its page's domain
+);
+
+-- The tracked brands a page text names, less the confirmed false matches.
+CREATE TABLE IF NOT EXISTS page_mentions (
+    text_id        INTEGER NOT NULL REFERENCES page_texts(id) ON DELETE CASCADE,
+    brand_id       INTEGER NOT NULL REFERENCES brands(id),
+    kind           TEXT NOT NULL,
+    first_pos      INTEGER NOT NULL,
+    mention_count  INTEGER NOT NULL,
+    snippet        TEXT,
+    PRIMARY KEY (text_id, brand_id)
+);
+
+-- False matches confirmed by hand (Data quality): in this reply or page text, the brand our text search found is
+-- something else. The light analysis leaves it out; the LLM analyses only flag one (their false_match_field).
+CREATE TABLE IF NOT EXISTS false_matches (
+    id          INTEGER PRIMARY KEY,
+    reply_id    INTEGER REFERENCES replies(id) ON DELETE CASCADE,      -- one of the two
+    text_id     INTEGER REFERENCES page_texts(id) ON DELETE CASCADE,
+    brand_id    INTEGER NOT NULL REFERENCES brands(id),
+    editor      TEXT NOT NULL,
+    at          TEXT NOT NULL,         -- UTC ISO 8601
+    removed     TEXT,                  -- JSON: the mention left out, to put back; NULL = the brand isn't found
+    UNIQUE (reply_id, brand_id),
+    UNIQUE (text_id, brand_id),
+    CHECK ((reply_id IS NULL) <> (text_id IS NULL))
+);
+
+-- Whether a page quote is on the page text its citation was read with.
 CREATE TABLE IF NOT EXISTS quote_checks (
     quote_id      INTEGER NOT NULL REFERENCES quotes(id) ON DELETE CASCADE,
-    version_id    INTEGER NOT NULL REFERENCES page_versions(id) ON DELETE CASCADE,
+    text_id       INTEGER NOT NULL REFERENCES page_texts(id) ON DELETE CASCADE,
     found         INTEGER NOT NULL,
-    PRIMARY KEY (quote_id, version_id)
+    PRIMARY KEY (quote_id, text_id)
 );
 
 -- The domain types the instance declares (settings.yaml, domain_types), for the view source_details: a copy of
@@ -379,80 +472,16 @@ CREATE TABLE IF NOT EXISTS domain_types (
     role        TEXT                   -- what the code does with it: config.ROLES; NULL = nothing of its own
 );
 
--- Per domain: its type and owner brand (analysis/domains.py, from domain_types.csv and rules; rebuildable), and
--- the route the scraper starts with (pre-set in config or learned) and how it has gone.
+-- Per domain: the route the scraper starts with (pre-set in config or learned) and how it has gone.
 CREATE TABLE IF NOT EXISTS domains (
     domain         TEXT PRIMARY KEY,
-    type           TEXT,                 -- one of domain_types, or a label's that isn't: docs/database.md
-    brand_id       INTEGER REFERENCES brands(id) ON DELETE SET NULL,   -- official: its owner; reseller: the brand resold
-    type_source    TEXT,                 -- csv | rule:institution | rule:lookalike | NULL (unclassified)
     route          TEXT,                 -- learned: oxylabs after direct was blocked twice
-    blocked_count  INTEGER NOT NULL DEFAULT 0,
-    last_ok        TEXT
-);
-
--- Light analyses (analysis/light.py): facts per page, answer and source; rebuildable (`rebuild.py light`).
-
--- One row per page, from its current version (an alias page: its target's), or from its URL alone if not fetched.
-CREATE TABLE IF NOT EXISTS page_facts (
-    page_id            INTEGER PRIMARY KEY REFERENCES pages(id),
-    version_id         INTEGER REFERENCES page_versions(id) ON DELETE SET NULL,   -- NULL = no content
-    page_type          TEXT NOT NULL,     -- video | social_post | thread | home | product | listing | article | other | unknown
-    type_rule          TEXT NOT NULL,     -- the rule that set page_type
-    is_home            INTEGER NOT NULL,
-    path_depth         INTEGER NOT NULL,
-    words              INTEGER,           -- text facts (analysis/text.py) of text_md; NULL without a version
-    headings           INTEGER,
-    question_headings  INTEGER,
-    list_items         INTEGER,
-    tables             INTEGER,
-    md_links           INTEGER,
-    prices             INTEGER,
-    max_year           INTEGER,
-    n_brands           INTEGER,           -- tracked brands named (page_mentions)
-    first_brand_id     INTEGER REFERENCES brands(id) ON DELETE SET NULL,
-    names_ours         INTEGER,
-    ours_first         INTEGER,           -- NULL when no tracked brand is named
-    links_to_ours      INTEGER            -- outbound links to our own sites
-);
-
--- One row per answer with status done.
-CREATE TABLE IF NOT EXISTS answer_facts (
-    response_id        INTEGER PRIMARY KEY REFERENCES responses(id) ON DELETE CASCADE,
-    words              INTEGER NOT NULL,   -- text facts (analysis/text.py) of answer_md
-    headings           INTEGER NOT NULL,
-    question_headings  INTEGER NOT NULL,
-    list_items         INTEGER NOT NULL,
-    tables             INTEGER NOT NULL,
-    md_links           INTEGER NOT NULL,
-    prices             INTEGER NOT NULL,
-    max_year           INTEGER,
-    n_brands           INTEGER NOT NULL,   -- tracked brands named (mentions)
-    first_brand_id     INTEGER REFERENCES brands(id) ON DELETE SET NULL,
-    names_ours         INTEGER NOT NULL,
-    ours_first         INTEGER,   -- NULL when no tracked brand is named
-    n_cited            INTEGER NOT NULL,   -- sources (pages) by role
-    n_linked           INTEGER NOT NULL,   -- of the cited: linked in the text
-    n_listed           INTEGER NOT NULL,
-    n_cited_domains    INTEGER NOT NULL,
-    cited_ours         INTEGER NOT NULL,   -- cited sites (domains, once per answer) by owner
-    cited_competitor   INTEGER NOT NULL,
-    cited_third_party  INTEGER NOT NULL,
-    cited_unclassified INTEGER NOT NULL,   -- of cited_third_party: site not classified yet
-    cites_ours         INTEGER NOT NULL,
-    links_ours         INTEGER NOT NULL   -- a link in the text to one of our sites
-);
-
--- One row per source: what isn't a plain join.
-CREATE TABLE IF NOT EXISTS source_facts (
-    source_id     INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
-    age_days      INTEGER,   -- run_date - the page's published date (current version); NULL if unknown or later
-    organic_rank  INTEGER   -- AI Overview sources: the page's rank in that search's organic results
+    blocked_count  INTEGER NOT NULL DEFAULT 0
 );
 
 -- Full-text search over answers
 CREATE VIRTUAL TABLE IF NOT EXISTS answers_fts USING fts5(
-    answer_md, response_id UNINDEXED, tokenize = 'unicode61 remove_diacritics 2'
+    answer_md, answer_id UNINDEXED, tokenize = 'unicode61 remove_diacritics 2'
 );
 
 -- Job queue (jobqueue.py, worked by tick.py) -----------------------------------
@@ -462,10 +491,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS answers_fts USING fts5(
 CREATE TABLE IF NOT EXISTS jobs (
     id            INTEGER PRIMARY KEY,
     task          TEXT NOT NULL,         -- analyse_answer | analyse_page | fetch_page
-    item_key      TEXT NOT NULL,         -- what the job is about, e.g. <analysis>:<response id>:<md5(answer_md)[:16]>
-    version       TEXT NOT NULL,         -- the task's (LLM: the analysis's) version; a new one can make items eligible again
+    item_key      TEXT NOT NULL,         -- what the job is about: LLM tasks, marks.id; fetch_page, <page id>:<due date>
+    version       TEXT NOT NULL,         -- the task's (LLM: the analysis's) version
     status        TEXT NOT NULL DEFAULT 'queued',   -- queued | running | waiting | done | failed | skipped
-    priority      INTEGER NOT NULL DEFAULT 0,       -- higher first
     run_after     TEXT,                  -- not before this (retry backoff); UTC ISO 8601
     attempts      INTEGER NOT NULL DEFAULT 0,
     last_error    TEXT,
@@ -473,6 +501,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     locked_until  TEXT,                  -- while running
     external_id   TEXT,                  -- while waiting and after: e.g. the Azure batch id
     model         TEXT,                  -- LLM tasks: deployment used by the latest attempt
+    light_version TEXT,                  -- LLM tasks: the light analysis the latest request was filled from
+    input_hash    TEXT,                  -- LLM tasks: of what it was filled with (storage/marks.py, input_hash())
     output        TEXT,                  -- the result as JSON, for tasks that keep one
     input_tokens  INTEGER NOT NULL DEFAULT 0,   -- LLM tasks, summed over attempts
     output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -487,7 +517,7 @@ CREATE INDEX IF NOT EXISTS ix_jobs_task_status ON jobs(task, status);
 -- export carries the logs wherever the code ran (on Railway, stdout is not kept with the data).
 CREATE TABLE IF NOT EXISTS logs (
     id           INTEGER PRIMARY KEY,
-    source       TEXT NOT NULL,         -- tick | collect | scraper | llm_analysis | rebuild
+    source       TEXT NOT NULL,         -- tick | collect | scraper | llm_analysis | redo
     started_at   TEXT NOT NULL,         -- UTC ISO 8601
     finished_at  TEXT,                  -- NULL while running, or if the process was killed
     status       TEXT NOT NULL,         -- running | ok | error
@@ -503,6 +533,7 @@ CREATE TABLE IF NOT EXISTS llm_batches (
     n_jobs         INTEGER NOT NULL,
     submitted_at   TEXT NOT NULL,
     status         TEXT NOT NULL,       -- Azure's: validating | in_progress | finalizing | completed | failed | expired | cancelled
+                                        -- ours: gone | no room (tasks/llm.py, ENDED)
     polled_at      TEXT,
     finished_at    TEXT,
     request_counts TEXT,                -- JSON: total, completed, failed
@@ -511,81 +542,78 @@ CREATE TABLE IF NOT EXISTS llm_batches (
     output_gz      BLOB                 -- the output and error lines received (completed batches)
 );
 
--- One row per tick.py run: finished_at stays NULL if it was killed.
-CREATE TABLE IF NOT EXISTS ticks (
-    id           INTEGER PRIMARY KEY,
-    started_at   TEXT NOT NULL,
-    finished_at  TEXT,
-    summary      TEXT
-);
-
 -- LLM analysis (tasks/analyse.py; definitions in analyses/<name>/, docs/llm_analysis.md) ----------
 
--- Every version of every analysis definition, loaded from analyses/<name>/ (rebuild.py analyses) or saved by the app;
--- is_current marks the one the sweep uses (one per name).
+-- Every version of every analysis definition, loaded from analyses/<name>/ or saved by the app.
+-- The one made current last is the current one (current_analyses): new records want it, and its outputs count first.
 CREATE TABLE IF NOT EXISTS analyses (
-    name        TEXT NOT NULL,
-    version     TEXT NOT NULL,         -- hash of config + prompt + schema (llm.definitions.version())
-    is_current  INTEGER NOT NULL DEFAULT 0,
-    config      TEXT NOT NULL,         -- analysis.yaml as JSON
-    prompt      TEXT NOT NULL,
-    schema      TEXT NOT NULL,         -- JSON, with its {{placeholders}}
-    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (name, version)
+    name          TEXT NOT NULL,
+    version       TEXT NOT NULL,         -- hash of config + prompt + schema (llm.definitions.version())
+    current_since TEXT NOT NULL,         -- made current last at: UTC ISO 8601, always with microseconds
+    config        TEXT NOT NULL,         -- analysis.yaml as JSON
+    prompt        TEXT NOT NULL,
+    schema        TEXT NOT NULL,         -- JSON, with its {{placeholders}}
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (name, version),
+    UNIQUE (name, current_since)
 );
 
--- Which analyses run for which prompt, from the day each was switched on (forward only; --backfill for the past).
+-- Which analyses run for which prompt: on what is collected from the switch on. Its date is in the change log.
 CREATE TABLE IF NOT EXISTS prompt_analyses (
     prompt_id   INTEGER NOT NULL REFERENCES prompts(id) ON DELETE CASCADE,
     analysis    TEXT NOT NULL,         -- analyses.name
-    since       TEXT NOT NULL,         -- UTC date switched on: answers from runs on or after it are analysed
     PRIMARY KEY (prompt_id, analysis)
 );
 
--- One validated reply per analysis x item (an answer, or a page version). A re-analysis replaces the row.
-CREATE TABLE IF NOT EXISTS analysis_results (
-    id           INTEGER PRIMARY KEY,
-    analysis     TEXT NOT NULL,
-    version      TEXT NOT NULL,        -- analyses.version that produced it
-    item_type    TEXT NOT NULL,        -- answer | page
-    response_id  INTEGER REFERENCES responses(id) ON DELETE CASCADE,       -- answer
-    version_id   INTEGER REFERENCES page_versions(id) ON DELETE CASCADE,   -- page
-    job_id       INTEGER NOT NULL REFERENCES jobs(id),
-    model        TEXT NOT NULL,
-    status       TEXT NOT NULL,        -- ok | false_match (every trigger brand found is a false match: not in figures)
-    output       TEXT NOT NULL,        -- the validated JSON
-    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE (analysis, response_id),
-    UNIQUE (analysis, version_id)
+-- Which record needs which analysis, and in which version (storage/marks.py): one per analysis x answer or page text.
+-- A record no longer needed keeps its mark and its outputs, out of every figure.
+CREATE TABLE IF NOT EXISTS marks (
+    id             INTEGER PRIMARY KEY,
+    analysis       TEXT NOT NULL,      -- analyses.name
+    answer_id      INTEGER REFERENCES answers(id) ON DELETE CASCADE,
+    text_id        INTEGER REFERENCES page_texts(id) ON DELETE CASCADE,
+    needed         INTEGER NOT NULL,   -- 1: the record counts and the wanted version's trigger selects it
+    wanted_version TEXT NOT NULL,      -- analyses.version the queue makes
+    pinned_version TEXT,               -- set by hand: the version whose output counts
+    request_id     INTEGER REFERENCES redo_requests(id),   -- of a past record: what asked for it
+    waits          INTEGER NOT NULL DEFAULT 0,   -- 1: nobody has said yes to it yet, on that request
+    collection_id  INTEGER NOT NULL,   -- the latest collection (its id) that asked for it: only a later one asks again
+    UNIQUE (analysis, answer_id),
+    UNIQUE (analysis, text_id),
+    CHECK ((answer_id IS NULL) <> (text_id IS NULL)),
+    CHECK (waits = 0 OR request_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS ix_marks_answer ON marks(answer_id);
+CREATE INDEX IF NOT EXISTS ix_marks_text ON marks(text_id);
+CREATE INDEX IF NOT EXISTS ix_marks_request ON marks(request_id);
+
+-- One validated reply per mark x version; the same version made again replaces it.
+CREATE TABLE IF NOT EXISTS outputs (
+    id            INTEGER PRIMARY KEY,
+    mark_id       INTEGER NOT NULL REFERENCES marks(id) ON DELETE CASCADE,
+    version       TEXT NOT NULL,       -- analyses.version that made it
+    light_version TEXT NOT NULL,       -- the light analysis it was made from
+    input_hash    TEXT NOT NULL,       -- of what its request was filled with (storage/marks.py, input_hash())
+    out_of_step   INTEGER NOT NULL DEFAULT 0,   -- 1: the record gives something else now
+    job_id        INTEGER NOT NULL REFERENCES jobs(id),
+    model         TEXT NOT NULL,
+    output        TEXT NOT NULL,       -- the validated JSON
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (mark_id, version)
 );
 
--- analysis_results.output flattened (llm/flatten.py): what the dashboard reads.
+-- outputs.output flattened (llm/flatten.py): what the dashboard reads.
 CREATE TABLE IF NOT EXISTS analysis_fields (
-    result_id   INTEGER NOT NULL REFERENCES analysis_results(id) ON DELETE CASCADE,
+    output_id   INTEGER NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
     record      TEXT NOT NULL,         -- top-level field of a list or object; '' for a top-level scalar
     position    INTEGER NOT NULL,      -- index (1…) in a top-level list of objects, else 0
     field       TEXT NOT NULL,         -- path inside the record, dots between levels
     n           INTEGER NOT NULL,      -- index (1…) in a list of scalars, else 0
     value       TEXT,
-    number      REAL,                  -- numbers and booleans (1 / 0)
-    PRIMARY KEY (result_id, record, position, field, n)
-);
-
--- False matches confirmed by hand (Data quality): in this item, the brand our text search found is something
--- else. The analyses only flag them (their false_match_field); a confirmation drops the brand from the item's mentions
--- in the figures, and an analysis result whose trigger brands found are all confirmed gets status `false_match`.
--- Keyed by the item, so it survives a re-analysis. item_id: a response id (answer) or a page version id (page).
-CREATE TABLE IF NOT EXISTS confirmed_false_matches (
-    item_type   TEXT NOT NULL,         -- answer | page
-    item_id     INTEGER NOT NULL,
-    brand       TEXT NOT NULL,
-    editor      TEXT NOT NULL,
-    at          TEXT NOT NULL,         -- UTC ISO 8601
-    PRIMARY KEY (item_type, item_id, brand)
+    PRIMARY KEY (output_id, record, position, field, n)
 );
 
 -- Indexes for the dashboard's queries (dashboard/queries/)
-CREATE INDEX IF NOT EXISTS ix_analysis_results_lookup ON analysis_results(analysis, item_type, status);
 CREATE INDEX IF NOT EXISTS ix_mentions_brand ON mentions(brand_id);
 
 -- The version of this schema the database has (storage/db.py, SCHEMA_VERSION): one row, written after the rest.
@@ -593,24 +621,87 @@ CREATE TABLE IF NOT EXISTS schema_version (
     version     INTEGER NOT NULL
 );
 
--- Every source with its answer, page, domain type, owner, page type and source facts: the light analyses joined.
--- The owner rule is the one in analysis/domains.owner(). A type that isn't declared has no role, and the group `other`.
+-- The views, dropped in the order they depend on each other.
+DROP VIEW IF EXISTS mark_states;
+DROP VIEW IF EXISTS current_outputs;
+DROP VIEW IF EXISTS mark_outputs;
+DROP VIEW IF EXISTS current_analyses;
 DROP VIEW IF EXISTS source_details;
+DROP VIEW IF EXISTS current_answers;
+
+-- The answers that count, one per reply that has been read, with the collection each belongs to: what the figures and
+-- the analyses read. The figures leave out the collections under way (ended_at IS NULL).
+CREATE VIEW current_answers AS
+SELECT a.id AS answer_id, r.id AS reply_id, c.id AS collection_id, c.provider, c.due_at, c.ended_at,
+       substr(c.due_at, 1, 10) AS collected_on, r.prompt_id, r.engine, r.location, a.has_answer, a.answer_md
+FROM replies r
+JOIN collections c ON c.id = r.collection_id
+JOIN answers a ON a.id = r.answer_id;
+
+-- Every source with its answer, page and light analysis: the site and the page as they were for that answer. Live: the
+-- brand's name and the type's group. The owner rule is the one in analysis/domains.owner(). A type that isn't declared
+-- has the group `other`.
 CREATE VIEW source_details AS
-SELECT s.id AS source_id, s.response_id, r.engine, u.provider, u.run_date,
+SELECT s.id AS source_id, s.answer_id, a.engine, a.provider, a.collected_on,
        s.role, s.marked, s.linked, s.rank, s.page_id,
-       p.url, p.domain, COALESCE(d.type, 'unclassified') AS domain_type, b.name AS domain_brand,
-       COALESCE(t.type_group, 'other') AS type_group, t.role AS domain_role,
-       CASE WHEN t.role = 'official' AND b.kind IN ('own', 'own_property') THEN 'ours'
-            WHEN t.role = 'official' AND b.kind = 'competitor' THEN 'competitor'
+       p.url, p.domain, w.site_type AS domain_type, b.name AS domain_brand, w.brand_kind,
+       COALESCE(t.type_group, 'other') AS type_group, w.site_role AS domain_role,
+       CASE WHEN w.site_role = 'official' AND w.brand_kind IN ('own', 'own_property') THEN 'ours'
+            WHEN w.site_role = 'official' AND w.brand_kind = 'competitor' THEN 'competitor'
             ELSE 'third_party' END AS owner,
-       f.page_type, sf.age_days, sf.organic_rank
+       l.page_type, l.age_days, l.text_id
 FROM sources s
-JOIN responses r ON r.id = s.response_id
-JOIN runs u ON u.id = r.run_id
+JOIN current_answers a ON a.answer_id = s.answer_id
 JOIN pages p ON p.id = s.page_id
-LEFT JOIN domains d ON d.domain = p.domain
-LEFT JOIN domain_types t ON t.type = COALESCE(d.type, 'unclassified')
-LEFT JOIN brands b ON b.id = d.brand_id
-LEFT JOIN page_facts f ON f.page_id = p.id
-LEFT JOIN source_facts sf ON sf.source_id = s.id;
+LEFT JOIN answer_sites w ON w.answer_id = s.answer_id AND w.domain = p.domain
+LEFT JOIN domain_types t ON t.type = w.site_type
+LEFT JOIN brands b ON b.id = w.brand_id
+LEFT JOIN source_light l ON l.source_id = s.id;
+
+-- Each analysis's current version: the one made current last.
+CREATE VIEW current_analyses AS
+SELECT a.name, a.version, a.current_since, a.config, a.prompt, a.schema, a.created_at
+FROM analyses a
+WHERE NOT EXISTS (SELECT 1 FROM analyses b WHERE b.name = a.name AND b.current_since > a.current_since);
+
+-- Per mark that has any, the output that would count: the pinned version's, else that of the version made current last.
+CREATE VIEW mark_outputs AS
+SELECT o.id AS output_id, o.mark_id, m.analysis, m.answer_id, m.text_id, m.needed, m.wanted_version, m.pinned_version,
+       o.version, o.light_version, o.out_of_step, o.job_id, o.model, o.output, o.created_at
+FROM marks m
+JOIN outputs o ON o.id = COALESCE(
+    (SELECT x.id FROM outputs x WHERE x.mark_id = m.id AND x.version = m.pinned_version),
+    (SELECT x.id FROM outputs x JOIN analyses v ON v.name = m.analysis AND v.version = x.version
+     WHERE x.mark_id = m.id ORDER BY v.current_since DESC LIMIT 1));
+
+-- The outputs that count, one per mark still needed: what the figures read.
+CREATE VIEW current_outputs AS
+SELECT output_id, mark_id, analysis, answer_id, text_id, wanted_version, pinned_version, version, light_version,
+       out_of_step, job_id, model, output, created_at
+FROM mark_outputs
+WHERE needed = 1;
+
+-- How far each mark is, for the queue, the captions, Data quality, the Pipeline page and the retries. state: of the
+-- version wanted; one made again by hand that failed is failed, and its earlier output still counts. output_id, version
+-- out_of_step and other_version (1: not the one wanted): of the output that counts, if any. It is found as mark_outputs
+-- finds it, not through that view: Postgres may join the two row by row when it has no statistics (after a load).
+CREATE VIEW mark_states AS
+SELECT m.id AS mark_id, m.analysis, m.answer_id, m.text_id, m.needed, m.wanted_version, m.pinned_version, m.request_id,
+       CASE WHEN m.needed = 0 THEN 'not needed'
+            WHEN j.status IN ('queued', 'running', 'waiting') THEN 'under way'
+            WHEN j.status = 'failed' THEN 'failed'
+            WHEN w.id IS NOT NULL THEN 'done'
+            WHEN m.waits = 1 AND r.declined_at IS NULL THEN 'waiting for OK'
+            WHEN m.waits = 1 THEN 'declined'
+            ELSE 'due' END AS state,
+       j.id AS job_id, j.status AS job_status, j.last_error AS reason, c.id AS output_id, c.version, c.out_of_step,
+       CASE WHEN c.version <> m.wanted_version THEN 1 ELSE 0 END AS other_version, r.declined_at
+FROM marks m
+LEFT JOIN jobs j ON j.task = CASE WHEN m.answer_id IS NULL THEN 'analyse_page' ELSE 'analyse_answer' END
+                AND j.item_key = CAST(m.id AS TEXT) AND j.version = m.wanted_version
+LEFT JOIN outputs w ON w.mark_id = m.id AND w.version = m.wanted_version
+LEFT JOIN outputs c ON m.needed = 1 AND c.id = COALESCE(
+    (SELECT x.id FROM outputs x WHERE x.mark_id = m.id AND x.version = m.pinned_version),
+    (SELECT x.id FROM outputs x JOIN analyses v ON v.name = m.analysis AND v.version = x.version
+     WHERE x.mark_id = m.id ORDER BY v.current_since DESC LIMIT 1))
+LEFT JOIN redo_requests r ON r.id = m.request_id;

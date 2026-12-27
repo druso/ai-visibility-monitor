@@ -4,6 +4,7 @@ defined. Run with: .venv/bin/pytest"""
 import json
 import re
 
+import builders
 import pytest
 
 import worlds
@@ -114,16 +115,14 @@ def test_a_stored_setting_of_an_older_core_does_no_harm(con, settings):
 
 @pytest.fixture
 def found(con, world):
-    """found(rows): what the analysis says of blog.example/weak, as (record, position, field, n, value, number), for the
-    test."""
+    """found(rows): what the analysis says of blog.example/weak, as (record, position, field, n, value)."""
     con.commit()
-    rid = con.execute("SELECT ar.id FROM analysis_results ar JOIN pages p ON p.current_version_id = ar.version_id "
-                      "WHERE ar.analysis = ? AND p.url_key = 'blog.example/weak'", (world.analysis,)).fetchone()[0]
+    rid = con.execute("SELECT o.output_id FROM current_outputs o JOIN pages p ON p.current_text_id = o.text_id "
+                      "WHERE o.analysis = ? AND p.url = 'https://blog.example/weak'", (world.analysis,)).fetchone()[0]
 
     def store(rows):
-        con.execute("DELETE FROM analysis_fields WHERE result_id = ?", (rid,))
-        con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value, number) VALUES "
-                        "(?, ?, ?, ?, ?, ?, ?)", [(rid, *row) for row in rows])
+        con.execute("DELETE FROM analysis_fields WHERE output_id = ?", (rid,))
+        builders.fields(con, rid, rows)
     yield store
     con.rollback()
 
@@ -153,7 +152,7 @@ def test_a_weak_value_may_be_no_text(con, world, settings, found, values, weak, 
     schema = json.dumps({"type": "object", "properties": {field: {"enum": values}}})
     report = {"headline": {"field": field, "value": values[-1] if weak else values[0], "weak": [weak]}}
     assert config_tables.report_problems(report, flatten.fields(json.loads(schema))) == []
-    con.execute("UPDATE analyses SET schema = ? WHERE name = ? AND is_current = 1", (schema, world.analysis))
+    con.execute("UPDATE analyses SET schema = ? WHERE name = ?", (schema, world.analysis))
     settings(f"report.{world.analysis}", report)
     found(flatten.flatten({field: weak}))
     (detail,) = lifted(con)
@@ -250,7 +249,7 @@ def test_a_perspective_outside_the_analysis_turns_its_rules_off(con, world):
 
 
 @pytest.mark.parametrize("change, why", [
-    ("UPDATE analyses SET is_current = 0", "there is no main analysis"),
+    ("DELETE FROM analyses", "there is no main analysis"),
     ("UPDATE analyses SET config = REPLACE(config, '\"page\"', '\"answer\"')", "doesn't read pages"),
     ("DELETE FROM settings WHERE key LIKE 'report.%'", "has no report settings")])
 def test_without_an_analysis_of_pages_its_rules_are_off(con, change, why):
@@ -268,10 +267,10 @@ def test_without_an_analysis_of_pages_its_rules_are_off(con, change, why):
 def test_evidence_lists_the_answers_and_what_they_cite(con, world):
     df, _ = fired(con)
     get = df[df["rule"] == "get_onto_page"].iloc[0]
-    ev = qa.evidence(con, get["response_ids"], get["page_id"], None)
+    ev = qa.evidence(con, get["answer_ids"], get["page_id"], None)
     assert len(ev) == 2 and set(ev["url"]) == {"https://guide.example/rival"}
     own = df[df["rule"] == "own_the_source"].iloc[0]
-    assert set(qa.evidence(con, own["response_ids"])["brands"]) == {world.us}
+    assert set(qa.evidence(con, own["answer_ids"])["brands"]) == {world.us}
 
 
 def test_every_rule_is_defined():
@@ -302,11 +301,10 @@ def test_patterns_are_tested_before_saving(con, world):
 def test_brand_candidates_come_from_the_declared_field(con, world, settings):
     """The first world's report names one, the second's doesn't; whatever a result holds under that name."""
     con.commit()
-    for item in ("page", "answer"):
-        rid = con.execute("SELECT MIN(id) FROM analysis_results WHERE item_type = ?", (item,)).fetchone()[0]
+    for column in ("text_id", "answer_id"):
+        rid = con.execute(f"SELECT MIN(output_id) FROM current_outputs WHERE {column} IS NOT NULL").fetchone()[0]
         for n, name in enumerate(("Bramble Hollow", world.rival, "Bramble Hollow "), 1):
-            con.execute("INSERT INTO analysis_fields (result_id, record, position, field, n, value) VALUES "
-                        "(?, 'missed_brands', 0, '', ?, ?)", (rid, n, name))
+            builders.fields(con, rid, [("missed_brands", 0, "", n, name)])
     try:
         assert re.search(qc.suggest_pattern("Glass Dome"), "the glass  dome")
         declared = config_tables.setting(con, f"report.{world.analysis}")
@@ -335,10 +333,12 @@ def test_unlabelled_domains_and_prompts(con, world):
 
 def test_data_quality_reads(con, world):
     by = qq.answers_by_engine(con, F).set_index("engine")
-    assert by.loc["google_ai_overview", "done"] == 2 and by.loc["google_ai_overview", "no source"] == 2
+    assert by.loc["google_ai_overview", "answered"] == 2 and by.loc["google_ai_overview", "no source"] == 2
     fm = qq.false_matches(con, F).set_index("brand")
     assert fm.loc[world.rival, "found"] == 3 and fm["flagged"].sum() == 0 and fm["confirmed"].sum() == 0
     assert qq.false_match_flags(con, F).empty
     s = qq.scraping(con)
     assert world.our_site in set(s["domain"]) and "gone 1" in s.set_index("domain").loc[world.our_site, "statuses"]
-    assert qq.evaluation(con).empty and qq.llm_jobs(con)["jobs"].sum() == 1   # the fixture's one job
+    far = qq.llm_marks(con)
+    assert qq.evaluation(con).empty and dict(far.groupby("state")["records"].sum()) == {
+        "done": 1 + 3, "due": 3}

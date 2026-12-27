@@ -4,6 +4,7 @@ analysis. Each must show an empty state, never an exception.
 Run with: .venv/bin/pytest"""
 import asyncio
 
+import builders
 import pytest
 import streamlit as st
 from mcp.client.client import Client
@@ -21,18 +22,16 @@ PERSPECTIVES = [None, "Orchard Hall"]
 
 @pytest.fixture(scope="module", params=["no analysis", "analysis"])
 def path(tmp_path_factory, request):
-    """Seeded configuration, one run of queued jobs (a provider that refused every submit), nothing else; with the
+    """Seeded configuration, one collection whose questions all failed, nothing else; with the
     test analysis loaded or none."""
     p = tmp_path_factory.mktemp("empty") / "empty.db"
     con = db.connect(p)
     db.seed(con)
     if request.param == "analysis":
         analyse.sync_definitions(con)
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at, status) "
-                      "VALUES ('2026-11-02', 'oxylabs', '2026-11-02', 'partial') RETURNING id").fetchone()[0]
-    for (pid,) in con.execute("SELECT id FROM prompts").fetchall():
-        con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no) "
-                    "VALUES (?, ?, 'chatgpt', 'US', 1)", (run, pid))
+    run = builders.collection(con)
+    for (number,) in con.execute("SELECT number FROM prompts").fetchall():
+        builders.reply(con, run, number, status="failed", attempts=5)
     con.commit()
     assert bool(con.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]) == (request.param == "analysis")
     con.close()
@@ -65,7 +64,7 @@ def test_every_page_renders(path, view, perspective, tmp_path, monkeypatch):
 def calls():
     out = [("get_overview", {}), ("list_prompts", {}), ("list_brands", {}), ("get_definitions", {}),
            ("get_analysis", {}), ("search_answers", {"query": "Orchard Hall"}), ("get_page", {"page_id": 1}),
-           ("get_answer", {"response_id": 1})]
+           ("get_answer", {"answer_id": 1})]
     for p in PERSPECTIVES:
         extra = {"perspective": p} if p else {}
         out += [("get_metric", {"metric": k, "mode": mode, **extra}) for k in m.METRICS for mode in ("window", "trend")]

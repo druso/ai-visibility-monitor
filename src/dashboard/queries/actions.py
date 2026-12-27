@@ -13,7 +13,7 @@ party's. An action is a dict:
 - weight × influence × gap × lever = score: the mean weight of the target prompts; reach: the answers behind the
   action ÷ the window's answers (so a page used across many prompts outranks one used by a single prompt's answers,
   and page and prompt rules compare); the brand gap; the rule's lever weight;
-- prompts (target prompt numbers), engines, response_ids (the answers behind it), answers (their count).
+- prompts (target prompt numbers), engines, answer_ids (the answers behind it), answers (their count).
 """
 import hashlib
 import json
@@ -26,7 +26,7 @@ from dashboard.queries import frame
 from dashboard.queries import metrics as m
 from dashboard.queries import seo
 from llm import flatten
-from storage import config_tables
+from storage import config_tables, schedule
 
 BROKEN = ("gone", "failed", "blocked")
 TYPES = ("earned", "refresh", "publish", "competitor_copy")
@@ -80,7 +80,7 @@ def page_analysis(con, f):
     report, None). (None, {}, why) when it doesn't apply to pages, has no report settings, or is not about the
     perspective's brand (its figures would be another brand's). f None: no perspective."""
     name = config_tables.main_analysis(con)
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone()
+    row = con.execute("SELECT config FROM current_analyses WHERE name = ?", (name,)).fetchone()
     if not row:
         return None, {}, "there is no main analysis (Configuration › Analyses)"
     if "page" not in json.loads(row[0]).get("applies_to", []):
@@ -141,8 +141,6 @@ class Context:
     def __init__(self, con, f):
         self.con, self.f = con, f
         self.s = config_tables.actions_settings(con)
-        brands = config_tables.brands(con)
-        self.kinds = {b["name"]: b["kind"] for b in brands}
         self.answers = m.answers(con, f)
         weights = dict(con.execute("SELECT id, weight FROM prompts").fetchall())
         self.answers["weight"] = self.answers["prompt_id"].map(weights).fillna(1.0)
@@ -150,70 +148,69 @@ class Context:
         self.uses = self._uses()
         self.pages = self._pages()
         self.hits = m.hits(con, f)
-        vids = sorted({int(v) for v in self.uses["version_id"].dropna()})
-        self.named = m.page_mentions(con, vids).sort_values("first_pos", kind="stable")   # false matches left out
-        self.versions = frame(con, "SELECT v.id AS version_id, v.title, v.published, v.modified, f.page_type, "
-                                   "f.words, f.question_headings FROM page_versions v LEFT JOIN page_facts f "
-                                   f"ON f.version_id = v.id WHERE v.id IN ({_in(vids)})", vids) \
-            .drop_duplicates("version_id").set_index("version_id")
+        vids = sorted({int(v) for v in self.pages["text_id"].dropna()})
+        self.named = m.page_mentions(con, vids).sort_values("first_pos", kind="stable")
+        types = self.pages[self.pages["text_id"].notna()].drop_duplicates("text_id").set_index("text_id")["page_type"]
+        self.versions = frame(con, "SELECT v.id AS text_id, v.title, v.published, v.modified, l.words, "
+                                   "l.question_headings FROM page_texts v JOIN text_light l ON l.text_id = v.id "
+                                   f"WHERE v.id IN ({_in(vids)})", vids).set_index("text_id").join(types)
         self.analysis, self.report, _ = page_analysis(con, f)
         self.declared = _declared(con, self.analysis, self.report)
         self.fields = self._fields(vids) if self.analysis else pd.DataFrame(
-            columns=["version_id", "record", "position", "field", "value"])
+            columns=["text_id", "record", "position", "field", "value"])
 
     def _uses(self):
-        """Cited sources of the window's answers, with the page they resolve to (an alias's target): response_id,
-        engine, page_id, url, status, last_error, version_id, prompt_id, number; and the site as cited: domain,
+        """Cited sources of the window's answers, with the page they resolve to (an alias's target): answer_id,
+        engine, page_id, url, status, last_error, prompt_id, number; and the site as cited: domain,
         domain_role, domain_brand, owner (metrics.site_owner()), our_reseller (a site reselling us)."""
         sql, params = m.base_sql(self.f, 0)
         u = frame(self.con,
-                  "SELECT d.response_id, d.engine, t.id AS page_id, t.url, d.domain, d.domain_role, d.domain_brand, "
-                  "d.owner, t.status, t.last_error, t.current_version_id AS version_id FROM source_details d "
+                  "SELECT d.answer_id, d.engine, t.id AS page_id, t.url, d.domain, d.domain_role, d.domain_brand, "
+                  "d.brand_kind, d.owner, t.status, t.last_error FROM source_details d "
                   "JOIN pages p ON p.id = d.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
-                  f"WHERE d.role = 'cited' AND d.response_id IN (SELECT response_id FROM ({sql}) b)", params)
+                  f"WHERE d.role = 'cited' AND d.answer_id IN (SELECT answer_id FROM ({sql}) b)", params)
         u["owner"] = m.site_owner(self.f, u["owner"], u["domain_brand"])
         u["our_reseller"] = self._resells_us(u)
-        return u.merge(self.answers[["response_id", "prompt_id", "number"]], on="response_id")
+        return u.merge(self.answers[["answer_id", "prompt_id", "number"]], on="answer_id")
 
     def _pages(self):
         """The same sources for the rules about a page: the site is the page's own (metrics.page_sites()), whatever
-        address was cited."""
-        site = ["domain", "domain_role", "domain_brand", "owner"]
+        address was cited, with the text it was read with (text_id) and its page_type."""
+        site = ["domain", "domain_role", "domain_brand", "brand_kind", "owner"]
         p = self.uses.drop(columns=site).merge(
-            m.page_sites(self.con, self.f, self.uses["page_id"])[["page_id", *site]], on="page_id")
+            m.page_sites(self.con, self.f)[["page_id", *site, "text_id", "page_type"]], on="page_id")
         return p.assign(our_reseller=self._resells_us(p))
 
     def _resells_us(self, u):
-        brand = u["domain_brand"]
-        return (u["domain_role"] == "reseller") & m.is_ours(self.f, brand, brand.map(self.kinds))
+        return (u["domain_role"] == "reseller") & m.is_ours(self.f, u["domain_brand"], u["brand_kind"])
 
     def _fields(self, vids):
-        return frame(self.con, "SELECT ar.version_id, af.record, af.position, af.field, af.value FROM analysis_results "
-                               "ar JOIN analysis_fields af ON af.result_id = ar.id WHERE ar.analysis = ? AND "
-                               f"ar.item_type = 'page' AND ar.status = 'ok' AND ar.version_id IN ({_in(vids)})",
+        return frame(self.con, "SELECT o.text_id, af.record, af.position, af.field, af.value FROM current_outputs o "
+                               "JOIN analysis_fields af ON af.output_id = o.output_id WHERE o.analysis = ? "
+                               f"AND o.text_id IN ({_in(vids)})",
                      [self.analysis, *vids])
 
     # ---- helpers for the rules
 
     def by_page(self, u):
-        """Sources grouped per page: page_id, url, domain, version_id, status, last_error, answers, response_ids."""
+        """Sources grouped per page: page_id, url, domain, text_id, status, last_error, answers, answer_ids."""
         if u.empty:
-            return pd.DataFrame(columns=["page_id", "url", "domain", "version_id", "status", "last_error", "answers",
-                                         "response_ids"])
+            return pd.DataFrame(columns=["page_id", "url", "domain", "text_id", "status", "last_error", "answers",
+                                         "answer_ids"])
         return u.groupby("page_id").agg(
-            url=("url", "first"), domain=("domain", "first"), version_id=("version_id", "first"),
-            status=("status", "first"), last_error=("last_error", "first"), answers=("response_id", "nunique"),
-            response_ids=("response_id", lambda r: sorted(set(r)))).reset_index()
+            url=("url", "first"), domain=("domain", "first"), text_id=("text_id", "first"),
+            status=("status", "first"), last_error=("last_error", "first"), answers=("answer_id", "nunique"),
+            answer_ids=("answer_id", lambda r: sorted(set(r)))).reset_index()
 
     def brands_on(self, vid):
-        return self.named[self.named["version_id"] == vid]
+        return self.named[self.named["text_id"] == vid]
 
     def names_us(self, vid):
         b = self.brands_on(vid)
         return bool(m.is_ours(self.f, b["brand"], b["kind"]).any())
 
     def page_field(self, vid, record, field):
-        r = self.fields[(self.fields["version_id"] == vid) & (self.fields["record"] == record)
+        r = self.fields[(self.fields["text_id"] == vid) & (self.fields["record"] == record)
                         & (self.fields["field"] == field)]
         return r["value"].tolist()
 
@@ -229,8 +226,8 @@ class Context:
             "names " + ", ".join(named[:5]) + (" …" if len(named) > 5 else "") if named else "names no tracked brand")
             if x)
 
-    def action(self, key, subject, subject_key, title, response_ids, gap, detail, type_, facts="", **extra):
-        ans = self.answers[self.answers["response_id"].isin(response_ids)]
+    def action(self, key, subject, subject_key, title, answer_ids, gap, detail, type_, facts="", **extra):
+        ans = self.answers[self.answers["answer_id"].isin(answer_ids)]
         prompts = sorted(set(ans["prompt_id"]))
         weight = float(self.answers.drop_duplicates("prompt_id").set_index("prompt_id").loc[prompts, "weight"].mean()) \
             if prompts else 1.0
@@ -241,13 +238,13 @@ class Context:
                 "weight": round(weight, 3), "influence": round(influence, 3), "gap": round(gap, 3), "lever": lever,
                 "score": round(weight * influence * gap * lever, 4),
                 "prompts": sorted(int(n) for n in set(ans["number"])), "engines": sorted(set(ans["engine"])),
-                "response_ids": [int(r) for r in sorted(set(ans["response_id"]))], "answers": len(ans),
+                "answer_ids": [int(r) for r in sorted(set(ans["answer_id"]))], "answers": len(ans),
                 "page_id": None, "url": None, "domain": None, "prompt_id": None, "number": None, "engine": None,
                 **extra}
 
     def page_action(self, key, p, title, gap, detail, type_):
-        return self.action(key, "page", p["url"], title, p["response_ids"], gap, detail, type_,
-                           facts=self.facts(p["version_id"]), page_id=int(p["page_id"]), url=p["url"],
+        return self.action(key, "page", p["url"], title, p["answer_ids"], gap, detail, type_,
+                           facts=self.facts(p["text_id"]), page_id=int(p["page_id"]), url=p["url"],
                            domain=p["domain"])
 
     def third_party_pages(self, skip=()):
@@ -256,13 +253,13 @@ class Context:
         u = self.pages[(self.pages["owner"] == "third_party") & ~self.pages["domain_role"].isin(skip)
                        & ~self.pages["our_reseller"]]
         g = self.by_page(u)
-        return g[(g["answers"] >= self.s["min_answers"]) & g["version_id"].notna()]
+        return g[(g["answers"] >= self.s["min_answers"]) & g["text_id"].notna()]
 
     def first_named(self):
-        """{response_id: the first tracked brand named, other than us} and the answers naming us."""
+        """{answer_id: the first tracked brand named, other than us} and the answers naming us."""
         h = self.hits[self.hits["kind"] != "us"]
-        first = dict(zip(*h.loc[h["first_pos"] == 1, ["response_id", "brand"]].T.values)) if len(h) else {}
-        return first, set(self.hits.loc[self.hits["kind"] == "us", "response_id"])
+        first = dict(zip(*h.loc[h["first_pos"] == 1, ["answer_id", "brand"]].T.values)) if len(h) else {}
+        return first, set(self.hits.loc[self.hits["kind"] == "us", "answer_id"])
 
 
 def _dated(v):
@@ -284,9 +281,9 @@ def _us_label(ctx):
 def get_onto_page(ctx):
     out = []
     for _, p in ctx.third_party_pages(skip=NOT_REACHABLE).iterrows():
-        if ctx.names_us(p["version_id"]):
+        if ctx.names_us(p["text_id"]):
             continue
-        b = ctx.brands_on(p["version_id"])
+        b = ctx.brands_on(p["text_id"])
         comp = b.loc[b["kind"] == "competitor", "brand"].tolist()
         out.append(ctx.page_action(
             "get_onto_page", p, f"Get onto {p['domain']}",
@@ -303,8 +300,8 @@ def lift_on_page(ctx):
         return []
     out = []
     for _, p in ctx.third_party_pages().iterrows():
-        value = next((v for v in ctx.page_field(p["version_id"], head["record"], head["field"]) if v in weak), None)
-        if value is not None and ctx.names_us(p["version_id"]):
+        value = next((v for v in ctx.page_field(p["text_id"], head["record"], head["field"]) if v in weak), None)
+        if value is not None and ctx.names_us(p["text_id"]):
             out.append(ctx.page_action(
                 "lift_on_page", p, f"Lift us on {p['domain']}", WEAK_GAP,
                 f"Used by {_answers(p['answers'])}; names us only weakly ({head['name']} = {value}).", "earned"))
@@ -318,7 +315,7 @@ def counter_risk(ctx):
     enum, quote = r["enum"], ctx.report["risks"].get("quote")
     out = []
     for _, p in ctx.third_party_pages().iterrows():
-        rows = ctx.fields[(ctx.fields["version_id"] == p["version_id"]) & (ctx.fields["record"] == r["record"])]
+        rows = ctx.fields[(ctx.fields["text_id"] == p["text_id"]) & (ctx.fields["record"] == r["record"])]
         items = rows.pivot_table(index="position", columns="field", values="value", aggfunc="first")
         if enum not in items:   # none listed, or read by a version with another schema
             continue
@@ -334,7 +331,7 @@ def counter_risk(ctx):
 def displace_competitor(ctx):
     first, named_us = ctx.first_named()
     u = ctx.pages[ctx.pages["owner"] == "competitor"]
-    u = u[[first.get(r) == b and r not in named_us for r, b in zip(u["response_id"], u["domain_brand"])]]
+    u = u[[first.get(r) == b and r not in named_us for r, b in zip(u["answer_id"], u["domain_brand"])]]
     out = []
     for _, p in ctx.by_page(u).iterrows():
         if p["answers"] < ctx.s["min_answers"]:
@@ -350,11 +347,11 @@ def displace_competitor(ctx):
 @rule("own_the_source")
 def own_the_source(ctx):
     _, named_us = ctx.first_named()
-    cited = set(ctx.uses.loc[ctx.uses["owner"] == "ours", "response_id"])   # as cited: the domain citation rate's
+    cited = set(ctx.uses.loc[ctx.uses["owner"] == "ours", "answer_id"])   # as cited: the domain citation rate's
     ours = ctx.pages[ctx.pages["owner"] == "ours"]
     out = []
-    a = ctx.answers.assign(named=ctx.answers["response_id"].isin(named_us),
-                           cited=ctx.answers["response_id"].isin(cited))
+    a = ctx.answers.assign(named=ctx.answers["answer_id"].isin(named_us),
+                           cited=ctx.answers["answer_id"].isin(cited))
     for (pid, engine), g in a.groupby(["prompt_id", "engine"]):
         if g["named"].sum() < ctx.s["min_answers"] or 2 * g["named"].sum() < len(g) or g["cited"].any():
             continue
@@ -362,7 +359,7 @@ def own_the_source(ctx):
         number = int(g["number"].iloc[0])
         out.append(ctx.action(
             "own_the_source", "prompt", f"{pid}|{engine}", f"#{number} on {engine}: make our site the source",
-            g["response_id"].tolist(), 1.0,
+            g["answer_id"].tolist(), 1.0,
             f"Names {_us_label(ctx)} in {int(g['named'].sum())} of {len(g)} answers, cites none of our sites"
             + (f"; cited for this prompt on {', '.join(sorted(set(elsewhere['engine'])))}: "
                + ", ".join(sorted(set(elsewhere["url"]))[:3]) if len(elsewhere) else "") + ".",
@@ -377,13 +374,13 @@ def strengthen_page(ctx):
     cutoff = (date.fromisoformat(ctx.f.window.end) - timedelta(days=round(ctx.s["stale_months"] * 30.44))).isoformat()
     out = []
     for _, p in ctx.by_page(ctx.pages[ctx.pages["owner"] == "ours"]).iterrows():
-        vid = p["version_id"]
+        vid = p["text_id"]
         if pd.isna(vid) or int(vid) not in ctx.versions.index:
             continue
         v = ctx.versions.loc[int(vid)]
         reasons, missing = [], []
         if st:
-            rows = ctx.fields[(ctx.fields["version_id"] == vid) & (ctx.fields["record"] == st["record"])
+            rows = ctx.fields[(ctx.fields["text_id"] == vid) & (ctx.fields["record"] == st["record"])
                               & ctx.fields["field"].str.endswith(f".{st['enum']}")]
             missing = sorted(f"{x.split('.')[0]} ({val})" for x, val in zip(rows["field"], rows["value"])
                              if val in weak)
@@ -414,7 +411,7 @@ def seo_gap(ctx):
     if ctx.f.engines is not None and seo.ENGINE not in ctx.f.engines:
         return []
     s = seo.searches(ctx.con, ctx.f, ctx.s["organic_top"])
-    s = s[s["response_id"].isin(ctx.answers["response_id"])]   # answered, non-branded (the perspective's)
+    s = s[s["answer_id"].isin(ctx.answers["answer_id"])]   # answered, non-branded (the perspective's)
     out = []
     for pid, g in s.groupby("prompt_id"):
         ranks = int((g["in_top"] & ~g["cited"]).sum())
@@ -424,7 +421,7 @@ def seo_gap(ctx):
         number = int(g["number"].iloc[0])
         what = "ranks on Google, not cited in the AI Overview" if ranks >= cited else "cited, not ranking on Google"
         out.append(ctx.action(
-            "seo_gap", "prompt", f"{pid}|{seo.ENGINE}", f"#{number}: {what}", g["response_id"].tolist(), 1.0,
+            "seo_gap", "prompt", f"{pid}|{seo.ENGINE}", f"#{number}: {what}", g["answer_id"].tolist(), 1.0,
             f"Of {len(g)} AI Overviews: {ranks} with our site in the organic top {ctx.s['organic_top']} but not "
             f"cited, {cited} citing us while we don't rank.", "refresh", prompt_id=int(pid),
             number=number, engine=seo.ENGINE, facts=ctx.texts.get(pid, "")))
@@ -436,7 +433,7 @@ def reseller_cited(ctx):
     u = ctx.uses[ctx.uses["our_reseller"]]
     out = []
     for domain, g in u.groupby("domain"):
-        ids = sorted(set(g["response_id"]))
+        ids = sorted(set(g["answer_id"]))
         out.append(ctx.action(
             "reseller_cited", "domain", domain, f"Reseller cited: {domain}", ids, 1.0,
             f"Resells {', '.join(sorted(set(g['domain_brand'])))}; used by {len(ids)} answers: "
@@ -447,7 +444,7 @@ def reseller_cited(ctx):
 # ---- The list -------------------------------------------------------------------------------------------------------
 
 COLUMNS = ["id", "rule", "type", "subject", "title", "detail", "facts", "score", "weight", "influence", "gap", "lever",
-           "prompts", "engines", "answers", "response_ids", "page_id", "url", "domain", "prompt_id", "number", "engine"]
+           "prompts", "engines", "answers", "answer_ids", "page_id", "url", "domain", "prompt_id", "number", "engine"]
 
 
 def actions(con, f):
@@ -462,28 +459,28 @@ def actions(con, f):
     return df
 
 
-def evidence(con, response_ids, page_id=None, domain=None):
-    """The answers behind an action: response_id, run_date, engine, number, prompt, brands (in order), and for a page
+def evidence(con, answer_ids, page_id=None, domain=None):
+    """The answers behind an action: answer_id, collected_on, engine, number, prompt, brands (in order), and for a page
     or domain subject the answer text the engine attributes to it (`backs`) and the URL cited."""
-    ids = [int(r) for r in response_ids]
+    ids = [int(r) for r in answer_ids]
     page_id = None if page_id is None or pd.isna(page_id) else int(page_id)
     domain = None if domain is None or pd.isna(domain) else domain
-    df = frame(con, "SELECT r.id AS response_id, u.run_date, r.engine, p.number, p.text AS prompt FROM responses r "
-                    "JOIN runs u ON u.id = r.run_id JOIN prompts p ON p.id = r.prompt_id "
-                    f"WHERE r.id IN ({_in(ids)}) ORDER BY u.run_date DESC, r.engine, p.number", ids)
-    named = frame(con, "SELECT m.response_id, b.name FROM mentions m JOIN brands b ON b.id = m.brand_id "
-                       f"WHERE m.response_id IN ({_in(ids)}) ORDER BY m.response_id, m.first_pos", ids)
-    order = named.groupby("response_id")["name"].agg(", ".join) if len(named) else pd.Series(dtype=str)
-    df["brands"] = df["response_id"].map(order).fillna("")
+    df = frame(con, "SELECT a.answer_id, a.due_at AS collected_on, a.engine, p.number, p.text AS prompt "
+                    "FROM current_answers a JOIN prompts p ON p.id = a.prompt_id "
+                    f"WHERE a.answer_id IN ({_in(ids)}) ORDER BY a.due_at DESC, a.engine, p.number", ids)
+    df["collected_on"] = df["collected_on"].map(schedule.shown(con))
+    named = frame(con, "SELECT m.answer_id, b.name FROM mentions m JOIN brands b ON b.id = m.brand_id "
+                       f"WHERE m.answer_id IN ({_in(ids)}) ORDER BY m.answer_id, m.first_pos", ids)
+    order = named.groupby("answer_id")["name"].agg(", ".join) if len(named) else pd.Series(dtype=str)
+    df["brands"] = df["answer_id"].map(order).fillna("")
     if page_id is None and domain is None:
         return df
     where = ("COALESCE(pg.alias_of, pg.id) = ?", page_id) if page_id is not None else ("pg.domain = ?", domain)
-    src = frame(con, "SELECT s.response_id, COALESCE(su.url, pg.url) AS url, q.text FROM sources s "
+    src = frame(con, "SELECT s.answer_id, s.url, q.text FROM sources s "
                      "JOIN pages pg ON pg.id = s.page_id "
-                     "LEFT JOIN source_urls su ON su.source_id = s.id AND su.position = 1 "
                      "LEFT JOIN quotes q ON q.source_id = s.id AND q.kind = 'answer' "
-                     f"WHERE {where[0]} AND s.role = 'cited' AND s.response_id IN ({_in(ids)})",
+                     f"WHERE {where[0]} AND s.role = 'cited' AND s.answer_id IN ({_in(ids)})",
                 [where[1], *ids])
-    g = src.groupby("response_id").agg(url=("url", "first"),
+    g = src.groupby("answer_id").agg(url=("url", "first"),
                                        backs=("text", lambda t: " … ".join(x for x in t if isinstance(x, str) and x)))
-    return df.merge(g, left_on="response_id", right_index=True, how="left")
+    return df.merge(g, left_on="answer_id", right_index=True, how="left")

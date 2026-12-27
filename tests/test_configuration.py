@@ -75,6 +75,14 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("scraper:\n  site_methods: {redit: oxylabs}\n", "unknown scraper.site_methods entry 'redit'"),
     ("scraper:\n  site_methods: {reddit: on}\n", "scraper.site_methods.reddit must be one of oxylabs, off"),
     ("scraper:\n  domain_routes: {hard.example: js}\n", "scraper.domain_routes must map each domain to one of direct"),
+    *[(f"scraper:\n  refetch_days: {v}\n", "scraper.refetch_days must be a whole number of days from 1, or never")
+      for v in (0, -7, 2.5, "monthly", "yes", "'30'", "30 days")],
+    *[(f"scraper:\n  refetch_domains: {{news.example: {v}}}\n",
+       "scraper.refetch_domains.news.example must be a whole number of days from 1, or never")
+      for v in (0, 2.5, "weekly", "null")],
+    ("scraper:\n  refetch_domains: 7\n", "scraper.refetch_domains must map each domain"),
+    *[(f"scraper:\n  refetch_domains: {{{d}: 7}}\n", "is not a domain in small letters, without www.") for d in
+      ("www.news.example", "News.example", "'https://news.example/'", "news")],
     ("domain_types: [dealer]\n", "domain_types must be a mapping"),
     ("domain_types:\n  dealer: commerce\n", "domain_types.dealer must be a mapping of group"),
     ("domain_types:\n  dealer: {groups: commerce}\n", "domain_types.dealer must be a mapping of group"),
@@ -92,8 +100,12 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("page_words:\n  product_schemas: [vehicle]\n", "is not a schema.org type"),
     ("page_words:\n  listing_nouns: [on]\n", "True is not a word or two"),
     ("schedule: 7\n", "schedule must be a mapping"),
-    *[(f"schedule:\n  collect_every_s: {v}\n", "schedule.collect_every_s must be whole days in seconds, 1 to 60 days")
-      for v in (43_200, 129_600, 0, -86_400, 61 * 86_400, "weekly", "true")],   # half a day, a day and a half, ...
+    *[(f"schedule:\n  every: {v}\n", "schedule.every must be a whole number of hours or days, at least 1 hour, with its "
+                                      "unit: 6 hours, 7 days") for v in ("30 minutes", 0, 7, "0 days", "weekly", "null")],
+    *[(f"schedule:\n  start: {v}\n", "schedule.start must be a date and time, UTC unless it says otherwise: 2027-01-04T")
+      for v in ("2027-01-04", "monday", 5)],
+    ("schedule:\n  collect_every_s: 604800\n", "schedule.collect_every_s is not a setting: use schedule.every, a number "
+                                               "of hours or days (every: 7 days)"),
     ("scraper:\n  site_methods: {youtube: oxylab}\n", "scraper.site_methods.youtube must be one of oxylabs, off"),
     ("locations: [GB, DE]\n", "locations takes one country: the figures would add up several"),
     ("locations: US\n", "locations"),
@@ -106,10 +118,9 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("scraper:\n  timeout_s: 0\n", "scraper.timeout_s must be a number above 0"),
     ("scraper:\n  max_bytes: 1.5\n", "scraper.max_bytes must be a whole number"),
     ("tick:\n  llm_drain_s: -1\n", "tick.llm_drain_s must be a number, 0 or more"),
-    ("tasks:\n  analyse_page:\n    priority: 1.5\n", "tasks.analyse_page.priority must be a whole number"),
-    ("tasks:\n  analyse_page:\n    priority: 3000000000\n", "tasks.analyse_page.priority must be a whole number"),
+    ("tasks:\n  analyse_page:\n    priority: 1\n", "unknown tasks.analyse_page entry 'priority'"),
     ("scraper:\n  workers: many\n", "scraper.workers"),
-    ("schedule:\n  every: 3\n", "unknown schedule entry 'every'"),
+    ("schedule:\n  weekday: monday\n", "unknown schedule entry 'weekday'"),
     ("scraper:\n  since: last week\n", "scraper.since"),
     ("tasks:\n  analyse_page:\n    mode: slow\n", "tasks.analyse_page.mode"),
     ("tasks:\n  analyse_page:\n    max_attempts: 0\n", "tasks.analyse_page.max_attempts"),
@@ -122,13 +133,25 @@ def test_a_bad_setting_is_named_and_keeps_the_cores_value(tmp_path, text, messag
     assert target == settings()
 
 
-def test_fractions_of_a_second_and_a_priority_below_0(tmp_path):
+def test_when_pages_are_fetched_again(tmp_path):
+    target = settings()
+    assert (target["SCRAPER"]["refetch_days"], target["SCRAPER"]["refetch_domains"]) == (None, {})   # never
+    assert not problems(tmp_path, "scraper:\n  refetch_days: 30\n  refetch_domains: {news.example: 7, "
+                                  "archive.example: never}\n", target)
+    assert target["SCRAPER"]["refetch_days"] == 30
+    assert target["SCRAPER"]["refetch_domains"] == {"news.example": 7, "archive.example": "never"}
+    for never in ("", "never", "null"):
+        assert not problems(tmp_path, f"scraper:\n  refetch_days: {never}\n", target)
+        assert config.refetch_after(target["SCRAPER"]["refetch_days"]) is None
+
+
+def test_fractions_of_a_second(tmp_path):
     target = settings()
     assert not problems(tmp_path, "scraper: {timeout_s: 7.5, oxylabs_timeout_s: 0.5}\n"
                                   "llm_sync: {rate_waits: [0.5, 2]}\ntick: {time_budget_s: 90.5}\n"
-                                  "tasks:\n  analyse_page: {backoff_s: 0.5, priority: -1}\n", target)
+                                  "tasks:\n  analyse_page: {backoff_s: 0.5}\n", target)
     assert target["SCRAPER"]["timeout_s"] == 7.5 and target["LLM_SYNC"]["rate_waits"] == [0.5, 2]
-    assert target["TASKS"]["analyse_page"]["priority"] == -1
+    assert target["TASKS"]["analyse_page"]["backoff_s"] == 0.5
 
 
 def test_every_problem_is_returned_and_the_good_settings_applied(tmp_path):
@@ -150,11 +173,15 @@ def test_a_service_stops_at_its_start_naming_every_problem(tmp_path, script):
     assert "unknown setting 'location'" in error and "unknown engine 'gemni'" in error
 
 
-@pytest.mark.parametrize("days", [1, 7, 60])
-def test_the_collection_interval_is_whole_days(tmp_path, days):
+@pytest.mark.parametrize("start", ["2027-01-04T17:45:00+00:00", "2027-01-04 17:45:00", "'2027-01-04 17:45'",
+                                   "2027-01-04T18:45:00+01:00"])
+def test_the_schedule_takes_an_interval_and_a_start(tmp_path, start):
     target = settings()
-    config.apply_settings(write(tmp_path, f"schedule:\n  collect_every_s: {days * 86_400}\n"), target)
-    assert target["SCHEDULE"]["collect_every_s"] == days * 86_400
+    assert not problems(tmp_path, "schedule:\n  every: 36 hours\n", target)
+    assert target["SCHEDULE"] == {"every": "36 hours", "start": None}
+    assert not problems(tmp_path, f"schedule:\n  start: {start}\n", target)
+    assert config.moment(target["SCHEDULE"]["start"]).isoformat() == "2027-01-04T17:45:00+00:00"
+    assert not problems(tmp_path, "schedule:\n  start: null\n", target)
 
 
 def test_site_methods_merge_site_by_site(tmp_path):

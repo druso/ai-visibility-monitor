@@ -20,7 +20,7 @@ def render(f):
     names = sorted(set(c.q(qa.analyses)["name"]))
     if len(names) < 2:
         st.info("Only one LLM analysis: a second one (another folder of analyses/, e.g. the same questions on another "
-                "model) switched on for some prompts and backfilled makes this page useful.")
+                "model) switched on for some prompts makes this page useful, from the next collection on.")
         return
     main = c.q(config_tables.main_analysis)
     first = sorted(names, key=lambda n: n != main)
@@ -34,7 +34,7 @@ def render(f):
                                format_func=lambda e: e or "all", disabled=item_type == "page")
     items, fields, others, table = c.q(qcmp.summary, f, a, b, item_type, engine if item_type == "answer" else None)
     st.caption(f"{f.window.label} · {f.provider} · all prompts · the {len(items)} {item_type}s both analyses read "
-               "(status ok, current versions). Pages: the current versions the window's answers cite.")
+               "(with an output of the current versions). Pages: the texts the window's citations were read with.")
 
     st.subheader("Cost per item")
     cost = c.q(qcmp.cost, (a, b), item_type)
@@ -51,8 +51,8 @@ def render(f):
                                                       help="From config.LLM_PRICES; empty when a model has no price"),
         "usd_per_100": st.column_config.NumberColumn("$ per 100", format="%.3f")})
     if items.empty:
-        st.info("No item read by both analyses in this window: widen the window, or backfill the second analysis on "
-                "runs the first one read.")
+        st.info("No item read by both analyses in this window: widen the window, or wait for a collection asked "
+                "with both switched on.")
         return
 
     st.subheader("Agreement per field")

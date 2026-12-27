@@ -4,11 +4,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+import builders
 import pytest
 
-import analysis
 import config
-from storage import db
+from storage import config_tables, db
 from tasks import analyse
 
 
@@ -88,33 +88,10 @@ def build(c, w):
     """The database above in the empty, connected `c`, of a world living_in() is on."""
     db.seed(c)
     analyse.sync_definitions(c, w.folder / "analyses")
-    p = {n: c.execute("SELECT id FROM prompts WHERE number = ?", (n,)).fetchone()[0] for n in (1, 2, 3)}
-    assert not c.execute(f"SELECT SUM(branded) FROM prompts WHERE id IN ({p[1]}, {p[2]}, {p[3]})").fetchone()[0]
-    run = c.execute("INSERT INTO runs (run_date, provider, started_at) VALUES ('2026-11-02', 'oxylabs', "
-                    "'2026-11-02') RETURNING id").fetchone()[0]
-    sample = iter(range(1, 100))
-
-    def answer(prompt, engine, text):
-        return c.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status, answer_md, "
-                         "extracted_hash) VALUES (?,?,?,'US',?,'done',?,'h') RETURNING id",
-                         (run, p[prompt], engine, next(sample), text)).fetchone()[0]
-
-    def page(url, text=None, status="ok"):
-        domain = url.split("/")[0]
-        pid = c.execute("INSERT INTO pages (url_key, url, domain, first_seen, status) VALUES (?,?,?, '2026-11-02', ?) "
-                        "RETURNING id", (url, "https://" + url, domain, status)).fetchone()[0]
-        if text:
-            vid = c.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                            "VALUES (?, '2026-11-03', ?, 9, ?, 'direct') RETURNING id", (pid, url, text)).fetchone()[0]
-            c.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, pid))
-        return pid
-
-    def cite(resp, pid, rank=1):
-        c.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
-                  (resp, pid, rank))
-
+    assert not config_tables.prompts_naming(c) & {r[0] for r in c.execute("SELECT id FROM prompts WHERE number <= 3")}
+    run = builders.collection(c)
     gone, about, visit = f"{w.our_site}/gone", f"{w.our_site}/about", f"{w.rival_site}/visit"
-    pages = {u: page(u, t, s) for u, t, s in (
+    pages = {u: builders.page(c, u, t, status=s) for u, t, s in (
         ("guide.example/rival", f"# A guide\n\n{w.rival} is lovely.", "ok"),
         ("guide.example/once", "# A guide\n\nPlenty of choice.", "ok"),
         (f"{w.institution}/x", "# News\n\nWindy.", "ok"),
@@ -125,45 +102,35 @@ def build(c, w):
         (about, f"# About\n\nAbout {w.us}.", "ok"),
         (f"{w.reseller}/x", f"# Sale\n\n{w.us} for less.", "ok"))}
     a = {
-        "1c": answer(1, "chatgpt", f"{w.rival} first, then {w.us}."),
-        "1g": answer(1, "gemini", f"{w.rival} is calm."),
-        "1o": answer(1, "google_ai_mode", f"{w.rival} is good."),
-        "2c1": answer(2, "chatgpt", f"{w.us} is famous."),
-        "2c2": answer(2, "chatgpt", f"Try {w.us}."),
-        "2g": answer(2, "gemini", f"{w.us} is near the station."),
-        "3a1": answer(3, "google_ai_overview", "There are many."),
-        "3a2": answer(3, "google_ai_overview", "They abound."),
+        "1c": builders.answer(c, run, 1, "chatgpt", f"{w.rival} first, then {w.us}."),
+        "1g": builders.answer(c, run, 1, "gemini", f"{w.rival} is calm."),
+        "1o": builders.answer(c, run, 1, "google_ai_mode", f"{w.rival} is good."),
+        "2c1": builders.answer(c, run, 2, "chatgpt", f"{w.us} is famous."),
+        "2c2": builders.answer(c, run, 2, "chatgpt", f"Try {w.us}."),
+        "2g": builders.answer(c, run, 2, "gemini", f"{w.us} is near the station."),
+        "3a1": builders.answer(c, run, 3, "google_ai_overview", "There are many."),
+        "3a2": builders.answer(c, run, 3, "google_ai_overview", "They abound."),
     }
     for k in ("1c", "1g"):
-        for rank, url in enumerate(("guide.example/rival", f"{w.institution}/x", "blog.example/weak",
-                                    "blog.example/key", gone), 1):
-            cite(a[k], pages[url], rank)
-    cite(a["1o"], pages["guide.example/once"])
+        for url in ("guide.example/rival", f"{w.institution}/x", "blog.example/weak",
+                    "blog.example/key", gone):
+            builders.source(c, a[k], pages[url])
+    builders.source(c, a["1o"], pages["guide.example/once"])
     for k in ("1g", "1o"):
-        cite(a[k], pages[visit], 6)
-    cite(a["1c"], pages[about], 7)
-    cite(a["1c"], pages[f"{w.reseller}/x"], 8)
-    cite(a["2g"], pages[about])        # our site cited for prompt 2 on another engine: refresh
+        builders.source(c, a[k], pages[visit])
+    builders.source(c, a["1c"], pages[about])
+    builders.source(c, a["1c"], pages[f"{w.reseller}/x"])
+    builders.source(c, a["2g"], pages[about])        # our site cited for prompt 2 on another engine: refresh
     for k in ("3a1", "3a2"):
-        c.execute("INSERT INTO organic_results (response_id, rank, url, url_key, domain) VALUES (?, 3, ?, ?, ?)",
-                  (a[k], f"https://www.{w.our_site}/", f"{w.our_site}/", w.our_site))
-    job = c.execute("INSERT INTO jobs (task, item_key, version) VALUES ('analyse_page', 'k', 'v') RETURNING id"
-                    ).fetchone()[0]
+        builders.organic(c, a[k], 3, f"https://www.{w.our_site}/")
 
-    def result(column, item, rows):
-        rid = c.execute(f"INSERT INTO analysis_results (analysis, version, item_type, {column}, job_id, model, "
-                        "status, output) VALUES (?, 'v', ?, ?, ?, 'm', 'ok', '{}') RETURNING id",
-                        (w.analysis, "page" if column == "version_id" else "answer", item, job)).fetchone()[0]
-        c.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) VALUES "
-                      "(?, ?, ?, ?, 0, ?)", [(rid, *row) for row in rows])
-
-    def version(url):
-        return c.execute("SELECT current_version_id FROM pages WHERE id = ?", (pages[url],)).fetchone()[0]
+    def output(rows, **item):
+        builders.output(c, w.analysis, [(record, position, field, 0, value)
+                                        for record, position, field, value in rows], **item)
 
     field, good, weak = w.headline
-    result("version_id", version("blog.example/weak"), [("", 0, field, weak), *w.risks])
-    result("version_id", version("blog.example/key"), [("", 0, field, good)])
-    result("version_id", version(about), [("", 0, field, good), *w.stances])
-    result("response_id", a["2c1"], [("", 0, field, good), *w.risks, *w.stances])
+    output([("", 0, field, weak), *w.risks], text_id=builders.current(c, pages["blog.example/weak"]))
+    output([("", 0, field, good)], text_id=builders.current(c, pages["blog.example/key"]))
+    output([("", 0, field, good), *w.stances], text_id=builders.current(c, pages[about]))
+    output([("", 0, field, good), *w.risks, *w.stances], answer_id=a["2c1"])
     c.commit()
-    analysis.apply_config(c)

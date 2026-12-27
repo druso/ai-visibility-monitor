@@ -8,6 +8,10 @@ ANSWER, RESULTS_PAGE = "answer", "results_page"   # placement: in the AI's answe
 OBJECTS = (CITED, LISTED, "organic", "products", "ads", "places", "search_queries")
 
 
+class Unreadable(ValueError):
+    """A reply that was delivered and holds no answer we can read; the message says why."""
+
+
 @dataclass
 class Source:
     """One use of a page, as the reply gives it; the store merges those of one page. A cited page is `marked` (a source
@@ -86,10 +90,9 @@ class Place:
 
 @dataclass
 class Answer:
-    """One reply. Every list is in the reply's own order, `sources` by first appearance; `not_told`: the OBJECTS this
+    """One reply, read. Every list is in the reply's own order, `sources` by first appearance; `not_told`: the OBJECTS this
     reply couldn't tell, so that "none" and "not told" stay apart."""
     answer_md: str
-    answer_text: str
     model: str | None = None
     sources: list[Source] = field(default_factory=list)
     organic: list[Organic] = field(default_factory=list)

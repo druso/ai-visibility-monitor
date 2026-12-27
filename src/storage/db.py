@@ -4,7 +4,6 @@ Postgres when DATABASE_URL is set (in .env or the environment), otherwise the SQ
 (data/geo.db), created on first use. The code writes SQLite-style SQL (`?` placeholders); on Postgres, PgConnection
 translates it, so every module runs unchanged on both. Rows support both row["name"] and row[0], as sqlite3.Row.
 """
-import hashlib
 import itertools
 import re
 import sqlite3
@@ -14,22 +13,22 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import config
-from storage import migrations
 
 SRC = Path(__file__).parent
 
 # Tables in foreign-key order, for copy(). Not domain_types: each database gets it from the configuration it is opened
-# with. answers_fts (SQLite only) is rebuilt by extraction instead.
-TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "analysis_backfills", "config_changes", "analyses", "prompt_analyses", "runs", "responses", "scheduler_state", "pages", "page_versions", "page_mentions",
-          "sources", "source_urls", "quotes", "quote_checks", "organic_results", "source_redirects",
-          "products", "offers", "ads", "places", "search_queries", "coverage",
-          "mentions", "product_brands", "ad_brands", "place_brands", "domains", "page_facts",
-          "answer_facts", "source_facts", "jobs", "ticks", "logs", "llm_batches", "analysis_results",
-          "analysis_fields", "confirmed_false_matches"]
+# with, nor answers_fts (SQLite only), which export.build_export() fills.
+TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "config_changes",
+          "analyses", "prompt_analyses", "collections", "replies", "redo_requests", "answers", "reply_redirects",
+          "scheduler_state", "pages", "page_texts", "sources", "quotes", "organic_results", "products", "offers", "ads",
+          "places", "search_queries", "coverage", "light_versions", "answer_light", "question_brands", "mentions",
+          "product_brands", "ad_brands", "place_brands", "answer_sites", "source_light", "text_light", "page_mentions",
+          "false_matches", "quote_checks", "domains", "jobs", "logs", "llm_batches",
+          "marks", "outputs", "analysis_fields"]
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 10
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
 # lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.
@@ -83,41 +82,63 @@ def connect_readonly(path=None):
         raise FileNotFoundError(f"no database at {db_path}")
     con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30, check_same_thread=False)
     con.row_factory = sqlite3.Row
-    con.create_function("md5", 1, md5, deterministic=True)
     return con
 
 
 _savepoints = itertools.count(1)
 
 
+class TransactionLost(Exception):
+    """An error took the whole transaction with it, not only a savepoint: the connection dropped, or SQLite rolled back
+    by itself (a full disk). What wasn't committed is gone, so nothing may go on as if it were there."""
+
+
 @contextmanager
 def savepoint(con):
     """Run a block in a savepoint: its writes stay if it succeeds, and only they are rolled back if it raises (the
-    exception is re-raised). The transaction around it is the caller's to commit. On SQLite a savepoint opened outside
-    a transaction would become the transaction, and its release a commit, so one is begun first."""
+    exception is re-raised). The transaction around it is the caller's to commit. Raises TransactionLost instead when
+    the savepoint is gone too. On SQLite a savepoint opened outside a transaction would become the transaction, and its
+    release a commit, so one is begun first."""
     if isinstance(con, sqlite3.Connection) and not con.in_transaction:
         con.execute("BEGIN")
     name = f"sp_{next(_savepoints)}"
     con.execute(f"SAVEPOINT {name}")
     try:
         yield
-    except BaseException:
-        con.execute(f"ROLLBACK TO SAVEPOINT {name}")
-        con.execute(f"RELEASE SAVEPOINT {name}")
+    except BaseException as e:
+        try:
+            con.execute(f"ROLLBACK TO SAVEPOINT {name}")
+            con.execute(f"RELEASE SAVEPOINT {name}")
+        except Exception:
+            raise TransactionLost(f"{type(e).__name__}: {e}") from e
         raise
     con.execute(f"RELEASE SAVEPOINT {name}")
 
 
-def md5(text):
-    """Postgres's md5(text): the hex MD5 of the text's UTF-8 bytes (NULL stays NULL)."""
-    return None if text is None else hashlib.md5(text.encode()).hexdigest()
+def lock_rows(con, table, ids):
+    """Hold these rows, in order of id, until the transaction ends: another lock_rows() or an update of one waits, a
+    reader or a row that refers to one doesn't. SQLite has one writer at a time: the transaction becomes it."""
+    if isinstance(con, PgConnection):
+        ids = sorted(set(ids))
+        con.execute(f"SELECT id FROM {table} WHERE id IN ({','.join('?' * len(ids)) or 'NULL'}) ORDER BY id "
+                    "FOR NO KEY UPDATE", ids)
+    elif not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
+
+
+def lock_table(con, table):
+    """Be the only writer of this table until the transaction ends, also for the rows it doesn't have yet; readers don't
+    wait. For what is read, checked and then written."""
+    if isinstance(con, PgConnection):
+        con.execute(f"LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE")
+    elif not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
 
 
 def connect_sqlite(db_path):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(db_path, timeout=30)
     con.row_factory = sqlite3.Row
-    con.create_function("md5", 1, md5, deterministic=True)   # Postgres has md5() built in
     con.execute("PRAGMA foreign_keys = ON")
     con.execute("PRAGMA journal_mode = WAL")
     if str(db_path.resolve()) not in _schema_done:
@@ -126,25 +147,27 @@ def connect_sqlite(db_path):
     return con
 
 
-# Columns added after a table was first created: (table, column, SQLite definition). SQLite has no ADD COLUMN IF NOT
-# EXISTS, so they are added here when missing; schema_pg.sql uses ALTER TABLE ... ADD COLUMN IF NOT EXISTS.
-ADDED_COLUMNS = [("prompts", "intent", "TEXT"), ("prompts", "weight", "REAL NOT NULL DEFAULT 1"),
-                 ("responses", "cost", "REAL"), ("responses", "cost_unit", "TEXT"),
-                 ("responses", "not_told", "TEXT"),
-                 ("page_versions", "extractor_version", "TEXT")]
+# Nothing changes the tables of a database with rows: it is refused, and its export loaded into an empty one.
+OLD_SCHEMA = ("{where} was made by an earlier release, whose tables this one can't use. This code starts from an "
+              "empty database: move the old one aside. To use its answers with this code, export it with the release "
+              "that made it (`python src/export.py export <zip>`), then load that into an empty database with "
+              "`python scripts/load_export.py <zip>`.")
 
 
-def _add_columns(con):
-    for table, column, definition in ADDED_COLUMNS:
-        cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
-        if cols and column not in cols:
-            con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+EARLIER_TABLES = ("responses", "confirmed_false_matches", "analysis_backfills")   # an earlier release had one of them,
+SINCE = (("page_texts", "replaced_by"), ("pages", "checked_at"))   # or one of these tables without this column
 
 
-# Any `citations` table is old: the table is called `sources` since.
-OLD_SCHEMA = ("{where} has an old schema (a `citations` table, renamed `sources` since). This code starts from an "
-              "empty database: move the old one aside. To use its answers with this code, load its export into an "
-              "empty database with `python src/export.py replay <zip>`.")
+class OldDatabase(SystemExit):
+    """An earlier release made this database. It ends a command with its message; the dashboard shows it (app.py)."""
+
+
+def made_by_an_earlier_release(con):
+    """By its shape: a table that only earlier releases had, or one that lacks a column. Not by its version, which may
+    have been deleted to apply the schema again (docs/deployment.md)."""
+    return any(_has_table(con, t) for t in EARLIER_TABLES) or any(
+        _has_table(con, table) and column not in [
+            c[0] for c in con.execute(f"SELECT * FROM {table} LIMIT 0").description] for table, column in SINCE)
 
 
 def _has_table(con, name):
@@ -155,7 +178,7 @@ def _has_table(con, name):
 
 
 def schema_version(con):
-    """The schema version the database has; 0 for an empty database or one from before versions were kept."""
+    """The schema version the database has; 0 for an empty database, or one whose version was deleted."""
     row = con.execute("SELECT version FROM schema_version").fetchone() if _has_table(con, "schema_version") else None
     return row[0] if row else 0
 
@@ -163,7 +186,7 @@ def schema_version(con):
 def ensure_schema(con, where):
     """Apply the schema if the database's version is lower than the code's. A current database is only read, so a
     start takes no lock on a table. A database with a higher version (an older image started after a newer one) is left
-    as it is."""
+    as it is; one an earlier release made is refused, unchanged."""
     found = schema_version(con)
     con.commit()
     if found == SCHEMA_VERSION:
@@ -171,15 +194,13 @@ def ensure_schema(con, where):
     if found > SCHEMA_VERSION:
         print(f"{where} has schema version {found}, newer than this code's {SCHEMA_VERSION}: left as it is.")
         return
-    if _has_table(con, "citations"):
-        raise SystemExit(OLD_SCHEMA.format(where=where))
+    if made_by_an_earlier_release(con):
+        raise OldDatabase(OLD_SCHEMA.format(where=where))
     (_apply_postgres if isinstance(con, PgConnection) else _apply_sqlite)(con)
 
 
 def _apply_sqlite(con):
     """Not one transaction (executescript commits as it goes): every step can run again, the version comes last."""
-    migrations.before_schema(con, postgres=False)
-    _add_columns(con)
     con.executescript((SRC / "schema.sql").read_text())
     _declare_types(con)
     _record_version(con)
@@ -198,7 +219,6 @@ def _apply_postgres(con):
             con.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_S}s'")
             con.execute("SELECT pg_advisory_xact_lock(?)", (SCHEMA_LOCK_ID,))
             if schema_version(con) < SCHEMA_VERSION:   # another process may just have applied it
-                migrations.before_schema(con, postgres=True)
                 con.raw.execute((SRC / "schema_pg.sql").read_text())
                 _declare_types(con)
                 _record_version(con)

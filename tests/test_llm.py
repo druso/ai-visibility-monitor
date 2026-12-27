@@ -227,26 +227,26 @@ def test_flatten_the_spec_example():
             "values": {"nature": {"stance": "negative", "quote": "The garden itself is man-made"}},
             "false_matches": [], "missed_brands": ["Fernbrook rose walk", "Belvedere"]}
     assert flatten.flatten(data) == [
-        ("", 0, "prominence", 0, "key", None),
-        ("", 0, "sentiment", 0, "mixed", None),
-        ("risks", 1, "risk", 0, "authenticity", None),
-        ("risks", 1, "quote", 0, "The garden itself is man-made", None),
-        ("values", 0, "nature.stance", 0, "negative", None),
-        ("values", 0, "nature.quote", 0, "The garden itself is man-made", None),
-        ("missed_brands", 0, "", 1, "Fernbrook rose walk", None),
-        ("missed_brands", 0, "", 2, "Belvedere", None),
+        ("", 0, "prominence", 0, "key"),
+        ("", 0, "sentiment", 0, "mixed"),
+        ("risks", 1, "risk", 0, "authenticity"),
+        ("risks", 1, "quote", 0, "The garden itself is man-made"),
+        ("values", 0, "nature.stance", 0, "negative"),
+        ("values", 0, "nature.quote", 0, "The garden itself is man-made"),
+        ("missed_brands", 0, "", 1, "Fernbrook rose walk"),
+        ("missed_brands", 0, "", 2, "Belvedere"),
     ]
 
 
 def test_flatten_numbers_booleans_and_lists_inside_objects():
     data = {"score": 0.5, "recommended": True, "brands": [{"name": "A", "tags": ["x", "y"], "rank": 2}]}
     assert flatten.flatten(data) == [
-        ("", 0, "score", 0, "0.5", 0.5),
-        ("", 0, "recommended", 0, "true", 1.0),
-        ("brands", 1, "name", 0, "A", None),
-        ("brands", 1, "tags", 1, "x", None),
-        ("brands", 1, "tags", 2, "y", None),
-        ("brands", 1, "rank", 0, "2", 2.0),
+        ("", 0, "score", 0, "0.5"),
+        ("", 0, "recommended", 0, "true"),
+        ("brands", 1, "name", 0, "A"),
+        ("brands", 1, "tags", 1, "x"),
+        ("brands", 1, "tags", 2, "y"),
+        ("brands", 1, "rank", 0, "2"),
     ]
 
 
@@ -255,10 +255,10 @@ def test_flatten_numbers_booleans_and_lists_inside_objects():
 def test_trigger_sql():
     assert triggers.where("always", None, "answer") == ("1 = 1", [])
     sql, params = triggers.where({"brands": ["Orchard Hall"]}, {"brands": ["The Gatehouse", "Linden Hotel"]}, "answer")
-    assert "m.response_id = r.id" in sql and "NOT (" in sql
+    assert "m.answer_id = a.answer_id" in sql and "NOT (" in sql
     assert params == ["Orchard Hall", "The Gatehouse", "Linden Hotel"]
     sql, params = triggers.where({"brands": ["Orchard Hall"]}, None, "page")
-    assert "page_mentions" in sql and "m.version_id = v.id" in sql and params == ["Orchard Hall"]
+    assert "page_mentions" in sql and "m.text_id = v.id" in sql and params == ["Orchard Hall"]
     assert set(triggers.ITEM_ALIAS) == set(templates.VARIABLES) == set(definitions.ITEM_TYPES)
 
 

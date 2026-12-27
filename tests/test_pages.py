@@ -1,8 +1,9 @@
 """Page facts: page type rules (analysis/pages.py), what the scraper records about a page's type
-(scraping/extract.meta_types) and page_facts in the database (analysis/light.py).
+(scraping/extract.meta_types) and what a citation keeps of its page (analysis/light.py).
 Run with:  .venv/bin/pytest"""
 import json
 
+import builders
 import pytest
 from trafilatura.utils import load_html
 
@@ -69,10 +70,9 @@ def test_rule_order_product_path_beats_a_listing_title():
         ("product", "product:path")
 
 
-def test_url_facts():
+def test_home_pages():
     assert (pages.is_home("https://a.eu"), pages.is_home("https://a.eu/en-us/"), pages.is_home("https://a.eu/index.html"),
             pages.is_home("https://a.eu/tours")) == (True, True, True, False)
-    assert pages.path_depth("https://a.eu/en/day-tours/orchard-hall/") == 3
 
 
 # ---- What the scraper records -------------------------------------------------------------------------------------
@@ -91,7 +91,7 @@ def test_meta_types_empty():
     assert meta_types(load_html("<html><body><p>x</p></body></html>")) == []
 
 
-# ---- page_facts ---------------------------------------------------------------------------------------------------
+# ---- Kept with a citation ------------------------------------------------------------------------------------------
 
 @pytest.fixture
 def con(tmp_path):
@@ -101,71 +101,30 @@ def con(tmp_path):
     c.close()
 
 
-def add_page(con, url, domain, version=None, mentions=(), alias_of=None):
-    pid = con.execute("INSERT INTO pages (url_key, url, domain, first_seen, alias_of) VALUES (?,?,?,'2026-11-10',?) "
-                      "RETURNING id", (url, url, domain, alias_of)).fetchone()[0]
-    if version:
-        vid = con.execute(
-            "INSERT INTO page_versions (page_id, fetched_at, content_hash, title, published, word_count, text_md, "
-            "links, meta_types, route) VALUES (?, '2026-11-10', ?, ?, ?, 0, ?, ?, ?, 'direct') RETURNING id",
-            (pid, url, version.get("title"), version.get("published"), version["text_md"],
-             json.dumps([{"url": u, "text": ""} for u in version.get("links", [])]),
-             json.dumps(version.get("meta_types", [])))).fetchone()[0]
-        con.execute("UPDATE pages SET status = 'ok', current_version_id = ? WHERE id = ?", (vid, pid))
-        for pos, name in enumerate(mentions, 1):
-            con.execute("INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count) "
-                        "SELECT ?, id, ?, 0, 1 FROM brands WHERE name = ?", (vid, pos, name))
-    return pid
+def kept(con, page_id):
+    """What an answer citing the page keeps of it."""
+    source = builders.source(con, builders.answer(con, builders.collection(con)), page_id)
+    return tuple(con.execute("SELECT text_id, page_type FROM source_light WHERE source_id = ?", (source,)).fetchone())
 
 
-def facts(con, pid):
-    r = con.execute("SELECT f.*, b.name AS first_brand FROM page_facts f LEFT JOIN brands b ON b.id = f.first_brand_id "
-                    "WHERE page_id = ?", (pid,)).fetchone()
-    return dict(zip(r.keys(), r))
-
-
-def test_page_facts_of_a_fetched_listing(con):
+def test_a_fetched_listing(con):
     text = ("# The 5 best gardens in Valdoria 2026\n\n## Rosewood Gardens\nFrom EUR 28.\n## Orchard Hall\n"
-            "## Hidden Garden\n## Timber Maze\n- a\n- b\n")
-    pid = add_page(con, "https://a.eu/gardens", "a.eu",
-                   {"title": "Valdoria's gardens", "text_md": text,
-                    "links": ["https://www.orchardhall.com/day-visit", "https://support.orchardhall.com/x",
-                              "https://rosewoodgardens.com/", "https://orchardhallvaldoriatours.com/"]},
-                   mentions=("Rosewood Gardens", "Orchard Hall", "Hidden Garden", "Timber Maze"))
-    light.page(con, pid)
-    f = facts(con, pid)
-    assert (f["page_type"], f["type_rule"], f["is_home"], f["path_depth"]) == ("listing", "listing:brands", 0, 1)
-    assert (f["headings"], f["list_items"], f["prices"], f["max_year"]) == (5, 2, 1, 2026)
-    assert (f["n_brands"], f["first_brand"], f["names_ours"], f["ours_first"]) == (4, "Rosewood Gardens", 1, 0)
-    assert f["links_to_ours"] == 2    # orchardhall.com and its subdomain; not the competitor, not the lookalike
-    assert con.execute("SELECT type FROM domains WHERE domain = 'a.eu'").fetchone()[0] == "unclassified"
+            "## Hidden Garden\n## Why the Timber Maze?\n- a\n- b\n")
+    page = builders.page(con, "https://a.eu/gardens")
+    text_id = builders.version(con, page, text, title="Valdoria's gardens")
+    assert kept(con, page) == (text_id, "listing")   # by its headings
+    assert tuple(con.execute("SELECT text_id, light_version, words, question_headings, site_type FROM text_light")
+                 .fetchone()) == (text_id, light.version(con), 22, 1, "unclassified")
 
 
-def test_page_facts_without_a_version_use_the_url_only(con):
-    pid = add_page(con, "https://valdoriabus.example/tours/orchard-hall", "valdoriabus.example")
-    light.page(con, pid)
-    f = facts(con, pid)
-    assert (f["page_type"], f["version_id"], f["words"], f["n_brands"], f["ours_first"]) == \
-        ("product", None, None, None, None)
+def test_without_a_text_the_address_alone_tells_the_type(con):
+    assert kept(con, builders.page(con, "https://valdoriabus.example/tours/orchard-hall")) == (None, "product")
 
 
-def test_an_alias_page_gets_its_targets_facts(con):
-    target = add_page(con, "https://orchardhall.com/", "orchardhall.com",
-                      {"title": "Orchard Hall", "text_md": "Orchard Hall and Rosewood Gardens"},
-                      mentions=("Orchard Hall", "Rosewood Gardens"))
-    alias = add_page(con, "https://orchardhall.eu/x", "orchardhall.eu", alias_of=target)
-    light.page(con, target)
-    fa, ft = facts(con, alias), facts(con, target)
-    assert fa["version_id"] == ft["version_id"] and (fa["ours_first"], fa["n_brands"]) == (1, 2)
-    assert (fa["page_type"], ft["page_type"]) == ("other", "home")   # each from its own URL
-
-
-def test_page_facts_rebuild_is_idempotent(con):
-    pid = add_page(con, "https://a.eu/x", "a.eu", {"title": "x", "text_md": "Orchard Hall"}, mentions=("Orchard Hall",))
-    light.page_facts(con)
-    before = facts(con, pid)
-    light.page_facts(con)
-    assert facts(con, pid) == before
+def test_a_page_cited_by_another_address_is_its_main_one(con):
+    target = builders.page(con, "https://orchardhall.com/", "Orchard Hall and Rosewood Gardens")
+    alias = builders.page(con, "https://orchardhall.eu/x", alias_of=target, status="alias")
+    assert kept(con, alias) == kept(con, target) == (builders.current(con, target), "home")
 
 
 # ---- Whole pages (tests/fixtures/pages: synthetic text_md and metadata, as the scraper stores them) ---------------------------
@@ -182,7 +141,7 @@ def test_a_listing_page():
     from common.brands import brand_mentions
     md, meta = stored_page("listing_travelguide")
     f = text_facts(md)
-    assert (f["headings"], f["question_headings"], f["list_items"], f["prices"], f["max_year"]) == (21, 6, 55, 0, 2026)
+    assert f["question_headings"] == 6
     brands = [(i, n, [re.compile(p, re.I) for p in pats])
               for i, (n, (_, pats)) in enumerate(config_tables.read_brands_file().items())]
     in_headings = [h["brand"] for h in brand_mentions(heading_text(md), brands)]

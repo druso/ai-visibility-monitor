@@ -1,4 +1,4 @@
-"""How two versions of a page's text differ, for a person deciding whether a refetch changed anything that matters
+"""How two versions of a page's text differ, for a person deciding whether a later fetch changed anything that matters
 (scraper.py --versions). Pure: texts in, numbers and lines out."""
 import difflib
 

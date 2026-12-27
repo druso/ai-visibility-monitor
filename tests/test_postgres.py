@@ -48,9 +48,9 @@ def test_the_schema_applies_again_on_a_database_that_has_it(pg_url):
 @needs_postgres
 def test_two_claims_never_take_the_same_job(pg_url, monkeypatch):
     """FOR UPDATE SKIP LOCKED: a claim skips the rows another open claim holds, instead of waiting or taking them."""
-    monkeypatch.setitem(jobqueue.TASKS, "pg_test", {"version": lambda con: "v"})
+    monkeypatch.setitem(jobqueue.TASKS, "pg_test", {"version": lambda con: "v", "wanted": None, "later": "1 = 0"})
     a, b = db.connect(), db.connect()
-    jobqueue.enqueue(a, "pg_test", ["1", "2", "3"], "v")
+    jobqueue.enqueue(a, "pg_test", [("1", "v"), ("2", "v"), ("3", "v")])
     a.commit()
     held = a.execute("SELECT id FROM jobs WHERE item_key = '1' FOR UPDATE").fetchone()[0]   # a claim in progress
     b.execute("SET lock_timeout = '2s'")   # waiting on the lock would fail the test, not hang it
@@ -78,11 +78,11 @@ def test_a_database_copies_both_ways_whole(pg_url, tmp_path):
     src = metrics_db.build(tmp_path / "src.db")
     expected = counts(src)
     src.close()
-    assert expected["confirmed_false_matches"] == 1
+    assert expected["false_matches"] == 1
     export.to_postgres(tmp_path / "src.db")
     con = db.connect()
     assert counts(con) == expected
-    new = con.execute("INSERT INTO prompts (text, branded) VALUES ('a new one', 0) RETURNING id").fetchone()[0]
+    new = con.execute("INSERT INTO prompts (text) VALUES ('a new one') RETURNING id").fetchone()[0]
     assert new > con.execute("SELECT MAX(id) FROM prompts WHERE text != 'a new one'").fetchone()[0]   # sequences moved
     con.rollback()
     con.close()
@@ -90,7 +90,7 @@ def test_a_database_copies_both_ways_whole(pg_url, tmp_path):
         z.extract("geo.db", tmp_path / "out")
     snap = sqlite3.connect(tmp_path / "out" / "geo.db")
     assert counts(snap) == expected
-    assert snap.execute("SELECT COUNT(*) FROM answers_fts").fetchone()[0] == expected["responses"] - 2   # 2 empty
+    assert snap.execute("SELECT COUNT(*) FROM answers_fts").fetchone()[0] == expected["answers"] - 1   # one without a text
     snap.close()
 
 
@@ -112,7 +112,7 @@ def test_a_start_needing_the_schema_gives_up_on_a_held_table(pg_url, monkeypatch
     monkeypatch.setattr(db, "LOCK_TRIES", 2)
     a = db.connect()
     a.execute("DELETE FROM schema_version")
-    a.execute("DROP TABLE confirmed_false_matches")   # what an apply would create before it meets the held view
+    a.execute("DROP TABLE false_matches")   # what an apply would create before it meets the held view
     a.commit()
     a.execute("SELECT * FROM source_details").fetchall()   # and stays in its transaction
     end = threading.Timer(10, a.rollback)   # a start that waits without a limit fails the test, not hangs it
@@ -124,11 +124,11 @@ def test_a_start_needing_the_schema_gives_up_on_a_held_table(pg_url, monkeypatch
         db.connect()
     end.cancel()
     assert isinstance(busy.value.__cause__, psycopg.errors.LockNotAvailable)
-    assert db.schema_version(a) == 0 and not db._has_table(a, "confirmed_false_matches")
+    assert db.schema_version(a) == 0 and not db._has_table(a, "false_matches")
     assert len(opened) == 1 and opened[0].closed
     a.commit()
     db.connect().close()
-    assert db.schema_version(a) == db.SCHEMA_VERSION and db._has_table(a, "confirmed_false_matches")
+    assert db.schema_version(a) == db.SCHEMA_VERSION and db._has_table(a, "false_matches")
     a.close()
 
 
@@ -151,7 +151,7 @@ def test_the_lock_limit_ends_with_the_schema(pg_url):
 def test_a_start_on_a_current_database_needs_no_table_lock(pg_url, monkeypatch):
     """The strongest lock another session can hold on a table doesn't stop a start: it reads the version only."""
     a = db.connect()
-    a.execute("LOCK TABLE prompts, responses, page_versions, sources IN ACCESS EXCLUSIVE MODE")
+    a.execute("LOCK TABLE prompts, replies, page_texts, sources IN ACCESS EXCLUSIVE MODE")
     monkeypatch.setattr(db, "_apply_postgres", lambda con: pytest.fail("applied"))
     db._schema_done.discard(pg_url)
     b = db.connect()

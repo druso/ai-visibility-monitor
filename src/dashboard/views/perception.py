@@ -135,8 +135,8 @@ def render(f):
     rep = c.q(m.report, analysis)
     head = rep.get("headline", {})
     c.not_evaluated(c.q(qa.evaluated, analysis, head.get("field")) is not None)
-    st.caption(f"{f.window.label} · {f.provider} · non-branded prompts · results with status ok only")
-    mine = all_[all_["name"] == analysis].sort_values("is_current", kind="stable")   # the current version last
+    st.caption(f"{f.window.label} · {f.provider} · non-branded prompts · analysed items only")
+    mine = all_[all_["name"] == analysis]   # the current version last
     applies = mine["applies_to"].iloc[-1]
     items = [i for i in ITEMS if i in applies]
     for col, item_type in zip(st.columns(len(items)), items):

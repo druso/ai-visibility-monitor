@@ -6,16 +6,15 @@ import gzip
 import json
 import sqlite3
 
+import builders
 import pytest
 
-import analysis
 import config
 import export
-import rebuild
-from analysis import domains, mentions
+import redo
+from analysis import light
 from card_replies import ACLK, AI_MODE, CHATGPT, GUIDE, OVERVIEW, SHOP, VIEWER
-from collection import derived, runs
-from common.brands import load_brands
+from collection import reading
 from conftest import DATABASES, database, needs_postgres, postgres
 from extraction import declared, parsers, store
 from extraction.model import Ad, Offer, Place, Product
@@ -186,7 +185,6 @@ def test_an_odd_field_never_fails_an_answer(odd):
             at(raw, parent)[key] = odd
             out = parsers.parse("oxylabs", engine, raw)
             assert out.answer_md and [x.url for x in out.sources] == [GUIDE], (engine, parent, key)
-            store.extraction(out)
             for o in [*out.products, *out.places]:
                 assert isinstance(o.name, str) and o.name
             for p in out.products:
@@ -204,18 +202,12 @@ def con(request, tmp_path, monkeypatch):
 
 
 def collect(c):
-    """A run with the three replies, stored as an answer that arrives is."""
+    """A collection with the three replies, read as they are when they arrive: answers 1 to 3."""
     db.seed(c)
-    run = c.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES "
-                    "('2026-12-22', 'oxylabs', '2026-12-22', 'done') RETURNING id").fetchone()[0]
-    prompt = c.execute("SELECT id FROM prompts ORDER BY id LIMIT 1").fetchone()[0]
-    for i, engine in enumerate(REPLIES, 1):
-        c.execute("INSERT INTO responses (id, run_id, prompt_id, engine, location, status) "
-                  "VALUES (?, ?, ?, ?, 'US', 'pending')", (i, run, prompt, engine))
-    c.commit()
-    for i, (engine, raw) in enumerate(REPLIES.items(), 1):
-        runs.store_result(c, i, engine, "oxylabs", raw, load_brands(c))
-    assert {r[0] for r in c.execute("SELECT status FROM responses")} == {"done"}
+    collection = builders.collection(c, "2026-12-22")
+    for engine, raw in REPLIES.items():
+        builders.received(c, collection, raw, engine=engine)
+    assert reading.read_received(c) == {"read": 3}
 
 
 def rows(con, sql, *params):
@@ -233,11 +225,11 @@ def named(con, item):
 
 
 def test_everything_is_stored_once_with_its_place(con):
-    assert rows(con, "SELECT response_id, placement, position, name FROM products ORDER BY 1, 3") == [
+    assert rows(con, "SELECT answer_id, placement, position, name FROM products ORDER BY 1, 3") == [
         (1, "answer", 1, "Orchard Hall Seed Box"), (1, "answer", 2, "Meadow Mix"), (1, "answer", 3, "Herb Set"),
         (1, "answer", 4, "Rosewood Gardens Bulbs"), (2, "answer", 1, "Orchard Hall Seed Box"),
         (3, "results_page", 1, "Seed Box"), (3, "results_page", 2, "Bulb Box"), (3, "results_page", 3, "Herb Set")]
-    assert rows(con, "SELECT p.response_id, p.position, o.position, o.merchant, o.price, o.price_before, o.currency, "
+    assert rows(con, "SELECT p.answer_id, p.position, o.position, o.merchant, o.price, o.price_before, o.currency, "
                      "o.domain FROM offers o JOIN products p ON p.id = o.product_id ORDER BY 1, 2, 3") == [
         (1, 1, 1, "Orchard Hall", 23.4, None, "EUR", "potting-shed.example"),
         (1, 1, 2, "Ellerton Supplies", 1187.3, None, "EUR", "supplies.example"),
@@ -248,22 +240,22 @@ def test_everything_is_stored_once_with_its_place(con):
     assert rows(con, "SELECT DISTINCT url_key FROM offers WHERE domain = 'potting-shed.example'") == [
         ("https://potting-shed.example/seeds",)]
     assert rows(con, "SELECT COUNT(*) FROM offers WHERE domain IS NULL AND url_key IS NOT NULL") == [(0,)]
-    assert rows(con, "SELECT response_id, placement, position, kind, domain FROM ads ORDER BY 1, 3") == [
+    assert rows(con, "SELECT answer_id, placement, position, kind, domain FROM ads ORDER BY 1, 3") == [
         (1, "answer", 1, "product", "potting-shed.example"), (1, "answer", 2, "text", "orchardhall.com"),
         (1, "answer", 3, None, "tours.example"), (2, "answer", 1, "text", None),   # Google's redirect is no site
         (2, "answer", 2, "text", None), (3, "results_page", 1, "text", "orchardhall.com"),
         (3, "results_page", 2, "text", "potting-shed.example")]
     # The site an ad shows is its domain; the redirect it links to is no page's key.
-    assert rows(con, "SELECT url, url_key FROM ads WHERE response_id = 3 AND position = 2") == [
+    assert rows(con, "SELECT url, url_key FROM ads WHERE answer_id = 3 AND position = 2") == [
         ("https://www.google.com/goto?url=token", None)]
     # A place's site is its own, never the listing's.
-    assert rows(con, "SELECT response_id, position, name, url_key, domain, url FROM places ORDER BY 1, 2") == [
+    assert rows(con, "SELECT answer_id, position, name, url_key, domain, url FROM places ORDER BY 1, 2") == [
         (1, 1, "Rosewood Gardens", "https://rosewoodgardens.com/visit", "rosewoodgardens.com",
          "https://listings.example/rosewood"),
         (1, 2, "Old Mill Viewpoint", None, None, "https://listings.example/mill"),
         (2, 1, "Hidden Garden", "https://hiddengarden.com/visit", "hiddengarden.com", None),
         (2, 2, "Mill Pond", None, None, None)]
-    assert rows(con, "SELECT response_id, position, text FROM search_queries ORDER BY 2") == [
+    assert rows(con, "SELECT answer_id, position, text FROM search_queries ORDER BY 2") == [
         (1, 1, "best seed boxes Orchard Hall"), (1, 2, "gardens near Ellerton")]
 
 
@@ -271,12 +263,12 @@ def test_products_ads_and_places_are_no_mention_and_no_source(con):
     """The answer's text names no brand and cites one page: what is around it adds nothing to either."""
     assert named(con, "product") and named(con, "ad") and named(con, "place")
     assert rows(con, "SELECT COUNT(*) FROM mentions") == [(0,)]
-    assert rows(con, "SELECT s.response_id, p.url_key, s.role FROM sources s JOIN pages p ON p.id = s.page_id "
+    assert rows(con, "SELECT s.answer_id, p.url_key, s.role FROM sources s JOIN pages p ON p.id = s.page_id "
                      "ORDER BY 1") == [(i, GUIDE, "cited") for i in (1, 2, 3)]
     assert rows(con, "SELECT url_key FROM pages") == [(GUIDE,)]   # nothing of theirs is ever fetched
-    analysis.rebuild(con)
+    builders.light_again(con)
     assert rows(con, "SELECT COUNT(*) FROM mentions") == [(0,)]
-    assert rows(con, "SELECT DISTINCT n_brands, n_cited_domains, cited_ours FROM answer_facts") == [(0, 1, 0)]
+    assert rows(con, "SELECT DISTINCT n_cited FROM answer_light") == [(1,)]
 
 
 @pytest.mark.parametrize("kind", ["shopping_products", "ads", "places"])
@@ -286,19 +278,19 @@ def test_a_page_the_text_also_cites_is_a_source_for_that_alone(con, kind):
     cards = raw["results"][0]["json"][kind]
     card = (cards["items"] if kind == "places" else cards)[0]
     card["website" if kind == "places" else "url"] = GUIDE
-    before = rows(con, "SELECT * FROM sources WHERE response_id = 1")
+    before = rows(con, "SELECT * FROM sources WHERE answer_id = 1")
     store.extract(con, 1, "chatgpt", "oxylabs", raw)
-    assert rows(con, "SELECT * FROM sources WHERE response_id = 1") == before
+    assert rows(con, "SELECT * FROM sources WHERE answer_id = 1") == before
 
 
 def test_their_sites_get_the_same_labels_as_any_other(con):
-    types = dict(rows(con, "SELECT domain, type FROM domains"))
+    types = dict(rows(con, "SELECT domain, site_type FROM answer_sites"))
     assert types["orchardhall.com"] == types["rosewoodgardens.com"] == "official"
     assert types["potting-shed.example"] == types["supplies.example"] == types["tours.example"] == "unclassified"
-    before = rows(con, "SELECT domain, type, brand_id FROM domains ORDER BY 1")
-    con.execute("DELETE FROM domains")
-    domains.sync(con)
-    assert rows(con, "SELECT domain, type, brand_id FROM domains ORDER BY 1") == before
+    before = everything(con, ("answer_sites",))
+    con.execute("DELETE FROM answer_sites")
+    builders.light_again(con)
+    assert everything(con, ("answer_sites",)) == before
 
 
 def test_a_card_with_an_unreadable_url_is_stored_without_its_page(con):
@@ -307,33 +299,37 @@ def test_a_card_with_an_unreadable_url_is_stored_without_its_page(con):
     bad = "https://shop.example:x/a"
     j["shopping_products"][1]["url"] = j["ads"][0]["url"] = j["places"]["items"][0]["website"] = bad
     j["places"]["items"][0]["rating_count"] = 10 ** 400
-    store.extract(con, 1, "chatgpt", "oxylabs", raw)
+    new = store.extract(con, 1, "chatgpt", "oxylabs", raw)
     for sql in ("offers WHERE merchant = 'Potting Shed' AND url LIKE '%:x/a'",
-                "ads WHERE position = 1 AND response_id = 1", "places WHERE position = 1 AND response_id = 1"):
+                f"ads WHERE position = 1 AND answer_id = {new}", f"places WHERE position = 1 AND answer_id = {new}"):
         assert rows(con, f"SELECT url_key, domain FROM {sql}") == [(None, None)]
-    assert rows(con, "SELECT reviews FROM places WHERE position = 1 AND response_id = 1") == [(None,)]
+    assert rows(con, "SELECT reviews FROM places WHERE position = 1 AND answer_id = ?", new) == [(None,)]
 
 
-def test_a_re_extraction_keeps_the_ids(con):
+def test_a_reply_read_again_gets_new_rows_beside_the_old(con):
     before = everything(con)
-    con.execute("UPDATE responses SET extractor_version = 'old', extracted_hash = 'other'")
-    assert store.extract_all(con)["changed"] == 3
-    assert everything(con) == before
+    con.execute("UPDATE answers SET parser_version = 'old'")
+    assert builders.read_again(con, everything=False) == {"read": 3}   # nothing differs
+    after = everything(con)
+    for t in TABLES:
+        assert set(before[t]) < set(after[t]) and len(after[t]) == 2 * len(before[t])
 
 
-def test_a_parser_change_updates_in_place_and_drops_what_is_gone(con):
-    ids = dict(rows(con, "SELECT position, id FROM products WHERE response_id = 1"))
+def test_a_parser_change_leaves_out_what_is_gone(con):
+    before = rows(con, "SELECT * FROM products WHERE answer_id = 1")
     raw = copy.deepcopy(CHATGPT)
     j = raw["results"][0]["json"]
     del j["shopping_products"][1:], j["shopping_products"][0]["offers"][1]
     j["shopping_products"][0]["title"] = "Cliffside Seed Box"
     del j["ads"], j["places"], j["search_queries"]
-    store.extract(con, 1, "chatgpt", "oxylabs", raw)
-    mentions.object_brands(con, [1])
-    assert rows(con, "SELECT id, name FROM products WHERE response_id = 1") == [(ids[1], "Cliffside Seed Box")]
-    assert rows(con, "SELECT COUNT(*) FROM offers WHERE product_id = ?", ids[1]) == [(1,)]
+    new = store.extract(con, 1, "chatgpt", "oxylabs", raw)
+    light.answers(con, [new], light.load(con))
+    (box, name), = rows(con, "SELECT id, name FROM products WHERE answer_id = ?", new)
+    assert name == "Cliffside Seed Box" and rows(con, "SELECT COUNT(*) FROM offers WHERE product_id = ?", box) == [(1,)]
     for t in ("ads", "places", "search_queries"):
-        assert rows(con, f"SELECT COUNT(*) FROM {t} WHERE response_id = 1") == [(0,)]
+        assert rows(con, f"SELECT COUNT(*) FROM {t} WHERE answer_id = ?", new) == [(0,)]
+    assert rows(con, "SELECT * FROM products WHERE answer_id = 1") == before
+    con.execute("DELETE FROM product_brands WHERE product_id IN (SELECT id FROM products WHERE answer_id = 1)")
     assert named(con, "product") == {("Cliffside", "Cliffside Seed Box"), ("Orchard Hall", "Orchard Hall Seed Box")}
 
 
@@ -347,38 +343,40 @@ def test_brands_are_matched_as_in_an_answer(con):
     assert named(con, "place") == {("Rosewood Gardens", "Rosewood Gardens"), ("Hidden Garden", "Hidden Garden")}
     con.execute("UPDATE products SET name = 'Orchard Hall Cider'")            # excluded by the brand's pattern
     con.execute("UPDATE ads SET advertiser = 'Orchard', title = 'Hall seeds'")   # a name across two fields is none
-    mentions.object_brands(con)
+    builders.light_again(con)
     assert not named(con, "product") and not named(con, "ad")
 
 
 def test_brands_are_matched_again_when_they_change(con):
-    analysis.apply_config(con)
+    builders.light_again(con)
     before = everything(con, ("product_brands", "ad_brands", "place_brands"))
     config_tables.save_brand(con, "Tester", "Potting Shed", "competitor", ["potting shed"])
-    assert analysis.config_changed(con)
-    analysis.apply_config(con)
+    assert everything(con, tuple(before)) == before     # by new answers, or by hand
+    builders.light_again(con)
     assert ("Potting Shed", "The Cliffside Trowel") in named(con, "ad")
     config_tables.delete_brand(con, "Tester", "Potting Shed")
+    builders.light_again(con)
     assert everything(con, tuple(before)) == before
 
 
 def test_the_command_matches_brands_again(tmp_path, monkeypatch, con):
-    """python src/rebuild.py mentions: also the brands of products, ads and places."""
+    """python src/redo.py light: also the brands of products, ads and places."""
     if not isinstance(con, db.PgConnection):
         monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
     tables = ("product_brands", "ad_brands", "place_brands")
     before = everything(con, tables)
     for table in tables:
         con.execute(f"DELETE FROM {table}")
+    con.execute("INSERT INTO light_versions (version, rules, config, first_used) VALUES ('before', '', '', 'then')")
+    con.execute("UPDATE answer_light SET light_version = 'before'")
     con.commit()
-    monkeypatch.setattr("sys.argv", ["rebuild.py", "mentions"])
-    rebuild.main()
+    monkeypatch.setattr("sys.argv", ["redo.py", "light"])
+    redo.main()
     assert everything(con, tables) == before
 
 
 def test_deleting_answers_deletes_what_hangs_off_them(con):
-    con.execute("DELETE FROM responses")
-    con.execute("DELETE FROM runs")
+    con.execute("DELETE FROM answers")
     assert not any(everything(con).values())
 
 
@@ -387,7 +385,7 @@ def test_new_url_rules_reach_their_keys(con):
         con.execute(f"UPDATE {table} SET url_key = 'old' WHERE url_key IS NOT NULL")
     before = rows(con, "SELECT COUNT(*) FROM offers WHERE url_key IS NULL")
     assert dict(store.remap_pages(con)) == {"offers re-keyed": 3, "ads re-keyed": 4, "places re-keyed": 2}
-    assert rows(con, "SELECT url_key FROM places WHERE response_id = 1 AND position = 1") == [
+    assert rows(con, "SELECT url_key FROM places WHERE answer_id = 1 AND position = 1") == [
         ("https://rosewoodgardens.com/visit",)]
     assert rows(con, "SELECT COUNT(*) FROM offers WHERE url_key IS NULL") == before
     assert store.remap_pages(con) == {}
@@ -400,23 +398,24 @@ def coverage(con):
 
 
 def test_coverage_says_what_the_parsers_declare(con, monkeypatch):
-    derived.rebuild(con)
+    store.write_coverage(con)
     assert coverage(con) == sorted(declared(), key=repr)
     assert ("brightdata", "chatgpt", "cited", None) in coverage(con)
     assert {c[2] for c in coverage(con) if c[0] == "brightdata"} <= {"cited", "listed", "organic"}
-    # A declaration changed in a deploy, with no parser's version: the next tick writes it.
+    before = con.total_changes if hasattr(con, "total_changes") else None
+    store.write_coverage(con)   # at every start: nothing new, nothing written
+    assert before is None or con.total_changes == before
+    # A declaration changed in a deploy, with no parser's version: the next start writes it.
     monkeypatch.setitem(oxylabs.COVERS, "gemini", {"cited": "2026-11-11", "ads": "2027-01-05"})
-    assert derived.due(con)
-    derived.rebuild(con)
-    assert not derived.due(con) and coverage(con) == sorted(declared(), key=repr)
+    store.write_coverage(con)
+    assert coverage(con) == sorted(declared(), key=repr)
     assert [c[2] for c in coverage(con) if c[1] == "gemini" and c[0] == "oxylabs"] == ["ads", "cited"]
 
 
 # ---- Copies --------------------------------------------------------------------------------------------------------
 
-def test_an_export_restores_and_replays_with_everything(tmp_path, monkeypatch, con):
-    """From either database: the export holds every row; restored or replayed, they are the same again. The replayed
-    answers are extracted although today's parsers, which made the export, find nothing changed in them."""
+def test_an_export_restores_with_everything(tmp_path, monkeypatch, con):
+    """From either database: the export holds every row; restored, they are the same again."""
     if not isinstance(con, db.PgConnection):
         monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
     store.write_coverage(con)
@@ -427,14 +426,10 @@ def test_an_export_restores_and_replays_with_everything(tmp_path, monkeypatch, c
     path.write_bytes(export_files.build_export())
     monkeypatch.setattr(config, "DATABASE_URL", None)
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
-    for load, name in ((export.restore, "restored.db"), (export.replay, "replayed.db")):
-        monkeypatch.setattr(config, "DB_PATH", tmp_path / name)
-        load(path)
-        with sqlite3.connect(tmp_path / name) as out:
-            got = everything(out, tuple(expected))
-            assert {t: len(v) for t, v in got.items()} == {t: len(v) for t, v in expected.items()}
-            if load is export.restore:
-                assert got == expected
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "restored.db")
+    export.restore(path)
+    with sqlite3.connect(tmp_path / "restored.db") as out:
+        assert everything(out, tuple(expected)) == expected
 
 
 @needs_postgres
@@ -448,9 +443,8 @@ def test_everything_copies_into_postgres(tmp_path):
 
 
 def test_a_reply_that_fails_leaves_the_others(con, monkeypatch):
-    con.execute("UPDATE responses SET extractor_version = 'old'")
-    con.execute("UPDATE responses SET raw_json = ? WHERE id = 2", (gzip.compress(json.dumps([]).encode()),))
+    con.execute("UPDATE answers SET parser_version = 'old'")
+    con.execute("UPDATE replies SET raw_json = ? WHERE id = 2", (gzip.compress(json.dumps([]).encode()),))
     parse = parsers.parse
     monkeypatch.setattr(parsers, "parse", lambda p, e, raw: 1 / 0 if raw == [] else parse(p, e, raw))
-    counts = store.extract_all(con)
-    assert counts["failed"] == 1 and counts["unchanged"] == 2
+    assert builders.read_again(con, everything=False) == {"read": 2, "kept their answer (not readable any more)": 1}

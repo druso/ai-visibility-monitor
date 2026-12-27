@@ -3,20 +3,27 @@ before saving, brand candidates from the LLM analyses, the most used unlabelled 
 through storage/config_tables.py. No Streamlit."""
 import json
 import re
+from collections import defaultdict
 
 import pandas as pd
 import yaml
 
+import config
 from common import brands as cb
+from common import light_rules, urls
 from dashboard.queries import frame
-from storage import config_tables
+from storage import config_tables, redo_requests
+
 
 def brands(con):
     """Every brand with its kind, patterns (one per line), answers and cited page versions naming it (all time), and
     the analyses naming it (a rename or delete is refused while one does)."""
     df = frame(con, "SELECT b.name, b.kind, b.patterns, "
-                    "(SELECT COUNT(*) FROM mentions m WHERE m.brand_id = b.id) AS answers, "
-                    "(SELECT COUNT(*) FROM page_mentions m WHERE m.brand_id = b.id) AS pages FROM brands b")
+                    "(SELECT COUNT(*) FROM mentions m JOIN current_answers a ON a.answer_id = m.answer_id "
+                    " WHERE m.brand_id = b.id) AS answers, "
+                    "(SELECT COUNT(*) FROM page_mentions m JOIN page_texts v ON v.id = m.text_id "
+                    " WHERE m.brand_id = b.id AND v.replaced_by IS NULL) AS pages FROM brands b "
+                    "WHERE b.deleted_at IS NULL")
     df["patterns"] = ["\n".join(json.loads(p)) for p in df["patterns"]]
     used = config_tables.analysis_brands(con)
     df["analyses"] = [", ".join(used.get(n, [])) for n in df["name"]]
@@ -27,12 +34,12 @@ def brands(con):
 
 def _texts(con, limit):
     """The latest answered answers and current page versions: kind, id, label, text."""
-    ans = frame(con, "SELECT 'answer' AS kind, r.id, p.number, r.engine, r.answer_md AS text FROM responses r "
-                     "JOIN prompts p ON p.id = r.prompt_id WHERE r.status = 'done' AND r.answer_md IS NOT NULL "
-                     "ORDER BY r.id DESC LIMIT ?", (limit,))
+    ans = frame(con, "SELECT 'answer' AS kind, a.answer_id AS id, p.number, a.engine, a.answer_md AS text "
+                     "FROM current_answers a JOIN prompts p ON p.id = a.prompt_id WHERE a.has_answer = 1 "
+                     "ORDER BY a.answer_id DESC LIMIT ?", (limit,))
     ans["label"] = [f"#{n} {e}" for n, e in zip(ans["number"], ans["engine"])]
     pages = frame(con, "SELECT 'page' AS kind, v.id, p.url AS label, v.text_md AS text FROM pages p "
-                       "JOIN page_versions v ON v.id = p.current_version_id WHERE v.text_md IS NOT NULL "
+                       "JOIN page_texts v ON v.id = p.current_text_id WHERE v.text_md IS NOT NULL "
                        "ORDER BY p.id DESC LIMIT ?", (limit,))
     return pd.concat([ans[["kind", "id", "label", "text"]], pages[["kind", "id", "label", "text"]]],
                      ignore_index=True)
@@ -88,9 +95,9 @@ def candidates(con, limit=40):
     doubles none) that no tracked brand's patterns match, counted: name, answers, pages, last_seen (the latest
     result's date)."""
     analysis, field = missed_brands(con)
-    df = frame(con, "SELECT af.value AS name, ar.item_type, ar.created_at FROM analysis_fields af "
-                    "JOIN analysis_results ar ON ar.id = af.result_id WHERE af.record = ? AND ar.status = 'ok' "
-                    "AND ar.analysis = ?", (field, analysis))
+    df = frame(con, "SELECT af.value AS name, CASE WHEN o.answer_id IS NULL THEN 'page' ELSE 'answer' END AS item_type, "
+                    "o.created_at FROM analysis_fields af JOIN current_outputs o ON o.output_id = af.output_id "
+                    "WHERE af.record = ? AND o.analysis = ?", (field, analysis))
     if df.empty:
         return pd.DataFrame(columns=["name", "answers", "pages", "last_seen"])
     tracked = cb.load_brands(con)
@@ -104,6 +111,19 @@ def candidates(con, limit=40):
     return out.sort_values(["n", "name"], ascending=[False, True]).drop(columns="n").head(limit).reset_index(drop=True)
 
 
+def earlier_settings(con, date_from=None):
+    """The past answers, from a day on, that were read with other brands, labels, site types, page words or rules than
+    today's, since an edit applies to new answers: redo_requests.light_preview()."""
+    today = light_rules.version(config_tables.light_settings(*config_tables.light_tables(con)))
+    return redo_requests.light_preview(con, redo_requests.scope(date_from), today)
+
+
+def versions(con, name):
+    """The versions of an analysis, the one made current last first: [(version, the day it became current)]."""
+    return [(r[0], r[1][:10]) for r in con.execute("SELECT version, current_since FROM analyses WHERE name = ? "
+                                                   "ORDER BY current_since DESC, version", (name,))]
+
+
 def suggest_pattern(name):
     """A first pattern for a new brand: its name, escaped, on word boundaries."""
     return r"\b" + re.escape(name.strip().lower()).replace(r"\ ", r"\s+") + r"\b"
@@ -111,30 +131,38 @@ def suggest_pattern(name):
 
 def labels(con):
     """The domain labels: domain, type, brand, source, note, and the answers citing the domain (all time)."""
-    return frame(con, "SELECT l.domain, l.type, l.brand, l.source, l.note, "
-                      "(SELECT COUNT(DISTINCT s.response_id) FROM sources s JOIN pages p ON p.id = s.page_id "
+    return frame(con, "SELECT l.domain, l.type, b.name AS brand, l.source, l.note, "
+                      "(SELECT COUNT(DISTINCT s.answer_id) FROM sources s JOIN current_answers a "
+                      " ON a.answer_id = s.answer_id JOIN pages p ON p.id = s.page_id "
                       " WHERE s.role = 'cited' AND p.domain = l.domain) AS answers "
-                      "FROM domain_labels l ORDER BY answers DESC, l.domain")
+                      "FROM domain_labels l LEFT JOIN brands b ON b.id = l.brand_id ORDER BY answers DESC, l.domain")
 
 
 def unlabelled(con, limit=50):
-    """The most used domains without a label (answers citing them, all time), with a page of each."""
-    return frame(con, "SELECT p.domain, COUNT(DISTINCT s.response_id) AS answers, MIN(p.url) AS example "
-                      "FROM sources s JOIN pages p ON p.id = s.page_id LEFT JOIN domain_labels l ON l.domain = p.domain "
-                      "LEFT JOIN domains d ON d.domain = p.domain WHERE l.domain IS NULL "
-                      "AND COALESCE(d.type, 'unclassified') = 'unclassified' AND s.role = 'cited' "
-                      "GROUP BY p.domain ORDER BY answers DESC, p.domain LIMIT ?", (limit,))
+    """The most used domains that no label covers today and that were of no known type when last cited (answers citing
+    them, all time), with a page of each."""
+    df = frame(con, "SELECT p.domain, COUNT(DISTINCT s.answer_id) AS answers, MIN(p.url) AS example "
+                    "FROM sources s JOIN current_answers a ON a.answer_id = s.answer_id "
+                    "JOIN pages p ON p.id = s.page_id WHERE s.role = 'cited' GROUP BY p.domain "
+                    "ORDER BY answers DESC, p.domain")
+    latest = dict(con.execute("SELECT w.domain, w.site_type FROM answer_sites w JOIN current_answers a "
+                              "ON a.answer_id = w.answer_id ORDER BY a.due_at, a.answer_id").fetchall())
+    labels_ = config_tables.labels(con)
+    return df[[latest.get(d) == config.UNCLASSIFIED and not urls.most_specific(d, labels_) for d in df["domain"]]] \
+        .head(limit).reset_index(drop=True)
 
 
 def prompts(con):
-    """Every prompt with its editable fields and the analyses switched on (with since)."""
-    df = frame(con, "SELECT id, number, text, group_code, group_name, intent, weight, active, branded, external_id "
+    """Every prompt with its editable fields, whether it names one of our brands (as they are today) and the analyses
+    switched on (with the date, when that was done later than the prompt)."""
+    df = frame(con, "SELECT id, number, text, group_code, group_name, intent, weight, active, external_id "
                     "FROM prompts ORDER BY number")
-    sw = frame(con, "SELECT prompt_id, analysis, since FROM prompt_analyses ORDER BY analysis")
-    on = sw.groupby("prompt_id").apply(lambda g: ", ".join(f"{a} (since {s})" for a, s in
-                                                           zip(g["analysis"], g["since"])),
-                                       include_groups=False) if len(sw) else pd.Series(dtype=str)
-    df["analyses"] = df["id"].map(on).fillna("")
+    df.insert(8, "branded", df["id"].isin(config_tables.prompts_naming(con)).astype(int))
+    on = defaultdict(list)
+    for (analysis,) in con.execute("SELECT DISTINCT analysis FROM prompt_analyses ORDER BY 1").fetchall():
+        for prompt_id, since in config_tables.switched_on_since(con, analysis).items():
+            on[prompt_id].append(f"{analysis} (since {since})" if since else analysis)
+    df["analyses"] = [", ".join(on[i]) for i in df["id"]]
     return df
 
 
@@ -143,23 +171,9 @@ def switched_on(con, analysis):
     return {r[0] for r in con.execute("SELECT prompt_id FROM prompt_analyses WHERE analysis = ?", (analysis,))}
 
 
-def backfills(con, limit=20):
-    """The latest backfill requests; once done, n_queued and how many of each kind (new, failed, older version), as
-    the change log keeps them."""
-    df = frame(con, "SELECT id, analysis, prompt_ids, date_from, requested_at, editor, done_at, n_queued "
-                    "FROM analysis_backfills ORDER BY id DESC LIMIT ?", (limit,))
-    done = {}
-    for key, new in con.execute("SELECT key, new FROM config_changes WHERE table_name = 'analysis_backfills'"):
-        if queued := json.loads(new or "{}").get("queued"):
-            done[key] = queued
-    for kind, column in (("new", "new"), ("failed", "failed"), ("older", "older_version")):
-        df[column] = pd.array([done.get(str(i), {}).get(kind) for i in df["id"]], dtype="Int64")
-    return df
-
-
 def analysis_parts(con, name):
     """The current version of an analysis as editable text: version, config (YAML), prompt, schema (JSON)."""
-    row = con.execute("SELECT version, config, prompt, schema FROM analyses WHERE name = ? AND is_current = 1",
+    row = con.execute("SELECT version, config, prompt, schema FROM current_analyses WHERE name = ?",
                       (name,)).fetchone()
     if not row:
         return None

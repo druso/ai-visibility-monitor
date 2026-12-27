@@ -12,7 +12,7 @@ def _metrics():
 
 INSTRUCTIONS = f"""Read-only access to this instance's AI visibility tracking data: AI answers
 ({definitions.ENGINES}) to a fixed set of prompts, asked as a user in {", ".join(config.LOCATIONS)}
-on a schedule (get_overview: `collect_every_days`), with the brands they name, the sources they cite and LLM analyses
+on a schedule (get_overview: `collect_every`), with the brands they name, the sources they cite and LLM analyses
 of them. The figures are the tracking dashboard's own, computed with its definitions.
 
 How to read the figures:
@@ -23,7 +23,7 @@ How to read the figures:
 - {definitions.TERMS['change'].short} `change` is 'up'/'down' only then; `small` = {definitions.TERMS['small_n'].short}
   When `setup_changes` isn't null, say it with the change.
 - Headline figures leave out branded prompts (those naming us) and answers without an AI answer
-  (status `no_answer`, Google showed no AI Overview). get_analysis and get_examples read the branded ones instead with
+  (Google showed no AI Overview). get_analysis and get_examples read the branded ones instead with
   `prompts: "branded"` (`filters.prompts` says which): never compare or pool the two.
 - LLM analysis fields say whether they were evaluated; 'not yet evaluated' means their accuracy is unknown.
 - "Our brands" (us) = any of our brands, counted once per answer, unless the instance sets a default perspective
@@ -37,18 +37,21 @@ the answers behind a figure. Don't present a figure with a small n or a wide int
 
 TOOLS = {
     "get_overview": "What is tracked and collected: prompts, our brands and competitors, engines, providers with "
-                    "their first and last run, the default window and perspective, the last and next collection, "
+                    "their first and last ended collection, `under_way` (a collection the figures don't count yet: "
+                    "say so), the default window and perspective, how often it collects "
+                    "(`collect_every`), the last and next collection (`next_collection`: a time in UTC, or `at once` "
+                    "when one is due and opens as soon as the pipeline runs), "
                     "the version of the core this server runs (`core_version`), "
                     "source health (engines whose answers lost their sources or don't tell which they cite: say so "
-                    "before giving citation figures for a `flagged` engine; `ok`, and only it, means that run "
-                    "(`run_date`) was checked and normal; a later unfinished run isn't judged). Call first.",
+                    "before giving citation figures for a `flagged` engine; `ok`, and only it, means that "
+                    "collection (`due_at`) was checked and normal; a later one under way isn't judged). Call first.",
     "list_prompts": "The tracked prompts: id, number, text, group, branded (names us), active, intent. "
                     "`us` says whose: `perspective` changes it.",
     "list_brands": "The tracked brands: name, kind (own, own_property = ours; competitor) and the text "
                    "patterns that match them in answers; the default perspective.",
     "get_metric": "One dashboard metric over the window. mode compare (default): the window against the previous "
                   "one, with the significance-tested `change` and `setup_changes` (the prompts and engines that "
-                  "were in only some of the two windows' finished runs, with a `text` to say; null: none, or nothing "
+                  "were in only some of the two windows' collections, with a `text` to say; null: none, or nothing "
                   "to compare); window: just this window, optionally by week; trend: "
                   "per week, rolled over the window's length. Rows have k, n, rate and its 95% interval lo/hi; the "
                   "brand metrics have a row per brand. Metrics:\n" + _metrics(),
@@ -63,7 +66,9 @@ TOOLS = {
                 "for a page never fetched), links to our sites, the answers citing it with quotes, and its LLM "
                 "results.",
     "get_analysis": "An LLM analysis of the answers (default: the main analysis, named by get_overview). Without "
-                    "`field`: its fields with kinds, values, explanation, evaluation and coverage. "
+                    "`field`: its fields with kinds, values, explanation, evaluation and `coverage` (how "
+                    "many answers or pages need the analysis, how many are analysed, the state of the others, and how "
+                    "many outputs are of an earlier version or out of step with the record). "
                     "With `field`: the share of analysed answers per value (k of n, interval) and, for lists, the "
                     "quotes; an enum field also per prompt (`by: \"prompt_id\"`: counts of its n answers). A pooled "
                     "rate reflects which prompts were asked: check it per prompt. `prompts: \"branded\"` reads the "
@@ -72,8 +77,9 @@ TOOLS = {
                     "not naming it), field (items where an LLM field has a value, with quotes), citation (answers "
                     "citing our sites, competitors', a domain or a page). `prompts: \"branded\"` (brand and "
                     "field) reads the answers to the prompts naming us. Follow with get_answer.",
-    "search_answers": "Full-text search of the answers in the window: response id, date, engine, prompt, snippet.",
-    "get_answer": "One answer in full: text (cut at max_chars), prompt, brands named in order (`us`: ours; "
+    "search_answers": "Full-text search of the answers in the window: answer id, date, engine, prompt, snippet.",
+    "get_answer": "One answer in full (`replaced_by`: the answer now read from the same reply, whose figures count "
+                  "instead of this one's): text (cut at max_chars), prompt, brands named in order (`us`: ours; "
                   "false matches flagged), sources by type with owner and quotes, Google organic results, LLM "
                   "results, and the previous answer to the same prompt and engine.",
     "get_actions": "The dashboard's recommended actions for the window (pages to get onto, competitors to displace, "

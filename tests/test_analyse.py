@@ -2,9 +2,11 @@
 On a temporary SQLite database. Run with:  .venv/bin/pytest"""
 import pytest
 
+import builders
 import config
+from builders import FakeAzure
 from conftest import DATABASES, database, external
-from storage import alerts, config_tables, db, retries
+from storage import alerts, config_tables, db, false_matches, marks, retries
 
 HEADER = "number,group_code,group_name,text,external_id,analyses\n"
 
@@ -29,7 +31,6 @@ def test_csv_seeds_prompts_and_switches_of_an_empty_table_only(tmp_path, prompts
     con = db.connect(tmp_path / "t.db")
     assert db.seed(con) == 3
     assert switches(con) == [(1, "orchard_hall"), (2, "orchard_hall"), (2, "other")]
-    assert {r[0] for r in con.execute("SELECT since FROM prompt_analyses")} == {config_tables.today()}
     # The database is the source of truth once it has prompts: a CSV edit doesn't apply.
     con.execute("DELETE FROM prompt_analyses WHERE analysis = 'other'")
     prompts_file.write_text(HEADER + "1,A,G,First?,,orchard_hall\n2,A,G,Second?,,orchard_hall;other\n"
@@ -56,14 +57,11 @@ from types import SimpleNamespace
 import jobqueue
 import tasks  # noqa: F401  (registers the queue tasks)
 import tick
-from analysis import mentions
-from common.brands import brand_mentions, load_brands
 from tasks import analyse, llm
 
 ANALYSES = config.ANALYSES_DIR
 FIX = json.loads((Path(__file__).parent / "fixtures" / "llm" / "orchard_hall_answer.json").read_text())
 TEXT, REPLY = FIX["text"], FIX["reply"]          # names Orchard Hall, Rosewood Gardens, Ashby Botanic Park
-H = analyse.answer_hash(TEXT)                   # the answer part of TEXT's job keys
 OTHER = "Rosewood Gardens has a rose walk and a hedge labyrinth."
 
 
@@ -71,53 +69,39 @@ OTHER = "Rosewood Gardens has a rose walk and a hedge labyrinth."
 def con(request, tmp_path):
     with database(request.param, tmp_path / "t.db") as c:
         db.seed(c)
-        c.execute("DELETE FROM prompt_analyses")   # the CSV switched every prompt on from today; tests set their own
+        c.execute("DELETE FROM prompt_analyses")   # the CSV switched every prompt on; tests set their own
         analyse.sync_definitions(c, ANALYSES)
         yield c
 
 
-def add_run(con, run_date, status="done"):
-    return con.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES (?, 'oxylabs', ?, ?) "
-                       "RETURNING id", (run_date, run_date + "T00:00:00+00:00", status)).fetchone()[0]
-
-
-def add_answer(con, run, prompt_number, text, status="done", engine="google_ai_overview"):
-    pid = con.execute("SELECT id FROM prompts WHERE number = ?", (prompt_number,)).fetchone()[0]
-    rid = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status, answer_md, extracted_hash) "
-                      "VALUES (?, ?, ?, 'US', ?, ?, 'h1') RETURNING id", (run, pid, engine, status, text)).fetchone()[0]
-    mentions.mentions(con, [rid])
+def add_answer(con, run, prompt_number, text, engine="google_ai_overview"):
+    rid = builders.answer(con, run, prompt_number, engine, text)
     con.commit()
     return rid
 
 
 def add_page(con, url, text, cited_by, role="cited", alias_of=None):
     """A page with one fetched version, cited by answer cited_by. Returns the version id."""
-    page = con.execute("INSERT INTO pages (url_key, url, domain, first_seen, alias_of) VALUES (?, ?, 'a.eu', "
-                       "'2026-11-10', ?) RETURNING id", (url, url, alias_of)).fetchone()[0]
-    vid = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, title, word_count, text_md, "
-                      "route) VALUES (?, '2026-11-11', ?, 'Gardens', ?, ?, 'direct') RETURNING id",
-                      (page, url, len(text.split()), text)).fetchone()[0]
-    con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (vid, page))
-    for h in brand_mentions(text, load_brands(con)):
-        con.execute("INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count) "
-                    "VALUES (?,?,?,?,?)", (vid, h["brand_id"], h["first_pos"], h["first_char"], h["count"]))
-    rank = con.execute("SELECT COUNT(*) FROM sources WHERE response_id = ?", (cited_by,)).fetchone()[0] + 1
-    con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?,?,?,?)",
-                (cited_by, role, page, rank))
+    page = builders.page(con, url, alias_of=alias_of)
+    builders.source(con, cited_by, page, role)
+    vid = builders.version(con, page, text, title="Gardens")
     con.commit()
     return vid
 
 
-def switch_on(con, numbers, since):
+def switch_on(con, numbers):
     for n in numbers:
-        con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) SELECT id, 'orchard_hall', ? FROM prompts "
-                    "WHERE number = ? ON CONFLICT DO NOTHING", (since, n))
+        con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) SELECT id, 'orchard_hall' FROM prompts "
+                    "WHERE number = ? ON CONFLICT DO NOTHING", (n,))
     con.commit()
 
 
 def swept(con, task="analyse_answer"):
+    """The answers (page texts) with a queued job after a sweep."""
     jobqueue.sweep(con, task)
-    return sorted(r[0] for r in con.execute("SELECT item_key FROM jobs WHERE task = ? AND status = 'queued'", (task,)))
+    return sorted(r[0] for r in con.execute("SELECT COALESCE(m.answer_id, m.text_id) FROM jobs j JOIN marks m "
+                                            "ON CAST(m.id AS TEXT) = j.item_key WHERE j.task = ? AND j.status = 'queued'",
+                                            (task,)))
 
 
 def due(con):
@@ -126,123 +110,57 @@ def due(con):
     con.commit()
 
 
-def completion(reply, tokens=(100, 50)):
-    return {"choices": [{"message": {"content": json.dumps(reply)}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": tokens[0], "completion_tokens": tokens[1]}}
-
-
-class FakeAzure:
-    """The bits of the OpenAI client the tasks use. reply(body) -> the reply dict for a request body."""
-
-    def __init__(self, reply):
-        self.reply, self.bodies, self.files_store, self.deleted = reply, [], {}, []
-        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
-        self.files = SimpleNamespace(create=self._file_create, content=self._file_content, delete=self._file_delete)
-        self.batches = SimpleNamespace(create=self._batch_create, retrieve=self._batch_retrieve)
-        self.status = "completed"
-        self.create_error = None   # an exception batches.create raises
-        self.batch_errors = None   # the batch's `errors` when retrieved
-        self.line_status = lambda custom_id: 200   # an output line's HTTP status
-
-    def _create(self, **body):
-        self.bodies.append(body)
-        return SimpleNamespace(model_dump=lambda: completion(self.reply(body)))
-
-    def _file_create(self, file, purpose):
-        external("azure upload")
-        fid = f"file-{len(self.files_store) + 1}"
-        self.files_store[fid] = file[1].decode()
-        return SimpleNamespace(id=fid)
-
-    def _file_content(self, fid):
-        external("azure download")
-        return SimpleNamespace(text=self.files_store[fid])
-
-    def _file_delete(self, fid):
-        external("azure delete")
-        self.deleted.append(fid)
-
-    def _batch_create(self, input_file_id, endpoint, completion_window):
-        external("azure batch create")
-        if self.create_error:
-            raise self.create_error
-        self.batch_input = input_file_id
-        self.n_batches = getattr(self, "n_batches", 0) + 1
-        return SimpleNamespace(id=f"batch-{self.n_batches}", status="validating")
-
-    def _batch_retrieve(self, batch_id):
-        external("azure batch poll")
-        out = []
-        for line in self.files_store[self.batch_input].splitlines():
-            req = json.loads(line)
-            self.bodies.append(req["body"])
-            status = self.line_status(req["custom_id"])
-            body = completion(self.reply(req["body"])) if status == 200 else {"error": {"message": "server busy"}}
-            out.append(json.dumps({"custom_id": req["custom_id"], "response": {"status_code": status, "body": body}}))
-        self.files_store["file-out"] = "\n".join(out)
-        return SimpleNamespace(id=batch_id, status=self.status, output_file_id="file-out", error_file_id=None,
-                               input_file_id=self.batch_input, request_counts=None, errors=self.batch_errors)
-
-
 @pytest.fixture
 def fake(monkeypatch):
     holder = FakeAzure(lambda body: REPLY)
-    for name in analyse.ITEM_TASKS.values():
-        monkeypatch.setitem(jobqueue.TASKS[name], "setup", lambda: holder)
+    monkeypatch.setattr(azure_openai, "client", lambda: holder)
     return holder
 
 
-def test_sweep_follows_trigger_switch_and_its_date(con):
-    old, new = add_run(con, "2026-11-01"), add_run(con, "2026-11-12")
-    a = add_answer(con, new, 1, TEXT)                     # Orchard Hall, prompt switched on, after the switch
-    add_answer(con, new, 2, OTHER)                        # no Orchard Hall: not triggered
-    add_answer(con, new, 3, TEXT)                         # prompt 3 not switched on
-    add_answer(con, old, 1, TEXT)                         # before the switch: only a backfill takes it
-    switch_on(con, [1, 2], "2026-11-10")
-    assert swept(con) == [f"orchard_hall:{a}:{H}"]
-    v = con.execute("SELECT version FROM jobs").fetchone()[0]
-    assert v == analyse.definition(con, "orchard_hall")["version"]
+def test_the_sweep_queues_the_marks_that_are_due(con):
+    before = add_answer(con, builders.collection(con, "2026-11-01"), 1, TEXT)      # not switched on yet
+    switch_on(con, [1, 2])
+    run = builders.collection(con, "2026-11-12")
+    a = add_answer(con, run, 1, TEXT)
+    add_answer(con, run, 2, OTHER)                        # no Orchard Hall: not triggered
+    add_answer(con, run, 3, TEXT)                         # prompt 3 not switched on
+    assert swept(con) == [a] and before != a
+    job, mark = con.execute("SELECT * FROM jobs").fetchone(), con.execute("SELECT * FROM marks").fetchone()
+    assert (job["item_key"], job["version"]) == (str(mark["id"]), analyse.definition(con, "orchard_hall")["version"])
+    assert jobqueue.sweep(con, "analyse_answer") == 0     # once
 
 
-def test_answers_wait_for_their_run(con):
-    run = add_run(con, "2026-11-12")
-    add_answer(con, run, 1, TEXT)
-    pending = add_answer(con, run, 2, TEXT, status="pending")
-    switch_on(con, [1, 2], "2026-11-10")
-    assert swept(con) == []
-    con.execute("UPDATE responses SET status = 'done' WHERE id = ?", (pending,))
-    assert len(swept(con)) == 2
+def test_marks_are_worked_while_their_collection_is_under_way_and_no_figure_has_them_before_it_ends(con, fake):
+    from dashboard.queries import analyses as qa
+    from dashboard.queries import metrics as m
+    switch_on(con, [1])
+    run = builders.collection(con, "2026-11-12", ended_at=None)
+    a = add_answer(con, run, 1, TEXT)
+    vid = add_page(con, "https://guide.example/a", TEXT + "\n\n" + "More words here. " * 20, a)
+    assert (swept(con), swept(con, "analyse_page")) == ([a], [vid])
+    for task in ("analyse_answer", "analyse_page"):
+        assert jobqueue.work(con, task, mode="sync")["done"] == 1
+
+    def figures():
+        f = m.Filters("oxylabs", "2026-11-12", engines=("google_ai_overview",))
+        return [qa.analysed(con, f, "orchard_hall", t, branded=None) for t in ("answer", "page")]
+    assert figures() == [0, 0]
+    con.execute("UPDATE collections SET ended_at = '2026-11-12T02:00:00+00:00'")
+    assert figures() == [1, 1]
 
 
 def test_stopper_vetoes(con, tmp_path):
+    switch_on(con, [1, 2])
     folder = tmp_path / "analyses" / "orchard_hall"
     shutil.copytree(ANALYSES / "orchard_hall", folder)
     text = (folder / "analysis.yaml").read_text().replace("# stopper:", "stopper:").replace(
         "#   brands: [The Gatehouse]", "  brands: [Rosewood Gardens]")
     (folder / "analysis.yaml").write_text(text)
     assert analyse.sync_definitions(con, tmp_path / "analyses") == {"orchard_hall": "new"}
-    run = add_run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)                         # names Rosewood Gardens too: stopped
     only = add_answer(con, run, 2, "The Orchard Hall is near the station.")
-    switch_on(con, [1, 2], "2026-11-10")
-    assert swept(con) == [f"orchard_hall:{only}:{analyse.answer_hash('The Orchard Hall is near the station.')}"]
-
-
-def test_backfill_takes_earlier_items_once(con):
-    old, new = add_run(con, "2026-10-25"), add_run(con, "2026-11-12")
-    a_old = add_answer(con, old, 1, TEXT)
-    a_new = add_answer(con, new, 1, TEXT)
-    add_answer(con, old, 3, TEXT)                         # prompt 3 not switched on
-    switch_on(con, [1], "2026-11-10")
-    assert swept(con) == [f"orchard_hall:{a_new}:{H}"]
-    d = analyse.definition(con, "orchard_hall")
-    found = analyse.backfill_items(con, "answer", d, date_from="2026-10-01")
-    assert found == {"new": [f"orchard_hall:{a_old}:{H}"], "failed": [], "older": []}   # the new one has a job
-    assert analyse.backfill(con, d, "2026-10-01", dry_run=True)["analyse_answer"]["new"] == 1
-    assert analyse.backfill(con, d, "2026-10-01")["analyse_answer"] == {"new": 1, "failed": 0, "older": 0}
-    assert analyse.backfill_items(con, "answer", d) == {"new": [], "failed": [], "older": []}
-    p3 = con.execute("SELECT id FROM prompts WHERE number = 3").fetchone()[0]
-    assert len(analyse.backfill_items(con, "answer", d, prompt_ids=[p3], date_to="2026-10-31")["new"]) == 1
+    assert swept(con) == [only]
 
 
 def test_switch_on_and_off(con):
@@ -250,51 +168,17 @@ def test_switch_on_and_off(con):
     con.execute("DELETE FROM prompt_analyses")
     assert config_tables.switch_analysis(con, "tests", "orchard_hall", pids, True) == 2
     assert config_tables.switch_analysis(con, "tests", "orchard_hall", pids, True) == 0
-    assert {r[0] for r in con.execute("SELECT since FROM prompt_analyses")} == {config_tables.today()}
+    today = config_tables.now()[:10]
+    assert config_tables.switched_on_since(con, "orchard_hall") == {p: today for p in pids}
     assert config_tables.switch_analysis(con, "tests", "orchard_hall", pids[:1], False) == 1
-
-
-def test_an_answer_is_analysed_again_when_its_text_changes_not_its_sources(con):
-    run = add_run(con, "2026-11-12")
-    a = add_answer(con, run, 1, TEXT)
-    switch_on(con, [1], "2026-11-10")
-    h1 = analyse.answer_hash(TEXT)
-    assert swept(con) == [f"orchard_hall:{a}:{h1}"]
-    con.execute("UPDATE responses SET extracted_hash = 'h2'")       # re-extracted, only the sources changed
-    assert swept(con) == [f"orchard_hall:{a}:{h1}"]
-    con.execute("UPDATE responses SET extracted_hash = 'h3', answer_md = ?", (TEXT + " More.",))
-    assert swept(con) == sorted([f"orchard_hall:{a}:{h1}", f"orchard_hall:{a}:{analyse.answer_hash(TEXT + ' More.')}"])
-
-
-def test_sql_md5_matches_python(con):
-    assert con.execute("SELECT md5(?)", ("Orcherd hall",)).fetchone()[0] == db.md5("Orcherd hall")
-
-
-def test_old_answer_keys_are_moved_once_and_nothing_is_queued_again(con):
-    run = add_run(con, "2026-11-12")
-    a = add_answer(con, run, 1, TEXT)
-    b = add_answer(con, run, 2, TEXT)
-    switch_on(con, [1, 2], "2026-11-10")
-    v = analyse.current(con, "answer")["orchard_hall"]["version"]
-    # Jobs under the old key: keyed on extracted_hash; b's is of an older extraction (history, left alone).
-    con.execute("INSERT INTO jobs (task, item_key, version, status) VALUES ('analyse_answer', ?, ?, 'done')",
-                (f"orchard_hall:{a}:h1", v))
-    con.execute("INSERT INTO jobs (task, item_key, version, status) VALUES ('analyse_answer', ?, ?, 'done')",
-                (f"orchard_hall:{b}:h0", v))
-    con.execute("DELETE FROM scheduler_state WHERE task = ?", (analyse.KEYS_STATE,))
-    con.commit()
-    assert analyse.migrate_answer_keys(con) == 1
-    keys = {r[0] for r in con.execute("SELECT item_key FROM jobs")}
-    assert keys == {f"orchard_hall:{a}:{analyse.answer_hash(TEXT)}", f"orchard_hall:{b}:h0"}
-    assert swept(con) == [f"orchard_hall:{b}:{analyse.answer_hash(TEXT)}"]   # only b, whose job was of another text
-    assert analyse.migrate_answer_keys(con) == 0                             # once
+    assert list(config_tables.switched_on_since(con, "orchard_hall")) == pids[1:]
 
 
 def test_pages_cited_by_switched_on_prompts(con):
-    run = add_run(con, "2026-11-12")
+    switch_on(con, [1])
+    run = builders.collection(con, "2026-11-12")
     a = add_answer(con, run, 1, OTHER)                   # the citing answer needs no Orchard Hall itself
     b = add_answer(con, run, 3, OTHER)                   # prompt 3 not switched on
-    switch_on(con, [1], "2026-11-10")
     long_text = TEXT + "\n\n" + "More words here. " * 20
     v1 = add_page(con, "https://a.eu/1", long_text, a)
     add_page(con, "https://a.eu/2", long_text, b)                       # cited by a prompt that is off
@@ -302,30 +186,29 @@ def test_pages_cited_by_switched_on_prompts(con):
     add_page(con, "https://a.eu/4", OTHER + " More words here." * 20, a)  # no Orchard Hall
     add_page(con, "https://a.eu/5", long_text, a, role="listed")  # only listed
     add_page(con, "https://a.eu/6", long_text, a, alias_of=1)           # an alias
-    page1 = con.execute("SELECT page_id FROM page_versions WHERE id = ?", (v1,)).fetchone()[0]
-    assert swept(con, "analyse_page") == [f"orchard_hall:{page1}:{v1}"]
+    assert swept(con, "analyse_page") == [v1]
 
 
-def test_a_video_is_analysed_when_only_its_aliases_are_cited(con):
-    """Its text is kept under the clean address, cited or not. A redirect's target still has to be cited itself."""
-    run = add_run(con, "2026-11-12")
+def test_a_text_is_analysed_when_only_an_alias_of_its_page_is_cited(con):
+    """A video's text is kept under the clean address, a redirect's under its target's, cited or not."""
+    switch_on(con, [1])
+    run = builders.collection(con, "2026-11-12")
     a, b = (add_answer(con, run, n, OTHER) for n in (1, 3))
-    switch_on(con, [1], "2026-11-10")
     text = TEXT + "\n\n" + "More words here. " * 20
-    keys = []
+    texts = []
     for i, (route, answer) in enumerate((("oxylabs_youtube", a), ("oxylabs_youtube", b), ("direct", a))):
         vid = add_page(con, f"https://a.eu/{i}", text, a, role="listed")
-        page = con.execute("SELECT page_id FROM page_versions WHERE id = ?", (vid,)).fetchone()[0]
-        con.execute("UPDATE page_versions SET route = ? WHERE id = ?", (route, vid))
+        page = con.execute("SELECT page_id FROM page_texts WHERE id = ?", (vid,)).fetchone()[0]
+        con.execute("UPDATE page_texts SET route = ? WHERE id = ?", (route, vid))
         add_page(con, f"https://a.eu/{i}?t=10", text, answer, alias_of=page)
-        keys.append(f"orchard_hall:{page}:{vid}")
-    assert swept(con, "analyse_page") == keys[:1]
+        texts.append(vid)
+    assert swept(con, "analyse_page") == [texts[0], texts[2]]
 
 
 def test_contexts(con):
-    run = add_run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     a = add_answer(con, run, 1, TEXT)
-    ctx = analyse.context(con, "answer", a)
+    ctx = marks.contexts(con, "answer", [a])[a]
     assert ctx["brands_found_list"] == ["Orchard Hall", "Rosewood Gardens", "Ashby Botanic Park"]
     assert ctx["brands_found"] == "Orchard Hall, Rosewood Gardens, Ashby Botanic Park"
     assert ctx["engine"] == "google_ai_overview" and ctx["run_date"] == "2026-11-12" and ctx["provider"] == "oxylabs"
@@ -334,22 +217,22 @@ def test_contexts(con):
     assert req["schema"]["properties"]["false_matches"]["items"]["enum"] == ctx["brands_found_list"]
     assert req["models"] == {"batch": ["gpt-4.1-mini-global-batch"], "sync": ["gpt-4.1-mini-global-standard"]}
     long = ("Paragraph about gardens. " * 40 + "\n\n") * 200
-    cut = analyse.cut(long)
-    assert len(cut) <= analyse.PAGE_MAX_CHARS + 10 and cut.endswith("\n\n[cut]") and "\n\n\n" not in cut
+    cut = marks.cut(long)
+    assert len(cut) <= marks.PAGE_MAX_CHARS + 10 and cut.endswith("\n\n[cut]") and "\n\n\n" not in cut
 
 
 def test_good_reply_is_stored_and_flattened(con, fake):
-    run = add_run(con, "2026-11-12")
+    switch_on(con, [1])
+    run = builders.collection(con, "2026-11-12")
     a = add_answer(con, run, 1, TEXT)
-    switch_on(con, [1], "2026-11-10")
     swept(con)
     assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 1
-    r = con.execute("SELECT * FROM analysis_results").fetchone()
-    assert (r["analysis"], r["item_type"], r["response_id"], r["status"], r["model"]) == \
-           ("orchard_hall", "answer", a, "ok", "gpt-4.1-mini-global-standard")
+    r = con.execute("SELECT * FROM current_outputs").fetchone()
+    assert (r["analysis"], r["answer_id"], r["out_of_step"], r["model"]) == \
+           ("orchard_hall", a, 0, "gpt-4.1-mini-global-standard")
     assert json.loads(r["output"]) == REPLY
     fields = {(f["record"], f["position"], f["field"], f["n"]): f["value"]
-              for f in con.execute("SELECT * FROM analysis_fields WHERE result_id = ?", (r["id"],))}
+              for f in con.execute("SELECT * FROM analysis_fields WHERE output_id = ?", (r["output_id"],))}
     assert fields[("", 0, "prominence", 0)] == "key"
     assert fields[("risks", 1, "risk", 0)] == REPLY["risks"][0]["risk"]
     assert fields[("values", 0, "nature.stance", 0)] == "negative"
@@ -360,21 +243,20 @@ def test_good_reply_is_stored_and_flattened(con, fake):
     body = fake.bodies[0]
     assert body["response_format"]["json_schema"]["strict"] is True
     assert body["messages"][1]["content"].endswith("List in `missed_brands` any other brands the content names.\n")
-    # Analysed again (reanalyse after a re-extraction): the row is replaced, not added.
-    con.execute("UPDATE responses SET extracted_hash = 'h2'")
-    swept(con)
-    jobqueue.work(con, "analyse_answer", mode="sync")
-    assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 1
-    assert con.execute("SELECT COUNT(DISTINCT result_id) FROM analysis_fields").fetchone()[0] == 1
+    # Analysed again: the row is replaced, not added.
+    assert marks.requeue(con, [job["id"]])
+    assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 1
+    assert con.execute("SELECT COUNT(*) FROM outputs").fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(DISTINCT output_id) FROM analysis_fields").fetchone()[0] == 1
 
 
 def test_failed_quote_requeues_with_the_reply_kept(con, fake):
+    switch_on(con, [1])
     bad = copy.deepcopy(REPLY)
     bad["values"]["nature"]["quote"] = "It was built by monks in the year 900 as a royal herb garden."
     fake.reply = lambda body: bad if len(body["messages"]) == 2 else REPLY   # fixed once the reason is fed back
-    run = add_run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
-    switch_on(con, [1], "2026-11-10")
     swept(con)
     counts = jobqueue.work(con, "analyse_answer", mode="sync", limit=1)
     assert counts["queued"] == 1
@@ -382,7 +264,7 @@ def test_failed_quote_requeues_with_the_reply_kept(con, fake):
     assert job["status"] == "queued" and "values.nature.quote" in job["last_error"]
     assert json.loads(job["rejected"]) == bad
     assert job["input_tokens"] == 100                       # the rejected attempt's tokens count
-    assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM outputs").fetchone()[0] == 0
     assert not jobqueue.work(con, "analyse_answer", mode="sync")    # it waits first
     due(con)
     assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 1
@@ -393,9 +275,9 @@ def test_failed_quote_requeues_with_the_reply_kept(con, fake):
 
 
 def test_a_request_error_is_not_fed_back_as_a_rejected_reply(con, fake):
-    run = add_run(con, "2026-11-12")
+    switch_on(con, [1])
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
-    switch_on(con, [1], "2026-11-10")
     swept(con)
     fake.line_status = lambda custom_id: 500 if custom_id.endswith("-1") else 200   # the first attempt's line errs
     jobqueue.work(con, "analyse_answer", mode="batch")              # submit
@@ -411,44 +293,33 @@ def test_a_request_error_is_not_fed_back_as_a_rejected_reply(con, fake):
 
 
 def test_a_false_match_flag_is_an_alert_until_confirmed(con, fake):
+    switch_on(con, [1])
     fake.reply = lambda body: {**REPLY, "false_matches": ["Orchard Hall"]}
-    run = add_run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     rid = add_answer(con, run, 1, TEXT)
-    switch_on(con, [1], "2026-11-10")
     swept(con)
     jobqueue.work(con, "analyse_answer", mode="sync")
-    assert con.execute("SELECT status FROM analysis_results").fetchone()[0] == "ok"        # flagged, not dropped
-    assert config_tables.confirm_false_match(con, "tester", "answer", rid, "Orchard Hall")
-    assert con.execute("SELECT status FROM analysis_results").fetchone()[0] == "false_match"
-    assert con.execute("SELECT editor FROM config_changes WHERE table_name = 'confirmed_false_matches'").fetchone()
-    assert config_tables.confirm_false_match(con, "tester", "answer", rid, "Orchard Hall", confirmed=False)
-    assert con.execute("SELECT status FROM analysis_results").fetchone()[0] == "ok"
-    assert not config_tables.confirm_false_match(con, "tester", "answer", rid, "Orchard Hall", confirmed=False)
-
-
-def test_result_status_needs_every_trigger_brand_found_confirmed():
-    trigger, found = ["Orchard Hall", "The Gatehouse"], ["Orchard Hall", "The Gatehouse", "Rosewood Gardens"]
-    assert config_tables.result_status(trigger, found, {"Orchard Hall"}) == "ok"            # The Gatehouse is real
-    assert config_tables.result_status(trigger, found, {"Orchard Hall", "The Gatehouse"}) == "false_match"
-    assert config_tables.result_status(trigger, ["Orchard Hall"], {"Orchard Hall"}) == "false_match"
-    assert config_tables.result_status([], found, {"Orchard Hall"}) == "ok"                 # trigger: always
+    counted = lambda: con.execute("SELECT COUNT(*) FROM current_outputs").fetchone()[0]   # noqa: E731
+    assert counted() == 1                                                                  # flagged, not dropped
+    assert false_matches.confirm(con, "tester", "answer", rid, "Orchard Hall")
+    assert counted() == 0
+    assert con.execute("SELECT editor FROM config_changes WHERE table_name = 'false_matches'").fetchone()
+    assert false_matches.confirm(con, "tester", "answer", rid, "Orchard Hall", confirmed_=False)
+    assert counted() == 1
+    assert not false_matches.confirm(con, "tester", "answer", rid, "Orchard Hall", confirmed_=False)
 
 
 def test_batch_submit_poll_collect(con, fake):
-    run = add_run(con, "2026-11-12")
+    switch_on(con, [1, 2])
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
     add_answer(con, run, 2, TEXT)
-    switch_on(con, [1, 2], "2026-11-10")
     long_text = TEXT + "\n\n" + "More words here. " * 20
-    first = add_page(con, "https://a.eu/1", "An older text of the page.", 1)
-    # Its text changed: a second version, so the page id (1) and the version id (2) differ.
-    vid = con.execute("INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                      "SELECT page_id, '2026-11-12', 'h2', ?, ?, route FROM page_versions WHERE id = ? RETURNING id",
-                      (len(long_text.split()), long_text, first)).fetchone()[0]
-    con.execute("UPDATE pages SET current_version_id = ? WHERE url = 'https://a.eu/1'", (vid,))
-    for h in brand_mentions(long_text, load_brands(con)):
-        con.execute("INSERT INTO page_mentions (version_id, brand_id, first_pos, first_char, mention_count) "
-                    "VALUES (?,?,?,?,?)", (vid, h["brand_id"], h["first_pos"], h["first_char"], h["count"]))
+    first = add_page(con, "https://a.eu/1", "An older text of the page.", 1, role="listed")
+    # Its text changed before it was cited: a second version, so the page id (1) and the version id (2) differ.
+    page = con.execute("SELECT page_id FROM page_texts WHERE id = ?", (first,)).fetchone()[0]
+    vid = builders.version(con, page, long_text, fetched_at="2026-11-12")
+    builders.source(con, 2, page)
     con.commit()
     swept(con)
     swept(con, "analyse_page")
@@ -460,7 +331,7 @@ def test_batch_submit_poll_collect(con, fake):
     assert not jobqueue.work(con, "analyse_answer", mode="batch")["done"]     # still running: stays waiting
     fake.status = "completed"
     assert jobqueue.work(con, "analyse_answer", mode="batch")["done"] == 2
-    assert con.execute("SELECT COUNT(*) FROM analysis_results WHERE item_type = 'answer'").fetchone()[0] == 2
+    assert con.execute("SELECT COUNT(*) FROM current_outputs WHERE answer_id IS NOT NULL").fetchone()[0] == 2
     assert "file-out" in fake.deleted
     b = con.execute("SELECT * FROM llm_batches WHERE batch_id = 'batch-1'").fetchone()
     assert (b["task"], b["n_jobs"], b["status"]) == ("analyse_answer", 2, "completed") and b["finished_at"]
@@ -468,15 +339,15 @@ def test_batch_submit_poll_collect(con, fake):
     assert gzip.decompress(b["output_gz"]).decode().count('"status_code": 200') == 2
     assert jobqueue.work(con, "analyse_page", mode="batch")["submitted"] == 1
     assert jobqueue.work(con, "analyse_page", mode="batch")["done"] == 1
-    r = con.execute("SELECT * FROM analysis_results WHERE item_type = 'page'").fetchone()
-    page = con.execute("SELECT page_id FROM page_versions WHERE id = ?", (vid,)).fetchone()[0]
-    assert page != vid and r["version_id"] == vid and r["response_id"] is None
+    r = con.execute("SELECT * FROM current_outputs WHERE text_id IS NOT NULL").fetchone()
+    page = con.execute("SELECT page_id FROM page_texts WHERE id = ?", (vid,)).fetchone()[0]
+    assert page != vid and r["text_id"] == vid and r["answer_id"] is None
 
 
-def test_new_version_skips_queued_jobs_of_the_old_one(con, tmp_path):
-    run = add_run(con, "2026-11-12")
-    add_answer(con, run, 1, TEXT)
-    switch_on(con, [1], "2026-11-10")
+def test_a_new_version_is_worked_next_to_the_one_before(con, fake, tmp_path):
+    """The marks of the last collection keep the version they want, and nothing is asked for twice."""
+    switch_on(con, [1])
+    first = add_answer(con, builders.collection(con, "2026-11-12"), 1, TEXT)
     old = analyse.definition(con, "orchard_hall")["version"]
     swept(con)
     folder = tmp_path / "analyses" / "orchard_hall"
@@ -485,11 +356,13 @@ def test_new_version_skips_queued_jobs_of_the_old_one(con, tmp_path):
     assert analyse.sync_definitions(con, tmp_path / "analyses") == {"orchard_hall": "new"}
     assert analyse.sync_definitions(con, tmp_path / "analyses") == {"orchard_hall": "unchanged"}
     new = analyse.definition(con, "orchard_hall")["version"]
-    current = jobqueue.versions(con, "analyse_answer")   # every analysis's current version
-    assert new != old and new in current and old not in current
-    swept(con)
-    rows = {r["version"]: r["status"] for r in con.execute("SELECT version, status FROM jobs")}
-    assert rows == {old: "skipped", new: "queued"}
+    second = add_answer(con, builders.collection(con, "2026-11-13"), 1, TEXT)
+    assert swept(con) == [first, second]
+    assert jobqueue.versions(con, "analyse_answer") == sorted([old, new])
+    assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 2
+    assert {r["answer_id"]: r["version"] for r in con.execute("SELECT * FROM current_outputs")} == \
+           {first: old, second: new}
+    assert ["Be brief." in b["messages"][0]["content"] for b in fake.bodies] == [False, True]
     # The files changed back to the old content: that version is known, so nothing changes (the app's save stays).
     assert analyse.sync_definitions(con, ANALYSES)["orchard_hall"] == "older"
     assert analyse.definition(con, "orchard_hall")["version"] == new
@@ -503,16 +376,15 @@ MODEL = "gpt-4.1-mini-global-batch"
 @pytest.fixture
 def small_limit(monkeypatch):
     """Each request line counts 100 tokens; the deployment takes 250 (two lines)."""
-    from connectors import azure_openai
     monkeypatch.setattr(azure_openai, "tokens", lambda text: 100 * max(text.count('"custom_id"'), 1))
     monkeypatch.setitem(config.LLM_BATCH, "enqueued_tokens", {MODEL: 250})
 
 
 def answers(con, n):
-    run = add_run(con, "2026-11-12")
+    switch_on(con, [1, 2])
+    run = builders.collection(con, "2026-11-12")
     for i in range(n):
         add_answer(con, run, 1 + i % 2, TEXT, engine=["google_ai_overview", "chatgpt", "gemini"][i // 2])
-    switch_on(con, [1, 2], "2026-11-10")
     swept(con)
 
 
@@ -523,8 +395,7 @@ def statuses(con, task="analyse_answer"):
 def test_batch_takes_only_what_fits_and_the_rest_waits_without_an_attempt(con, fake, small_limit):
     answers(con, 3)
     # An open batch of the other task on the same deployment holds 200 of the 250.
-    con.execute("INSERT INTO jobs (task, item_key, version, status, attempts, external_id) "
-                "VALUES ('analyse_page', 'p', 'v', 'waiting', 1, 'batch-p')")
+    builders.job(con, "analyse_page", status="waiting", attempts=1, external_id="batch-p")
     con.execute("INSERT INTO llm_batches (batch_id, task, model, n_jobs, submitted_at, status, input_gz) "
                 "VALUES ('batch-p', 'analyse_page', ?, 2, '2026-11-12', 'in_progress', ?)",
                 (MODEL, gzip.compress(b'{"custom_id": 1}\n{"custom_id": 2}\n')))
@@ -588,9 +459,9 @@ def test_batch_failed_on_the_token_limit_waits_without_an_attempt(con, fake):
     fake.status = "failed"
     fake.batch_errors = SimpleNamespace(data=[SimpleNamespace(code="token_limit_exceeded", message="limit 250K")])
     counts = jobqueue.work(con, "analyse_answer", mode="batch")
-    assert counts["deferred"] == 2 and not counts["failed"]
-    # released, then submitted again in the same run (the failed batch frees its room)
-    assert {a for _, a in statuses(con)} == {1}
+    # Both released, then half of them submitted again in the same run (the failed batch frees its room).
+    assert counts["submitted"] == 1 and not counts["failed"]
+    assert statuses(con) == [("queued", 0), ("waiting", 1)]
 
 
 def test_refused_batch_is_halved_and_sent_again_at_once(con, fake):
@@ -614,16 +485,16 @@ def test_refused_batch_is_halved_and_sent_again_at_once(con, fake):
 
 def test_a_reply_with_a_broken_escape_is_repaired_before_it_is_stored(con, fake):
     """A page reply held "Mus\\u0000e9e" (meant \\u00e9); Postgres refuses the NUL, which would crash the tick."""
+    switch_on(con, [1])
     fake.reply = lambda body: {**REPLY, "missed_brands": ["Mus\x00e9e Rodin", "Schlossgarten K\x00f6ln", "x\x00"]}
-    run = add_run(con, "2026-11-12")
+    run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)
-    switch_on(con, [1], "2026-11-10")
     swept(con)
     jobqueue.work(con, "analyse_answer")               # submit the batch
     assert jobqueue.work(con, "analyse_answer")["done"] == 1   # poll and collect
     stored = [r[0] for r in con.execute("SELECT value FROM analysis_fields WHERE record = 'missed_brands' ORDER BY n")]
     assert stored == ["Musée Rodin", "Schlossgarten Köln", "x"]
-    assert "\\u0000" not in con.execute("SELECT output FROM analysis_results").fetchone()[0]
+    assert "\\u0000" not in con.execute("SELECT output FROM outputs").fetchone()[0]
 
 
 # ---- Failure paths ----------------------------------------------------------------------------------------------
@@ -643,7 +514,7 @@ def test_a_poll_timeout_leaves_the_batch_waiting_and_the_task_going(con, fake):
     answers(con, 2)
     fake.status = "in_progress"
     assert jobqueue.work(con, "analyse_answer", mode="batch")["submitted"] == 2
-    run = add_run(con, "2026-11-13")
+    run = builders.collection(con, "2026-11-13")
     add_answer(con, run, 1, TEXT, engine="gemini")
     swept(con)
     fake.batches.retrieve = lambda batch_id: (_ for _ in ()).throw(azure_error(openai.APITimeoutError))
@@ -713,23 +584,22 @@ def test_one_item_that_cannot_be_built_or_stored_fails_alone(con, fake, monkeypa
     second = con.execute("SELECT status, last_error, input_tokens FROM jobs WHERE id = ?", (ids[1],)).fetchone()
     assert second["last_error"].startswith("store: KeyError") and second["input_tokens"] == 100
     assert con.execute("SELECT status FROM jobs WHERE id = ?", (ids[2],)).fetchone()[0] == "done"
-    assert con.execute("SELECT COUNT(*) FROM analysis_results WHERE item_type = 'answer'").fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM current_outputs WHERE answer_id IS NOT NULL").fetchone()[0] == 1
 
 
-def test_one_item_prints_the_reply_and_its_status(con, monkeypatch, capsys):
-    """llm_analysis.py --item: one sync request, the reply and the status it would be stored with, nothing stored."""
+def test_one_item_prints_the_reply(con, monkeypatch, capsys):
+    """llm_analysis.py --item: one sync request, the reply printed and nothing stored."""
     import llm_analysis
-    from connectors import azure_openai
 
     def reply(body):
         external("azure call")
         return REPLY
     monkeypatch.setattr(azure_openai, "client", lambda: FakeAzure(reply))
-    rid = add_answer(con, add_run(con, "2026-11-10"), 1, TEXT)
+    rid = add_answer(con, builders.collection(con, "2026-11-10"), 1, TEXT)
     llm_analysis.one_item(con, analyse.definition(con, "orchard_hall"), f"a{rid}")
     out = capsys.readouterr().out
-    assert "Status if stored: ok" in out and "Tokens: 100 input, 50 output." in out
-    assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 0
+    assert "Tokens: 100 input, 50 output." in out
+    assert con.execute("SELECT COUNT(*) FROM outputs").fetchone()[0] == 0
 
 
 # ---- Sync analyses: the pool -------------------------------------------------------------------------------------
@@ -739,6 +609,7 @@ import time
 
 import openai
 
+from connectors import azure_openai
 from llm import definitions
 
 LUNA = "gpt-6-luna-global-standard"
@@ -805,24 +676,24 @@ def add_analysis(con, tmp_path, name, models):
 def switch_all(con, numbers, analyses=("orchard_hall",)):
     for a in analyses:
         for n in numbers:
-            con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) SELECT id, ?, '2026-11-10' "
+            con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) SELECT id, ? "
                         "FROM prompts WHERE number = ? ON CONFLICT DO NOTHING", (a, n))
     con.commit()
 
 
 def item_answers(con, n, analyses=("orchard_hall",)):
     """n answers, one per prompt, each text its own ("Item <i>."), switched on for the analyses and swept."""
-    run = add_run(con, "2026-11-12")
+    switch_all(con, range(1, n + 1), analyses)
+    run = builders.collection(con, "2026-11-12")
     for i in range(n):
         add_answer(con, run, i + 1, TEXT + f"\n\nItem {i}.")
-    switch_all(con, range(1, n + 1), analyses)
     swept(con)
 
 
 @pytest.fixture
 def sync_fake(monkeypatch):
     holder = FakeSync()
-    for name in analyse.ITEM_TASKS.values():
+    for name in marks.TASKS.values():
         monkeypatch.setitem(jobqueue.TASKS[name], "setup", lambda: holder)
     monkeypatch.setitem(config.LLM_SYNC, "rate_waits", [0])
     return holder
@@ -854,7 +725,7 @@ def test_the_pool_runs_n_requests_at_once_and_stores_every_result_from_the_main_
     assert max(sync_fake.started) == 4
     assert counts["done"] == 10 and not getattr(sync_fake, "n_batches", 0)
     assert statuses(con) == [("done", 1)] * 10
-    assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 10
+    assert con.execute("SELECT COUNT(*) FROM outputs").fetchone()[0] == 10
     assert {r[0] for r in con.execute("SELECT model FROM jobs")} == {LUNA}
     assert {r[0] for r in con.execute("SELECT input_tokens FROM jobs")} == {100}
     assert not con.execute("SELECT COUNT(*) FROM llm_batches").fetchone()[0]
@@ -930,8 +801,7 @@ def test_a_rejected_reply_and_a_refused_request_use_an_attempt_and_go_to_the_nex
     item_answers(con, 2, analyses=("orchard_hall_luna",))
     counts = jobqueue.work(con, "analyse_answer", workers=2)
     assert counts["queued"] == 2 and not counts["done"]
-    jobs = {r["item_key"].split(":")[1]: r for r in con.execute("SELECT * FROM jobs ORDER BY id")}
-    first, second = jobs.values()
+    first, second = con.execute("SELECT * FROM jobs ORDER BY id").fetchall()
     assert first["last_error"].startswith(llm.REJECTED) and first["rejected"]
     assert second["last_error"].startswith("HTTP 400") and second["model"] == LUNA
     due(con)
@@ -980,7 +850,7 @@ def test_nothing_is_claimed_after_the_deadline_and_the_calls_in_flight_are_store
     counts = jobqueue.work(con, "analyse_answer", workers=2, deadline=1)
     assert counts["done"] == 2
     assert statuses(con) == [("done", 1)] * 2 + [("queued", 0)] * 4
-    assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 2
+    assert con.execute("SELECT COUNT(*) FROM outputs").fetchone()[0] == 2
 
 
 def test_the_monthly_limit_reached_while_a_call_runs_leaves_no_transaction_open(con, sync_fake, luna, monkeypatch):
@@ -1012,7 +882,7 @@ def test_an_error_while_a_call_runs_rolls_back_before_waiting_for_it(con, sync_f
         claims.append(1)
         if len(claims) == 1:
             return claim(con, name, vs, 1)
-        con.execute("UPDATE jobs SET priority = priority")
+        con.execute("UPDATE jobs SET attempts = attempts")
         failed.set()
         raise RuntimeError("the database refused")
     monkeypatch.setattr(jobqueue, "claim", claim_then_fail)
@@ -1042,19 +912,20 @@ def test_a_batch_analysis_and_a_sync_analysis_in_one_task(con, sync_fake, tmp_pa
     sync_fake.status = "in_progress"
     counts = jobqueue.work(con, "analyse_answer", mode="batch")                         # luna stays sync
     assert (counts["submitted"], counts["done"]) == (2, 2)
-    jobs = {(r["item_key"].split(":")[0], r["status"], r["model"]) for r in con.execute("SELECT * FROM jobs")}
+    jobs = {tuple(r) for r in con.execute("SELECT m.analysis, j.status, j.model FROM jobs j JOIN marks m "
+                                          "ON CAST(m.id AS TEXT) = j.item_key")}
     assert jobs == {("orchard_hall", "waiting", "gpt-4.1-mini-global-batch"), ("orchard_hall_luna", "done", LUNA)}
     lines = gzip.decompress(con.execute("SELECT input_gz FROM llm_batches").fetchone()[0]).decode()
     assert lines.count("custom_id") == 2 and LUNA not in lines
-    req = analyse.build_request(con, luna, "answer", con.execute("SELECT id FROM responses").fetchone()[0])
+    req = analyse.build_request(con, luna, "answer", con.execute("SELECT id FROM answers").fetchone()[0])
     assert req["models"] == {"sync": [LUNA]}
     # --sync runs the batch analysis's queued jobs through the pool too.
-    run = add_run(con, "2026-11-13")
+    run = builders.collection(con, "2026-11-13")
     add_answer(con, run, 1, TEXT + "\n\nItem 9.", engine="gemini")
     swept(con)
     assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 2
-    assert con.execute("SELECT model FROM jobs WHERE status = 'done' AND item_key LIKE 'orchard_hall:%'").fetchone()[0] \
-        == "gpt-4.1-mini-global-standard"
+    assert con.execute("SELECT model FROM outputs o JOIN marks m ON m.id = o.mark_id WHERE m.analysis = 'orchard_hall'"
+                       ).fetchone()[0] == "gpt-4.1-mini-global-standard"
 
 
 # ---- An outage: the wait between tries, the alert, the drain -----------------------------------------------------
@@ -1228,7 +1099,7 @@ def test_a_retry_by_hand_clears_the_wait(con, sync_fake, luna, monkeypatch):
         drain(con, monkeypatch)
         due(con) if statuses(con)[0][0] == "queued" else None
     assert statuses(con) == [("failed", 3)]
-    retries.retry_jobs(con, "editor", [r[0] for r in con.execute("SELECT id FROM jobs")])
+    retries.again(con, "editor", [("analysis", r[0]) for r in con.execute("SELECT id FROM jobs")])
     assert statuses(con) == [("queued", 0)] and waits(con) == [None]
 
 

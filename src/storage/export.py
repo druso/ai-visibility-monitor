@@ -1,6 +1,5 @@
 """The logs zip (Pipeline page), the export zip (a SQLite snapshot plus logs; CLI), restoring one into the local
-SQLite file, loading an old one's raw answers into an empty database, and copying SQLite into Postgres. File and copy work only: the export.py CLI
-re-extracts and rebuilds after a restore or replay."""
+SQLite file, and copying SQLite into Postgres. File and copy work only."""
 import gzip
 import io
 import sqlite3
@@ -25,8 +24,8 @@ def build_export():
         if db.is_postgres():
             src, dst = db.connect(), db.connect(snapshot)
             db.copy(src, dst)
-            dst.execute("INSERT INTO answers_fts (answer_md, response_id) "
-                        "SELECT answer_md, id FROM responses WHERE answer_md != ''")
+            dst.execute("INSERT INTO answers_fts (answer_md, answer_id) "
+                        "SELECT answer_md, id FROM answers WHERE answer_md != ''")
             dst.commit()
         else:
             src, dst = sqlite3.connect(config.DB_PATH), sqlite3.connect(snapshot)
@@ -80,14 +79,22 @@ def _write_logs(z, con):
 
 def restore_file(zip_path):
     """Overwrite the local SQLite database with an export's (the current one archived to data/archive/) and copy
-    its logs. Returns the number of log files. Re-extraction is the caller's (export.py restore)."""
+    its logs. Returns the number of log files. An export an earlier release made is refused before anything changes.
+    The rest is the caller's (export.py restore)."""
     if db.is_postgres():
         raise SystemExit("restore replaces the local SQLite file, but DATABASE_URL is set. Run it with DATABASE_URL= "
                          "(empty), then `python src/export.py to-postgres` to load it into an empty Postgres database.")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    with zipfile.ZipFile(zip_path) as z:
+    with zipfile.ZipFile(zip_path) as z, tempfile.TemporaryDirectory() as tmp:
         if "geo.db" not in z.namelist():
             raise SystemExit(f"{zip_path} has no geo.db; is it an export from this tool?")
+        z.extract("geo.db", tmp)
+        src = sqlite3.connect(Path(tmp) / "geo.db")
+        if db.made_by_an_earlier_release(src):
+            src.close()
+            raise SystemExit(f"{zip_path} was made by an earlier release, whose tables this one can't use. Nothing was "
+                             "changed. To use its answers, load it into an empty database with "
+                             "`python scripts/load_export.py <zip>`.")
         if config.DB_PATH.exists():
             archive = config.DATA_DIR / "archive" / f"geo_before_restore_{stamp}.db"
             archive.parent.mkdir(parents=True, exist_ok=True)
@@ -96,43 +103,17 @@ def restore_file(zip_path):
             old.close()
             copy.close()
             print(f"Archived the current database to {archive}")
-        with tempfile.TemporaryDirectory() as tmp:
-            z.extract("geo.db", tmp)
-            config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-            src, dst = sqlite3.connect(Path(tmp) / "geo.db"), sqlite3.connect(config.DB_PATH)
-            src.backup(dst)   # overwrite in place, so a running local dashboard sees the new data
-            src.close()
-            dst.close()
+        config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        dst = sqlite3.connect(config.DB_PATH)
+        src.backup(dst)   # overwrite in place, so a running local dashboard sees the new data
+        src.close()
+        dst.close()
         logs = [n for n in z.namelist() if n.startswith("logs/") and n.endswith(".log")]
         for name in logs:
             target = config.DATA_DIR / "logs" / Path(name).name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(z.read(name))
     return len(logs)
-
-
-def _gzipped(raw):
-    """raw_json as stored today: gzip of the JSON (old exports may hold it as plain text or bytes)."""
-    if raw is None or (isinstance(raw, bytes) and raw[:2] == b"\x1f\x8b"):
-        return raw
-    return gzip.compress(raw if isinstance(raw, bytes) else raw.encode())
-
-
-def replay_load(zip_path):
-    """Copy an export's prompts, runs and raw responses (any age) into the app's empty database: the columns both
-    schemas have. Returns (connection, counts)."""
-    with zipfile.ZipFile(zip_path) as z, tempfile.TemporaryDirectory() as tmp:
-        if "geo.db" not in z.namelist():
-            raise SystemExit(f"{zip_path} has no geo.db; is it an export from this tool?")
-        z.extract("geo.db", tmp)
-        src = sqlite3.connect(Path(tmp) / "geo.db")   # not db.connect: no schema check or upgrade on the old file
-        dst = db.connect()
-        counts = db.copy(src, dst, tables=["prompts", "runs", "responses"],
-                         convert={("responses", "raw_json"): _gzipped,
-                                  # Nothing extracted comes along: every answer is extracted here.
-                                  ("responses", "extracted_hash"): lambda _: None})
-        src.close()
-    return dst, counts
 
 
 def to_postgres(sqlite_path):

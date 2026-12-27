@@ -4,11 +4,13 @@ import gzip
 import json
 import re
 
+import builders
 import pytest
 
 import config
 import jobqueue
 import scraper
+from analysis import light
 from common import urls
 from conftest import DATABASES, database, external
 from connectors import oxylabs, retry
@@ -19,7 +21,6 @@ from tasks import fetch_page
 VIDEO, OTHER, SILENT, LOST = "Orchard_Ha1", "Rosewood-02", "NoWords0003", "Deleted0004"
 WATCH = "https://www.youtube.com/watch?v="
 THREAD = "https://www.reddit.com/r/VisitingValdoria/comments/1abc23/orchard_hall_or_rosewood/"
-BRANDS = [(1, "Orchard Hall", [re.compile(r"orchard hall", re.I)])]
 PAGE_PRICE = config.PROVIDER_PRICES["oxylabs"]["page"]
 
 
@@ -115,7 +116,6 @@ class NoDirect:
 
 def context(allowance=20, key="test"):
     c = fetch.Context(None, key, allowance, direct=NoDirect())
-    c.brands = BRANDS
     return c
 
 
@@ -198,7 +198,7 @@ def test_a_video_is_title_description_and_transcript(oxy):
                              "Tickets: https://www.orchardhall.com/day-visit.\n\nwelcome to orchid hall it is spring")
     assert (ex["title"], ex["published"], ex["lang"]) == ("A day at Orchard Hall", "2026-04-12", "en")
     assert ex["links"] == [{"url": "https://www.orchardhall.com/day-visit", "text": ""}]
-    assert [m["brand"] for m in ex["mentions"]] == ["Orchard Hall"]      # the captions misspell it, the title doesn't
+    assert "Orchard Hall" in ex["text_md"]      # the captions misspell it, the title doesn't
     assert oxy.asked == [("metadata", VIDEO), ("subtitles", VIDEO)] and ctx.oxylabs.used == 2
     assert out["cost"] == pytest.approx(2 * PAGE_PRICE) and out["location"] is None
 
@@ -287,7 +287,7 @@ def test_a_crosspost_has_the_original_text_and_its_link(oxy):
     oxy.threads["1abc23"] = thread(is_self=False, selftext="", url="/r/ValdoriaGardens/comments/9zz/which_garden/",
                                    crosspost_parent_list=[original])
     ex = read(THREAD)["extracted"]
-    assert ex["text_md"].endswith("Orchard Hall has the older trees.") and len(ex["mentions"]) == 1
+    assert ex["text_md"].endswith("Orchard Hall has the older trees.")
     assert ex["links"] == [{"url": "https://www.reddit.com/r/ValdoriaGardens/comments/9zz/which_garden/", "text": ""}]
 
 
@@ -372,12 +372,8 @@ def cite(con, *addresses):
     """Pages cited by one answer each. Returns their ids."""
     ids = []
     for url in addresses:
-        run = con.execute("INSERT INTO runs (run_date, started_at, status) VALUES ('2026-11-12', '2026-11-12', 'done') "
-                          "RETURNING id").fetchone()[0]
-        rid = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, status) SELECT ?, MIN(id), "
-                          "'chatgpt', 'US', 'done' FROM prompts RETURNING id", (run,)).fetchone()[0]
         ids.append(fetch_page.page_for(con, url)["id"])
-        con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, 1)", (rid, ids[-1]))
+        builders.source(con, builders.answer(con, builders.collection(con, "2026-11-12")), ids[-1])
     con.commit()
     return ids
 
@@ -413,7 +409,7 @@ def test_a_video_is_read_once_whatever_its_addresses(con, oxy, monkeypatch):
     assert [(state(con, i)["status"], state(con, i)["alias_of"]) for i in ids[:3]] == [("alias", main["id"])] * 3
     assert main["status"] == "ok" and main["url"] == WATCH + VIDEO and state(con, ids[3])["status"] == "ok"
     assert len(oxy.asked) == 4 and spent(con) == pytest.approx(4 * PAGE_PRICE)
-    assert con.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 2
+    assert con.execute("SELECT COUNT(*) FROM page_texts").fetchone()[0] == 2
     late, = cite(con, WATCH + VIDEO + "&t=30")                    # cited later: known, no request
     work(con, monkeypatch)
     assert state(con, late)["alias_of"] == main["id"] and len(oxy.asked) == 4 and due(con) == []
@@ -423,7 +419,7 @@ def test_the_clean_address_among_its_others(con, oxy, monkeypatch):
     timed, clean = cite(con, WATCH + VIDEO + "&t=10", WATCH + VIDEO)
     work(con, monkeypatch)
     assert state(con, timed)["alias_of"] == clean and state(con, clean)["status"] == "ok"
-    assert len(oxy.asked) == 2 and con.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 1
+    assert len(oxy.asked) == 2 and con.execute("SELECT COUNT(*) FROM page_texts").fetchone()[0] == 1
 
 
 def test_a_video_kept_under_another_address_stays_there(con, oxy, monkeypatch):
@@ -464,8 +460,8 @@ def test_a_read_page_is_refetched_through_any_of_its_addresses(con, oxy, monkeyp
     con.commit()
     oxy.subtitles[VIDEO] = reply(json={"auto_generated": {"en": words("the roses are out")}})
     work(con, monkeypatch)
-    current = state(con, main["id"])["current_version_id"]
-    v = con.execute("SELECT * FROM page_versions WHERE id = ?", (current,)).fetchone()
+    current = state(con, main["id"])["current_text_id"]
+    v = con.execute("SELECT * FROM page_texts WHERE id = ?", (current,)).fetchone()
     assert v["text_md"].endswith("the roses are out") and len(oxy.asked) == 4
 
 
@@ -521,12 +517,11 @@ def test_a_shared_read_that_raises_fails_only_its_own_pages(con, oxy, monkeypatc
 def test_two_jobs_of_one_page_in_a_claim_are_one_read(con, oxy, monkeypatch):
     """A job left queued, and the one of a later due date."""
     a, b = cite(con, WATCH + VIDEO, WATCH + OTHER)
-    con.execute("INSERT INTO jobs (task, item_key, version, priority) VALUES ('fetch_page', ?, ?, 1)",
-                (f"{a}:2026-11-13T00:00:00+00:00", fetch_page.VERSION))
+    builders.job(con, "fetch_page", f"{a}:2026-11-13T00:00:00+00:00", fetch_page.VERSION)
     con.commit()
     work(con, monkeypatch)
     assert [r[0] for r in con.execute("SELECT status FROM jobs")] == ["done"] * 3
-    kept = {r[0]: r[1] for r in con.execute("SELECT page_id, final_url FROM page_versions")}
+    kept = {r[0]: r[1] for r in con.execute("SELECT page_id, final_url FROM page_texts")}
     assert kept == {a: WATCH + VIDEO, b: WATCH + OTHER}
     assert len(oxy.asked) == 4 and spent(con) == pytest.approx(4 * PAGE_PRICE)
 
@@ -545,7 +540,7 @@ def test_the_clean_address_in_a_later_claim_is_not_read_again(con, oxy, monkeypa
     assert len(oxy.asked) == counts["requests"] == 6 and spent(con) == pytest.approx(counts["cost"])
     assert [state(con, i)["alias_of"] for i in timed] == clean and due(con) == []
     assert {state(con, i)["status"] for i in clean} == {"ok"}
-    assert con.execute("SELECT COUNT(*) FROM page_versions").fetchone()[0] == 3
+    assert con.execute("SELECT COUNT(*) FROM page_texts").fetchone()[0] == 3
     assert {r[0] for r in con.execute("SELECT status FROM jobs")} == {"done"}
     fetch_page.refetch(con, clean[:1])                                 # by hand: read again
     con.execute("UPDATE pages SET next_fetch = '2026-11-13T00:00:00+00:00' WHERE next_fetch IS NOT NULL")   # later
@@ -565,16 +560,19 @@ def test_a_refused_account_gives_the_pages_back_and_records_what_was_paid(con, o
 def test_the_stored_reply_is_read_again_by_its_method(con, oxy, monkeypatch):
     cite(con, WATCH + VIDEO, THREAD)
     work(con, monkeypatch)
-    before = {r["id"]: r["text_md"] for r in con.execute("SELECT id, text_md FROM page_versions")}
-    con.execute("UPDATE page_versions SET text_md = 'old', content_hash = 'old' || id, extractor_version = NULL")
+    before = {r["id"]: r["text_md"] for r in con.execute("SELECT id, text_md FROM page_texts")}
+    con.execute("UPDATE page_texts SET text_md = 'old', content_hash = 'old' || id, extractor_version = NULL")
     con.commit()
     monkeypatch.setitem(config.SCRAPER, "site_methods", {"youtube": "off", "reddit": "off"})   # reading needs none on
     monkeypatch.setattr(extract, "extract", lambda *a: pytest.fail("read as HTML"))
-    counts = fetch_page.reextract(con)
-    assert counts["read"] == counts["changed"] == 2 and not fetch_page.reextract_due(con)
-    assert {r["id"]: r["text_md"] for r in con.execute("SELECT id, text_md FROM page_versions")} == before
-    stored = {r["route"]: json.loads(gzip.decompress(bytes(r["html_gz"])))
-              for r in con.execute("SELECT route, html_gz FROM page_versions")}
+    asker, setup = builders.request(con), light.load(con)
+    for text_id in before:
+        assert fetch_page.read_again(con, text_id, setup, asker)["page texts changed"] == 1
+    assert not fetch_page.stale(con)
+    now = con.execute("SELECT v.text_md, v.route, v.html_gz FROM pages p JOIN page_texts v ON v.id = p.current_text_id "
+                      "WHERE v.replaced_by IS NULL ORDER BY v.id").fetchall()
+    assert [r["text_md"] for r in now] == list(before.values())
+    stored = {r["route"]: json.loads(gzip.decompress(bytes(r["html_gz"]))) for r in now}
     assert set(stored["oxylabs_youtube"]) == {"metadata", "subtitles"} and len(stored["oxylabs_reddit"]) == 2
 
 
@@ -584,8 +582,8 @@ def skipped(con, *addresses, status="skipped:social"):
     ids = cite(con, *addresses)
     for i in ids:
         con.execute("UPDATE pages SET status = ? WHERE id = ?", (status, i))
-        con.execute("INSERT INTO jobs (task, item_key, version, status, created_at, updated_at) VALUES "
-                    "('fetch_page', ?, ?, 'done', '2026-11-12', '2026-11-12')", (f"{i}:new", fetch_page.VERSION))
+        builders.job(con, "fetch_page", f"{i}:new", fetch_page.VERSION, "done", created_at="2026-11-12",
+                     updated_at="2026-11-12")
     con.commit()
     return ids
 

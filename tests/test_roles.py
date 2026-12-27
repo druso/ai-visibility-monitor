@@ -3,16 +3,16 @@ without telling its role, read by every query, worklist and trigger that counts 
 the three apart."""
 from collections import namedtuple
 
+import builders
 import pytest
 
-import analysis
 import config
 from conftest import DATABASES, database
 from dashboard.queries import actions, analyses, configuration, evidence, ops, seo
 from dashboard.queries import metrics as m
 from dashboard.queries import sources as qs
 from mcpserver import tools
-from storage import db
+from storage import config_tables, db
 from tasks import analyse, fetch_page
 
 F = m.Filters("oxylabs", "2026-11-08", 4)
@@ -27,44 +27,30 @@ def seed(con):
     LISTED. Every page but PLAIN is fetched and names Orchard Hall."""
     db.seed(con)
     analyse.sync_definitions(con)
-    con.execute("UPDATE prompt_analyses SET since = '2026-01-01'")
-    prompt = con.execute("SELECT prompt_id FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
-                         "WHERE p.branded = 0 AND pa.analysis = 'orchard_hall' ORDER BY p.number").fetchone()[0]
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at, status) "
-                      "VALUES ('2026-11-02', 'oxylabs', '2026-11-02', 'done') RETURNING id").fetchone()[0]
+    naming = config_tables.prompts_naming(con)
+    prompt = next(number for i, number in con.execute(
+        "SELECT p.id, p.number FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
+        "WHERE pa.analysis = 'orchard_hall' ORDER BY p.number") if i not in naming)
+    run = builders.collection(con)
     pages, versions = {}, {}
     for domain in (CITED, LISTED, UNKNOWN, PLAIN):
-        url = f"https://{domain}/gardens"
-        pages[domain] = con.execute(
-            "INSERT INTO pages (url_key, url, domain, first_seen, status) VALUES (?, ?, ?, '2026-11-02', 'ok') "
-            "RETURNING id", (url, url, domain)).fetchone()[0]
+        pages[domain] = builders.page(con, f"{domain}/gardens", status="ok")
         if domain != PLAIN:
-            versions[domain] = con.execute(
-                "INSERT INTO page_versions (page_id, fetched_at, content_hash, word_count, text_md, route) "
-                "VALUES (?, '2026-11-03', ?, ?, 'Orchard Hall has a walled garden.', 'direct') RETURNING id",
-                (pages[domain], domain, config.SCRAPER["min_words"])).fetchone()[0]
-            con.execute("UPDATE pages SET current_version_id = ? WHERE id = ?", (versions[domain], pages[domain]))
+            versions[domain] = builders.version(con, pages[domain], "Orchard Hall has a walled garden.",
+                                                word_count=config.SCRAPER["min_words"])
     uses = {"a": [(CITED, "cited"), (LISTED, "listed")], "b": [(LISTED, "listed")], "c": [(UNKNOWN, None)],
             "d": [(PLAIN, "cited"), (LISTED, "listed")]}
     answers = {}
-    for i, (name, sources) in enumerate(uses.items(), 1):
-        answers[name] = rid = con.execute(
-            "INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status, answer_md, extracted_hash, "
-            "not_told) VALUES (?, ?, ?, 'US', ?, 'done', 'Orchard Hall is old.', 'h', ?) RETURNING id",
-            (run, prompt, ENGINE, i, '["cited", "listed"]' if name == "c" else "[]")).fetchone()[0]
-        for rank, (domain, role) in enumerate(sources, 1):
+    for name, sources in uses.items():
+        answers[name] = rid = builders.answer(con, run, prompt, ENGINE, "Orchard Hall is old.",
+                                              not_told='["cited", "listed"]' if name == "c" else "[]")
+        for domain, role in sources:
             cited = None if role is None else int(role == "cited")
-            con.execute("INSERT INTO sources (response_id, page_id, role, marked, linked, rank) VALUES (?,?,?,?,?,?)",
-                        (rid, pages[domain], role, cited, cited, rank))
-        con.execute("INSERT INTO organic_results (response_id, rank, url_key, url, domain) "
-                    "VALUES (?, 1, 'https://organic.example/', 'https://organic.example/', 'organic.example')", (rid,))
-    job = con.execute("INSERT INTO jobs (task, item_key, version, status) VALUES ('other', 'k', 'v', 'done') "
-                      "RETURNING id").fetchone()[0]
+            builders.source(con, rid, pages[domain], role, marked=cited, linked=cited)
+        builders.organic(con, rid, 1, "organic.example")
     for vid in versions.values():
-        con.execute("INSERT INTO analysis_results (analysis, version, item_type, version_id, job_id, model, status, "
-                    "output) VALUES ('orchard_hall', 'v', 'page', ?, ?, 'm', 'ok', '{}')", (vid, job))
+        builders.output(con, "orchard_hall", text_id=vid)
     con.commit()
-    analysis.apply_config(con)
     return Seeded(con, answers, pages, versions)
 
 
@@ -90,7 +76,7 @@ def test_the_actions_read_cited_pages(db_):
 
     def backed(**subject):
         df = actions.evidence(db_.con, ids, **subject)
-        return set(df.loc[df["url"].notna(), "response_id"])
+        return set(df.loc[df["url"].notna(), "answer_id"])
     assert backed(domain=CITED) == backed(page_id=db_.pages[CITED]) == {db_.answers["a"]}
     for other in (LISTED, UNKNOWN):
         assert backed(domain=other) == backed(page_id=db_.pages[other]) == set()
@@ -109,7 +95,8 @@ def test_the_examples_count_the_role_asked_for(db_):
 def test_the_page_analyses_are_of_cited_pages(db_):
     sql, params = analyses.items_sql(F, "orchard_hall", "page", None, 0)
     assert [r["item_id"] for r in db_.con.execute(sql, params).fetchall()] == [db_.versions[CITED]]
-    assert analyses.page_coverage(db_.con, F, "orchard_hall") == {"analysed": 1, "eligible": 1}
+    assert analyses.page_coverage(db_.con, F, "orchard_hall") == {
+        "needed": 1, "analysed": 1, "states": {"done": 1}, "declined_on": {}, "other_version": 0, "out_of_step": 0}
 
 
 def test_the_search_page_compares_with_cited_pages(db_):
@@ -139,7 +126,6 @@ def test_the_mcp_server_counts_the_types_asked_for(db_):
 def test_the_worklists_hold_cited_sites(db_):
     con = db_.con
     assert dict(configuration.unlabelled(con)[["domain", "answers"]].values) == {CITED: 1, PLAIN: 1}
-    assert {r["domain"]: r["answers"] for r in analysis.domains.unclassified(con)} == {CITED: 1, PLAIN: 1}
 
 
 def test_labels_and_thin_pages_count_the_answers_citing_them(db_, monkeypatch):
@@ -153,13 +139,9 @@ def test_labels_and_thin_pages_count_the_answers_citing_them(db_, monkeypatch):
     assert thin == {f"https://{d}/gardens": n for d, n in ((CITED, 1), (LISTED, 0), (UNKNOWN, 0))}
 
 
-def test_only_cited_pages_are_fetched_and_analysed(db_):
+def test_only_cited_pages_are_fetched(db_):
     con = db_.con
     assert {r["domain"] for r in fetch_page.scrape_list(con, due_only=False)} == {CITED, PLAIN}
-    d = analyse.definition(con, "orchard_hall")
-    key = [(f"orchard_hall:{db_.pages[CITED]}:{db_.versions[CITED]}", d["version"])]
-    assert analyse.items(con, "page", d, False) == key
-    assert analyse.backfill_items(con, "page", d) == {"new": [], "failed": [], "older": [key[0][0]]}   # its result: old
 
 
 def test_an_answer_shows_each_role_under_its_own_label(tmp_path, monkeypatch):

@@ -2,14 +2,13 @@
 explorer, Examples, Perception and the MCP tools. On the fixture of tests/metrics_db.py plus `visit_verdict`, an
 answers-only analysis with two lists (objections, strengths), and more answers to the branded prompts.
 Run with: .venv/bin/pytest"""
-import json
 
+import builders
 import metrics_db
 import pytest
 import streamlit as st
 from test_mcp import call, error
 
-from analysis import apply_config
 from dashboard.queries import analyses as qa
 from dashboard.queries import metrics as m
 from storage import config_tables as ct
@@ -40,39 +39,24 @@ def path(tmp_path_factory):
     """Non-branded: A1 recommended. Branded prompt 7: recommended (roses), mixed (price, tea room); prompt 8: mixed."""
     p = tmp_path_factory.mktemp("branded") / "t.db"
     c = metrics_db.build(p)
-    c.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES (?, 'v', 1, ?, '', ?)",
-              (NAME, json.dumps({"applies_to": ["answer"], "trigger": {"brands": ["Orchard Hall"]}}),
-               json.dumps(SCHEMA)))
-    c.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) SELECT id, ?, '2026-01-01' FROM prompts",
-              (NAME,))
+    builders.analysis(c, NAME, {"applies_to": ["answer"], "trigger": {"brands": ["Orchard Hall"]}}, SCHEMA)
+    c.execute("INSERT INTO prompt_analyses (prompt_id, analysis) SELECT id, ? FROM prompts", (NAME,))
     ct.set_setting(c, "test", f"report.{NAME}", REPORT)
-    run, a1 = c.execute("SELECT run_id, id FROM responses WHERE answer_md LIKE 'Visit the Orchard%'").fetchone()
-    b1 = c.execute("SELECT id FROM responses WHERE answer_md LIKE 'The Orchard Hall is in%'").fetchone()[0]
-    prompt = dict(c.execute("SELECT number, id FROM prompts").fetchall())
-    job = c.execute("SELECT id FROM jobs").fetchone()[0]
+    collection, a1 = c.execute("SELECT collection_id, answer_id FROM current_answers WHERE answer_md LIKE 'Visit the Orchard%'").fetchone()
+    b1 = c.execute("SELECT id FROM answers WHERE answer_md LIKE 'The Orchard Hall is in%'").fetchone()[0]
 
-    def answer(number, sample, text):
-        return c.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status, answer_md, "
-                         "extracted_hash) VALUES (?, ?, 'gemini', 'US', ?, 'done', ?, 'h') RETURNING id",
-                         (run, prompt[number], sample, text)).fetchone()[0]
-
-    def result(resp, verdict, entries=(), theme="visits"):
-        rid = c.execute("INSERT INTO analysis_results (analysis, version, item_type, response_id, job_id, model, "
-                        "status, output) VALUES (?, 'v', 'answer', ?, ?, 'm', 'ok', '{}') RETURNING id",
-                        (NAME, resp, job)).fetchone()[0]
-        rows = [("", 0, "verdict", 0, verdict), ("themes", 0, "", 1, theme)]
+    def output(resp, verdict, entries=(), theme="visits"):
+        fields = [("", 0, "verdict", 0, verdict), ("themes", 0, "", 1, theme)]
         for record, enum, value, quote in entries:
-            rows += [(record, 1, enum, 0, value), (record, 1, "quote", 0, quote)]
-        c.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) "
-                      "VALUES (?, ?, ?, ?, ?, ?)", [(rid, *r) for r in rows])
+            fields += [(record, 1, enum, 0, value), (record, 1, "quote", 0, quote)]
+        builders.output(c, NAME, fields, answer_id=resp)
 
-    result(a1, "recommended")
-    result(b1, "recommended", [("strengths", "strength", "roses", "the roses are a joy")], theme="families")
-    result(answer(7, 50, "Orchard Hall is lovely but dear."), "mixed",
+    output(a1, "recommended")
+    output(b1, "recommended", [("strengths", "strength", "roses", "the roses are a joy")], theme="families")
+    output(builders.answer(c, collection, 7, "gemini", "Orchard Hall is lovely but dear."), "mixed",
            [("objections", "objection", "price", "but dear"), ("strengths", "strength", "tea_room", "lovely")])
-    result(answer(8, 51, "Orchard Hall costs 20 crowns."), "mixed")
+    output(builders.answer(c, collection, 8, "gemini", "Orchard Hall costs 20 crowns."), "mixed")
     c.commit()
-    apply_config(c)   # the new answers' brand mentions
     c.close()
     return p
 
@@ -115,7 +99,8 @@ def test_mcp_analysis_reads_the_prompts_asked_for(path):
     themes = call(path, "get_analysis", field="themes", prompts="branded", **END)
     assert {r["value"]: r["k"] for r in themes["rates"]["rows"]} == {"visits": 2, "families": 1}
     fields = call(path, "get_analysis", prompts="branded", **END)
-    assert fields["coverage"] == {"answers": 3, "analysed": 3, "ok": 3, "eligible": 3}
+    assert fields["coverage"] == {"answers": 3, "needed": 3, "analysed": 3, "states": {"done": 3},
+                                  "declined_on": {}, "other_version": 0, "out_of_step": 0}
     assert fields["report"]["strengths"] == REPORT["strengths"]
 
 
@@ -196,10 +181,10 @@ def test_the_explorer_reads_the_chosen_prompts_and_links_with_them(page):
     at = page("explorer", ex_analysis=NAME)
     assert not at.exception
     assert at.radio(key="ex_prompts").value == 0
-    assert "to non-branded prompts); 1 analysed so far" in at.caption[0].value
+    assert "to non-branded prompts): all done." in at.caption[0].value
     at.radio(key="ex_prompts").set_value(1).run()
     assert not at.exception
-    assert "to branded prompts); all analysed · 3 in" in at.caption[0].value
+    assert "3 answers to branded prompts): all done." in at.caption[0].value
     at.button(key="ex_explorer_verdict").click().run()
     assert at.session_state["opened"] == {"kind": "field", "analysis": NAME, "field": "verdict", "item_type": "answer",
                                           "branded": 1}

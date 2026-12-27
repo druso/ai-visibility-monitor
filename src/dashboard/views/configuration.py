@@ -1,5 +1,5 @@
 """Configuration: brands (patterns tested before saving, candidates from the analyses), prompts, LLM analyses (switches,
-backfills, the definition, report settings and explanations), domain labels, action settings, annotations, downloads
+the definition, report settings and explanations), domain labels, action settings, annotations, downloads
 and the change log. Reads in queries/configuration.py; every write through storage/config_tables.py (logged), after
 the editor unlocks editing (common.editor_form: a name, and admin_password when set)."""
 import json
@@ -16,12 +16,12 @@ from dashboard.queries import ops
 from dashboard.views import common as c
 from llm import definitions as llm_definitions
 from llm import flatten
-from storage import config_tables, db
+from storage import config_tables, db, redo_requests
+from storage import schedule as rhythm
 
 SECTIONS = ["Brands", "Prompts", "Analyses", "Domain labels", "Actions", "Schedule", "Annotations", "Downloads",
             "Change log"]
 NEW = "+ new brand"
-REBUILT = "Mentions, page mentions, branded prompts and light analyses are rebuilt by the next tick (within the hour)."
 
 
 def _fresh(fn, *args, **kw):
@@ -48,6 +48,104 @@ def _write(fn, *args, **kw):
     st.session_state["cfg_saved"] = "Saved (any change is logged: Change log)."
     st.rerun()
     return out
+
+
+def _past_said():
+    """What a button about the past did or why it did nothing (_ask_light(), _ask_llm())."""
+    if "cfg_past" in st.session_state:
+        kind, text = st.session_state.pop("cfg_past")
+        (st.success if kind == "success" else st.error)(text)
+
+
+def _past_light(editor):
+    """What an edit of the brands or labels changes: the answers read from now on, and past ones once asked for."""
+    _past_said()
+    n = _fresh(qc.earlier_settings)["answers"]
+    st.caption("Applies to new answers." + (f" {n:,} past answer{'s were' if n > 1 else ' was'} read with earlier "
+                                            "settings." if n else ""))
+    if not (editor and n):
+        return
+    if _fresh(redo_requests.next_one, ("light",)):
+        return st.caption("They have been asked to be read again: the next ticks do it (Pipeline).")
+    with st.expander("Apply to the past"):
+        since = st.date_input("Answers from", value=None, key="cfg_past_from", help="Empty: every past answer.")
+        since = since and since.isoformat()
+        p = _fresh(qc.earlier_settings, since)
+        changed = ", ".join(p["settings"][:10]) + (" …" if len(p["settings"]) > 10 else "")
+        st.caption(f"{p['answers']:,} answers and the {p['texts']:,} page texts they were read with, which other "
+                   "answers may share, are read again with today's settings"
+                   + (f" (changed since: {changed})" if changed else "") + ". That spends nothing. LLM analyses that it "
+                   "brings, also those never made for these answers (of an analysis switched on since), wait for an OK "
+                   "on the Pipeline page.")
+        st.button("Apply to the past", key="cfg_past_light", icon=":material/history:", disabled=not p["answers"],
+                  on_click=_ask_light, args=(editor, since, p))
+
+
+def _ask_light(editor, since, shown):
+    """The click, with what was shown when the button was drawn."""
+    if _fresh(redo_requests.next_one, ("light",)):
+        st.session_state["cfg_past"] = ("error", "Someone has asked for this already. Nothing was asked again.")
+    elif _fresh(qc.earlier_settings, since) != shown:
+        st.session_state["cfg_past"] = ("error", "What it would read again has changed since it was shown: look at it "
+                                                 "again. Nothing was asked.")
+    else:
+        _fresh(redo_requests.ask, editor, "light", redo_requests.scope(since))
+        st.cache_data.clear()
+        st.session_state["cfg_past"] = ("success", "Asked: the next tick reads them again, also while the pipeline is "
+                                                   "paused.")
+
+
+def _past_analyses(name, editor):
+    """A request to have past records analysed in a version. What it would run is worked out when asked for, and what
+    was shown is what is agreed to."""
+    st.subheader("Past answers and pages")
+    _past_said()
+    st.caption("A version is for what is collected from the day it became current. Past records get it, and what is "
+               "missing, failed or out of step is made again, only when asked for here.")
+    versions = dict(_fresh(qc.versions, name))
+    p = _fresh(qc.prompts)
+    label = dict(zip(p["id"], [f"#{n} {t}" for n, t in zip(p["number"], p["text"])]))
+    cols = st.columns(3)
+    version = cols[0].selectbox("Version", list(versions), key=f"cfg_past_version_{name}",
+                                format_func=lambda v: f"{v} (current since {versions[v]})")
+    since, until = (cols[i].date_input(text, value=None, key=f"cfg_past_{text}_{name}", help="Empty: no limit.")
+                    for i, text in ((1, "Answers from"), (2, "Answers to")))
+    chosen = st.multiselect("Of these prompts", list(label), format_func=label.get, key=f"cfg_past_prompts_{name}",
+                            placeholder="Those it is switched on for")
+    try:
+        about = redo_requests.scope(since and since.isoformat(), until and until.isoformat(), chosen or None)
+    except config_tables.ConfigError as e:
+        return st.error(str(e))
+    wanted = (name, version, about)
+    st.button("Preview", key="cfg_past_preview", icon=":material/calculate:", on_click=_preview_llm, args=(wanted,))
+    of, r = st.session_state.get("cfg_past_previewed", (None, None))
+    if of != wanted:
+        return
+    if not r["records"]:
+        return st.caption("Nothing to analyse: every record it is for has this version's output, or it is under way.")
+    n, cost = redo_requests.analyses(r["records"]), redo_requests.money(r["cost"], r["about"])
+    reasons = ", ".join(f"{k} {reason}" for reason, k in r["reasons"].items())
+    left = "" if r["left"] is None else f"; ${r['left']:.2f} left of this month's limit"
+    st.markdown(f"**{n}** ({reasons}), estimated cost **{cost}**{left}.")
+    st.button(f"Run {n} ({cost})", key="cfg_past_llm", disabled=not editor, icon=":material/history:",
+              on_click=_ask_llm, args=(editor, wanted, r))
+
+
+def _preview_llm(wanted):
+    st.session_state["cfg_past_previewed"] = (wanted, _fresh(redo_requests.llm_preview, *wanted))
+
+
+def _ask_llm(editor, wanted, shown):
+    """The click, with the preview the button was drawn with; refused, the preview is made again."""
+    name, version, about = wanted
+    try:
+        _fresh(redo_requests.ask, editor, "llm", about, name, version, shown["records"], shown["cost"])
+    except config_tables.ConfigError as e:
+        st.session_state["cfg_past"] = ("error", f"{str(e)[0].upper()}{str(e)[1:]}.")
+        return _preview_llm(wanted)
+    del st.session_state["cfg_past_previewed"]
+    st.session_state["cfg_past"] = ("success", "Approved: the ticks of a running pipeline run it, after what new "
+                                               "collections need.")
 
 
 def _initial(key, **default):
@@ -123,7 +221,7 @@ def brands(editor):
         sure = b3.checkbox("Delete this brand", key=f"cfg_b_del_{k}")
         if sure and b3.button("Confirm delete", icon=":material/delete:", key="cfg_b_delete"):
             _write(config_tables.delete_brand, sel)
-    st.caption(REBUILT + " Changing our brands' patterns also recomputes which prompts are branded.")
+    _past_light(editor)
     result = st.session_state.get("cfg_b_result")
     if result and result[0] == k:
         r = result[1]
@@ -165,14 +263,14 @@ EDITABLE = ["group_code", "group_name", "intent", "weight", "active", "external_
 def prompts(editor):
     df = _fresh(qc.prompts)
     st.markdown("A prompt's text is never edited (a reworded prompt is a new row: its history would mix two "
-                "questions). Switch one off instead; `branded` follows our brands' patterns.")
+                "questions). Switch one off instead; `branded` follows our brands' patterns as they are today.")
     show = df.assign(active=df["active"].astype(bool))
     cfg = {"id": None, "number": st.column_config.NumberColumn("#", width="small", disabled=True),
            "text": st.column_config.TextColumn(width="large", disabled=True),
            "branded": st.column_config.CheckboxColumn(disabled=True, help="Names one of our brands"),
            "analyses": st.column_config.TextColumn(disabled=True, help="Switch them in Analyses"),
            "weight": st.column_config.NumberColumn(min_value=0.1, step=0.1, help="Importance in the actions' score"),
-           "active": st.column_config.CheckboxColumn(help="Collected each week"),
+           "active": st.column_config.CheckboxColumn(help="Asked in every collection"),
            "external_id": st.column_config.TextColumn("External id")}
     if not editor:
         st.dataframe(show, hide_index=True, width="stretch", column_config=cfg)
@@ -218,7 +316,7 @@ def prompts(editor):
         intent = cols[0].text_input("Intent (free label)")
         weight = cols[1].number_input("Weight", 0.1, 10.0, 1.0, 0.1)
         analyses = cols[2].multiselect("LLM analyses (from today)", _fresh(lambda con: [
-            r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]))
+            r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")]))
         if st.form_submit_button("Add", type="primary"):
             code, gname = (new_code.strip(), new_name.strip()) if group == "+ new group" else (group, groups[group])
             if not code:
@@ -226,7 +324,7 @@ def prompts(editor):
             else:
                 _write(config_tables.add_prompt, text, code, gname, intent=intent or None, weight=weight,
                        analyses=analyses)
-    st.caption("Collected from the next weekly run. To compare with another tracking tool, add the same text there "
+    st.caption("Asked from the next collection on. To compare with another tracking tool, add the same text there "
                "and paste its id as the external id.")
 
 
@@ -234,7 +332,7 @@ def prompts(editor):
 
 def analyses(editor):
     names = _fresh(lambda con: [r[0] for r in con.execute(
-        "SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")])
+        "SELECT name FROM current_analyses ORDER BY name")])
     if not names:
         st.info("No LLM analysis yet (analyses/<name>/ folders load at the next tick).")
         return
@@ -262,7 +360,7 @@ def analyses(editor):
     on = _fresh(qc.switched_on, name)
     chosen = st.multiselect("Prompts", list(label), default=sorted(on), format_func=label.get, key=f"cfg_on_{name}",
                             disabled=not editor)
-    st.caption("Forward only: a prompt switched on is analysed from today's runs; earlier answers need a backfill.")
+    st.caption("Forward only: a switch acts on what is collected from now on.")
     if editor and set(chosen) != on:
         add, drop = set(chosen) - on, on - set(chosen)
         st.caption(f"Switch on {len(add)}, off {len(drop)}.")
@@ -277,20 +375,7 @@ def analyses(editor):
             st.session_state["cfg_saved"] = "Switches saved."
             st.rerun()
 
-    st.subheader("Backfill")
-    if editor:
-        with st.form(f"cfg_backfill_{name}"):
-            prompts_ = st.multiselect("Prompts (empty: those switched on)", list(label), format_func=label.get)
-            since = st.date_input("Runs on or after (empty: all)", value=None)
-            st.caption("The next tick queues the earlier answers and their cited pages that have no result of the "
-                       "current version: never analysed, failed, or analysed by an older version (it costs Azure "
-                       "tokens, within the monthly limit if one is set).")
-            if st.form_submit_button("Request the backfill"):
-                _write(config_tables.request_backfill, name, prompts_ or None,
-                       since.isoformat() if since else None)
-    bf = _fresh(qc.backfills)
-    st.dataframe(bf[bf["analysis"] == name], hide_index=True, width="stretch") if len(bf) else \
-        st.caption("No backfill requested yet.")
+    _past_analyses(name, editor)
 
     st.subheader("Report settings and explanations")
     st.caption("What the Perception page shows, what the action rules look for and where missed brands are listed "
@@ -312,9 +397,9 @@ def analyses(editor):
                        flatten.fields(json.loads(parts["schema"])))
 
     st.subheader("Definition")
-    st.caption("Editing the analysis's configuration, prompt or schema makes a new version: new items are analysed "
-               "with it, and the next tick analyses again those of the switched-on prompts since their switch date "
-               "(a backfill takes earlier ones). Validated before saving.")
+    st.caption("Editing the analysis's configuration, prompt or schema makes a new version. What is collected "
+               "from now on is analysed with it, a page cited again too; what was analysed before keeps its outputs. "
+               "Validated before saving.")
     if not editor:
         with st.expander("analysis.yaml, prompt.md, schema.json"):
             st.code(parts["config"], language="yaml")
@@ -368,7 +453,7 @@ def labels(editor):
             note = cols[3].text_input("Note")
             if st.form_submit_button("Save the label", type="primary"):
                 _write(config_tables.save_label, domain, type_, brand or None, note or None)
-        st.caption("Site shares and owners are rebuilt by the next tick.")
+        _past_light(editor)
     st.markdown("**Labels**")
     lab = c.q(qc.labels)
     find = st.text_input("Filter", key="cfg_l_find", placeholder="domain, type or brand")
@@ -415,22 +500,43 @@ def actions(editor):
 # ---- Schedule -------------------------------------------------------------------------------------------------------
 
 def schedule(editor):
+    stored = _fresh(config_tables.setting, "schedule")   # before the state: a change in between is then seen as one
     state = _fresh(ops.status)
-    every = state["collect_every_days"]
-    last = (state["last_collection"] or "none yet")[:16]
-    nxt = (state["next_collection"] or "at the first running tick")[:16]
+    fields, drawn = {"cfg_every", "cfg_start"} <= st.session_state.keys(), st.session_state.get("cfg_schedule_from", "")
+    if changed := drawn != stored or not fields:   # the first time, after a save, or stored by a tick or another editor
+        st.session_state.update(cfg_schedule_from=stored, cfg_every=state["collect_every"],
+                                cfg_start=(state["start"] or "")[:19].replace("T", " "))
+        if fields and drawn != "":
+            st.warning(rhythm.CHANGED)
+    last, nxt = (rhythm.minute(state[k] or "none yet") for k in ("last_collection", "next_collection"))
     st.markdown(f"A collection (every active prompt on every engine, then the cited pages and the LLM analyses) "
-                f"starts every **{every} days**, on a fixed slot (the first scheduled collection's time): current "
-                f"slot {last}, next {nxt} (UTC). Late ticks and collections by hand don't move it. The ticks themselves run every 15 minutes (Railway "
-                "cron); start or pause the pipeline on the Pipeline page.")
+                f"starts **{_fresh(rhythm.phrase)}**, on a fixed slot: current slot {last}, next {nxt} (UTC). Late ticks "
+                "and collections by hand don't move it. The ticks themselves run every 15 minutes (Railway cron); start "
+                "or pause the pipeline on the Pipeline page.")
     st.caption("Each collection spends on the providers (one request per prompt and engine) and on Azure for the "
                "analyses: a shorter interval multiplies both. The LLM tasks pause at Azure's monthly limit, if one is "
                "set (settings.yaml); what was spent is on the Pipeline page.")
-    low, high = config.COLLECT_EVERY_DAYS
-    with st.form("cfg_schedule"):
-        days = st.number_input("Collect every (days)", low, high, int(every), 1)
-        if st.form_submit_button("Save", type="primary", disabled=not editor):
-            _write(config_tables.set_collect_every_days, int(days))
+    cols = st.columns(2)
+    every = cols[0].text_input("Collect every", key="cfg_every",
+                               help="A whole number of hours or days, at least 1 hour: 6 hours, 7 days")
+    start = cols[1].text_input("Counting from (UTC)", key="cfg_start",
+                               help="A date and time: 2027-01-04 17:45. Later than now, nothing opens before it. Not "
+                                    "later than a provider's last scheduled collection, it changes nothing: that one "
+                                    "is counted from. Empty: the next collection opens at once, and the following ones "
+                                    "count from it.")
+    try:
+        new = rhythm.parse(every, start)
+        st.markdown(f"With this, the next collection would open: **{rhythm.minute(_fresh(ops.next_collection, new))}**"
+                    + ("" if state["enabled"] else ", once the pipeline is started") + ".")
+    except config_tables.ConfigError as e:
+        new = None
+        st.error(str(e))
+    if st.button("Save", type="primary", disabled=not (editor and new), key="cfg_schedule_save") and not changed:
+        def save(con, by):
+            rhythm.save_over(con, by, stored, every, start)
+            st.session_state["cfg_schedule_from"] = ""   # what was saved is shown anew
+        if _write(save) is False:   # changed just now
+            st.rerun()
     if not editor:
         st.caption("Unlock editing above to change it.")
 
@@ -473,7 +579,7 @@ def downloads(editor):
     cols[2].download_button("brands.json", _fresh(config_tables.brands_json), "brands.json", "application/json",
                             icon=":material/download:")
     for name in _fresh(lambda con: [r[0] for r in con.execute(
-            "SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]):
+            "SELECT name FROM current_analyses ORDER BY name")]):
         st.download_button(f"analyses/{name}/ (zip)", _fresh(config_tables.analysis_zip, name), f"{name}.zip",
                            "application/zip", icon=":material/download:", key=f"cfg_zip_{name}")
     with st.expander("Fixed in code (config.py, settings.yaml): engines, Azure limit, models"):
@@ -485,8 +591,8 @@ def downloads(editor):
 
 
 def change_log(editor):
-    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "analysis_backfills", "jobs", "pages",
-              "domain_labels", "settings", "annotations"]
+    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "marks", "redo_requests", "jobs", "pages",
+              "replies", "domain_labels", "settings", "annotations"]
     table = st.selectbox("Table", tables, format_func=lambda t: t or "all")
     log = _fresh(qc.changes, 500, table or None)
     st.dataframe(log, hide_index=True, width="stretch",

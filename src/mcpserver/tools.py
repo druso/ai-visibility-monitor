@@ -34,10 +34,10 @@ class Invalid(ValueError):
 
 # ---- Shared parameters ---------------------------------------------------------------------------------------------
 
-Provider = Annotated[str | None, Field(description="Data source (scraping provider). Default: the first with runs "
+Provider = Annotated[str | None, Field(description="Data source (scraping provider). Default: the first with data "
                                                    "(oxylabs).")]
 End = Annotated[str | None, Field(description="ISO date: the window ends with this date's ISO week. Default: the "
-                                              "latest run.")]
+                                              "latest collection.")]
 Weeks = Annotated[int, Field(ge=1, le=12, description="Window length in ISO weeks (dashboard default 4).")]
 Engines = Annotated[list[str] | None, Field(description=f"Engines to keep, of {config.ENGINES}. Default: all.")]
 Groups = Annotated[list[str] | None, Field(description="Prompt group codes to keep (list_prompts). Default: all.")]
@@ -58,9 +58,9 @@ def _limit(n):
 
 def filters(con, provider=None, end=None, weeks=4, engines=None, groups=None, perspective=None):
     """The dashboard's Filters from the tool parameters, defaults filled as the sidebar does."""
-    have = [r[0] for r in con.execute("SELECT DISTINCT provider FROM runs")]
+    have = [r[0] for r in con.execute("SELECT DISTINCT provider FROM collections WHERE ended_at IS NOT NULL")]
     if not have:
-        raise Invalid("no data yet: no collection has run")
+        raise Invalid("no data yet: no collection has ended")
     providers = [p for p in config.PROVIDERS if p in have] + sorted(p for p in have if p not in config.PROVIDERS)
     provider = provider or providers[0]
     if provider not in have:
@@ -98,7 +98,7 @@ def _seen_from(con, f, perspective):
 
 
 def no_window(con, perspective=None):
-    """Filters that say only whose figures "us" are, for the tools that read no window (they work without a run)."""
+    """Filters that say only whose figures "us" are, for the tools that read no window (they work without a collection)."""
     return _seen_from(con, m.Filters(config.PROVIDERS[0], date.today().isoformat()), perspective)
 
 
@@ -129,7 +129,7 @@ def _prompts_scope(f, prompts, item_type="answer"):
 
 
 def _current_analyses(con):
-    return [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]
+    return [r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")]
 
 
 def _analysis(con, analysis):
@@ -186,40 +186,44 @@ def _cut(text, max_chars):
 # ---- Tools ---------------------------------------------------------------------------------------------------------
 
 def _reads_redirects(con):
-    """Whether the connection's role may read source_redirects. Asked before reading it: on Postgres a refused query
+    """Whether the connection's role may read reply_redirects. Asked before reading it: on Postgres a refused query
     aborts the transaction, and the rest of the reply with it."""
     return not db.is_postgres() or con.execute(
-        "SELECT has_table_privilege(current_user, 'source_redirects', 'SELECT')").fetchone()[0]
+        "SELECT has_table_privilege(current_user, 'reply_redirects', 'SELECT')").fetchone()[0]
 
 
 def _source_health(con):
-    """Source health (storage/health.py): `latest`, the state of each provider and engine's latest finished run, and
-    `flagged`, the runs that lost their sources or whose roles are unknown, with their figures: those since the start of
-    their provider's default window (it ends with that provider's latest run), and a latest one however old."""
+    """Source health (storage/health.py): `latest`, the state of each provider and engine's latest ended collection,
+    and `flagged`, the collections that lost their sources, can't be read or whose roles are unknown, with their figures:
+    those since the start of their provider's default window (it ends with that provider's latest collection), and a
+    latest one however old."""
     if not _reads_redirects(con):
-        return {"error": "not readable: the database role lacks SELECT on source_redirects (re-run --role-sql)"}
+        return {"error": "not readable: the database role lacks SELECT on reply_redirects (re-run --role-sql)"}
     history = health.history(con)
     latest = {(row["provider"], row["engine"]): row for row in history}   # oldest first: the last one stays
     since = {p: filters(con, provider=p).window.start for p in {row["provider"] for row in history}}
     flagged = [row for row in history if row["state"] in health.FLAGGED
-               and (row["run_date"] >= since[row["provider"]] or row is latest[(row["provider"], row["engine"])])]
+               and (row["collected_on"] >= since[row["provider"]] or row is latest[(row["provider"], row["engine"])])]
 
     def brief(row):
-        return {k: row[k] for k in ("engine", "provider", "run_id", "run_date", "state")}
+        return {k: row[k] for k in ("engine", "provider", "collection_id", "due_at", "state")}
     return {"latest": [brief(row) for row in latest.values()],
             "flagged": [{**brief(row), "detail": health.describe(row)} for row in flagged]}
 
 
 def get_overview(con):
     project = ops.project(con, no_window(con))
-    runs = [dict(zip(("provider", "first_run", "last_run", "runs"), r)) for r in con.execute(
-        "SELECT provider, MIN(run_date), MAX(run_date), COUNT(*) FROM runs GROUP BY provider ORDER BY provider")]
+    ended = [{"provider": p, "first_collected": first[:10], "last_collected": last[:10], "collections": n}
+             for p, first, last, n in con.execute(
+                 "SELECT provider, MIN(due_at), MAX(due_at), COUNT(*) FROM collections WHERE ended_at IS NOT NULL "
+                 "GROUP BY provider ORDER BY provider")]
     status = ops.status(con)
-    out = {"project": project, "runs_by_provider": runs, "engines": config.ENGINES,
+    out = {"project": project, "collections_by_provider": ended,
+           "under_way": health.under_way_line(con), "engines": config.ENGINES,
            "last_collection": status["last_collection"], "next_collection": status["next_collection"],
-           "collect_every_days": status["collect_every_days"], "main_analysis": config_tables.main_analysis(con),
+           "collect_every": status["collect_every"], "main_analysis": config_tables.main_analysis(con),
            "default_perspective": _default_perspective(con), "core_version": config.core_version()}
-    if runs:
+    if ended:
         out["default_scope"] = scope(filters(con))
         out["source_health"] = _source_health(con)
     return jsonify.value(out)
@@ -336,7 +340,7 @@ def get_analysis(con, analysis: Annotated[str | None, Field(description="Default
     analysis = _analysis(con, analysis)
     f = filters(con, provider, end, weeks, engines, groups, perspective)
     _applies(con, f, analysis)
-    version = con.execute("SELECT version FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()[0]
+    version = con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()[0]
     branded, out = _prompts_scope(f, prompts, item_type)
     out.update(analysis=analysis, version=version, item_type=item_type)
     if by and (field is None or item_type == "page"):
@@ -440,13 +444,13 @@ def search_answers(con, query: Annotated[str, Field(description="Words or a phra
     return {**scope(f), **table(df, _limit(limit))}
 
 
-def get_answer(con, response_id: int,
+def get_answer(con, answer_id: int,
                max_chars: Annotated[int, Field(description="Cut the answer text here.")] = 6000,
                perspective: Perspective = None):
     f = no_window(con, perspective)
-    a = qans.answer(con, f, int(response_id))
+    a = qans.answer(con, f, int(answer_id))
     if a is None:
-        raise Invalid(f"no answer {response_id}")
+        raise Invalid(f"no answer {answer_id}")
     a = {"us": m.us(f), **jsonify.value(a)}
     a["answer"]["answer_md"], a["answer"]["answer_length"] = _cut(a["answer"].get("answer_md"), max_chars)
     return a

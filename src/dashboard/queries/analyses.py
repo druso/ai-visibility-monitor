@@ -1,7 +1,8 @@
 """LLM analysis results, read field by field from the analysis's schema (Analysis explorer) or through its report
-settings (Perception). Only results with status `ok` count; items are restricted to the window:
+settings (Perception). An item counts while it needs the analysis (storage/marks.py), with the output that counts
+(the view current_outputs) or that of a version asked for; items are restricted to the window:
 - answers: the base set's answered answers (non-branded by default, branded=1 for the branded ones; never pooled);
-- pages: the current version of the pages those answers cite.
+- pages: the texts those answers' citations were read with.
 Every rate is k items of n analysed items, with its Wilson interval. No Streamlit.
 
 The fields and their kinds (enum, occurrence, stances, strings) are llm/flatten.py's.
@@ -10,23 +11,24 @@ import json
 
 import pandas as pd
 
-import config
 from dashboard import stats
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
 from llm import flatten
-from storage import config_tables
+from storage import config_tables, marks
 
 
 def analyses(con):
-    """Every analysis version: name, version, is_current, created_at, applies_to."""
-    df = frame(con, "SELECT name, version, is_current, created_at, config FROM analyses ORDER BY name, created_at")
+    """Every analysis version: name, version, created_at, applies_to, in the order they were made current (each
+    analysis's last is its current one)."""
+    df = frame(con, "SELECT name, version, created_at, config FROM analyses ORDER BY name, current_since")
     df["applies_to"] = [json.loads(c)["applies_to"] for c in df["config"]]
     return df.drop(columns="config")
 
 
 def schema(con, analysis, version=None):
-    sql = "SELECT schema FROM analyses WHERE name = ? AND " + ("version = ?" if version else "is_current = 1")
+    sql = ("SELECT schema FROM analyses WHERE name = ? AND version = ?" if version else
+           "SELECT schema FROM current_analyses WHERE name = ?")
     row = con.execute(sql, (analysis, version) if version else (analysis,)).fetchone()
     return json.loads(row[0]) if row else None
 
@@ -36,57 +38,51 @@ def fields(con, analysis, version=None):
     return flatten.fields(schema(con, analysis, version))
 
 
-def items_sql(f, analysis, item_type, versions, branded):
-    """(sql, params): result_id, item_id of the window's ok results."""
+def items_sql(f, analysis, item_type, version, branded):
+    """(sql, params): output_id, item_id of the window's items that need the analysis and have an output: the one that
+    counts or, with a version, that version's, whichever counts."""
     base, params = m.base_sql(f, branded)
-    if item_type == "answer":
-        scope = f"ar.response_id IN (SELECT response_id FROM ({base}) b)"
-        item = "ar.response_id"
-    else:
-        scope = ("ar.version_id IN (SELECT t.current_version_id FROM sources s JOIN pages p ON p.id = s.page_id "
-                 "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.role = 'cited' "
-                 f"AND s.response_id IN (SELECT response_id FROM ({base}) b))")
-        item = "ar.version_id"
-    sql = (f"SELECT ar.id AS result_id, {item} AS item_id FROM analysis_results ar WHERE ar.analysis = ? "
-           f"AND ar.item_type = ? AND ar.status = 'ok' AND {scope}")
-    args = [analysis, item_type, *params]
-    if versions:
-        sql += f" AND ar.version IN ({','.join('?' * len(versions))})"
-        args += list(versions)
-    return sql, args
+    items = f"SELECT answer_id FROM ({base}) b" if item_type == "answer" else m.CITED_TEXTS.format(answers=base)
+    column = marks.COLUMN[item_type]
+    if version is None:
+        return (f"SELECT o.output_id, o.{column} AS item_id FROM current_outputs o WHERE o.analysis = ? "
+                f"AND o.{column} IN ({items})", [analysis, *params])
+    return (f"SELECT o.id AS output_id, k.{column} AS item_id FROM outputs o JOIN marks k ON k.id = o.mark_id "
+            f"WHERE k.needed = 1 AND k.analysis = ? AND o.version = ? AND k.{column} IN ({items})",
+            [analysis, version, *params])
 
 
-def _rows(con, f, analysis, item_type, record, versions, branded):
-    sql, params = items_sql(f, analysis, item_type, versions, branded)
+def _rows(con, f, analysis, item_type, record, version, branded):
+    sql, params = items_sql(f, analysis, item_type, version, branded)
     items = frame(con, sql, params)
     rows = frame(con, f"SELECT i.item_id, af.position, af.field, af.n, af.value FROM ({sql}) i "
-                      "JOIN analysis_fields af ON af.result_id = i.result_id WHERE af.record = ?", [*params, record])
+                      "JOIN analysis_fields af ON af.output_id = i.output_id WHERE af.record = ?", [*params, record])
     return items, rows
 
 
-def analysed(con, f, analysis, item_type="answer", versions=None, branded=0):
-    """The number of items with an ok result in the window."""
-    sql, params = items_sql(f, analysis, item_type, versions, branded)
+def analysed(con, f, analysis, item_type="answer", version=None, branded=0):
+    """The number of items with an output in the window (items_sql())."""
+    sql, params = items_sql(f, analysis, item_type, version, branded)
     return con.execute(f"SELECT COUNT(*) FROM ({sql}) i", params).fetchone()[0]
 
 
-def distribution(con, f, analysis, record, field, item_type="answer", versions=None, branded=0, values=None):
+def distribution(con, f, analysis, record, field, item_type="answer", version=None, branded=0, values=None):
     """An enum's values: value, k (items with it), n (analysed items), rate, lo, hi; every value of `values` shown."""
-    items, rows = _rows(con, f, analysis, item_type, record, versions, branded)
+    items, rows = _rows(con, f, analysis, item_type, record, version, branded)
     counts = rows[rows["field"] == field].groupby("value")["item_id"].nunique()
     vals = list(values) if values else sorted(counts.index)
     return stats.add_wilson(pd.DataFrame({"value": vals, "k": [int(counts.get(v, 0)) for v in vals],
                                           "n": len(items)}))
 
 
-def by_prompt(con, f, analysis, record, field, versions=None, branded=0, values=None):
+def by_prompt(con, f, analysis, record, field, version=None, branded=0, values=None):
     """An enum's values per prompt, over answers: prompt_id, number, prompt, n (its analysed answers), counts ({value:
     answers with it}; every value of `values`), in prompt order. A prompt with no analysed answer has no row. Counts,
     not rates: a prompt has few answers in a window."""
-    items, rows = _rows(con, f, analysis, "answer", record, versions, branded)
-    answers = m.answers(con, f, branded=branded)[["response_id", "prompt_id"]]
-    items = items.merge(answers, left_on="item_id", right_on="response_id")
-    hits = rows[rows["field"] == field].merge(answers, left_on="item_id", right_on="response_id")
+    items, rows = _rows(con, f, analysis, "answer", record, version, branded)
+    answers = m.answers(con, f, branded=branded)[["answer_id", "prompt_id"]]
+    items = items.merge(answers, left_on="item_id", right_on="answer_id")
+    hits = rows[rows["field"] == field].merge(answers, left_on="item_id", right_on="answer_id")
     counts = hits.groupby(["prompt_id", "value"])["item_id"].nunique()
     vals = list(values) if values else sorted(hits["value"].dropna().unique())
     df = items.groupby("prompt_id").size().rename("n").reset_index()
@@ -96,11 +92,11 @@ def by_prompt(con, f, analysis, record, field, versions=None, branded=0, values=
         .sort_values("number", ignore_index=True)
 
 
-def occurrence(con, f, analysis, record, enum, quote=None, item_type="answer", versions=None, branded=0,
+def occurrence(con, f, analysis, record, enum, quote=None, item_type="answer", version=None, branded=0,
                values=None):
     """A list of objects: per enum value, the items with at least one entry of it (k of n analysed), and the quotes
     (value, quote, item_id). Returns (rates, quotes)."""
-    items, rows = _rows(con, f, analysis, item_type, record, versions, branded)
+    items, rows = _rows(con, f, analysis, item_type, record, version, branded)
     entries = rows[rows["field"] == enum][["item_id", "position", "value"]]
     counts = entries.groupby("value")["item_id"].nunique()
     vals = list(values) if values else sorted(counts.index)
@@ -113,11 +109,11 @@ def occurrence(con, f, analysis, record, enum, quote=None, item_type="answer", v
     return rates.sort_values("k", ascending=False, ignore_index=True), q
 
 
-def stances(con, f, analysis, record, enum, quote=None, keys=None, item_type="answer", versions=None, branded=0,
+def stances(con, f, analysis, record, enum, quote=None, keys=None, item_type="answer", version=None, branded=0,
             values=None):
     """An object of {enum, quote} objects: per key and enum value, k items of n analysed, and the quotes (key,
     value, quote, item_id). Returns (rates, quotes)."""
-    items, rows = _rows(con, f, analysis, item_type, record, versions, branded)
+    items, rows = _rows(con, f, analysis, item_type, record, version, branded)
     parts = rows["field"].str.rsplit(".", n=1, expand=True) if len(rows) else pd.DataFrame(columns=[0, 1])
     rows = rows.assign(key=parts[0], sub=parts[1]) if len(rows) else rows.assign(key=None, sub=None)
     st_ = rows[rows["sub"] == enum][["item_id", "key", "value"]]
@@ -131,10 +127,10 @@ def stances(con, f, analysis, record, enum, quote=None, keys=None, item_type="an
     return rates, q[q["quote"].fillna("") != ""][["key", "value", "quote", "item_id"]]
 
 
-def top_values(con, f, analysis, record, field="", item_type="answer", versions=None, branded=0, limit=30):
+def top_values(con, f, analysis, record, field="", item_type="answer", version=None, branded=0, limit=30):
     """The most frequent values of a list of strings (or a free scalar): value, k (items), n, rate, lo, hi.
     attrs["total"]: how many values there are before the cut to `limit`."""
-    items, rows = _rows(con, f, analysis, item_type, record, versions, branded)
+    items, rows = _rows(con, f, analysis, item_type, record, version, branded)
     counts = rows[rows["field"] == field].groupby("value")["item_id"].nunique().sort_values(ascending=False)
     df = pd.DataFrame({"value": counts.index[:limit], "k": counts.values[:limit].astype(int), "n": len(items)})
     out = stats.add_wilson(df)
@@ -146,28 +142,13 @@ def evaluated(con, analysis, field):
     """The pass rate for a field on the eval cases (setting `eval.<analysis>`, written by `llm_analysis.py
     --eval ... --publish`), or None: not evaluated, or evaluated on another version than the current one."""
     s = config_tables.setting(con, f"eval.{analysis}") or {}
-    row = con.execute("SELECT version FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
+    row = con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
     if not s.get("fields") or not row or s.get("version") != row[0]:
         return None
     return s["fields"].get(field)
 
 
 def page_coverage(con, f, analysis):
-    """{'analysed': window pages with a result (any status), 'eligible': window pages fetched with enough words and
-    naming a trigger brand}."""
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
-    trigger = json.loads(row[0])["trigger"] if row else "always"
+    """How far the analysis is on the page texts the window's citations were read with (metrics.mark_counts())."""
     base, params = m.base_sql(f, 0)
-    used = ("SELECT DISTINCT t.current_version_id AS vid FROM sources s JOIN pages p ON p.id = s.page_id "
-            "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.role = 'cited' "
-            f"AND t.current_version_id IS NOT NULL AND s.response_id IN (SELECT response_id FROM ({base}) b)")
-    cond, extra = "", []
-    if isinstance(trigger, dict) and trigger.get("brands"):
-        cond = (" AND EXISTS (SELECT 1 FROM page_mentions pm JOIN brands br ON br.id = pm.brand_id WHERE "
-                f"pm.version_id = u.vid AND br.name IN ({','.join('?' * len(trigger['brands']))}))")
-        extra = list(trigger["brands"])
-    eligible = con.execute(f"SELECT COUNT(*) FROM ({used}) u JOIN page_versions v ON v.id = u.vid "
-                           f"WHERE v.word_count >= ?{cond}", [*params, config.SCRAPER["min_words"], *extra]).fetchone()[0]
-    done = con.execute(f"SELECT COUNT(*) FROM ({used}) u JOIN analysis_results ar ON ar.version_id = u.vid "
-                       "AND ar.analysis = ? AND ar.item_type = 'page'", [*params, analysis]).fetchone()[0]
-    return {"analysed": done, "eligible": eligible}
+    return m.mark_counts(con, analysis, "page", m.CITED_TEXTS.format(answers=base), params)

@@ -12,6 +12,7 @@ import streamlit as st
 import config
 from dashboard.views import (actions, common, compare, configuration, examples, explorer, home, methodology, overview,
                              perception, pipeline, prompts, quality, search, seo, sources)
+from extraction import store
 from storage import config_tables, db
 
 st.set_page_config(page_title="GEO Intelligence", page_icon=str(config.ROOT / "src" / "assets" / "favicon.png"),
@@ -35,12 +36,14 @@ def require_password():
 
 @st.cache_resource
 def seed_once():
-    """Fill empty configuration tables from the seed files, once per process (a few counts when they have rows),
-    so a fresh database shows its prompts and brands before the first tick. Nothing is rebuilt here (start.sh). Raises
+    """Fill empty configuration tables from the seed files and bring `coverage` up to date with the parsers, once per
+    process (a few reads when there is nothing to do), so a fresh database shows its prompts and brands before the
+    first tick. Nothing is rebuilt here (start.sh). Raises
     ConfigError when the files of a fresh database have problems: tried again at the next page load."""
     con = db.connect()
     try:
         db.seed(con)
+        store.write_coverage(con)
     finally:
         con.close()
 
@@ -54,19 +57,27 @@ except config_tables.ConfigError as e:
              icon=":material/error:")
     st.code(str(e), language=None)
     st.stop()
+except db.OldDatabase as e:   # a SystemExit, which Streamlit would swallow and leave the page loading for ever
+    st.title("The database can't be used")
+    st.error(str(e), icon=":material/error:")
+    st.stop()
 filters = common.sidebar_filters()
 
 
 def page(module, title, icon, needs_data=True):
     def run():
+        if needs_data:
+            common.under_way_note(filters if not isinstance(filters, Exception) else None)
         if needs_data and filters is None:
             st.title(title)
-            st.info("No data yet. Run `python src/collect.py` first.")
+            st.info("No data yet: no collection has ended. `python src/collect.py` starts one.")
             return
         if needs_data and isinstance(filters, Exception):   # a bad default perspective: no figure under the wrong "us"
             st.title(title)
             st.error(str(filters), icon=":material/error:")
             return
+        if needs_data:
+            common.light_versions_note(filters)
         module.render(filters if not isinstance(filters, Exception) else None)
     path = module.__name__.rsplit(".", 1)[-1]
     common.PAGES[path] = st.Page(run, title=title, icon=icon, url_path=path, default=module is home)

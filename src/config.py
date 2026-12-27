@@ -5,7 +5,7 @@ An instance overrides the settings below in its configuration folder's settings.
 import os
 import re
 import subprocess
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
@@ -39,7 +39,7 @@ def locate(environ, root):
 
 # CONFIG_DIR: the instance's configuration folder, what it tracks and how (docs/configuration.md). Every file in it is
 # optional: without seeds the tables start empty and are filled in the dashboard's Configuration page.
-# DATA_DIR (git-ignored): database, logs, raw responses. ENV_FILES: the .env files secret() reads, in order.
+# DATA_DIR (git-ignored): database, logs. ENV_FILES: the .env files secret() reads, in order.
 CONFIG_DIR, INSTANCE_DIR, DATA_DIR, DB_PATH, ENV_FILES = locate(os.environ, ROOT)
 PROMPTS_FILE = CONFIG_DIR / "prompts.csv"              # seed of prompts
 DOMAIN_TYPES_FILE = CONFIG_DIR / "domain_types.csv"    # seed of domain_labels: domain types and owners
@@ -112,9 +112,10 @@ DATABASE_URL = (os.environ["DATABASE_URL"].strip() or None) if "DATABASE_URL" in
 
 LOCATIONS = ["US"]  # the country the engines answer from, one code: no figure tells two countries apart
 SAMPLES_PER_PROMPT = 1
-MAX_ATTEMPTS = 5    # per collection job, the first included: collect.py --retry-failed stops after this
-POLL_ERROR_GRACE_S = 2 * 3600   # a collection job whose polls keep failing (network, HTTP 5xx) this long after it was
-                                 # submitted is failed as 'unanswered', so --retry-failed sends it again
+MAX_ATTEMPTS = 5    # per reply, the first included; then it is failed
+POLL_ERROR_GRACE_S = 2 * 3600   # a reply whose polls keep failing (network, HTTP 5xx) this long after it was sent counts
+                                 # as a failed attempt, and is sent again
+REPLY_WAIT_S = 24 * 3600        # so does one the provider hasn't given by then, whatever the polls say
 
 ENGINES = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode"]   # Perplexity isn't collected: docs/providers.md
 
@@ -124,13 +125,13 @@ ENGINES = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode"]   # Perp
 PERSPECTIVE = None
 
 # Scraping providers that collect the answers. Collection (collect.py, the tick) runs every provider here whose key is
-# set, each as its own run per day, so the dashboard can switch between them. What they spend is recorded, never
+# set, each its own collection, so the dashboard can switch between them. What they spend is recorded, never
 # limited: a used-up account waits for a new key (storage/alerts.py). Endpoints and datasets: connectors/<provider>.py.
 PROVIDERS = ["oxylabs", "brightdata"]
 
 # What each request costs, in the provider's unit (connectors/<provider>.py UNIT: Oxylabs USD, Bright Data credits).
-# Their replies carry no cost, so it is recorded from here when the reply arrives (responses.cost, jobs.cost of
-# fetch_page, source_redirects.cost); a changed price counts from then on. Oxylabs: list prices for ChatGPT, Gemini
+# Their replies carry no cost, so it is recorded from here when the reply arrives (replies.cost, jobs.cost of
+# fetch_page, reply_redirects.cost); a changed price counts from then on. Oxylabs: list prices for ChatGPT, Gemini
 # and AI Overview; AI Mode assumed to cost the same as ChatGPT; page prices are estimates (docs/providers.md, "Prices").
 PROVIDER_PRICES = {
     "oxylabs": {"chatgpt": 0.0015, "gemini": 0.0015, "google_ai_overview": 0.00135, "google_ai_mode": 0.0015,
@@ -186,21 +187,22 @@ def type_groups():
 
 # ---- Tick (src/tick.py, a cron service every 15 minutes) ---------------------------------------------------------------
 # The on/off switch is in the database (setting `scheduler`, storage/config_tables.py), started and paused from the
-# dashboard's Pipeline page. Off (the seed), a tick records its heartbeat and re-derives past data after a code change
-# (collection/derived.py), nothing else: no collection, no queue work, no API spend. `tick.py --force` ignores it.
+# dashboard's Pipeline page. Off (the seed), a tick records its heartbeat and brings what a code change moved up to date
+# (page keys, costs), nothing else: no collection, no queue work, no API spend. `tick.py --force` ignores it.
 
-# A tick starts a collection when its slot is due: the last slot + collect_every_s, less tick.SLACK (at once if there
-# has been none; docs/deployment.md, "The tick"). Every tick retries the latest run's failed jobs (up to MAX_ATTEMPTS).
+# When a tick opens a collection (storage/schedule.py; docs/deployment.md, "The tick"). The app's setting `schedule`
+# (Configuration › Schedule) wins over it. What failed is sent again by the next tick, up to MAX_ATTEMPTS.
 SCHEDULE = {
-    "collect_every_s": 7 * 24 * 3600,     # weekly: the default; the app's setting `schedule` (Configuration › Schedule)
+    "every": "7 days",   # "<n> hours" or "<n> days" (interval()), at least 1 hour
+    "start": None,       # the time the intervals count from (moment()); None: the first collection opens at once, and
+                         # its time is kept as the setting's
 }
-COLLECT_EVERY_DAYS = (1, 60)   # the interval's range, in whole days, here and in the app: a run is known by its date
 
 TICK = {
     "time_budget_s": 600,     # stop claiming queue jobs after this; the next tick carries on
     "collect_poll_s": 300,    # poll pending collection jobs this long; later ticks fetch the rest
     "redirects_s": 180,       # look up Google's source redirects this long; later ticks do the rest
-    "pages_reextract_s": 180, # read stored pages again (new extraction rules) this long; later ticks do the rest
+    "requests_s": 180,        # work on what was asked again of the past this long (src/past.py); later ticks go on
     "lease_s": 1800,          # a job left running this long by a tick that died is queued again
     "llm_drain_s": 3000,      # then stay this long at most while LLM batches are out, to send the next ones as room
                               # frees (longer than the 15-minute cron: Railway skips a run while the last one is going)
@@ -218,22 +220,19 @@ TICK = {
 #   max_attempts  attempts per job, the first included; backoff_s: seconds before the first retry, doubled for each
 #                 further one, whatever the failure (docs/llm_analysis.md, "On the queue")
 #   limit         jobs claimed per tick (None = no cap); batch_size: jobs per claim in batch mode
-#   reanalyse     True = a new task version (prompt or schema change) queues again the items an older one did
-TASK_DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000, "priority": 0,
-                 "reanalyse": False}
+TASK_DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000}
 TASKS = {
     # src/tasks/analyse.py: the LLM analyses (analyses/<name>/), one job per analysis x answer / page version, through
     # Azure OpenAI. Secrets in .env / the environment: AZURE_OPENAI_ENDPOINT (the
     # https://<resource>.openai.azure.com/openai/v1 endpoint) and AZURE_API_KEY. Models are Azure deployment names:
     # batch ones need a GlobalBatch SKU. An analysis's own `models` (analysis.yaml) override these. Attempt 1 uses the
     # first model, each retry the next one (the last is reused), so a model-specific failure doesn't repeat. Which
-    # items: the analyses switched on per prompt (table prompt_analyses), from the day each was switched on.
+    # items: storage/marks.py.
     "analyse_answer": {
         "mode": "batch",                  # 24 h window; fine at weekly volume
         "max_attempts": 3,
         "backoff_s": 1800,                # tries about 0, 30 and 90 minutes after the first failure
         "batch_size": 10_000,             # per Azure batch file (limit 100,000 / 200 MB)
-        "reanalyse": True,                # a new analysis version re-analyses earlier items
         "batch_models": ["gpt-4.1-mini-global-batch"],   # the evaluated model; others after their own eval
         "sync_models": ["gpt-4.1-mini-global-standard"],
     },
@@ -242,7 +241,6 @@ TASKS = {
         "max_attempts": 3,
         "backoff_s": 1800,
         "batch_size": 10_000,
-        "reanalyse": True,                # a new analysis version re-analyses earlier items
         "batch_models": ["gpt-4.1-mini-global-batch"],   # the evaluated model; others after their own eval
         "sync_models": ["gpt-4.1-mini-global-standard"],
     },
@@ -270,24 +268,27 @@ REDIRECTS = {
     "proxy": "fallback",
     "obey_robots": True,
 }
+REDIRECT_ATTEMPTS = 3   # per redirect, one a tick; a core constant, not a setting
 
-# Source health per engine (src/storage/health.py): a run whose answers lose their sources against the engine's own
-# earlier runs. Core constants, not settings.
+# Source health per engine (src/storage/health.py): a collection whose answers lose their sources against the engine's
+# own earlier ones, or whose replies can't be read. Core constants, not settings.
 SOURCE_HEALTH = {
-    "baseline_runs": 4,     # earlier runs whose median is the baseline
-    "min_runs": 2,          # baseline runs needed to judge a fall (a run with no sources needs one)
-    "min_answers": 10,      # done answers a run needs to be judged, or to count in a baseline
+    "baseline_runs": 4,     # earlier collections whose median is the baseline
+    "min_runs": 2,          # of them, needed to judge a fall (one with no sources needs one)
+    "min_answers": 10,      # answers a collection needs to be judged, or to count in a baseline
     "fall": 0.65,           # flagged under this share of the baseline (with sources, or sources per answer)
     "min_share": 0.2,       # judged only if it usually cites in at least this share of answers
-    "pending_grace_h": 48,  # a run with Google redirects still pending waits this long after it finished to be judged
 }
 
 # The page scraper (src/tasks/fetch_page.py, src/scraping/). The scrape list is pages cited (not only listed)
-# in answers from runs on or after `since`, minus aliases and skipped hosts (less what a site method reads).
+# in answers of collections on or after `since`, minus aliases and skipped hosts (less what a site method reads).
 SCRAPER = {
-    "since": "1970-01-01",                # ISO date: only answers from runs on or after it (default: all)
-    # No scheduled refetch: a fetched page is done; refetch by hand (scraper.py --refetch-page,
-    # --versions to compare). A scheduled refetch of a dynamic page would make a new version and a new LLM analysis.
+    "since": "1970-01-01",                # ISO date: only answers collected on or after it (default: all)
+    # A page that a new collection cites is fetched again once its last successful fetch is this many days old (UTC
+    # dates); None or "never": only by hand. refetch_domains overrules it per domain, subdomains included, the most
+    # specific entry first: {"news.example": 7, "archive.example": "never"} (docs/configuration.md, "Fetching again").
+    "refetch_days": None,
+    "refetch_domains": {},
     "retry_after_days": [1, 3, 7],        # failed / blocked pages; then given up
     "workers": 5,
     "per_host_delay_s": 1.5,              # between direct requests to one host
@@ -386,6 +387,7 @@ class SettingsError(ValueError):
     """settings.yaml names a setting that doesn't exist, or holds a value the setting can't take."""
 
 
+NEVER = "never"   # scraper.refetch_days, scraper.refetch_domains: no fetching again
 PROXY = ("never", "fallback", "first")
 ROUTES = ("direct", "oxylabs", "oxylabs_js")   # how a page is fetched (scraping/fetch.py)
 SITE_METHODS = {"youtube": ("oxylabs",), "reddit": ("oxylabs",)}   # the providers that can read each site
@@ -396,7 +398,30 @@ ONE_OR_MORE = {"samples_per_prompt", "max_attempts", "batch_size", "limit", "wor
                "chars_per_token", "enqueued_tokens", "default_enqueued_tokens", "max_bytes"}
 ABOVE_ZERO = {"timeout_s", "oxylabs_timeout_s", "lease_s", "llm_poll_s"}   # seconds that can't be 0, but can be 0.5
 NOT_EMPTY = {"engines", "batch_models", "sync_models", "user_agents"}   # lists the code takes an entry from
-NOT_A_SETTING = {"budget": "use llm_monthly_limit_usd", "routes": "use scraper.proxy"}
+NOT_A_SETTING = {"budget": "use llm_monthly_limit_usd", "routes": "use scraper.proxy",
+                 "collect_every_s": "use schedule.every, a number of hours or days (every: 7 days)"}
+
+
+def interval(value):
+    """The timedelta of an interval between collections: "6 hours", "7 days". Raises ValueError."""
+    m = re.fullmatch(r"\s*([1-9]\d{0,4})\s+(hour|day)s?\s*", value) if isinstance(value, str) else None
+    if not m:
+        raise ValueError("must be a whole number of hours or days, at least 1 hour, with its unit: 6 hours, 7 days")
+    return timedelta(**{f"{m[2]}s": int(m[1])})
+
+
+def moment(value):
+    """The UTC datetime of a time: ISO 8601 as a text, or as YAML reads it; UTC when it names no zone. A date alone is
+    none. Raises ValueError."""
+    try:
+        if isinstance(value, str) and re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", value := value.strip()):
+            value = datetime.fromisoformat(value)
+        if isinstance(value, datetime):
+            value = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+            return value.astimezone(timezone.utc).replace(microsecond=0)
+    except (ValueError, OverflowError):   # no such day or hour; a year out of range once in UTC
+        pass
+    raise ValueError("must be a date and time, UTC unless it says otherwise: 2027-01-04T17:45:00+00:00")
 
 
 # The rules: each returns what is wrong with a value, as a list of messages; [] when the setting can take it.
@@ -413,16 +438,16 @@ def _check_since(where, value):
     return [] if ok else [f"{where} must be a date in quotes (\"2026-01-15\")"]
 
 
-def _check_priority(where, value):   # a whole number of the database's kind; below 0: after the others
-    ok = type(value) is int and abs(value) < 2 ** 31
-    return [] if ok else [f"{where} must be a whole number"]
-
-
-def _check_interval(where, value):
-    low, high = COLLECT_EVERY_DAYS
-    if type(value) is not int or value % 86400 or not low <= value // 86400 <= high:
-        return [f"{where} must be whole days in seconds, {low} to {high} days ({low * 86400} to {high * 86400})"]
-    return []
+def _check_with(read, optional=False):
+    """The rule of a value that this function can read; optional: null will do too."""
+    def check(where, value):
+        try:
+            if not (optional and value is None):
+                read(value)
+        except ValueError as e:
+            return [f"{where} {e}"]
+        return []
+    return check
 
 
 def _check_site_methods(where, value):
@@ -443,10 +468,34 @@ def _check_routes(where, value):
     return []
 
 
+def refetch_after(value):
+    """The days after which a page may be fetched again, or None for never. Raises ValueError."""
+    if value in (None, NEVER):
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    raise ValueError(f"must be a whole number of days from 1, or {NEVER}")
+
+
+def _check_refetch_domains(where, value):
+    if not isinstance(value, dict):
+        return [f"{where} must map each domain to a number of days, or {NEVER}"]
+    out = []
+    for domain, days in value.items():
+        if not isinstance(domain, str) or not re.fullmatch(r"(?!www\.)[^\s/:A-Z]+\.[^\s/:A-Z]+", domain):
+            out.append(f"{where}: {domain!r} is not a domain in small letters, without www.: news.example")
+        elif days is None:
+            out.append(f"{where}.{domain} must be a whole number of days from 1, or {NEVER}")
+        else:
+            out += _check_with(refetch_after)(f"{where}.{domain}", days)
+    return out
+
+
 # A typo here must not switch robots.txt off or spend money. By the setting's name, wherever it is.
 RULES = {"proxy": _one_of(PROXY), "mode": _one_of(("sync", "batch")), "since": _check_since,
-         "priority": _check_priority, "collect_every_s": _check_interval,
-         "site_methods": _check_site_methods, "domain_routes": _check_routes}
+         "every": _check_with(interval), "start": _check_with(moment, optional=True),
+         "site_methods": _check_site_methods, "domain_routes": _check_routes,
+         "refetch_days": _check_with(refetch_after), "refetch_domains": _check_refetch_domains}
 
 
 def _check_value(where, name, value, core):

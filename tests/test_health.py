@@ -1,21 +1,18 @@
-"""Source health per engine (storage/health.py): a run whose answers lose their sources against the engine's own
-earlier runs, on the Pipeline page, in the tick's summary, on the Overview and Sources pages and in the MCP
+"""Source health per engine (storage/health.py): a collection whose answers lose their sources against the engine's own
+earlier ones, or whose replies can't be read, on the Pipeline page, in the tick's summary, on the Overview and Sources pages and in the MCP
 server's get_overview."""
 import json
-import re
-import secrets
-from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit, urlunsplit
 
+import builders
 import pytest
 
 import config
-import mcpserver
 import tick
-from conftest import DATABASES, database, needs_postgres, postgres
+from conftest import DATABASES, database, mcp_reader, needs_postgres, postgres
 from dashboard.queries import ops
 from mcpserver import tools
 from storage import db, health
+from tasks import fetch_page
 
 DATES = ["2026-10-05", "2026-10-12", "2026-10-19", "2026-10-26", "2026-11-02", "2026-11-09", "2026-11-16"]
 
@@ -29,30 +26,26 @@ def con(request, tmp_path, monkeypatch):
         yield c
 
 
-def page(con, n):
-    url = f"https://gardens.example/visit/{n}"
-    row = con.execute("SELECT id FROM pages WHERE url_key = ?", (url,)).fetchone()
-    return row[0] if row else con.execute(
-        "INSERT INTO pages (url_key, url, domain, first_seen) VALUES (?, ?, 'gardens.example', '2026-10-01') "
-        "RETURNING id", (url, url)).fetchone()[0]
+def cite(con, answer, pages):
+    """The answer cites this many pages of one site, the same ones as every other answer."""
+    for n in range(pages):
+        builders.source(con, answer, fetch_page.page_for(con, f"https://gardens.example/visit/{n}")["id"])
 
 
-def add_run(con, date, engines, provider="oxylabs", status="done"):
-    """A run on `date` with, per engine, (answers, of them with sources, sources each) or a list of extra statuses
-    after them, e.g. {"chatgpt": (20, 18, 3)}. Returns the run id."""
-    run = con.execute("INSERT INTO runs (run_date, provider, started_at, status) VALUES (?, ?, ?, ?) RETURNING id",
-                      (date, provider, date, status)).fetchone()[0]
-    prompts = [r[0] for r in con.execute("SELECT id FROM prompts ORDER BY id")]
+def add_run(con, date, engines, provider="oxylabs", **more):
+    """A collection of `date` with, per engine, (answers, of them with sources, sources each) and what became of more
+    questions after them ("no_answer", or a reply's state), e.g. {"chatgpt": (20, 18, 3, "failed")}. Returns its id."""
+    run = builders.collection(con, date, provider=provider, **more)
+    numbers = [r[0] for r in con.execute("SELECT number FROM prompts ORDER BY id")]
     for engine, (answers, cited, each, *others) in engines.items():
-        statuses = ["done"] * answers + list(others)
-        for i, st in enumerate(statuses):
-            r = con.execute("INSERT INTO responses (run_id, prompt_id, engine, location, sample_no, status) "
-                            "VALUES (?, ?, ?, 'US', ?, ?) RETURNING id",
-                            (run, prompts[i % len(prompts)], engine, i // len(prompts) + 1, st)).fetchone()[0]
-            if st == "done" and i < cited:
-                for k in range(each):
-                    con.execute("INSERT INTO sources (response_id, role, page_id, rank) "
-                                "VALUES (?, 'cited', ?, ?)", (r, page(con, k), k + 1))
+        for i, came in enumerate(["answer"] * answers + list(others)):
+            prompt = numbers[i % len(numbers)]
+            if came not in ("answer", "no_answer"):
+                builders.reply(con, run, prompt, engine, came)
+                continue
+            r = builders.answer(con, run, prompt, engine, has_answer=int(came == "answer"))
+            if i < cited:
+                cite(con, r, each)
     con.commit()
     return run
 
@@ -75,7 +68,7 @@ def test_a_gradual_fall_is_caught_at_the_first_run_under_the_threshold(con):
     assert states(con, "google_ai_mode") == ["not enough history", "not enough history", "ok", "ok",
                                              "sources fell", "no sources"]
     (alert,) = health.alerts(con)
-    assert (alert["engine"], alert["state"], alert["run_date"], alert["with_sources"]) == \
+    assert (alert["engine"], alert["state"], alert["collected_on"], alert["with_sources"]) == \
         ("google_ai_mode", "no sources", DATES[5], 0)
     assert alert["base_share"] == pytest.approx(0.9)   # the flagged run of 2 Nov is not in the baseline
     assert "no sources" in health.describe(alert) and "0 of 20" in health.describe(alert)
@@ -92,11 +85,9 @@ def test_a_loss_that_lasts_stays_flagged_until_repaired(con):
         add_run(con, date, {"chatgpt": (20, cited, 2)})
     assert states(con)[3:] == ["no sources"] * 4
     # Re-extraction restores the sources of every lost run: the flags go by themselves.
-    for (rid,) in con.execute("SELECT r.id FROM responses r JOIN runs u ON u.id = r.run_id WHERE u.run_date >= ?",
+    for (rid,) in con.execute("SELECT answer_id FROM current_answers WHERE collected_on >= ?",
                               (DATES[3],)).fetchall():
-        for k in range(2):
-            con.execute("INSERT INTO sources (response_id, role, page_id, rank) VALUES (?, 'cited', ?, ?)",
-                        (rid, page(con, k), k + 1))
+        cite(con, rid, 2)
     con.commit()
     assert health.alerts(con) == []
 
@@ -113,10 +104,10 @@ def test_too_little_to_judge(con):
 
 def forget_roles(con, run, engine, n, skip=0):
     """n of the run's answers no longer tell which pages they cite, after leaving `skip` alone."""
-    for (rid,) in con.execute("SELECT id FROM responses WHERE run_id = ? AND engine = ? ORDER BY id LIMIT ? OFFSET ?",
+    for (rid,) in con.execute("SELECT answer_id FROM replies WHERE collection_id = ? AND engine = ? ORDER BY id LIMIT ? OFFSET ?",
                               (run, engine, n, skip)).fetchall():
-        con.execute("UPDATE sources SET role = NULL WHERE response_id = ?", (rid,))
-        con.execute("UPDATE responses SET not_told = ? WHERE id = ?", ('["cited", "listed"]', rid))
+        con.execute("UPDATE sources SET role = NULL WHERE answer_id = ?", (rid,))
+        con.execute("UPDATE answers SET not_told = ? WHERE id = ?", ('["cited", "listed"]', rid))
     con.commit()
 
 
@@ -125,13 +116,14 @@ def test_one_answer_with_unknown_roles_flags_the_run(con):
     runs = [add_run(con, date, {"chatgpt": (20, 18, 3), "gemini": (3, 3, 2)}) for date in DATES[:4]]
     for engine in ("chatgpt", "gemini"):
         forget_roles(con, runs[3], engine, 1)
-    con.execute("UPDATE responses SET not_told = ? WHERE run_id = ?", ('["listed"]', runs[2]))   # no citation lost
+    con.execute("UPDATE answers SET not_told = ? WHERE reply_id IN (SELECT id FROM replies WHERE collection_id = ?)",
+                ('["listed"]', runs[2]))   # no citation lost
     con.commit()
     assert states(con)[2:] == ["ok", "roles unknown"]
     assert states(con, "gemini")[2:] == ["too few answers", "roles unknown"]
     alert = next(a for a in health.alerts(con) if a["engine"] == "chatgpt")
     assert health.describe(alert).startswith(
-        f"chatgpt: roles unknown in run {runs[3]} ({DATES[3]}, oxylabs): 1 of 20 answers")
+        f"chatgpt: roles unknown in collection {runs[3]} ({DATES[3]} 00:00, oxylabs): 1 of 20 answers")
     add_run(con, DATES[4], {"chatgpt": (20, 18, 3)})
     last = [r for r in health.history(con) if r["engine"] == "chatgpt"][-1]
     assert last["state"] == "ok" and last["base_runs"] == 3
@@ -167,11 +159,10 @@ def test_an_engine_that_rarely_cites_never_alerts(con):
     assert states(con)[-1] == "ok"   # 2 of 20 → 0 is noise, not a loss
 
 
-def test_answers_without_an_ai_answer_and_unfinished_runs_are_left_out(con):
+def test_answers_without_an_ai_answer_and_a_collection_under_way_are_left_out(con):
     for date in DATES[:3]:
         add_run(con, date, {"google_ai_overview": (20, 18, 2, "no_answer", "no_answer", "failed")})
-    add_run(con, DATES[3], {"google_ai_overview": (10, 0, 0, "pending")}, status="partial")
-    add_run(con, DATES[4], {"google_ai_overview": (10, 0, 0)}, status="running")
+    add_run(con, DATES[3], {"google_ai_overview": (10, 0, 0, "pending")}, ended_at=None)
     rows = health.history(con)
     assert [r["state"] for r in rows] == ["not enough history", "not enough history", "ok"]
     assert (rows[0]["answers"], rows[0]["no_answer"], rows[0]["failed"], rows[0]["share"]) == (20, 2, 1, 0.9)
@@ -187,88 +178,75 @@ def test_providers_are_judged_apart(con):
 def test_the_pipeline_page_the_window_notes_and_the_tick(con, monkeypatch):
     for date, cited in zip(DATES, [18, 18, 18, 0]):
         add_run(con, date, {"chatgpt": (20, 18, 2), "google_ai_mode": (20, cited, 2)})
-    check = next(x for x in ops.checks(con) if x["check"] == "Every engine's latest run has its usual sources")
+    check = next(x for x in ops.checks(con) if x["check"] == "Every engine's latest collection has its usual sources")
     assert not check["ok"] and not check["required"] and "google_ai_mode: no sources" in check["detail"]
     (a,) = ops.source_health_alerts(con)
     assert a["state"] == "no sources" and "redirects" not in a["line"]
     table = ops.source_health(con, last=2)
-    assert len(table) == 4 and table.iloc[0]["run_date"] == DATES[3]
+    assert len(table) == 4 and table.iloc[0]["due_at"] == f"{DATES[3]} 00:00"
     assert [r["engine"] for r in health.flagged(con, "oxylabs", DATES[2], DATES[3])] == ["google_ai_mode"]
     assert health.flagged(con, "oxylabs", DATES[2], DATES[3], engines=("chatgpt",)) == []
     assert health.flagged(con, "oxylabs", DATES[0], DATES[2]) == []
 
-    monkeypatch.setattr(tick.runs, "start", lambda c, a: {})
-    monkeypatch.setattr(tick.runs, "pending_runs", lambda c, p: {})
+    monkeypatch.setattr(tick.replies, "authorize", lambda provider: False)
     monkeypatch.setattr(tick.jobqueue, "TASKS", {})
     monkeypatch.setattr(tick.redirects, "resolve", lambda c, seconds: {})
-    run = con.execute("SELECT id FROM runs WHERE run_date = ?", (DATES[3],)).fetchone()[0]
-    assert f"source health: google_ai_mode no sources (oxylabs run {run})" in tick.tick(con, False)
+    run = con.execute("SELECT MAX(id) FROM collections").fetchone()[0]
+    assert f"source health: google_ai_mode no sources (oxylabs collection {run})" in tick.tick(con, False)
 
 
-def redirect(con, run, engine, status):
-    answer = con.execute("SELECT id FROM responses WHERE run_id = ? AND engine = ? LIMIT 1", (run, engine)).fetchone()[0]
-    n = con.execute("SELECT COUNT(*) FROM source_redirects").fetchone()[0]
-    con.execute("INSERT INTO source_redirects (response_id, url, status) VALUES (?, ?, ?)",
-                (answer, f"https://www.google.com/goto?url=t{n}", status))
+def redirect(con, run, engine, status, error=None):
+    reply = con.execute("SELECT id FROM replies WHERE collection_id = ? AND engine = ? LIMIT 1", (run, engine)).fetchone()[0]
+    n = con.execute("SELECT COUNT(*) FROM reply_redirects").fetchone()[0]
+    con.execute("INSERT INTO reply_redirects (reply_id, url, status, error) VALUES (?, ?, ?, ?)",
+                (reply, f"https://www.google.com/goto?url=t{n}", status, error))
     con.commit()
 
 
-def at(date, hours):
-    """`hours` after midnight UTC of `date`."""
-    return datetime.fromisoformat(date).replace(tzinfo=timezone.utc) + timedelta(hours=hours)
-
-
-def ai_mode_states(con, now):
-    return [r["state"] for r in health.history(con, now=now) if r["engine"] == "google_ai_mode"]
-
-
-def test_sources_pending_wait_for_the_grace_period(con):
-    runs = [add_run(con, date, {"google_ai_mode": (20, cited, 2), "chatgpt": (20, 18, 2)})
-            for date, cited in zip(DATES, [18, 18, 18, 4])]
-    redirect(con, runs[3], "google_ai_mode", "pending")
-    redirect(con, runs[3], "google_ai_mode", "resolved")
-    soon, later = at(DATES[3], 6), at(DATES[3], config.SOURCE_HEALTH["pending_grace_h"] + 1)
-    assert ai_mode_states(con, soon)[-1] == "sources pending"
-    assert [r["state"] for r in health.history(con, now=soon) if r["engine"] == "chatgpt"][-1] == "ok"
-    # after the grace period, still pending: judged with those sources missing, and named
-    assert ai_mode_states(con, later)[-1] == "sources fell"
-    (row,) = [r for r in health.history(con, now=later) if r["state"] == "sources fell"]
-    assert health.describe(row).endswith("; 1 redirects never looked up")
-    # a pending run stays out of the baseline of the next one while pending, and once flagged
-    add_run(con, DATES[4], {"google_ai_mode": (20, 18, 2)})
-    for now in (soon, later):
-        row = health.history(con, now=now)[-1]
-        assert (row["engine"], row["state"], row["base_runs"]) == ("google_ai_mode", "ok", 3)
-
-
-def test_the_grace_counts_from_the_runs_finish(con):
-    for date in DATES[:3]:
-        add_run(con, date, {"google_ai_mode": (20, 18, 2)})
-    run = add_run(con, DATES[3], {"google_ai_mode": (20, 0, 0)})
-    redirect(con, run, "google_ai_mode", "pending")
-    con.execute("UPDATE runs SET finished_at = ? WHERE id = ?",
-                ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds"), run))
-    con.commit()
-    assert states(con, "google_ai_mode")[-1] == "sources pending" and health.alerts(con) == []
-
-
-def test_redirects_that_are_never_looked_up_raise_the_alert_after_the_grace(con):
-    """obey_robots (the default), Google refusing or no Oxylabs: every redirect stays pending for good."""
-    for date in DATES[:3]:
-        add_run(con, date, {"google_ai_mode": (20, 18, 2)})
-    run = add_run(con, DATES[3], {"google_ai_mode": (20, 0, 0)})
-    for _ in range(3):
-        redirect(con, run, "google_ai_mode", "pending")
-    assert ai_mode_states(con, at(DATES[3], 1))[-1] == "sources pending"
-    (a,) = ops.source_health_alerts(con)   # now: long after the run
-    assert a["state"] == "no sources" and "3 redirects never looked up" in a["line"]
-
-
-def test_failed_redirects_are_a_loss_at_once(con):
+@pytest.mark.parametrize("status, said", [("failed", "2 redirects failed"), ("given_up", "2 redirects never looked up")])
+def test_unresolved_redirects_are_a_loss_and_named(con, status, said):
     runs = [add_run(con, date, {"google_ai_mode": (20, cited, 2)}) for date, cited in zip(DATES, [18, 18, 18, 4])]
-    redirect(con, runs[3], "google_ai_mode", "failed")
-    assert ai_mode_states(con, at(DATES[3], 1))[-1] == "sources fell"
-    assert "1 redirects failed" in ops.source_health_alerts(con)[0]["line"]
+    for _ in range(2):
+        redirect(con, runs[3], "google_ai_mode", status, "not looked up before the next collection")
+    redirect(con, runs[3], "google_ai_mode", "resolved")
+    assert states(con, "google_ai_mode")[-1] == "sources fell"
+    assert ops.source_health_alerts(con)[0]["line"].endswith(f"; {said}")
+
+
+def test_redirects_the_settings_forbid_are_shown_and_not_flagged(con):
+    """An instance that obeys robots.txt would otherwise be alerted for good; such a collection is no baseline either."""
+    for date, cited in zip(DATES, [18, 18, 18, 0, 0]):
+        run = add_run(con, date, {"google_ai_mode": (20, cited, 2)})
+        if not cited:
+            redirect(con, run, "google_ai_mode", "given_up", health.FORBIDDEN)
+            forget_roles(con, run, "google_ai_mode", 20)
+    add_run(con, DATES[5], {"google_ai_mode": (20, 18, 2)})
+    assert states(con, "google_ai_mode")[3:] == ["not looked up", "not looked up", "ok"]
+    assert health.history(con)[-1]["base_runs"] == 3
+    assert health.flagged(con, "oxylabs", DATES[0], DATES[5]) == []
+
+
+def test_replies_that_cannot_be_read_flag_the_collection(con):
+    """More than a third of at least min_answers replies; what is left is judged as usual otherwise."""
+    least = config.SOURCE_HEALTH["min_answers"]
+    for date in DATES[:3]:
+        add_run(con, date, {"chatgpt": (20, 18, 2), "gemini": (20, 18, 2), "google_ai_mode": (20, 18, 2)})
+    add_run(con, DATES[3], {"chatgpt": (13, 12, 2, *["unreadable"] * 7), "gemini": (14, 13, 2, *["unreadable"] * 6),
+                            "google_ai_mode": (0, 0, 0, *["unreadable"] * (least - 1), "failed")})
+    assert [states(con, e)[-1] for e in ("chatgpt", "gemini", "google_ai_mode")] == [
+        "unreadable", "ok", "too few answers"]
+    (alert,) = health.alerts(con)
+    assert (alert["unreadable"], alert["received"]) == (7, 20)
+    assert "chatgpt: unreadable in collection" in health.describe(alert) and "7 of 20 replies" in health.describe(alert)
+
+
+def test_a_repaired_parser_takes_the_flag_away(con):
+    run = add_run(con, DATES[0], {"gemini": (1, 1, 2, *["unreadable"] * 11)})
+    assert states(con, "gemini") == ["unreadable"]
+    for (reply,) in con.execute("SELECT id FROM replies WHERE status = 'unreadable' AND collection_id = ?", (run,)).fetchall():
+        cite(con, builders.read(con, reply), 2)
+    con.commit()
+    assert health.alerts(con) == [] and states(con, "gemini") == ["not enough history"]
 
 
 @pytest.mark.parametrize("view", ["pipeline", "overview", "sources"])
@@ -304,7 +282,7 @@ def overview(con):
 
 
 def brief(rows):
-    return [(r["provider"], r["engine"], r["run_date"], r["state"]) for r in rows]
+    return [(r["provider"], r["engine"], r["due_at"][:10], r["state"]) for r in rows]
 
 
 def test_the_overview_tool_gives_each_engines_state_and_the_flagged_runs_of_the_window(con):
@@ -320,8 +298,10 @@ def test_the_overview_tool_gives_each_engines_state_and_the_flagged_runs_of_the_
     assert brief(got["flagged"]) == [("oxylabs", "chatgpt", DATES[3], "no sources"),
                                      ("oxylabs", "google_ai_mode", DATES[6], "no sources")]
     assert got["flagged"][1] == {
-        "engine": "google_ai_mode", "provider": "oxylabs", "run_id": runs[DATES[6]], "run_date": DATES[6],
-        "state": "no sources", "detail": f"google_ai_mode: no sources in run {runs[DATES[6]]} ({DATES[6]}, oxylabs): "
+        "engine": "google_ai_mode", "provider": "oxylabs", "collection_id": runs[DATES[6]],
+        "due_at": f"{DATES[6]}T00:00:00+00:00",
+        "state": "no sources", "detail": f"google_ai_mode: no sources in collection {runs[DATES[6]]} ({DATES[6]} 00:00, "
+                                         "oxylabs): "
                                          "0 of 20 answers cite a source (0%), 0.0 per answer; usually 90%, 1.8"}
 
 
@@ -346,20 +326,7 @@ def test_the_overview_tool_counts_each_providers_own_default_window(con):
     assert brief(out["source_health"]["flagged"]) == [("brightdata", "chatgpt", DATES[2], "no sources")]
 
 
-def test_the_overview_tool_says_sources_pending(con):
-    for date in DATES[:3]:
-        add_run(con, date, {"google_ai_mode": (20, 18, 2)})
-    run = add_run(con, DATES[3], {"google_ai_mode": (20, 0, 0)})
-    redirect(con, run, "google_ai_mode", "pending")
-    con.execute("UPDATE runs SET finished_at = ? WHERE id = ?",
-                ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds"), run))
-    con.commit()
-    got = overview(con)["source_health"]
-    assert brief(got["latest"]) == [("oxylabs", "google_ai_mode", DATES[3], "sources pending")]
-    assert got["flagged"] == []
-
-
-NOT_READABLE = {"error": "not readable: the database role lacks SELECT on source_redirects (re-run --role-sql)"}
+NOT_READABLE = {"error": "not readable: the database role lacks SELECT on reply_redirects (re-run --role-sql)"}
 
 
 def test_the_overview_tool_without_the_grant_gives_the_rest(con, monkeypatch):
@@ -370,44 +337,27 @@ def test_the_overview_tool_without_the_grant_gives_the_rest(con, monkeypatch):
 
 
 @needs_postgres
-def test_the_mcp_role_reads_source_health_once_granted(monkeypatch):
-    """Through a login made by role_sql(), then with SELECT on source_redirects taken away. Roles belong to the whole
-    server: names of their own, so test processes sharing it don't meet, dropped whatever happens."""
-    monkeypatch.setattr(mcpserver, "GROUP", group := f"geo_mcp_test_{secrets.token_hex(6)}")
-    login = f"{group}_reader"
+def test_the_mcp_role_reads_source_health_once_granted():
+    """Through a login made by role_sql(), then with SELECT on reply_redirects taken away."""
     with postgres() as url:
         admin = db.connect()
-        try:
-            db.seed(admin)
-            for date, cited in zip(DATES, [18, 18, 0]):
-                add_run(admin, date, {"chatgpt": (20, cited, 2)})
-            sql = mcpserver.role_sql("reader")
-            admin.raw.execute(sql)
-            admin.commit()
-            password = re.search(r"PASSWORD '([^']+)'", sql)[1]
-            u = urlsplit(url)
-            login_url = urlunsplit(u._replace(netloc=f"{login}:{password}@{u.hostname}:{u.port or 5432}"))
-
+        db.seed(admin)
+        for date, cited in zip(DATES, [18, 18, 0]):
+            add_run(admin, date, {"chatgpt": (20, cited, 2)})
+        admin.commit()
+        with mcp_reader(url) as (login_url, group):
             def as_login():
                 with pytest.MonkeyPatch.context() as mp:   # undone here, before postgres() restores its own value
                     mp.setattr(config, "DATABASE_URL", login_url)
                     con = db.connect_readonly()
                 try:
-                    assert con.execute("SELECT current_user").fetchone()[0] == login
+                    assert con.execute("SELECT current_user").fetchone()[0].startswith(group)
                     return overview(con)
                 finally:
                     con.close()
             granted = as_login()
             assert brief(granted["source_health"]["flagged"]) == [("oxylabs", "chatgpt", DATES[2], "no sources")]
-            admin.execute(f"REVOKE SELECT ON source_redirects FROM {group}")
+            admin.execute(f"REVOKE SELECT ON reply_redirects FROM {group}")
             admin.commit()
             assert as_login() == {**granted, "source_health": NOT_READABLE}
-        finally:
-            admin.rollback()
-            for role in (login, group):
-                if admin.execute("SELECT 1 FROM pg_roles WHERE rolname = ?", (role,)).fetchone():
-                    admin.execute(f"GRANT {role} TO CURRENT_USER")   # only a superuser may do the next without it
-                    admin.execute(f"DROP OWNED BY {role}")   # its grants, which would keep the role
-                    admin.execute(f"DROP ROLE {role}")
-            admin.commit()
-            admin.close()
+        admin.close()

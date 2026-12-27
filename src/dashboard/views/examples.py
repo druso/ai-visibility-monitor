@@ -54,7 +54,7 @@ def over_time(fn, f, label, **kw):
         return
     c.trend_chart(t.assign(series=label), "series", None, f"{label}, {how}", c.q(m.annotations, None, f.window.end))
     if t["week"].nunique() < 3:
-        st.caption("Few weeks of data yet: the line fills in as weekly collections come in.")
+        st.caption("Few weeks of data yet: the line fills in as collections come in.")
 
 
 def table(df, cols, kind, key, column_config=None):
@@ -71,14 +71,14 @@ def table(df, cols, kind, key, column_config=None):
 def open_item(f, row, item_type="answer"):
     st.divider()
     if item_type == "answer":
-        show_answer(f, c.q(qans.answer, f, int(row["response_id"])), f"#{row['number']} {row['prompt']}")
+        show_answer(f, c.q(qans.answer, f, int(row["answer_id"])), f"#{row['number']} {row['prompt']}")
     else:
         page_detail(f, int(row["page_id"]))
 
 
 ANSWER_CONFIG = {"number": st.column_config.NumberColumn("#", width="small"),
                  "prompt": st.column_config.TextColumn(width="medium"),
-                 "run_date": st.column_config.TextColumn("date")}
+                 "collected_on": st.column_config.TextColumn("date")}
 
 
 # ---- The three kinds ------------------------------------------------------------------------------------------------
@@ -98,7 +98,7 @@ def brand(f):
     figure(label, c.q(ev.brand_weekly, f, b, cond, by=(), branded=branded), definitions.tooltip(key))
     over_time(ev.brand_weekly, f, label, brand=b, condition=cond, branded=branded)
     df = c.q(ev.brand_answers, f, b, cond, branded)
-    row = table(df, ["run_date", "engine", "number", "prompt", "position", "brands", "snippet"], "brand", "ex_brand_t",
+    row = table(df, ["collected_on", "engine", "number", "prompt", "position", "brands", "snippet"], "brand", "ex_brand_t",
                 {**ANSWER_CONFIG, "position": st.column_config.NumberColumn(help="1 = the first tracked brand named"),
                  "brands": st.column_config.TextColumn("brands in order", width="medium"),
                  "snippet": st.column_config.TextColumn("text around the first match", width="large")})
@@ -161,11 +161,11 @@ def field(f):
     if item_type == "page":
         n = c.q(qa.analysed, f, analysis, "page")
         st.metric(f"Cited pages with {label}", f"{df['item_id'].nunique()} of {n}", border=True,
-                  help="Analysed pages (current version) cited or linked by the window's answers.")
-        st.caption("A page has no date of its own (it is fetched once; refetched only by hand), so there is no "
+                  help="Analysed page texts cited or linked by the window's answers.")
+        st.caption("A page has no date of its own (one text serves many answers), so there is no "
                    "trend: the answers citing a page are on the Citations tab.")
     if item_type == "answer":
-        row = table(df, ["run_date", "engine", "number", "prompt", "quote"], "field", "ex_field_t",
+        row = table(df, ["collected_on", "engine", "number", "prompt", "quote"], "field", "ex_field_t",
                     {**ANSWER_CONFIG, "quote": st.column_config.TextColumn("quote (the model's evidence)",
                                                                          width="large")})
     else:
@@ -208,7 +208,7 @@ def citation(f):
     over_time(ev.citation_weekly, f, label, scope=scope, value=value, role=role)
     df = c.q(ev.citations, f, scope, value, role)
     df = df.assign(owner=df["owner"].replace(c.OWNER_LABELS))
-    row = table(df, ["run_date", "engine", "number", "prompt", "url", "owner", "type_group", "role", "linked", "rank",
+    row = table(df, ["collected_on", "engine", "number", "prompt", "url", "owner", "type_group", "role", "linked", "rank",
                      "backs"], "citation", "ex_cit_t",
                 {**ANSWER_CONFIG, "url": st.column_config.LinkColumn("page", width="medium"),
                  "type_group": st.column_config.TextColumn("site type", help=definitions.tooltip("type_group")),

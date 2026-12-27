@@ -11,8 +11,7 @@ the pipeline collects and the dashboard shows the text-search figures, and the P
 
 ## What runs on what
 
-- **Definitions.** `rebuild.py analyses` (also each tick and each `llm_analysis.py` run) loads
-  every folder of `analyses/` (not `_…`) into the `analyses` table, after validating it (`llm/definitions.py`): known
+- **Definitions.** Each tick (a paused one too) and each `llm_analysis.py` run (`--list` calls no API) loads every folder of `analyses/` (not `_…`) into the `analyses` table, after validating it (`llm/definitions.py`): known
   keys, trigger kinds and brands, placeholders, strict-mode schema, the shape rule, quote paths. A folder whose
   content is not yet a version becomes a new, current version (version = hash of the parsed YAML, prompt and schema,
   so YAML comments don't count). A prompt saved in the app (Configuration › Analyses) is hashed the same way: content
@@ -22,28 +21,58 @@ the pipeline collects and the dashboard shows the text-search figures, and the P
   `stopper`, of which any one condition vetoes it. One condition kind exists: `brands` (any of these tracked brand
   names, from the `brands` table, found by the text search, in `mentions` / `page_mentions`); a new kind is one
   function pair there.
-- **Switches per prompt** (`prompt_analyses`): an analysis runs only for the prompts that have it on, and only on
-  content collected from the day it was switched on (`since`). `since` is set by the code, never edited: it is how
-  the sweep, which looks for items without a job, tells new content from the history. Switching off deletes the row;
-  the stored results stay. `prompts.csv`'s `analyses` column seeds the switches only of prompts inserted for the first
-  time; after that the table is edited in the app (Configuration) or with `llm_analysis.py --switch`. Earlier content
-  is analysed only on purpose, by a [backfill](#backfills-and-retries).
-- **Items.** Answers: `done`, of a switched-on prompt, from a run on or after the switch date, once the run has
-  nothing queued or pending (one batch per collection). Pages: the current version of a page (not an alias, at least
-  `SCRAPER["min_words"]` words) cited by such an answer; for a video or thread read by a
-  [site method](development.md#site-methods), cited itself or through one of its aliases.
+- **Switches per prompt** (`prompt_analyses`): an analysis is asked only of what comes in for the prompts that have it
+  on. A switch acts forward only: it adds and removes no mark. `prompts.csv`'s `analyses` column seeds the switches only
+  of prompts inserted for the first time; after that the table is edited in the app (Configuration) or with
+  `llm_analysis.py --switch`. The change log says when each was switched on.
+- **Marks** (`storage/marks.py`, table `marks`: one per analysis × answer or page text). `mark()` is the only place that
+  evaluates a trigger and a stopper. It runs right after the light analysis of the records it is given, in the same
+  transaction, and writes on each mark whether the analysis is **needed** and which version is **wanted**. The queue,
+  the figures, the captions, Data quality, the Pipeline page, the retries and the MCP server read what it wrote (the
+  views `current_outputs` and `mark_states`), so they count the same records.
+
+| What happens | What the mark becomes |
+|---|---|
+| a new answer (its reply read for the first time), its prompt switched on, the trigger selects it | needed, in the current version |
+| a page text cited for the first time by an answer of such a prompt (at least `SCRAPER["min_words"]` words; a citation of an alias counts for its page's text) | the same |
+| the text is cited again, by a later collection than any that asked for it (`marks.collection_id`) | wants the current version from then on, and waits for no request any more |
+| the light analysis is made again, a false match is confirmed or withdrawn | only `needed` is worked out again, by the trigger of the version wanted; a record without a mark gets none |
+| a reply read again, the same text | the mark moves to the new answer as it is, with every output, the version wanted, the one set by hand and any job under way |
+| a reply or a page read again as another text | the new record gets a mark that wants the same version and keeps the one set by hand; what it needs waits for the request's OK. The earlier one is no longer needed |
+| a request makes past records again ([below](#asking-for-the-past-again)) and they need an analysis they didn't have: the light analysis selects them now, a reply can be read for the first time, a page only a later reading of a reply cites is fetched | needed, and waits for the request's OK (`marks.waits`) |
+| a new version, an earlier version made current again, a switch, a brand or label edit | nothing |
+
+So nothing that was collected before is ever paid for by a change of the set-up: it is asked for by what comes in, or on
+purpose, by a [request](#asking-for-the-past-again). A new version takes effect with the next answers read and the texts
+cited again.
+
+- **Which output counts.** A record keeps one output per version (`outputs`). The figures read, for each mark still
+  needed, the output of the version set by hand (`--pin`), else that of the version made current last among those it has
+  (`analyses.current_since`, a time that is never the same for two versions). Making an earlier version current again
+  brings its outputs back at once and asks for nothing. A record whose output is of an earlier version than the one it
+  wants is counted with it meanwhile, and the coverage line says how many are.
+- **Out of step.** An output keeps the hash of what its request was filled from (`input_hash`: only the variables that
+  its version's prompt, message or schema names). Once the record gives something else (its text read again, a brand
+  added that the prompt lists), the output is marked `out_of_step`: it still counts, the captions and Data quality say
+  how many there are, and nothing is asked again by itself. When the record gives again what was sent, it is in step
+  again.
 
 ## On the queue
 
-Two queue tasks (`tasks/analyse.py`, machinery in `tasks/llm.py`): `analyse_answer` and `analyse_page`, one job per
-analysis × item. Job key `<analysis>:<response id>:<answer hash>` (16 hex of `md5(answer_md)`: an answer is analysed again when its
-text changes, not when re-extraction changes only its sources) or
-`<analysis>:<page id>:<version id>` (a page is analysed again when its text changes); job version = the analysis's
-version. A new version is used for new items; with `reanalyse` (`config.TASKS`: on for both tasks, or
-`--reanalyse`) the items an older version analysed since the switch date are queued again (a prompt saved in the app
-too; earlier ones wait for a backfill); queued jobs of an old version are dropped and requeued under the current one. Each
-job keeps its tokens and their cost in USD; `llm_monthly_limit_usd` caps both tasks together per month, counted on the jobs
+Two queue tasks (`tasks/analyse.py`, machinery in `tasks/llm.py`): `analyse_answer` and `analyse_page`, one job per mark
+and version (job key: the mark's id; job version: the analysis's). Each run's sweep queues the marks that are **due**:
+needed, with no output and no job of the version wanted, and not waiting for a request's OK. Those of new records are
+worked before those of a request. Marks are worked while their collection is still under way; the figures read them once
+it has ended. A queued job whose mark is no longer needed, or wants another version, is `skipped`, and queued again if
+it becomes due again; one already sent is stored all the same, since it was paid for. Jobs of several versions run next
+to each other, each in its version's mode. Each job keeps its tokens and their cost in USD (a job queued again by hand
+adds to its row, dated by its last run); `llm_monthly_limit_usd` caps both tasks together per month, counted on the jobs
 updated that month: once reached, they wait for the next month ([deployment.md](deployment.md#spending)).
+
+An output is stored while its record is held (`false_matches.hold()`), with the light version and the `input_hash` of
+the request as it was sent: if the record changed while a batch was out, the output is stored and is out of step. A
+batch's reply is checked against the request it answers, so a brand edited meanwhile rejects no reply. A collected batch
+is committed job by job: a run killed in the middle keeps what it stored, and the next one takes the rest.
 
 Each request is the analysis's prompt as system message and its message template for the item type, both filled
 from the item's **context** (`{{content}}`, `{{question}}`, `{{brands_found}}`, …; list in the template README), and
@@ -67,7 +96,7 @@ deadline, the task's limit, the monthly limit, or an empty queue; then it finish
 client's 180 s timeout). The pool's size is `config.LLM_SYNC["workers"]` for the analysis's first sync deployment
 (`gpt-6-luna-global-standard`: 8; others 4). The pool works one task at a time (answers, then pages), so a deployment
 never sees two pools. `llm_analysis.py --sync` sends every analysis's jobs through the pool, batch ones on their sync
-models (tests, small backfills); `--workers N` sets the size (1: one request at a time).
+models (tests); `--workers N` sets the size (1: one request at a time).
 
 **Rate limits (HTTP 429).** A sync deployment allows so many tokens and requests a minute
 (`gpt-6-luna-global-standard`: 250K tokens and 250 requests; the `x-ratelimit-*` headers say so). The client retries a
@@ -95,7 +124,9 @@ back to `queued` without using an attempt; the tick stays while batches are out 
 minutes on Azure, so about six go through an hour: a week's ~250 pages (3.5k tokens on average, up to 12k) are about
 eight batches, an hour and a half. A refusal anyway (the estimate low, another user of the deployment) halves the
 batch and sends it again at once, down to one job, and deletes the refused file on Azure; what is still refused, and
-a batch that ends `failed` with that code, waits the same way. Each refusal is in the tick's log.
+a batch that ends `failed` with that code, waits the same way. When nothing else of ours was open there, such a batch
+gets the status `no room` and the deployment's next one has half its jobs, down to one, until one goes through. Each
+refusal is in the tick's log.
 `llm_analysis.py --status` shows the tokens open per deployment. A single job refused with nothing open logs that
 `config.LLM_BATCH` is above the quota set on Azure. More throughput means raising the quota on Azure first, then the
 ceiling.
@@ -115,7 +146,7 @@ clause, so a verbatim quote from such a page can still fail when the page's mark
 
 A reply that fails, or a request that errors, is requeued, up to `max_attempts` (3), then `failed`; Azure's content
 filter (a refused request, or a reply it cut off) fails the job at once, since the same request would be refused
-again. Nothing tries a failed job again by itself under the same version ([retries by hand](#backfills-and-retries)).
+again. Nothing tries a failed job again by itself ([what failed](#what-failed)).
 
 **The wait between tries** is `backoff_s` of the task (`config.TASKS`: 1800 s), doubled for each further one: a job's
 three tries fall at about 0, 30 and 90 minutes, each at the first tick after its time. It holds for every failed try: a
@@ -129,6 +160,14 @@ met such errors and not one call that worked records the alert *not reachable*; 
 worked clears it ([deployment.md](deployment.md#the-tick), "Alerts"). An outage longer than about 90 minutes fails the
 sync jobs first tried at its start: queue them again from the Pipeline page, or give the tasks a fourth try
 (`max_attempts: 4`: about 3.5 hours).
+
+**Giving up.** Once Azure has refused us for 7 days (`storage/alerts.py`, `GIVE_UP_AFTER`), the queued jobs that are 7
+days old themselves fail, with the reason, until someone queues them again; younger ones wait on. A refusal is a
+rejected key, Azure out of reach, or *no room*: a single request refused for the deployment's quota while no batch of
+ours is open. The days run from the first refusal since a call last worked, also when the reason changes; one call that
+works starts them again. So does whatever holds the work on our side: the monthly limit, a missing key, a pause (when
+the pipeline is started again). None of these fails a job, nor do our own batches in line, and a job already at Azure
+isn't given up. A batch that is only taken in doesn't say that there is room: Azure may still refuse it.
 
 Attempt *n* goes to
 the *n*-th of the analysis's models (the last one for every attempt after), so with one model a
@@ -147,56 +186,108 @@ Models: the analysis's `models`, else `config.TASKS[...]` `batch_models` /
 content sent, the model, the checks) needs an eval run that holds the current pass rates first
 ([Evaluation](#evaluation)).
 
-## Backfills and retries
+## Asking for the past again
 
-Both only add to the queue, on purpose; the sweep never does either.
+What was collected before changes only when a person asks, with one kind of request (`storage/redo_requests.py`, table
+`redo_requests`, [database.md](database.md#requests)), from the app or with `src/redo.py`:
 
-**Backfill** (`llm_analysis.py --backfill`, or Configuration › Analyses). Takes the items the analysis's trigger
-selects, whatever its switch date, of the prompts switched on (or the ones named), from the runs dated `--from` to
-`--to`, that have no result of the current version and none on its way: **new** (never analysed), **failed** (the job
-failed, under this version or an older one) and **older version** (only results of an older one). An item done on the
-current version is never analysed again, and asking twice queues nothing twice. How many of each kind it queued is
-printed and kept in the change log (the app's backfill table shows them). The CLI then works the queue; with
-`--request` it only stores the request, for the next tick (a stored request has no `--to`).
+| Kind | What it does | In the app |
+|---|---|---|
+| `extraction` | reads the stored replies that another parser version read, or that couldn't be read, and the stored pages that other extraction rules read. A new answer or page text joins the old one and counts from then on. Free, but for the Google redirects that a newer parser finds (below) | |
+| `light` | today's light analysis (rules, brands, labels) of the answers that another version read, their citations and the page texts these read. Free | Configuration › Brands, Domain labels: "Apply to the past" |
+| `llm` | wants one version of one analysis for past records, and runs what is missing: never analysed, analysed by an earlier version, failed, out of step. Paid | Configuration › Analyses, "Past answers and pages" |
 
-**Retry** (`llm_analysis.py --retry`, or the Pipeline page). Queues again the failed jobs of the current versions
-whose item is still what their key names (the answer's text, the page's current version); `--analysis` keeps to one.
-With job keys (`--retry <key> ...`; the keys are on the Pipeline page and in `--retry --dry-run`) it also runs DONE
-items again, and the new reply replaces the result. A retry keeps the job's row: its attempts start over and its
-`last_error` stays, so if the last reply was rejected, the next request says what was refused, as every retry of a
-rejected reply does. A request never tried before is the plain one. A done item's request is the plain one too, so a
-model at temperature 0 may well reply the same. Each job retried is logged in the change log.
+A request is about the answers of a range of days and of some prompts (default: every one; `llm`: those the analysis is
+switched on for), and about the page texts these cite. What each reads again is in [database.md](database.md#requests).
 
-The Pipeline page also lists page fetches that crashed out of their attempts, and the failed or blocked pages whose
-automatic retries are used up ([development.md](development.md#page-scraper)); a retry there fetches each once more.
+- **The preview** (`--dry-run`, or the form in the app) says how many records it is about: for `light` also which
+  settings changed since (it may also bring analyses never made for these answers, of an analysis switched on since),
+  for `llm`, in the app once asked for (Preview), the number for each reason, the estimated cost and what is left of
+  the month's limit.
+  That of `extraction` reads everything and rolls back, so it takes as long as the request, and says what would differ
+  and which LLM analyses would follow.
+- **Free work starts without a confirmation:** by command at once, from the app at the next tick, also while the
+  pipeline is paused.
+- **Redirects are looked up without a yes,** though Oxylabs may charge for them: those that a newer parser finds in a
+  stored reply (none while `redirects.obey_robots` is on). The `--dry-run` of `extraction`, its output and the Pipeline
+  page name how many and the most they can cost.
+- **Nothing is paid without a yes.** An `llm` request is confirmed with its number and cost, and runs that number: if it
+  has grown by the time the tick takes it up, it asks again. The LLM analyses that a free request brings wait, with their
+  number and cost, on the Pipeline page and in `redo.py list`, until someone approves or declines them; without an
+  answer they wait for as long as it takes. Those that come later under the same request (a page fetched for an answer
+  read again) wait for a yes of their own. Declined ones are not analysed; a later request can ask for them again.
+- **A new collection never waits.** If one of its answers cites a text that waits for a request, the text is analysed
+  for the collection. Its work comes first in the queue, and the monthly limit holds for both.
+- **An answer read again gets today's settings:** its light analysis is made when it is written, with today's brands,
+  labels and rules.
+- **The cost** is the recorded average of that analysis, version and kind of record. A version that never ran uses the
+  one before it, and the estimate says "about"; without a price for the model, or any earlier run, it is "unknown".
+- **What was shown is what is agreed to.** In the app a click counts for the number and the estimated cost, or the lines
+  of the failed work, that the page showed: if the number has changed since, the lines are others or the cost has gone
+  up, nothing is approved or queued, and the page says so and shows the new one.
+- **Errors.** A record that raises stays as it was and is counted ("met an error"); the others and the next requests go
+  on, and the tick ends as an error. Asking again tries it again.
+- **Stopped and repeated.** A request goes through its records in order of id and keeps the last one it did, with the
+  work, so one that is killed goes on at the next tick. What is done carries the version that did it: asking twice does
+  nothing twice. One request at a time, for at most `TICK["requests_s"]` per tick ([deployment.md](deployment.md#the-tick)).
+
+The captions say what waits ("45 more wait for an OK on the Pipeline page.") and what was declined ("45 were not
+analysed: declined on 12 January.").
+
+## What failed
+
+One list (`storage/retries.py`, `failed()`), on the Pipeline page under Failed work and in `redo.py failed --dry-run`,
+each line with its reason, its date and what trying it again costs. Nothing on it is tried again by itself:
+
+| What | Trying it again |
+|---|---|
+| `reply`: a failed reply of its provider's latest collection. An older collection buys nothing more: an answer bought now would be dated then | sends the question again; the answer is a new record |
+| `links`: a reply of any collection read without some of Google's redirects, `failed` or `given_up` | looks them up again, then reads the reply again, also with the same parser; the LLM analyses this brings wait for an OK. Not listed while `redirects.obey_robots` is on: nothing can look them up |
+| `page`: a failed or blocked page whose automatic retries are used up, or that Oxylabs refused for 7 days ([development.md](development.md#page-scraper)). Not a page fetched again in vain: it has a text | one more fetch |
+| `fetch`: a page fetch that crashed out of its attempts | one more fetch |
+| `analysis`: a failed LLM job of a mark still needed, in the version it wants | the attempts start over |
+
+`again()` only queues, and logs each in the change log; the ticks do the work. A job keeps its row: its attempts and its
+age start over and its `last_error` stays, so if the last reply was rejected, the next request says what was refused, as
+every retry of a rejected reply does. One made again that fails is `failed`, and the output it had still counts.
+
+## A version set by hand
+
+`llm_analysis.py --analysis <name> --pin <item> --version <v>` (`--unpin <item>`): the output of that version counts for
+the item, through newer versions, new light analyses and new readings, until it is unset. The item must have an output
+of that version. Logged in the change log.
 
 ## Results
 
-- `analysis_results`: one row per analysis × item (an answer or a page version), the validated JSON in `output`, the
-  model, the version, and `status`: `ok`, or `false_match` when every trigger brand found is a false match
-  **confirmed by hand** (left out of figures). A re-analysis replaces the row.
+- `outputs`: one row per mark and version, the validated JSON in `output`, the model, and what it was made from. Read
+  them through `current_outputs`, which has the one that counts per record. `mark_states` says how far each mark is:
+  `not needed`, `waiting for OK` or `declined` (a [request](#asking-for-the-past-again) for past records), `due`, `under way`, `failed` (with the
+  reason; also a done one made again by hand that failed) or `done`, always of the version wanted, and whether the
+  output that counts is of another version or out of step.
 - **False matches.** The analysis's `false_match_field` is only an alert (the model also flags passing mentions, such
   as "a quieter alternative to the famous <your brand>"): the [main analysis](#analyses-side-by-side)'s flags are
-  listed on Data quality, where a person confirms the real ones (`config_tables.confirm_false_match()`, table `confirmed_false_matches`, logged in `config_changes`).
-  A confirmation drops the brand from that answer's or page version's mentions in the figures (applied when the
-  dashboard reads them: `mentions` and `page_mentions` keep it, so nothing is rebuilt), takes the answer out of the
-  analysis's eligible count, sets the item's results to `false_match` (every analysis's), and survives a
-  re-analysis.
+  listed on Data quality, where a person confirms the real ones or withdraws a confirmation
+  (`false_matches.confirm()`, table `false_matches`, logged in `config_changes`). A confirmation takes the brand out of
+  that answer's or page text's mentions, so out of every figure; an item whose trigger no longer holds without it stops
+  needing the analysis (every analysis that triggers on the brand), and its output is kept, out of the figures. It holds
+  through a new light analysis ([database.md](database.md#false-matches)).
 - **Missed brands:** an analysis can have a list of the brands the content names that the text search didn't find; its
   report settings say which field (`missed_brands_field`). It is stored as the model gives it, and may repeat a tracked
   brand under another spelling (without its accents, or with a longer name). Readers filter it: the Brand candidates
   (Configuration › Brands; Data quality shows only their count per week) read the main analysis's lists and drop the
   names a tracked brand's patterns match. Without the setting both pages say that the analysis lists none.
 - `analysis_fields`: the output flattened, one row per value: `record` (top-level list or object; `''` for a scalar),
-  `position` (1… in a list of objects), `field` (path inside), `n` (1… in a list of scalars), `value`, `number`.
-  Read figures from here, filtered on analysis, field and `status = 'ok'`; JSON is not queried in SQL. An analysis
-  folder may ship `views.sql` (created on load) for a wide view. Example in [database.md](database.md).
+  `position` (1… in a list of objects), `field` (path inside), `n` (1… in a list of scalars), `value`.
+  Read figures from here, joined to `current_outputs` and filtered on analysis and field; JSON is not queried in SQL. An
+  analysis folder may ship `views.sql` (created on load) for a wide view. Example in [database.md](database.md).
 - **In the dashboard and the MCP server**, an analysis's rates are out of the items it read (those naming its trigger
-  brands: a Key rate is out of the answers naming the brand it is about), and the coverage line says how many of
-  them are still waiting. They are shown only under a perspective the analysis is about
-  (`metrics.analysis_applies()`: our brands as one, or one of its trigger brands): under another brand, the non-branded
-  prompts include those naming the analysis's brand, where it is the main recommendation by construction. With a
-  default perspective (configuration.md), an analysis must trigger on that brand (or `always`) to show by default.
+  brands: a Key rate is out of the answers naming the brand it is about), and the coverage line says how many need it
+  and how far they are ("181 answers need this analysis: 178 done, 2 under way, 1 failed. 12 were made with an earlier
+  version."). The Analysis explorer can read one version's outputs instead of those that count. Figures are shown only
+  under a perspective the analysis is about (`metrics.analysis_applies()`: our brands as one, or one of its trigger
+  brands): under another brand, the non-branded prompts include those naming the analysis's brand, where it is the main
+  recommendation by construction. With a default perspective (configuration.md), an analysis must trigger on that brand
+  (or `always`) to show by default.
 - **Branded prompts** (those naming your brand) are read apart, never pooled with the others: Perception has a block for
   them, the Analysis explorer and Examples a "Prompts" choice, the MCP server's `get_analysis` and `get_examples` a
   `prompts` parameter. The default is non-branded everywhere.
@@ -233,34 +324,33 @@ page says so:
 
 Several analyses can read the same items: one folder each (e.g. `my_analysis` on gpt-4.1-mini and
 `my_analysis_luna`, the same questions on gpt-6-luna), each with its own results, version, prompts switched on and mode.
-A model change inside one folder is a new version that replaces its results; a second folder keeps both.
+A model change inside one folder is a new version, for what is collected from then on; a second folder reads the same
+items with both.
 
-- **The main analysis** (setting `main_analysis`, Configuration › Analyses; `config_tables.main_analysis()`) is the
-  one Overview (its headline), Sources (the top pages' headline column), the Actions page's page rules and the MCP
-  server (every `analysis` parameter's default; `get_overview` names it) report, and the one whose missed brands
-  (Brand candidates) and false-match flags (Data quality, the answer's struck-through brands) are read, so a second
-  analysis of the same items doubles none of them. Seeded with the first folder that has a `report.yaml`; a setting
-  naming no current analysis falls back to the first by name with report settings (Configuration warns). The other
-  analyses show only in the selectors (Perception, Analysis explorer, Examples; the main one first, marked "(main)"),
-  by name in the MCP tools, and on Compare analyses. A confirmed false match applies to every analysis's results.
-- **Compare analyses** (Operations; `dashboard/queries/compare.py`): two analyses on the items both read (status
-  `ok`, current versions) in the window, all prompts; answers (one engine or all) or the current versions of the
-  pages they cite. The fields both schemas share with the same shape are compared: an enum by agreement and a
+- **The main analysis** (setting `main_analysis`, Configuration › Analyses; `config_tables.main_analysis()`) is the one
+  Overview (its headline), Sources (the top pages' headline column), the Actions page's page rules and the MCP server
+  (every `analysis` parameter's default; `get_overview` names it) report, and the one whose missed brands (Brand
+  candidates) and false-match flags (Data quality, the answer's struck-through brands) are read, so a second analysis of
+  the same items doubles none of them. Seeded with the first folder that has a `report.yaml`; a setting naming no
+  current analysis falls back to the first by name with report settings (Configuration warns). The other analyses show
+  only in the selectors (Perception, Analysis explorer, Examples; the main one first, marked "(main)"), by name in the
+  MCP tools, and on Compare analyses. A confirmed false match applies to every analysis.
+- **Compare analyses** (Operations; `dashboard/queries/compare.py`): two analyses on the items that have an
+  output of the current version of both, in the window, all prompts; answers (one engine or all) or the current versions
+  of the pages they cite. The fields both schemas share with the same shape are compared: an enum by agreement and a
   confusion table, a list of objects by its enum (items where both, only A or only B raised each value), an object of
   stances by key, a list of names by the same set (case, accents and apostrophes folded, as the eval does). Each field
   lists its disagreements with both quotes; a row opens the answer or page. **Cost per item:** the current version's
-  done jobs per analysis (all, not only the window's; job keys start with `<analysis>:`): input and output tokens
-  (reasoning included), the share retried, and $ per item from `config.LLM_PRICES` (per deployment; none shown for a
-  deployment missing there). At today's prices, so analyses run months apart
-  compare; the monthly limit is shared by all the analyses.
+  done jobs per analysis (all, not only the window's): input and output tokens (reasoning included), the share retried,
+  and $ per item from `config.LLM_PRICES` (per deployment; none shown for a deployment missing there). At today's
+  prices, so analyses made months apart compare; the monthly limit is shared by all the analyses.
 - **Running a second analysis** next to the main one: add its folder (it loads with no prompt switched on: nothing
-  runs); switch it on for a sample of prompts (Configuration › Analyses, or `--switch on --prompts ...`); backfill the
-  runs to compare (the app's backfill, or `--backfill --from ...`), which queues the answers and the pages they cite;
-  check the monthly limit against its cost per item; read Compare analyses after the backfill and after each run.
-- **Switching** the main analysis: set `main_analysis`, switch the new one on for every prompt and backfill the
-  history wanted, then switch the old one off for every prompt. Its results, settings and jobs stay (the comparison
-  stays readable); readers follow the setting at once, and the coverage line says how much of the window the new one
-  has read.
+  runs); switch it on for a sample of prompts (Configuration › Analyses, or `--switch on --prompts ...`): it reads the
+  answers of the next collections and the pages they cite; check the monthly limit against its cost per item; read
+  Compare analyses after each collection.
+- **Switching** the main analysis: set `main_analysis`, switch the new one on for every prompt, then switch the
+  old one off for every prompt. Its outputs, settings and jobs stay (the comparison stays
+  readable); readers follow the setting at once, and the coverage line says how much of the window the new one has read.
 
 ## Evaluation
 
@@ -328,7 +418,8 @@ so); `--model <deployment>` (every attempt to that deployment, to score another 
 the draft goes live only if no problem's pass rate falls below the current one's and it improves what it targets
 (keep the report's table with the change). Then publish the run of the version that went live:
 `llm_analysis.py --eval <name> --publish data/eval/<name>/<time>` (with `DATABASE_URL` set to the target database;
-`--editor` names the change, as for `--switch`, `--backfill` and `--retry`) writes the setting `eval.<name>` (logged): its pass rate per field, for that version.
+`--editor` names the change, as for `--switch` and `--pin`) writes the setting `eval.<name>` (logged): its
+pass rate per field, for that version.
 
 **Scoring one analysis on another's cases.** An analysis without cases of its own (e.g. the same questions on another
 model, in a second folder) is run as a variant on another analysis's cases and published from that run with
@@ -338,8 +429,7 @@ current version.
 
 The dashboard labels an LLM figure "not yet evaluated" until its field has a pass rate for the analysis's *current*
 version, so a new version needs a new published run. A prompt saved in the app is current at once and shows "not yet
-evaluated" until then: download its folder (Configuration › Downloads) and score it as a variant. With `reanalyse` on,
-the new version also re-analyses earlier items.
+evaluated" until then: download its folder (Configuration › Downloads) and score it as a variant.
 
 **Never run `--item` against production:** every `llm_analysis.py` run loads the `analyses/` folder into the database
 it runs against, so a draft in the folder would become the current version there. Try drafts with `--eval --variant`.
@@ -350,7 +440,8 @@ prompt only for a class of errors, not for one item.
 ## Commands
 
 ```bash
-python src/llm_analysis.py --list                       # analyses, versions, prompts switched on, results
+python src/llm_analysis.py --list                       # analyses, versions, prompts switched on, how far
+                                                        # their marks are
 python src/llm_analysis.py --status                     # jobs, tokens, open batches, failures
 python src/llm_analysis.py                              # queue new items, poll batches, submit, run the sync
                                                         # analyses' jobs (what a tick does)
@@ -358,11 +449,19 @@ python src/llm_analysis.py --sync --limit 10            # run 10 queued jobs now
 python src/llm_analysis.py --sync --workers 1           # ... one request at a time (default: config.LLM_SYNC)
 python src/llm_analysis.py --analysis my_analysis --item 3087       # one request on an answer, printed, not stored
 python src/llm_analysis.py --analysis my_analysis --switch on --prompts 1-25
-python src/llm_analysis.py --analysis my_analysis --backfill --from 2026-11-01 [--to 2026-11-30]
-python src/llm_analysis.py --analysis my_analysis --backfill --request [--from 2026-11-01]   # for the tick
-python src/llm_analysis.py --retry [--analysis my_analysis] --dry-run    # the failed jobs, and their keys
-python src/llm_analysis.py --retry [--analysis my_analysis]              # queue them again
-python src/llm_analysis.py --retry <job key> [<job key> ...]             # these, failed or done
+python src/llm_analysis.py --analysis my_analysis --pin 3087 --version <v>   # this version's output counts for it
+python src/llm_analysis.py --analysis my_analysis --unpin 3087               # the one of the version current last again
 python src/llm_analysis.py --eval my_analysis [--variant <folder> ...]   # score prompts on the eval cases
 python src/llm_analysis.py --eval my_analysis --publish data/eval/my_analysis/<time>   # its pass rates go live
+
+python src/redo.py extraction --dry-run                 # what today's parsers would read otherwise; without it: read
+python src/redo.py light --from 2026-11-01              # today's light analysis, for the answers from that day on
+python src/redo.py llm --analysis my_analysis --dry-run # how many past records it would analyse, why, and the cost
+python src/redo.py llm --analysis my_analysis --prompts 1-25   # ... and, after a yes, run them (--version: another one)
+python src/redo.py list                                 # the requests: number and cost of what waits for a yes
+python src/redo.py approve 4                            # yes; `decline 4`: no
+python src/redo.py failed --dry-run                     # what failed, why, and what trying again costs
+python src/redo.py failed analysis page:311             # try these again (default: everything on the list)
 ```
+
+`redo.py` takes the ticks' lock, except while it waits for your yes: while a tick runs, it changes nothing and says so.

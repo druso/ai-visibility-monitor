@@ -6,6 +6,7 @@ import config
 from dashboard import definitions
 from dashboard.queries import ops
 from dashboard.views import common as c
+from storage import schedule
 
 # (page path, what it answers): the map of the dashboard, in reading order.
 SECTIONS = [
@@ -29,7 +30,7 @@ SECTIONS = [
 
 
 def render(f=None):
-    p = c.q(ops.project, f)
+    p, rhythm = c.q(ops.project, f), c.q(schedule.phrase)
     ours = [*p["ours"], *p["our_other_brands"]]   # the brand that is us first
     st.title("AI visibility tracker")
     st.markdown(
@@ -42,7 +43,7 @@ def render(f=None):
         "More and more people ask an AI assistant instead of searching: *what is the best … for …?*, *is … worth "
         "it?*. The answer names a few brands, recommends one first, describes them in its "
         "own words and cites a handful of websites. We can't see those answers in our analytics, so this tool asks "
-        "the assistants the same questions every week and records what they say, to answer three questions:\n"
+        f"the assistants the same questions {rhythm} and records what they say, to answer three questions:\n"
         "1. **Are we in the answers?** How often we are named, named first, and our share of all the brands named, "
         "against the competitors.\n"
         "2. **How are we presented?** Key recommendation or one of many; the tone; the soft risks raised; whether "
@@ -57,9 +58,10 @@ def render(f=None):
         ("Questions", f"{p['prompts']} questions a customer might ask, grouped by theme; {p['non_branded']} don't "
                       f"name {f.perspective if f and f.perspective else 'our brands'} (the fair test of visibility), "
                       "the others ask about us by name."),
-        ("Weekly collection", f"Every week each question goes to {engines}, as a user in {', '.join(config.LOCATIONS)}, "
-                              f"through a scraping service ({', '.join(p['providers']) or 'Oxylabs'}); one answer per "
-                              "question and engine is stored as it came back."),
+        ("Collection", f"{rhythm.capitalize()} each question goes to {engines}, as a user in "
+                       f"{', '.join(config.LOCATIONS)}, through a scraping service "
+                       f"({', '.join(p['providers']) or 'Oxylabs'}); one answer per question and engine is stored as it "
+                       "came back."),
         ("Reading the answers", f"A text search finds the tracked brands in each answer ({len(ours)} of ours, "
                                 f"{p['competitors']} competitors) and their order; the cited websites are sorted by "
                                 "owner (ours, a competitor's, a third party) and site type (guide, review, forum…)."),
@@ -78,15 +80,16 @@ def render(f=None):
 
     st.subheader("Where things stand")
     k = st.columns(4)
-    k[0].metric("Weekly collections", p["runs"], help=f"From {p['first_run']} to {p['last_run']}", border=True)
+    k[0].metric("Collections", p["collections"],
+                help=f"From {p['first_collected']} to {p['last_collected']}", border=True)
     k[1].metric("AI answers", f"{p['answers']:,}", border=True)
     k[2].metric("Cited pages fetched", f"{p['fetched']:,} of {p['pages']:,}", border=True,
                 help="Social networks, PDFs and sites that forbid it (robots.txt) are not fetched.")
     k[3].metric("AI analysis results", f"{p['analysed']:,}", border=True,
                 help="Analyses: " + (", ".join(p["analyses"]) or "none yet"))
-    if p["last_run"]:
-        st.caption(f"Latest collection: {p['last_run']}. One answer per question and engine each week: a single "
-                   "week is a small sample, so the figures read windows of several weeks.")
+    if p["last_collected"]:
+        st.caption(f"Latest collection: {p['last_collected']}. One answer per question and engine each time: a single "
+                   "collection is a small sample, so the figures read windows of several weeks.")
 
     st.subheader("The pages")
     for path, text in SECTIONS:
@@ -99,8 +102,8 @@ def render(f=None):
     st.subheader("Read with care")
     st.markdown(
         f"- **Perspective** (sidebar): {definitions.TERMS['perspective'].short}\n"
-        f"- **Margins:** {definitions.TERMS['wilson'].short} With one answer per question a week, differences of a "
-        "few points are usually noise.\n"
+        f"- **Margins:** {definitions.TERMS['wilson'].short} With one answer per question a collection, differences "
+        "of a few points are usually noise.\n"
         f"- **AI-analysis figures** are marked *not yet evaluated* until their agreement with hand-checked answers "
         "is measured.\n"
         "- **Google's AI answers lose some place names** on the way to us (the names Google shows as links or "

@@ -1,25 +1,24 @@
-"""Quote checks: is each page quote (the passage an engine pointed at, from a #:~:text= fragment) on the fetched
-versions of its page? Rebuildable; reads extracted tables and page versions, writes quote_checks."""
+"""Quote checks: is each page quote (the passage an engine pointed at, from a #:~:text= fragment) on the text its
+citation was read with? Checked once per citation and text; reads extracted tables and page texts, writes
+quote_checks."""
 import re
 
 
-def check_quotes(con, page_ids=None):
-    """Record whether each page quote (the passage an engine pointed at) is on each version of its source's
-    page, or of the page that page is an alias of; only pairs not checked yet. page_ids: only versions of these
-    pages. Returns the number of checks added. The caller commits."""
-    where, params = "", []
-    if page_ids:
-        where, params = f" AND v.page_id IN ({','.join('?' * len(page_ids))})", list(page_ids)
+def check_quotes(con, answer_ids=None, text_ids=None):
+    """Check the page quotes of these answers, of the citations read with these texts, or all: only what isn't checked
+    yet. Returns the number of checks added. The caller commits."""
+    column, ids = ("s.answer_id", answer_ids) if answer_ids is not None else ("l.text_id", text_ids)
+    where = "" if ids is None else f"AND {column} IN ({','.join('?' * len(ids)) or 'NULL'})"
     rows = con.execute(
-        "SELECT q.id AS quote_id, q.text, v.id AS version_id FROM quotes q JOIN sources s ON s.id = q.source_id "
-        "JOIN pages p ON p.id = s.page_id JOIN page_versions v ON v.page_id = COALESCE(p.alias_of, p.id) "
-        "WHERE q.kind = 'page' AND NOT EXISTS (SELECT 1 FROM quote_checks k WHERE k.quote_id = q.id "
-        "AND k.version_id = v.id)" + where, params).fetchall()
+        "SELECT q.id AS quote_id, q.text, l.text_id FROM quotes q JOIN sources s ON s.id = q.source_id "
+        "JOIN source_light l ON l.source_id = s.id WHERE q.kind = 'page' AND l.text_id IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM quote_checks k WHERE k.quote_id = q.id AND k.text_id = l.text_id) "
+        f"{where}", list(ids or [])).fetchall()
     texts = {}
-    for vid in {r["version_id"] for r in rows}:
-        texts[vid] = plain_text(con.execute("SELECT text_md FROM page_versions WHERE id = ?", (vid,)).fetchone()[0])
-    con.executemany("INSERT INTO quote_checks (quote_id, version_id, found) VALUES (?,?,?) ON CONFLICT DO NOTHING",
-                    [(r["quote_id"], r["version_id"], int(quote_found(r["text"], texts[r["version_id"]])))
+    for vid in {r["text_id"] for r in rows}:
+        texts[vid] = plain_text(con.execute("SELECT text_md FROM page_texts WHERE id = ?", (vid,)).fetchone()[0])
+    con.executemany("INSERT INTO quote_checks (quote_id, text_id, found) VALUES (?,?,?) ON CONFLICT DO NOTHING",
+                    [(r["quote_id"], r["text_id"], int(quote_found(r["text"], texts[r["text_id"]])))
                      for r in rows])
     return len(rows)
 
@@ -31,5 +30,5 @@ def plain_text(text):
 
 
 def quote_found(quote, text):
-    """Each part of a page quote ("start … end") is in the version's text, as plain_text()."""
+    """Each part of a page quote ("start … end") is in the page's text, as plain_text()."""
     return all(plain_text(p) in text for p in quote.split("…") if p.strip())

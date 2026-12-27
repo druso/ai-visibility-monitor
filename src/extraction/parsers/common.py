@@ -8,7 +8,7 @@ from extraction.model import CITED, LISTED, Offer, Organic, Source
 from extraction.parsers import google
 
 # Bump after changing anything here (source(), usable(), price(), the quote rules), extraction/model.py or
-# extraction/store.py's by_page(): every answer is then re-extracted (see extraction/__init__.py).
+# extraction/store.py's by_page(). What is read already stays as it is (see extraction/__init__.py).
 VERSION = 7
 
 # How a reply uses a page: (role, marked, linked).

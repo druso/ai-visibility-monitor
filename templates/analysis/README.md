@@ -73,7 +73,7 @@ each item type in `applies_to`, or the analysis doesn't load.
 | Variable | Answer | Page |
 |---|---|---|
 | `content` | the answer (Markdown) | the page's main text, cut at 40,000 characters on a paragraph, "[cut]" |
-| `question`, `engine`, `provider`, `run_date` | the prompt, the engine, the provider, the run's date | — |
+| `question`, `engine`, `provider`, `run_date` | the prompt, the engine, the provider, the collection's date | — |
 | `url`, `title`, `published`, `domain`, `domain_type` | — | the page's URL, title, publication date ("no date"), domain and its type |
 | `brands_found` | tracked brands found, in order, joined with ", " ("none") | same, in the page |
 | `brands_found_list` | the same as a list: in the schema, an `enum` | same |
@@ -92,13 +92,13 @@ each item type in `applies_to`, or the analysis doesn't load.
 ## Test it
 
 `--item` loads the folders into the database it runs against (a draft becomes the current version there), so run it
-on a scratch database, never production: a replay of an export
-([development.md](../../docs/development.md#replaying-old-data)).
+on a scratch database, never production: a restored export
+([deployment.md](../../docs/deployment.md#logs-and-backups)).
 
 ```bash
 python src/llm_analysis.py --list                                   # loads the folder; a bad file fails with its reason
 python src/llm_analysis.py --analysis my_analysis --item 3087        # one sync request on answer 3087, printed, not stored
-python src/llm_analysis.py --analysis my_analysis --item p1120       # ... on page version 1120
+python src/llm_analysis.py --analysis my_analysis --item p1120       # ... on page text 1120
 ```
 
 To score a prompt on a fixed set of hard cases, replace the two example cases in `eval/`
@@ -110,21 +110,19 @@ change: [llm_analysis.md](../../docs/llm_analysis.md#evaluation).
 ## Switch it on
 
 ```bash
-python src/llm_analysis.py --analysis my_analysis --switch on --prompts all      # or 1-25,48; from today on
-python src/llm_analysis.py --analysis my_analysis --backfill --from 2026-11-01   # earlier items, and failed or older-version ones
+python src/llm_analysis.py --analysis my_analysis --switch on --prompts all      # or 1-25,48; what is collected from now on
 ```
 
-Or in the app: Configuration › Analyses (switches and backfill requests; the tick queues a requested backfill).
-Switches are forward only: a prompt switched on is analysed from that day's runs; earlier answers need a backfill.
-New prompts get the analyses in their `analyses` column of `prompts.csv` when they are first added; after that the
-switches live in the database (`prompt_analyses`).
+Or in the app: Configuration › Analyses. Switches are forward only: a prompt switched on is analysed from the next
+answers read on. New prompts get the analyses in their `analyses` column of `prompts.csv` when they are first added;
+after that the switches live in the database (`prompt_analyses`).
 
 ## Changing it
 
-Any change to the YAML (other than comments), the prompt or the schema is a new version, loaded on the next
-`rebuild.py`, tick or `llm_analysis.py` run (or saved from the app's Configuration › Analyses). With `reanalyse` on, every
-change costs a full re-analysis ([llm_analysis.md](../../docs/llm_analysis.md#on-the-queue)). A view change
-(`views.sql`) is not a new version.
+Any change to the YAML (other than comments), the prompt or the schema is a new version, loaded by the next tick or
+`llm_analysis.py` run (or saved from the app's Configuration › Analyses). It is used for what is
+collected from then on; what was analysed before keeps its outputs, so a change costs nothing by itself
+([llm_analysis.md](../../docs/llm_analysis.md#what-runs-on-what)). A view change (`views.sql`) is not a new version.
 
 The dashboard labels each figure of a new version "not yet evaluated" until an eval run of that version is published
 (`llm_analysis.py --eval <name> --publish <run folder>`): run the eval before a change goes live

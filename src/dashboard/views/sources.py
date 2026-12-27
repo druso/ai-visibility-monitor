@@ -54,16 +54,19 @@ def page_detail(f, page_id):
     if not ctx:
         st.caption("Not fetched: no text, brands or analysis yet.")
         return
+    if p["last_error"] and p["last_fetched"] > (p["checked_at"] or ""):   # not when it was only put off
+        st.caption(f"The last fetch, on {p['last_fetched'][:10]}, gave no text: the page keeps the one it had. "
+                   f"Latest reason noted: {p['last_error']}.")
     st.markdown("Brands on the page: " + (" → ".join(b["name"] for b in ctx["brands"]) or "_none_"))
     for r in d["results"]:
-        with st.expander(f"LLM analysis `{r['analysis']}` ({r['status']})"):
+        with st.expander(f"LLM analysis `{r['analysis']}` ({r['model']}{c.output_note(r)})"):
             c.not_evaluated(False)
             st.json(r["output"], expanded=1)
     srcs = pd.DataFrame(ctx["sources"])
     if len(srcs):
-        st.markdown(f"Used by **{srcs['response_id'].nunique()}** answers ({', '.join(sorted(srcs['engine'].unique()))})")
-        passages = pd.DataFrame([{"passage quoted by the engine": q["quote"], "on this version": q["found"],
-                                  "on the version the engine saw": q["found_at_answer"]}
+        st.markdown(f"Used by **{srcs['answer_id'].nunique()}** answers ({', '.join(sorted(srcs['engine'].unique()))})")
+        passages = pd.DataFrame([{"passage quoted by the engine": q["quote"],
+                                  "found on the page": q["found_at_answer"]}
                                  for s in ctx["sources"] for q in s["page_quotes"]]).drop_duplicates()
         if len(passages):
             st.dataframe(passages, hide_index=True, width="stretch")
@@ -71,10 +74,24 @@ def page_detail(f, page_id):
                               for s in ctx["sources"] for q in s["answer_quotes"]]).drop_duplicates()
         if len(backs):
             st.dataframe(backs, hide_index=True, width="stretch")
-        st.dataframe(srcs[["run_date", "provider", "engine", "prompt_number", "prompt", "role", "linked", "rank"]],
-                     hide_index=True, width="stretch")
+        dates = {v["id"]: v["fetched_at"][:10] for v in ctx["versions"]}
+        srcs["read with the text of"] = [dates[s["text_id"]] if s["text_id"] else "waits for a fetch"
+                                         for s in ctx["sources"]]
+        st.dataframe(srcs[["collected_on", "provider", "engine", "prompt_number", "prompt", "role", "linked", "rank",
+                           "read with the text of"]], hide_index=True, width="stretch")
+    st.markdown("The page's texts" if len(ctx["versions"]) > 1 else "The page's text")
+    st.dataframe(page_texts(ctx), hide_index=True, width="stretch")
     with st.expander("Page text"):
         st.markdown(ctx["version"]["text_md"] or "_no text extracted_")
+
+
+def page_texts(ctx):
+    """The page's texts, and those of other addresses that its citations were read with, the latest first: the address,
+    when each was first fetched, its words, how many citations were read with it, and which one is the current one."""
+    read = pd.Series([s["text_id"] for s in ctx["sources"] if s["role"] == "cited"], dtype=object).value_counts()
+    return pd.DataFrame([{"address": v["url"], "first fetched": v["fetched_at"][:10], "words": v["word_count"],
+                          "citations read with it": int(read.get(v["id"], 0)),
+                          "current": v["id"] == ctx["page"]["current_text_id"]} for v in reversed(ctx["versions"])])
 
 
 def gap_table(f, gap):
@@ -131,8 +148,8 @@ def render(f):
                                  "url": st.column_config.LinkColumn(width="medium"),
                                  "age_days": st.column_config.NumberColumn("age (days)", help="From the page's "
                                                                            "published date to the latest answer"),
-                                 "names_us": st.column_config.CheckboxColumn("names us", help="Its current fetched "
-                                                                             f"version names {_us(f)}"),
+                                 "names_us": st.column_config.CheckboxColumn("names us", help="Its text, as "
+                                                                             f"the answers read it, names {_us(f)}"),
                                  "headline": st.column_config.TextColumn("our prominence", help="The page analysis's "
                                                                          "headline field")})
     rows = event.selection.rows if event and event.selection else []

@@ -3,7 +3,7 @@ brand candidates, answers without sources or brands, engine quotes found on the 
 import altair as alt
 import streamlit as st
 
-from storage import config_tables, db
+from storage import config_tables, db, false_matches
 
 from dashboard import definitions
 from dashboard.queries import configuration as qc
@@ -16,7 +16,7 @@ def render(f):
     st.caption(f"{f.window.label} · {f.provider} · what may skew the figures, to check before reading them.")
 
     st.subheader("Answers per engine")
-    st.caption("Of the window's answers (all prompts): by status, and of the answered ones those without any cited "
+    st.caption("Of the window's questions (all prompts): what became of them, and of the answered ones those without any cited "
                "source, without any tracked brand, and under 40 words. Many short Google AI Overviews mean answers "
                "cut to their first sentence.")
     st.dataframe(c.q(qq.answers_by_engine, f), hide_index=True, width="stretch")
@@ -50,16 +50,13 @@ def render(f):
 
     st.subheader("Engine quotes found on the cited page")
     st.caption("Some engines (Gemini) give the passage of the page behind each claim. Share found on the page "
-               "version that applied: a low rate means the engine paraphrases, or the page changed or hides its "
+               "version the citation was read with: a low rate means the engine paraphrases, or the page changed or hides its "
                "text from our fetch.")
     st.dataframe(c.q(qq.page_quotes, f), hide_index=True, width="stretch",
                  column_config={"rate": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)})
 
     st.subheader("LLM analyses")
-    st.dataframe(c.q(qq.llm_jobs), hide_index=True, width="stretch",
-                 column_config={"with_rejection": st.column_config.NumberColumn(
-                     "with a rejected reply", help="A check (schema, quotes found in the text, brands) rejected a "
-                                                   "reply at least once; the job was retried on the next model")})
+    c.llm_marks(c.q(qq.llm_marks))
     rej = c.q(qq.rejections)
     if len(rej):
         with st.expander(f"The latest rejected replies ({len(rej)})"):
@@ -94,8 +91,8 @@ def _review_flags(f):
             st.caption("No flags in the window.")
             return
         st.caption("Tick **confirmed** when the brand really is something else in that item (a namesake elsewhere, a "
-                   "cocktail…): the brand is then left out of that answer's mentions, and the item out of the "
-                   "analysis's figures. Untick to withdraw. Each change is logged.")
+                   "cocktail…): the brand then leaves that answer's or page's mentions, the brands after it move up, "
+                   "and the item leaves the analysis's figures. Untick to withdraw. Each change is logged.")
         editor = c.editor_form("false_matches")
         cfg = {"item_id": st.column_config.NumberColumn("id", format="%d"),
                "item": st.column_config.TextColumn(width="large"),
@@ -113,7 +110,7 @@ def _review_flags(f):
             con = db.connect()
             try:
                 for item_type, item_id, brand, confirmed in changes:
-                    config_tables.confirm_false_match(con, editor, item_type, item_id, brand, confirmed)
+                    false_matches.confirm(con, editor, item_type, item_id, brand, confirmed)
             except config_tables.ConfigError as e:
                 st.error(str(e))
             else:
