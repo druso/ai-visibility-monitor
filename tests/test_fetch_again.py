@@ -224,6 +224,31 @@ def test_a_text_the_page_had_before_is_its_current_one_again(con, web):
     assert texts_read(con, page_id) == [OLD, NEW, OLD]
 
 
+def test_a_text_that_newer_rules_had_replaced_is_the_pages_text_again(con, web, monkeypatch):
+    page_id = read_page(con, web)
+    first = page(con, page_id)["current_text_id"]
+    rules(monkeypatch, {OLD: "What the next rules read."})
+    requested(con)
+    assert page(con, page_id)["current_text_id"] != first and texts_read(con, page_id) == ["What the next rules read."]
+    web.pages[NEWS] = {"status": "ok", "body": NEW.encode(), "extracted": extract_as(OLD)}      # what it says now
+    ask(con, "Go.", NEWS, collection=collected(con))
+    assert fetches(con) == "1 page fetched again: 1 changed"
+    assert page(con, page_id)["current_text_id"] == first
+    assert one(con, "SELECT replaced_by FROM page_texts WHERE id = ?", first) is None
+    assert texts_read(con, page_id) == ["What the next rules read.", OLD]
+
+
+def test_a_page_that_moved_to_one_read_lately_takes_its_text(con, web):
+    page_id, target = read_page(con, web), read_page(con, web, GUIDE, "The guide's own text.")
+    aged(con, target, 3)
+    web.pages[NEWS] = {"status": "ok", "final_url": GUIDE, "body": NEW.encode(), "extracted": extract_as(NEW)}
+    ask(con, "Go.", NEWS, collection=collected(con))
+    assert fetches(con) == "1 page fetched again: 1 moved"
+    p = page(con, page_id)
+    assert (p["status"], p["alias_of"]) == ("alias", target)
+    assert texts_read(con, target) == [OLD, "The guide's own text.", "The guide's own text."]
+
+
 @pytest.mark.parametrize("said, status, summary", [
     ("failed", "ok", "1 failed"), ("blocked", "ok", "1 failed"), ("skipped:robots", "ok", "1 skipped"),
     ("gone", "gone", "1 gone")])
@@ -316,6 +341,19 @@ def test_no_pass_over_the_past_gives_it_the_old_text(con, web, azure, monkeypatc
     waits = con.execute("SELECT waits FROM marks m JOIN page_texts v ON v.id = m.text_id WHERE v.text_md = ?",
                         (NEW,)).fetchall()
     assert [w[0] for w in waits] == [0]          # the citation is a new one: no yes needed
+
+
+def test_a_citation_that_waited_is_new_though_a_request_gives_it_its_text(con, web, azure, monkeypatch):
+    page_id, _ = waiting(con, web)
+    llm(con)
+    version(con, "mood", "v2")
+    monkeypatch.setitem(config.SCRAPER, "refetch_days", None)            # it waits no more, and the request comes first
+    ct.save_brand(con, "tester", "Mossbank", "competitor", ["quiet paths"])
+    requested(con, "light")
+    assert texts_read(con, page_id) == [OLD, OLD]
+    mark = con.execute("SELECT wanted_version, waits FROM marks WHERE text_id = ?",
+                       (page(con, page_id)["current_text_id"],)).fetchone()
+    assert tuple(mark) == ("v2", 0)                                      # as for any new citation: no yes needed
 
 
 def test_an_answer_read_again_makes_no_page_due(con, web, monkeypatch):
