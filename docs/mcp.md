@@ -169,12 +169,12 @@ another name (`claude mcp add --transport http --scope user geo-hosted https://<
 ## The database roles
 
 Group `geo_mcp` (no login) has `SELECT` on the tables in `mcpserver.GRANTED` only (not `logs`, `llm_batches`, `jobs`,
-`analysis_backfills`). Logins in it: `geo_mcp_service` (the hosted service) and one `geo_mcp_<name>`
-per developer for local use. Each login is read-only by default, with a 15 s statement timeout, a 60 s
-idle-in-transaction timeout and at most 10 connections: enough for three servers sharing it (e.g. three Claude Code
-sessions), each with at most 3 open. A login created with a lower limit is raised with the admin URL:
-`ALTER ROLE geo_mcp_<name> CONNECTION LIMIT 10;`. The SQL revokes `CREATE` on the schema from `PUBLIC` and
-sets no default privileges, so a new table stays closed until it is granted. On top of the role, every tool call opens
+`redo_requests`: the view `mark_states` says how far each LLM analysis is without them). Logins in it: `geo_mcp_service`
+(the hosted service) and one `geo_mcp_<name>` per developer for local use. Each login is read-only by default, with a 15
+s statement timeout, a 60 s idle-in-transaction timeout and at most 10 connections: enough for three servers sharing it
+(e.g. three Claude Code sessions), each with at most 3 open. A login created with a lower limit is raised with the admin
+URL: `ALTER ROLE geo_mcp_<name> CONNECTION LIMIT 10;`. The SQL revokes `CREATE` on the schema from `PUBLIC` and sets no
+default privileges, so a new table stays closed until it is granted. On top of the role, every tool call opens
 `db.connect_readonly()`: a read-only transaction with a 15 s statement timeout on Postgres, `mode=ro` on SQLite. A
 Postgres connection the network lost without closing it (a laptop's sleep, a NAT drop) fails its call within about 30 s
 instead of holding one of the 3 places. The server refuses to start on a role that can write (an admin URL put in

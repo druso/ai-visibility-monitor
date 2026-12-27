@@ -76,8 +76,9 @@ source or a mention.
 
 Each **analysis** is a folder of the configuration folder's `analyses/` (a YAML with its trigger and models, a prompt, a
 JSON schema), switched on per prompt in the database. The queue task `analyse_answer` sends each new answer its trigger
-selects (for example, answers naming your brand) to Azure OpenAI, in a batch once its collection has ended or through
-the sync pool, and stores the checked reply in `analysis_results` and, flattened, `analysis_fields`. What an analysis
+selects (for example, answers naming your brand; told once, with the light analysis, and kept as a mark) to Azure
+OpenAI, in a batch or through the sync pool, and stores the checked reply in `outputs` and, flattened,
+`analysis_fields`. What an analysis
 asks is up to its prompt and schema: typically prominence, sentiment, risks and how the answer presents your brand's
 values, with quotes, plus flags on the text search's false matches. Two analyses can run side by side on the same
 prompts (e.g. a new model next to the current one), and one of them is the **main analysis** the dashboard reads by
