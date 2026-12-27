@@ -700,3 +700,29 @@ def test_the_ticks_summary(con, web, azure, monkeypatch):
     assert "4 pages fetched again: 2 same, 1 changed, 1 failed" in summary
     assert "fetch_page: 4 queued, submitted=4" in summary
     assert not any("fetched again" in line for line in tick.tick(con, False).split("; "))
+
+
+def test_the_page_shows_its_texts_and_the_one_each_citation_was_read_with(con, web, monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    page_id = two_texts(con, web)
+    aged(con, page_id, 40)
+    con.execute("UPDATE page_texts SET fetched_at = ? WHERE id = ?", (at(2), page(con, page_id)["current_text_id"]))
+    con.execute("UPDATE pages SET last_error = 'HTTP 500'")
+    ask(con, "Go.", NEWS, collection=collected(con))
+    con.commit()
+
+    def view(page_id, end):
+        from dashboard.queries import metrics as m
+        from dashboard.views import sources as view
+        view.page_detail(m.Filters("oxylabs", end, 4), page_id)
+    at_ = AppTest.from_function(view, args=(page_id, day()), default_timeout=60).run()
+    assert not at_.exception
+    shown = [d.value for d in at_.dataframe]
+    cited = next(d for d in shown if "read with the text of" in d)
+    assert list(cited.sort_values("collected_on", kind="stable")["read with the text of"]) == [
+        day(40), day(2), "waits for a fetch"]
+    texts = next(d for d in shown if "first fetched" in d)
+    assert texts.to_dict("records") == [
+        {"first fetched": day(2), "words": len(NEW.split()), "citations read with it": 1, "current": True},
+        {"first fetched": day(40), "words": len(OLD.split()), "citations read with it": 1, "current": False}]
+    assert any("HTTP 500" in c.value for c in at_.caption)
