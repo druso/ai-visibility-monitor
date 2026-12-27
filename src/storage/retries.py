@@ -27,7 +27,7 @@ def llm_jobs(con, statuses=("failed",)):
     page text is left to the sweep and to a backfill. Oldest change first: {id, task, analysis, item, key, status,
     attempts, reason, at}."""
     current = {(r["name"], r["version"]) for r in
-               con.execute("SELECT name, version FROM analyses WHERE is_current = 1")}
+               con.execute("SELECT name, version FROM current_analyses")}
     tasks = list(ITEM_TASKS.values())
     jobs = [j for j in con.execute(f"SELECT * FROM jobs WHERE task IN ({_marks(tasks)}) "
                                    f"AND status IN ({_marks(statuses)}) ORDER BY updated_at, id", (*tasks, *statuses))

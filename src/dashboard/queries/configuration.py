@@ -182,7 +182,7 @@ def backfills(con, limit=20):
 
 def analysis_parts(con, name):
     """The current version of an analysis as editable text: version, config (YAML), prompt, schema (JSON)."""
-    row = con.execute("SELECT version, config, prompt, schema FROM analyses WHERE name = ? AND is_current = 1",
+    row = con.execute("SELECT version, config, prompt, schema FROM current_analyses WHERE name = ?",
                       (name,)).fetchone()
     if not row:
         return None

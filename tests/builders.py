@@ -15,6 +15,7 @@ from conftest import external
 
 from analysis import light
 from common import urls
+from storage import config_tables
 
 DATE = "2026-11-02"      # a Monday: the collection's day, when a test names none
 FETCHED = "2026-11-03"
@@ -112,6 +113,14 @@ def organic(con, answer_id, rank, url, **more):
                                                  "url_key": urls.url_key(url), "domain": urls.domain(url), **more})
     light.answers(con, [answer_id], light.load(con))
     return result_id
+
+
+def analysis(con, name, cfg=None, schema=None, prompt="", version="v"):
+    """A version of an analysis, its current one from now on: of every answer and page, unless cfg says otherwise."""
+    cfg = {"applies_to": ["answer", "page"], "trigger": "always",
+           "message": {"answer": "{{content}}", "page": "{{content}}"}, **(cfg or {})}
+    config_tables.add_version(con, name, version, cfg, prompt, schema or {})
+    return version
 
 
 def job(con, task="analyse_answer", key=None, version="v", status="queued", **more):

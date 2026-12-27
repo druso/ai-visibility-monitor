@@ -80,7 +80,7 @@ def page_analysis(con, f):
     report, None). (None, {}, why) when it doesn't apply to pages, has no report settings, or is not about the
     perspective's brand (its figures would be another brand's). f None: no perspective."""
     name = config_tables.main_analysis(con)
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone()
+    row = con.execute("SELECT config FROM current_analyses WHERE name = ?", (name,)).fetchone()
     if not row:
         return None, {}, "there is no main analysis (Configuration › Analyses)"
     if "page" not in json.loads(row[0]).get("applies_to", []):

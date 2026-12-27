@@ -13,11 +13,12 @@ import json
 import math
 import re
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import yaml
 
 import config
+from storage import db
 
 KINDS = ("own", "own_property", "competitor")
 OWN_KINDS = ("own", "own_property")
@@ -549,7 +550,7 @@ def main_analysis(con):
     whose missed brands and false-match flags are read. Other analyses of the same content show only in the
     selectors and on Compare analyses. The setting when it names a current analysis, else the first current one by
     name with report settings, else None."""
-    names = [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]
+    names = [r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")]
     chosen = setting(con, "main_analysis")
     if chosen in names:
         return chosen
@@ -558,7 +559,7 @@ def main_analysis(con):
 
 def set_main_analysis(con, editor, name):
     """Make `name` (a current analysis) the main analysis. Logged."""
-    if not con.execute("SELECT 1 FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone():
+    if not con.execute("SELECT 1 FROM current_analyses WHERE name = ?", (name,)).fetchone():
         raise ConfigError(f"no current analysis named {name!r}")
     set_setting(con, editor, "main_analysis", name)
 
@@ -593,7 +594,7 @@ def light_settings(brands_, labels_):
 def analysis_brands(con):
     """{brand name: [analyses]} for the brands named in a current analysis's trigger or stopper."""
     out = {}
-    for r in con.execute("SELECT name, config FROM analyses WHERE is_current = 1"):
+    for r in con.execute("SELECT name, config FROM current_analyses"):
         cfg = json.loads(r["config"])
         for section in ("trigger", "stopper"):
             cond = cfg.get(section)
@@ -906,21 +907,33 @@ def finish_backfill(con, request_id, editor, counts):
 
 # ---- Analyses -------------------------------------------------------------------------------------------------------
 
+def _next_since(con, name):
+    """A current_since for a version of this analysis: now, and later than every other version's."""
+    db.lock_table(con, "analyses")
+    at = datetime.now(timezone.utc)
+    if last := con.execute("SELECT MAX(current_since) FROM analyses WHERE name = ?", (name,)).fetchone()[0]:
+        at = max(at, datetime.fromisoformat(last) + timedelta(microseconds=1))
+    return at.isoformat(timespec="microseconds")
+
+
+def add_version(con, name, version, cfg, prompt, schema):
+    """Store a new version of an analysis, the current one from now on. The caller commits."""
+    con.execute("INSERT INTO analyses (name, version, current_since, config, prompt, schema) VALUES (?,?,?,?,?,?)",
+                (name, version, _next_since(con, name), json.dumps(cfg, ensure_ascii=False), prompt,
+                 json.dumps(schema, ensure_ascii=False)))
+
+
 def save_analysis(con, editor, name, version, cfg, prompt, schema):
     """Make this content the analysis's current version (validated by the caller with llm.definitions.from_parts(),
     which gives the version). A content already known as a version becomes current again. Returns True if a new
     version row was added."""
-    before = con.execute("SELECT version FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone()
+    before = con.execute("SELECT version FROM current_analyses WHERE name = ?", (name,)).fetchone()
     if before and before[0] == version:
         return False
-    known = con.execute("SELECT 1 FROM analyses WHERE name = ? AND version = ?", (name, version)).fetchone()
-    con.execute("UPDATE analyses SET is_current = 0 WHERE name = ?", (name,))
-    if known:
-        con.execute("UPDATE analyses SET is_current = 1 WHERE name = ? AND version = ?", (name, version))
-    else:
-        con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES (?,?,1,?,?,?)",
-                    (name, version, json.dumps(cfg, ensure_ascii=False), prompt,
-                     json.dumps(schema, ensure_ascii=False)))
+    known = con.execute("UPDATE analyses SET current_since = ? WHERE name = ? AND version = ?",
+                        (_next_since(con, name), name, version)).rowcount
+    if not known:
+        add_version(con, name, version, cfg, prompt, schema)
     log(con, editor, "analyses", name, {"version": before[0]} if before else None, {"version": version})
     con.commit()
     return not known
@@ -1023,7 +1036,7 @@ def analysis_zip(con, name):
     """The current version of an analysis as its folder (analysis.yaml, prompt.md, schema.json, report.yaml,
     explain.yaml), zipped.
     YAML comments of the original folder are not kept."""
-    row = con.execute("SELECT config, prompt, schema FROM analyses WHERE name = ? AND is_current = 1",
+    row = con.execute("SELECT config, prompt, schema FROM current_analyses WHERE name = ?",
                       (name,)).fetchone()
     if not row:
         raise ConfigError(f"no current analysis {name!r}")

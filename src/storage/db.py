@@ -24,12 +24,12 @@ TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "anal
           "pages", "page_texts", "sources", "quotes", "organic_results", "products", "offers", "ads", "places",
           "search_queries", "coverage", "light_versions", "answer_light", "question_brands", "mentions",
           "product_brands", "ad_brands", "place_brands", "answer_sites", "source_light", "text_light", "page_mentions",
-          "false_matches", "quote_checks", "domains", "jobs", "logs", "llm_batches", "analysis_results",
-          "analysis_fields"]
+          "false_matches", "quote_checks", "domains", "jobs", "logs", "llm_batches", "redo_requests",
+          "marks", "outputs", "analysis_results", "analysis_fields"]
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
 # lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.

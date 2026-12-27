@@ -76,13 +76,9 @@ def answer(con, f, answer_id):
     results = [dict(zip(r.keys(), r)) for r in con.execute(
         "SELECT analysis, version, status, model, output FROM analysis_results WHERE item_type = 'answer' "
         "AND answer_id = ? ORDER BY analysis", (answer_id,))]
-    configs = {}   # (name, version) -> config; the current version's under (name, None)
-    for name, version, current, cfg in con.execute("SELECT name, version, is_current, config FROM analyses"):
-        configs[(name, version)] = cfg
-        if current:
-            configs[(name, None)] = cfg
+    configs = {(name, version): cfg for name, version, cfg in con.execute("SELECT name, version, config FROM analyses")}
     for r in results:
-        r["config"] = configs.get((r["analysis"], r["version"])) or configs.get((r["analysis"], None))
+        r["config"] = configs.get((r["analysis"], r["version"]))
     renamed = config_tables.renamed_brands(con)
     false, main = set(), config_tables.main_analysis(con)
     for r in results:

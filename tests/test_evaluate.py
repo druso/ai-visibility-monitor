@@ -285,8 +285,7 @@ def test_publish_writes_the_current_versions_pass_rates_and_the_dashboard_reads_
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "geo.db")
     con = db.connect()
     d = definitions.load(ANALYSIS)
-    add = "INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES (?,?,1,'{}','',?)"
-    con.execute(add, ("orchard_hall", d["version"], json.dumps(d["schema"])))
+    config_tables.add_version(con, "orchard_hall", d["version"], {}, "", d["schema"])
     con.commit()
     case_id = evaluate.load_cases(ANALYSIS / "eval")[0]["id"]
     run = tmp_path / "20261113T170706Z"
@@ -309,7 +308,7 @@ def test_publish_writes_the_current_versions_pass_rates_and_the_dashboard_reads_
     with pytest.raises(ValueError, match="no variant"):
         runner.publish(con, "orchard_hall", run, "tester")
     # an analysis without cases of its own, scored as a variant on orchard_hall's cases
-    con.execute(add, ("orchard_hall_luna", "0fd6046338", json.dumps(d["schema"])))
+    config_tables.add_version(con, "orchard_hall_luna", "0fd6046338", {}, "", d["schema"])
     value = runner.publish(con, "orchard_hall", run, "tester", "orchard_hall_luna")
     assert value["version"] == "0fd6046338" and value["fields"] == {"prominence": 0.0}
     assert con.execute("SELECT 1 FROM config_changes WHERE key = 'eval.orchard_hall_luna'").fetchone()

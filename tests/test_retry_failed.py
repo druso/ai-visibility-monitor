@@ -98,7 +98,7 @@ def test_a_backfill_takes_a_job_that_failed_under_an_older_version_and_a_skipped
     assert analyse.backfill(con, the(con), dry_run=True)[ANSWER] == {"new": 0, "failed": 1, "older": 0}
     # Queued, skipped when another version became current, then this version again: enqueue() adds nothing for it.
     con.execute("UPDATE jobs SET status = 'skipped'")
-    con.execute("UPDATE analyses SET is_current = CASE WHEN version = ? THEN 1 ELSE 0 END", (first["version"],))
+    config_tables.save_analysis(con, "t", "orchard_hall", first["version"], first["config"], first["prompt"], first["schema"])
     con.commit()
     jobqueue.sweep(con, ANSWER)
     assert [j["status"] for j in jobs(con)] == ["skipped"]

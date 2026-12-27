@@ -199,7 +199,7 @@ def false_match_source(con):
     """(analysis, its false_match_field) of the main analysis (config_tables.main_analysis), or None: only the main
     analysis's flags are alerts, so a second analysis of the same items doubles none."""
     name = config_tables.main_analysis(con)
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone()
+    row = con.execute("SELECT config FROM current_analyses WHERE name = ?", (name,)).fetchone()
     fm = json.loads(row[0]).get("false_match_field") if row else None
     return (name, fm) if fm else None
 
@@ -399,7 +399,7 @@ def share_of_voice(con, f, by=(), brands=None):
 
 def analysis_about(con, analysis):
     """The brands an analysis is about (its trigger brands); [] = any (`trigger: always`)."""
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
+    row = con.execute("SELECT config FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
     return false_matches.trigger_brands(json.loads(row[0])) if row else []
 
 
@@ -453,7 +453,7 @@ def coverage(con, f, analysis, branded=0):
     """{'answers': the base set's answered answers, 'analysed': answers with a result (any status), 'ok': of them
     status ok, 'eligible': answers of prompts with the analysis switched on, collected on or after `since`, naming a
     trigger brand} over the base set."""
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
+    row = con.execute("SELECT config FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
     trigger = json.loads(row[0])["trigger"] if row else "always"
     sql, params = base_sql(f, branded)
     switched = f"SELECT b.answer_id FROM ({sql}) b WHERE {SWITCHED_ON}"

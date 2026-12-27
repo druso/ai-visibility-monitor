@@ -88,7 +88,7 @@ def load_definitions(con):
         what = "" if isinstance(e, definitions.DefinitionError) else f"{type(e).__name__}: "
         print(f"Bad analysis, definitions not loaded (the previous ones stay in use): {what}{e}")
         return
-    current = [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]
+    current = [r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")]
     con.commit()
     differ = [f"{n} (its folder holds an earlier version)" for n, state in loaded.items() if state == "older"]
     differ += [f"{n} (no folder)" for n in current if n not in loaded]

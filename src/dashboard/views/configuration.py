@@ -225,7 +225,7 @@ def prompts(editor):
         intent = cols[0].text_input("Intent (free label)")
         weight = cols[1].number_input("Weight", 0.1, 10.0, 1.0, 0.1)
         analyses = cols[2].multiselect("LLM analyses (from today)", _fresh(lambda con: [
-            r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]))
+            r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")]))
         if st.form_submit_button("Add", type="primary"):
             code, gname = (new_code.strip(), new_name.strip()) if group == "+ new group" else (group, groups[group])
             if not code:
@@ -241,7 +241,7 @@ def prompts(editor):
 
 def analyses(editor):
     names = _fresh(lambda con: [r[0] for r in con.execute(
-        "SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")])
+        "SELECT name FROM current_analyses ORDER BY name")])
     if not names:
         st.info("No LLM analysis yet (analyses/<name>/ folders load at the next tick).")
         return
@@ -501,7 +501,7 @@ def downloads(editor):
     cols[2].download_button("brands.json", _fresh(config_tables.brands_json), "brands.json", "application/json",
                             icon=":material/download:")
     for name in _fresh(lambda con: [r[0] for r in con.execute(
-            "SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]):
+            "SELECT name FROM current_analyses ORDER BY name")]):
         st.download_button(f"analyses/{name}/ (zip)", _fresh(config_tables.analysis_zip, name), f"{name}.zip",
                            "application/zip", icon=":material/download:", key=f"cfg_zip_{name}")
     with st.expander("Fixed in code (config.py, settings.yaml): engines, Azure limit, models"):

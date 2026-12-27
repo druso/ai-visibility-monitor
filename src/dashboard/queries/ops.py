@@ -30,12 +30,12 @@ def database(con):
             "brands": one("SELECT COUNT(*) FROM brands WHERE deleted_at IS NULL"),
             "prompts": one("SELECT COUNT(*) FROM prompts WHERE active = 1"),
             "labels": one("SELECT COUNT(*) FROM domain_labels"),
-            "analyses": one("SELECT COUNT(*) FROM analyses WHERE is_current = 1"),
+            "analyses": one("SELECT COUNT(*) FROM current_analyses"),
             "switches": one("SELECT COUNT(*) FROM prompt_analyses"),
             "analysed": one("SELECT COUNT(*) FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
                             "WHERE p.active = 1"),
-            "running": one("SELECT COUNT(DISTINCT pa.analysis) FROM prompt_analyses pa JOIN analyses a "
-                           "ON a.name = pa.analysis AND a.is_current = 1")}
+            "running": one("SELECT COUNT(DISTINCT pa.analysis) FROM prompt_analyses pa JOIN current_analyses a "
+                           "ON a.name = pa.analysis")}
 
 
 def _age(iso):
@@ -198,8 +198,8 @@ def unpriced_models(con):
     month."""
     used = {r[0] for r in con.execute(f"SELECT DISTINCT model FROM jobs WHERE {spend.LLM_JOB} AND model IS NOT NULL "
                                       "AND updated_at >= ?", (datetime.now(timezone.utc).strftime("%Y-%m-01"),))}
-    for name, cfg in con.execute("SELECT DISTINCT a.name, a.config FROM analyses a JOIN prompt_analyses pa "
-                                 "ON pa.analysis = a.name WHERE a.is_current = 1").fetchall():
+    for name, cfg in con.execute("SELECT DISTINCT a.name, a.config FROM current_analyses a JOIN prompt_analyses pa "
+                                 "ON pa.analysis = a.name").fetchall():
         d = {"name": name, "config": json.loads(cfg)}
         for item_type in d["config"]["applies_to"]:
             mode = definitions.mode(d) or config.TASKS[f"analyse_{item_type}"]["mode"]
@@ -320,5 +320,5 @@ def project(con, f=None):
         "pages": one("SELECT COUNT(*) FROM pages"),
         "fetched": one("SELECT COUNT(*) FROM pages WHERE current_text_id IS NOT NULL"),
         "analysed": one("SELECT COUNT(*) FROM analysis_results"),
-        "analyses": [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")],
+        "analyses": [r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")],
     }

@@ -77,16 +77,18 @@ def print_status(con):
 
 
 def print_list(con):
-    for r in con.execute("SELECT name, version, is_current, created_at, config FROM analyses ORDER BY name, created_at"):
+    current = {(r["name"], r["version"]) for r in con.execute("SELECT name, version FROM current_analyses")}
+    for r in con.execute("SELECT name, version, created_at, config FROM analyses ORDER BY name, current_since").fetchall():
+        now = (r["name"], r["version"]) in current
         cfg = json.loads(r["config"])
         n = con.execute("SELECT COUNT(*) FROM prompt_analyses WHERE analysis = ?", (r["name"],)).fetchone()[0]
         res = ", ".join(f"{s} {c}" for s, c in con.execute(
             "SELECT status, COUNT(*) FROM analysis_results WHERE analysis = ? AND version = ? GROUP BY 1 ORDER BY 1",
             (r["name"], r["version"]))) or "no results"
-        print(f"{r['name']} {r['version']}{' (current)' if r['is_current'] else ''}, {r['created_at']}: "
+        print(f"{r['name']} {r['version']}{' (current)' if now else ''}, {r['created_at']}: "
               f"{', '.join(cfg['applies_to'])}; trigger {cfg['trigger']}"
               + (f", stopper {cfg['stopper']}" if cfg.get("stopper") else "")
-              + (f"; switched on for {n} prompts" if r["is_current"] else "") + f"; {res}")
+              + (f"; switched on for {n} prompts" if now else "") + f"; {res}")
     known = {r[0] for r in con.execute("SELECT name FROM analyses")}
     for name, n in con.execute("SELECT analysis, COUNT(*) FROM prompt_analyses GROUP BY 1"):
         if name not in known:

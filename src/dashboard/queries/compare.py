@@ -22,7 +22,7 @@ TASKS = {"answer": "analyse_answer", "page": "analyse_page"}
 
 
 def _current(con, analysis):
-    row = con.execute("SELECT version FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
+    row = con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
     return row[0] if row else None
 
 

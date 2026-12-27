@@ -426,8 +426,8 @@ def test_confirmations_hold_through_a_redo_and_a_reply_read_again(con):
 
 def result(con, brands, **item):
     """An analysis's result about an answer or a page text, triggered by these brands."""
-    con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES ('about', 'v', 1, ?, '', "
-                "'{}') ON CONFLICT DO NOTHING", (json.dumps({"trigger": {"brands": brands}}),))
+    if not con.execute("SELECT 1 FROM analyses WHERE name = 'about'").fetchone():
+        builders.analysis(con, "about", {"trigger": {"brands": brands}})
     return builders.result(con, "about", builders.job(con), **item)
 
 

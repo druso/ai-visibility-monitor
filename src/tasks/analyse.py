@@ -44,16 +44,13 @@ def sync_definitions(con, root=definitions.ROOT):
     out = {}
     with db.savepoint(con):
         for name, d in definitions.load_all(root, config_tables.brand_names(con)).items():
-            known = con.execute("SELECT is_current FROM analyses WHERE name = ? AND version = ?",
-                                (name, d["version"])).fetchone()
-            if known:
-                out[name] = "unchanged" if known[0] else "older"
+            current = con.execute("SELECT version FROM current_analyses WHERE name = ?", (name,)).fetchone()
+            if current and current[0] == d["version"]:
+                out[name] = "unchanged"
+            elif con.execute("SELECT 1 FROM analyses WHERE name = ? AND version = ?", (name, d["version"])).fetchone():
+                out[name] = "older"
             else:
-                con.execute("UPDATE analyses SET is_current = 0 WHERE name = ?", (name,))
-                con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
-                            "VALUES (?,?,1,?,?,?)",
-                            (name, d["version"], json.dumps(d["config"], ensure_ascii=False), d["prompt"],
-                             json.dumps(d["schema"], ensure_ascii=False)))
+                config_tables.add_version(con, name, d["version"], d["config"], d["prompt"], d["schema"])
                 out[name] = "new"
             if d["views"]:
                 db.script(con, d["views"])
@@ -67,7 +64,7 @@ _cache = {}   # (name, version) -> definition: validated once per process
 def definition(con, name, version=None):
     """The definition of an analysis version (default: the current one), from the table. None if there is none."""
     sql, params = ("SELECT * FROM analyses WHERE name = ? AND version = ?", (name, version)) if version else \
-                  ("SELECT * FROM analyses WHERE name = ? AND is_current = 1", (name,))
+                  ("SELECT * FROM current_analyses WHERE name = ?", (name,))
     row = con.execute(sql, params).fetchone()
     if not row:
         return None
@@ -82,7 +79,7 @@ def definition(con, name, version=None):
 def current(con, item_type=None):
     """{name: definition} of the current analyses (that apply to item_type)."""
     out = {}
-    for (name,) in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name").fetchall():
+    for (name,) in con.execute("SELECT name FROM current_analyses ORDER BY name").fetchall():
         d = definition(con, name)
         if item_type is None or item_type in d["config"]["applies_to"]:
             out[name] = d

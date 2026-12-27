@@ -86,14 +86,13 @@ def test_a_paused_tick_loads_the_definitions_and_queues_nothing(con, monkeypatch
     builders.answer(con, builders.collection(con), text="The Orchard Hall is lovely.")
     con.commit()
     monkeypatch.setattr(sys, "argv", ["tick.py"])
-    current = lambda: con.execute("SELECT name, version FROM analyses WHERE is_current = 1").fetchall()   # noqa: E731
+    current = lambda: con.execute("SELECT name, version FROM current_analyses ORDER BY name DESC").fetchall()   # noqa: E731
     tick.main()
     first = [tuple(r) for r in current()]
     assert [n for n, _ in first] == ["orchard_hall"] and "Analyses in use" not in capsys.readouterr().out
     # a newer version made in the app: the folder holds an earlier one; and an analysis without a folder
-    con.execute("UPDATE analyses SET is_current = 0")
-    con.executemany("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
-                    "VALUES (?, 'v9', 1, '{\"applies_to\": [\"answer\"]}', 'p', '{}')", [("orchard_hall",), ("gone",)])
+    for name in ("orchard_hall", "gone"):
+        builders.analysis(con, name, version="v9")
     con.commit()
     tick.main()
     assert ("Analyses in use that differ from the configuration folder: orchard_hall (its folder holds an earlier "
@@ -234,8 +233,7 @@ def test_analyses_are_optional_for_the_start(con):
     assert checks["Configuration seeded"]["ok"] and checks["Configuration seeded"]["required"]
     llm = checks["LLM analyses"]
     assert not llm["ok"] and not llm["required"] and llm["detail"].startswith("no LLM analysis")
-    con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
-                "VALUES ('garden_tone', 'v1', 1, '{\"applies_to\": [\"answer\"]}', 'p', '{}')")
+    builders.analysis(con, "garden_tone")
     llm = by_name()["LLM analyses"]
     assert not llm["ok"] and "none switched on" in llm["detail"]   # loaded but never runs
     prompt = con.execute("SELECT MIN(id) FROM prompts").fetchone()[0]

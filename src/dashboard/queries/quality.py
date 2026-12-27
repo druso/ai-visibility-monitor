@@ -167,7 +167,7 @@ def page_quotes(con, f):
 def evaluation(con):
     """The pass rates on the eval cases, per analysis and field (settings `eval.<analysis>`): analysis, field,
     pass rate, version measured, current (that version is the analysis's current one), date; empty until published."""
-    current = {r[0]: r[1] for r in con.execute("SELECT name, version FROM analyses WHERE is_current = 1")}
+    current = {r[0]: r[1] for r in con.execute("SELECT name, version FROM current_analyses")}
     rows = []
     for key, value in con.execute("SELECT key, value FROM settings WHERE key LIKE 'eval.%'").fetchall():
         s, name = json.loads(value) or {}, key[5:]

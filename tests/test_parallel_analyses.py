@@ -36,8 +36,8 @@ def con(tmp_path_factory):
     c = metrics_db.build(tmp_path_factory.mktemp("p") / "t.db")
     c.execute("DELETE FROM analyses WHERE name = ?", (LUNA,))   # the real folder's, loaded by the build: replaced
     c.execute("DELETE FROM settings WHERE key IN (?, ?)", (f"report.{LUNA}", f"explain.{LUNA}"))
-    c.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) SELECT ?, version, 1, "
-              "config, prompt, schema FROM analyses WHERE name = 'orchard_hall' AND is_current = 1", (LUNA,))
+    c.execute("INSERT INTO analyses (name, version, current_since, config, prompt, schema) SELECT ?, version, "
+              "current_since, config, prompt, schema FROM current_analyses WHERE name = 'orchard_hall'", (LUNA,))
     c.execute("INSERT INTO settings (key, value) SELECT ?, value FROM settings WHERE key = 'report.orchard_hall'",
               (f"report.{LUNA}",))
     ids = {t: c.execute("SELECT id FROM answers WHERE answer_md LIKE ?", (t + "%",)).fetchone()[0]
@@ -49,8 +49,8 @@ def con(tmp_path_factory):
     own = c.execute("SELECT id FROM analysis_results WHERE analysis = 'orchard_hall' AND answer_id = ?",
                    (a1,)).fetchone()[0]
     builders.result_fields(c, own, [("missed_brands", 0, "", 1, "Bramble Hollow")])
-    c.execute("UPDATE analysis_results SET version = (SELECT a.version FROM analyses a WHERE a.is_current = 1 "
-              "AND a.name = analysis_results.analysis)")   # as stored: the restatus reads the result's own version
+    c.execute("UPDATE analysis_results SET version = (SELECT a.version FROM current_analyses a "
+              "WHERE a.name = analysis_results.analysis)")   # as stored: the restatus reads the result's own version
     c.commit()
     IDS.update(A1=a1, A2=a2, A6=a6)
     yield c
@@ -157,7 +157,7 @@ def test_compare_kinds_on_hand_made_replies():
 
 
 def test_cost_per_item_by_job_key_prefix(con, monkeypatch):
-    version = con.execute("SELECT version FROM analyses WHERE name = 'orchard_hall' AND is_current = 1").fetchone()[0]
+    version = con.execute("SELECT version FROM current_analyses WHERE name = 'orchard_hall'").fetchone()[0]
     jobs = [("orchard_hall:1:h", "gpt-4.1-mini-global-batch", 1, 2000, 100),
             ("orchard_hall:2:h", "gpt-4.1-mini-global-batch", 2, 2200, 100),
             (f"{LUNA}:1:h", "gpt-6-luna-global-standard", 1, 3500, 500)]   # same version: only the prefix tells them

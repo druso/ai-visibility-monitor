@@ -152,7 +152,7 @@ def test_a_weak_value_may_be_no_text(con, world, settings, found, values, weak, 
     schema = json.dumps({"type": "object", "properties": {field: {"enum": values}}})
     report = {"headline": {"field": field, "value": values[-1] if weak else values[0], "weak": [weak]}}
     assert config_tables.report_problems(report, flatten.fields(json.loads(schema))) == []
-    con.execute("UPDATE analyses SET schema = ? WHERE name = ? AND is_current = 1", (schema, world.analysis))
+    con.execute("UPDATE analyses SET schema = ? WHERE name = ?", (schema, world.analysis))
     settings(f"report.{world.analysis}", report)
     found(flatten.flatten({field: weak}))
     (detail,) = lifted(con)
@@ -249,7 +249,7 @@ def test_a_perspective_outside_the_analysis_turns_its_rules_off(con, world):
 
 
 @pytest.mark.parametrize("change, why", [
-    ("UPDATE analyses SET is_current = 0", "there is no main analysis"),
+    ("DELETE FROM analyses", "there is no main analysis"),
     ("UPDATE analyses SET config = REPLACE(config, '\"page\"', '\"answer\"')", "doesn't read pages"),
     ("DELETE FROM settings WHERE key LIKE 'report.%'", "has no report settings")])
 def test_without_an_analysis_of_pages_its_rules_are_off(con, change, why):

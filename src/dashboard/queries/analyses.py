@@ -19,14 +19,16 @@ from storage import config_tables
 
 
 def analyses(con):
-    """Every analysis version: name, version, is_current, created_at, applies_to."""
-    df = frame(con, "SELECT name, version, is_current, created_at, config FROM analyses ORDER BY name, created_at")
+    """Every analysis version: name, version, created_at, applies_to, in the order they were made current (each
+    analysis's last is its current one)."""
+    df = frame(con, "SELECT name, version, created_at, config FROM analyses ORDER BY name, current_since")
     df["applies_to"] = [json.loads(c)["applies_to"] for c in df["config"]]
     return df.drop(columns="config")
 
 
 def schema(con, analysis, version=None):
-    sql = "SELECT schema FROM analyses WHERE name = ? AND " + ("version = ?" if version else "is_current = 1")
+    sql = ("SELECT schema FROM analyses WHERE name = ? AND version = ?" if version else
+           "SELECT schema FROM current_analyses WHERE name = ?")
     row = con.execute(sql, (analysis, version) if version else (analysis,)).fetchone()
     return json.loads(row[0]) if row else None
 
@@ -144,7 +146,7 @@ def evaluated(con, analysis, field):
     """The pass rate for a field on the eval cases (setting `eval.<analysis>`, written by `llm_analysis.py
     --eval ... --publish`), or None: not evaluated, or evaluated on another version than the current one."""
     s = config_tables.setting(con, f"eval.{analysis}") or {}
-    row = con.execute("SELECT version FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
+    row = con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
     if not s.get("fields") or not row or s.get("version") != row[0]:
         return None
     return s["fields"].get(field)
@@ -153,7 +155,7 @@ def evaluated(con, analysis, field):
 def page_coverage(con, f, analysis):
     """{'analysed': the window's page texts with a result, 'eligible': those with enough words and naming a trigger
     brand}."""
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
+    row = con.execute("SELECT config FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
     trigger = json.loads(row[0])["trigger"] if row else "always"
     base, params = m.base_sql(f, 0)
     used = m.CITED_TEXTS.format(answers=base)

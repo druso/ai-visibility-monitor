@@ -40,9 +40,7 @@ def path(tmp_path_factory):
     """Non-branded: A1 recommended. Branded prompt 7: recommended (roses), mixed (price, tea room); prompt 8: mixed."""
     p = tmp_path_factory.mktemp("branded") / "t.db"
     c = metrics_db.build(p)
-    c.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES (?, 'v', 1, ?, '', ?)",
-              (NAME, json.dumps({"applies_to": ["answer"], "trigger": {"brands": ["Orchard Hall"]}}),
-               json.dumps(SCHEMA)))
+    builders.analysis(c, NAME, {"applies_to": ["answer"], "trigger": {"brands": ["Orchard Hall"]}}, SCHEMA)
     c.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) SELECT id, ?, '2026-01-01' FROM prompts",
               (NAME,))
     ct.set_setting(c, "test", f"report.{NAME}", REPORT)

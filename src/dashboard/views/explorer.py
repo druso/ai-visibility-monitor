@@ -18,7 +18,7 @@ def render(f):
     if c.analysis_off(f, name):
         return
     mine = all_[all_["name"] == name]
-    current = mine.loc[mine["is_current"] == 1, "version"].tolist()
+    current = mine["version"].tolist()[-1:]
     versions = cols[1].multiselect(
         "Versions", mine["version"].tolist(), default=mine["version"].tolist(), key="ex_versions",
         format_func=lambda v: f"{v} ({mine.set_index('version').loc[v, 'created_at'][:10]}"

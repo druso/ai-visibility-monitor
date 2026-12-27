@@ -213,7 +213,7 @@ def test_a_load_that_fails_half_way_writes_nothing(folder, tmp_path, monkeypatch
     with database(kind, tmp_path / "t.db") as con:
         db.seed(con)
         analyse.sync_definitions(con, folder / "analyses")
-        before = [tuple(r) for r in con.execute("SELECT name, version, is_current FROM analyses")]
+        before = [tuple(r) for r in con.execute("SELECT name, version, current_since FROM analyses")]
         edit(folder, f"{HALL}/prompt.md", "a", "aa")
         shutil.copytree(folder / HALL, folder / "analyses" / "zz_later")
         views = "analyses/zz_later/views.sql"
@@ -221,11 +221,11 @@ def test_a_load_that_fails_half_way_writes_nothing(folder, tmp_path, monkeypatch
         monkeypatch.setattr(analyse.sync_definitions, "__defaults__", (folder / "analyses",))
         tick.load_definitions(con)
         assert "Bad analysis" in capsys.readouterr().out
-        assert [tuple(r) for r in con.execute("SELECT name, version, is_current FROM analyses")] == before
+        assert [tuple(r) for r in con.execute("SELECT name, version, current_since FROM analyses")] == before
         con.execute("CREATE VIEW half AS SELECT 2 AS x")   # it isn't there
         put(views, "CREATE VIEW later AS SELECT ';' AS x; CREATE VIEW again AS SELECT 1 AS x")(folder)
         tick.load_definitions(con)
-        assert con.execute("SELECT COUNT(*) FROM analyses WHERE is_current = 1").fetchone()[0] == 2
+        assert con.execute("SELECT COUNT(*) FROM current_analyses").fetchone()[0] == 2
         assert con.execute("SELECT x FROM later").fetchone()[0] == ";" and con.execute("SELECT x FROM again").fetchone()
 
 
