@@ -19,9 +19,9 @@ SRC = Path(__file__).parent
 # Tables in foreign-key order, for copy(). Not domain_types: each database gets it from the configuration it is opened
 # with, nor answers_fts (SQLite only), which export.build_export() fills.
 TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "config_changes",
-          "analyses", "prompt_analyses", "collections", "replies", "redo_requests", "answers", "reply_redirects", "scheduler_state",
-          "pages", "page_texts", "sources", "quotes", "organic_results", "products", "offers", "ads", "places",
-          "search_queries", "coverage", "light_versions", "answer_light", "question_brands", "mentions",
+          "analyses", "prompt_analyses", "collections", "replies", "redo_requests", "answers", "reply_redirects",
+          "scheduler_state", "pages", "page_texts", "sources", "quotes", "organic_results", "products", "offers", "ads",
+          "places", "search_queries", "coverage", "light_versions", "answer_light", "question_brands", "mentions",
           "product_brands", "ad_brands", "place_brands", "answer_sites", "source_light", "text_light", "page_mentions",
           "false_matches", "quote_checks", "domains", "jobs", "logs", "llm_batches",
           "marks", "outputs", "analysis_fields"]

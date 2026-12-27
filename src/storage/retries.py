@@ -134,6 +134,20 @@ def again(con, editor, picked):
     return dict(+done)
 
 
+def again_as_shown(con, editor, shown, everything=False):
+    """again() for the lines of failed() that a person chose, as they saw them; everything: they chose the whole list.
+    Refuses (ConfigError) when one is no longer on it, when a whole list isn't the same any more, or when one costs more
+    now, so that nothing is queued that nobody saw."""
+    now, chosen = {(r["what"], r["id"]): r for r in failed(con)}, {(r["what"], r["id"]): r for r in shown}
+    if chosen.keys() - now.keys() or everything and now.keys() != chosen.keys():
+        raise config_tables.ConfigError("what failed has changed since the list was shown: look at it again. Nothing was "
+                                        "queued")
+    if any(redo_requests.dearer(r["cost"], now[k]["cost"]) for k, r in chosen.items()):
+        raise config_tables.ConfigError(f"trying these again costs {total([now[k] for k in chosen])} now, not "
+                                        f"{total(shown)}: look at it again. Nothing was queued")
+    return again(con, editor, chosen)
+
+
 def _refuse_older(con, ids):
     old = con.execute(f"SELECT r.id, c.provider, c.due_at FROM replies r JOIN collections c ON c.id = r.collection_id "
                       f"WHERE r.id IN ({_in(ids)}) AND r.status = 'failed' AND c.id NOT IN {LATEST} ORDER BY r.id",

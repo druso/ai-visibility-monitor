@@ -18,6 +18,7 @@ KINDS = {"extraction": "Replies and pages read again", "light": "Light analysis"
 FIRST = {"extraction": "replies", "light": "answers", "llm": "marks"}   # the first step of its own work
 REASONS = ("never analysed", "earlier version", "failed", "out of step")
 WAITS = "waiting for OK"   # mark_states.state
+NOT_SHOWN = object()       # of a cost to agree to: nobody was shown one
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
           "December")
 
@@ -236,10 +237,10 @@ def money(cost, roughly=False):
 
 # ---- Asking ----------------------------------------------------------------------------------------------------------
 
-def ask(con, editor, kind, about, analysis=None, version=None, agreed=None, commit=True, step=None):
-    """A new request; returns its id. An `llm` one is asked and approved at once: agreed is the number its preview
-    showed (llm_preview()), and its marks are made by the next tick, or at once by the command. Logged. Raises
-    ConfigError."""
+def ask(con, editor, kind, about, analysis=None, version=None, agreed=None, cost=NOT_SHOWN, commit=True, step=None):
+    """A new request; returns its id. An `llm` one is asked and approved at once: agreed and cost are what its preview
+    showed (llm_preview()), and another number or a higher cost now is refused. Its marks are made by the next tick, or
+    at once by the command. Logged. Raises ConfigError."""
     row = {"kind": kind, "date_from": about["date_from"], "date_to": about["date_to"],
            "prompts": None if about["prompts"] is None else json.dumps(about["prompts"]),
            "editor": (editor or "").strip(), "requested_at": config_tables.now(), "step": step or FIRST[kind]}
@@ -249,7 +250,7 @@ def ask(con, editor, kind, about, analysis=None, version=None, agreed=None, comm
         if not con.execute("SELECT 1 FROM analyses WHERE name = ? AND version = ?", (analysis, version)).fetchone():
             raise ConfigError(f"there is no analysis {analysis!r}" + (f" of version {version}" if version else ""))
         preview = llm_preview(con, analysis, version, about)
-        _same(agreed, preview["records"])
+        _same(agreed, preview["records"], cost, preview["cost"])
         row |= {"analysis": analysis, "version": version, "approved_at": row["requested_at"],
                 "agreed": preview["records"], "est_cost": preview["cost"]}
     id_ = con.execute(f"INSERT INTO redo_requests ({', '.join(row)}) VALUES ({_in(row)}) RETURNING id",
@@ -261,24 +262,43 @@ def ask(con, editor, kind, about, analysis=None, version=None, agreed=None, comm
     return id_
 
 
-def _same(agreed, now):
+def _same(agreed, now, cost, cost_now):
     if agreed is not None and agreed != now:
-        raise ConfigError(f"it is about {now} LLM analyses now, not {agreed}: look at it again. Nothing was approved")
+        raise ConfigError(f"it is about {analyses(now)} now, not {agreed}: look at it again. Nothing was approved")
+    if cost is not NOT_SHOWN and dearer(cost, cost_now):
+        raise ConfigError(f"its estimated cost is {money(cost_now)} now, not {money(cost)}: look at it again. Nothing was "
+                          "approved")
+
+
+def dearer(shown, now):
+    """Whether a cost (USD, None: unknown) is higher now than the one a person was shown, as money() writes them."""
+    return shown is not None and (now is None or now > shown and money(now) != money(shown))
+
+
+def _held(con, request_id):
+    """The request, held until the transaction ends: of a yes, a no and the tick that marks for it, one goes on at a
+    time. All three take the marks first, then the request; one that needs records too (want()) takes those before."""
+    db.lock_table(con, "marks")
+    db.lock_rows(con, "redo_requests", [int(request_id)])
+    return get(con, request_id)
 
 
 def want(con, r):
     """The marks of an `llm` request (get()): the version wanted for its records, and those with a reason in the queue.
     More than were agreed to, since something else changed meanwhile: nothing is done, and the request waits for another
-    yes. One transaction, the caller's to commit."""
+    yes. Nothing is done either when someone declined it since it was read. One transaction, the caller's to commit."""
     due = llm_due(con, r["analysis"], r["version"], r)
+    for item_type in marks.COLUMN:
+        false_matches.hold(con, item_type, [d["item"] for d in due if d["item_type"] == item_type])
+    now = _held(con, r["id"])
+    if now["declined_at"] or not now["approved_at"]:
+        return
     n = sum(d["reason"] is not None for d in due)
     if n > r["agreed"]:
         cost, _ = estimate(con, Counter((r["analysis"], r["version"], d["item_type"]) for d in due if d["reason"]))
         con.execute("UPDATE redo_requests SET approved_at = NULL, agreed = ?, est_cost = ? WHERE id = ?",
                     (n, cost, r["id"]))
         return
-    for item_type in marks.COLUMN:
-        false_matches.hold(con, item_type, [d["item"] for d in due if d["item_type"] == item_type])
     marks.want(con, r["id"], r["analysis"], r["version"], due)
     done(con, r, Counter(d["reason"] for d in due if d["reason"]))
 
@@ -354,29 +374,28 @@ def waiting(con, request_id):
         (request_id, WAITS))})
 
 
-def approve(con, editor, request_id, agreed=None):
-    """Yes to the LLM analyses that wait for this request. agreed: the number the person was shown; another one now is
-    refused. What the request brings later waits for a yes of its own. Logged and committed. Returns how many. Raises
-    ConfigError."""
-    db.lock_table(con, "marks")   # first and alone: the tick's passes hold their records in an order of their own
+def approve(con, editor, request_id, agreed=None, cost=NOT_SHOWN):
+    """Yes to the LLM analyses that wait for this request. agreed, cost: what the person was shown; another number or a
+    higher cost now is refused. What the request brings later waits for a yes of its own. Logged and committed. Returns
+    how many. Raises ConfigError."""
     try:
-        r = get(con, request_id)
+        r = _held(con, request_id)
         if r["declined_at"]:
             raise ConfigError(f"request {request_id} was declined on {day(r['declined_at'])}: ask again instead")
         if again := r["kind"] == "llm" and r["step"]:   # it grew since it was approved (want())
-            n, cost = r["agreed"], r["est_cost"]
+            n, cost_now = r["agreed"], r["est_cost"]
             if r["approved_at"]:
                 raise ConfigError(f"request {request_id} is approved already: the next tick takes it up")
         elif r["step"]:
             raise ConfigError(f"request {request_id} is still at work: how many LLM analyses it brings isn't known yet")
         else:
             n = (numbers := waiting(con, request_id)).total()
-            cost = estimate(con, numbers)[0]
+            cost_now = estimate(con, numbers)[0]
         if not n:
             raise ConfigError(f"nothing waits for request {request_id}")
-        _same(agreed, n)
+        _same(agreed, n, cost, cost_now)
         con.execute("UPDATE redo_requests SET approved_at = ?, done_at = NULL, agreed = ?, est_cost = ? WHERE id = ?",
-                    (config_tables.now(), n, cost, request_id))
+                    (config_tables.now(), n, cost_now, request_id))
         if not again:
             con.execute("UPDATE marks SET waits = 0 WHERE id IN (SELECT mark_id FROM mark_states WHERE request_id = ? "
                         "AND state = ?)", (request_id, WAITS))
@@ -392,15 +411,19 @@ def decline(con, editor, request_id):
     """No: what waits for this request is not analysed, now or when it brings more, and work of its own that is left
     stops. What it made stays. A later request can ask for the same. Logged and committed. Returns how many LLM
     analyses. Raises ConfigError."""
-    r = get(con, request_id)
-    n = waiting(con, request_id).total()
-    if r["declined_at"] or not (n or r["step"]):
-        raise ConfigError(f"request {request_id} has nothing left to decline")
-    at = config_tables.now()
-    con.execute("UPDATE redo_requests SET declined_at = ?, done_at = ? WHERE id = ?", (at, at, request_id))
-    con.execute("UPDATE reply_redirects SET status = 'given_up', error = 'the request that asked for it was declined' "
-                "WHERE request_id = ? AND status = 'pending'", (request_id,))
-    config_tables.log(con, editor, "redo_requests", request_id, None, {"declined": n})
+    try:
+        r = _held(con, request_id)
+        n = waiting(con, request_id).total()
+        if r["declined_at"] or not (n or r["step"]):
+            raise ConfigError(f"request {request_id} has nothing left to decline")
+        at = config_tables.now()
+        con.execute("UPDATE redo_requests SET declined_at = ?, done_at = ? WHERE id = ?", (at, at, request_id))
+        con.execute("UPDATE reply_redirects SET status = 'given_up', "
+                    "error = 'the request that asked for it was declined' WHERE request_id = ? AND status = 'pending'", (request_id,))
+        config_tables.log(con, editor, "redo_requests", request_id, None, {"declined": n})
+    except BaseException:
+        con.rollback()
+        raise
     con.commit()
     return n
 

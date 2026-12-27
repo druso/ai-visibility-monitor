@@ -33,7 +33,7 @@ def _fresh(fn, *args, **kw):
         con.close()
 
 
-def _write(fn, *args, said="Saved (any change is logged: Change log).", **kw):
+def _write(fn, *args, **kw):
     """Run a config_tables write as the editor; a refused write shows its reason. Clears the cached reads and reruns
     with a confirmation. Returns False when refused."""
     con = db.connect()
@@ -45,13 +45,21 @@ def _write(fn, *args, said="Saved (any change is logged: Change log).", **kw):
     finally:
         con.close()
     st.cache_data.clear()
-    st.session_state["cfg_saved"] = said
+    st.session_state["cfg_saved"] = "Saved (any change is logged: Change log)."
     st.rerun()
     return out
 
 
+def _past_said():
+    """What a button about the past did or why it did nothing (_ask_light(), _ask_llm())."""
+    if "cfg_past" in st.session_state:
+        kind, text = st.session_state.pop("cfg_past")
+        (st.success if kind == "success" else st.error)(text)
+
+
 def _past_light(editor):
     """What an edit of the brands or labels changes: the answers read from now on, and past ones once asked for."""
+    _past_said()
     n = _fresh(qc.earlier_settings)["answers"]
     st.caption("Applies to new answers." + (f" {n:,} past answer{'s were' if n > 1 else ' was'} read with earlier "
                                             "settings." if n else ""))
@@ -64,17 +72,34 @@ def _past_light(editor):
         since = since and since.isoformat()
         p = _fresh(qc.earlier_settings, since)
         changed = ", ".join(p["settings"][:10]) + (" …" if len(p["settings"]) > 10 else "")
-        st.caption(f"{p['answers']:,} answers and the {p['texts']:,} page texts they were read with, which other answers "
-                   "may share, are read again with today's settings" + (f" (changed since: {changed})" if changed else "")
-                   + ". It spends nothing: the LLM analyses it brings wait for an OK on the Pipeline page.")
-        if st.button("Apply to the past", key="cfg_past_light", icon=":material/history:", disabled=not p["answers"]):
-            _write(redo_requests.ask, "light", redo_requests.scope(since),
-                   said="Asked: the next tick reads them again, also while the pipeline is paused.")
+        st.caption(f"{p['answers']:,} answers and the {p['texts']:,} page texts they were read with, which other "
+                   "answers may share, are read again with today's settings"
+                   + (f" (changed since: {changed})" if changed else "") + ". That spends nothing. LLM analyses that it "
+                   "brings, also those never made for these answers (of an analysis switched on since), wait for an OK "
+                   "on the Pipeline page.")
+        st.button("Apply to the past", key="cfg_past_light", icon=":material/history:", disabled=not p["answers"],
+                  on_click=_ask_light, args=(editor, since, p))
+
+
+def _ask_light(editor, since, shown):
+    """The click, with what was shown when the button was drawn."""
+    if _fresh(redo_requests.next_one, ("light",)):
+        st.session_state["cfg_past"] = ("error", "Someone has asked for this already. Nothing was asked again.")
+    elif _fresh(qc.earlier_settings, since) != shown:
+        st.session_state["cfg_past"] = ("error", "What it would read again has changed since it was shown: look at it "
+                                                 "again. Nothing was asked.")
+    else:
+        _fresh(redo_requests.ask, editor, "light", redo_requests.scope(since))
+        st.cache_data.clear()
+        st.session_state["cfg_past"] = ("success", "Asked: the next tick reads them again, also while the pipeline is "
+                                                   "paused.")
 
 
 def _past_analyses(name, editor):
-    """A request to have past records analysed in a version, with what it would run."""
+    """A request to have past records analysed in a version. What it would run is worked out when asked for, and what
+    was shown is what is agreed to."""
     st.subheader("Past answers and pages")
+    _past_said()
     st.caption("A version is for what is collected from the day it became current. Past records get it, and what is "
                "missing, failed or out of step is made again, only when asked for here.")
     versions = dict(_fresh(qc.versions, name))
@@ -91,17 +116,36 @@ def _past_analyses(name, editor):
         about = redo_requests.scope(since and since.isoformat(), until and until.isoformat(), chosen or None)
     except config_tables.ConfigError as e:
         return st.error(str(e))
-    r = _fresh(redo_requests.llm_preview, name, version, about)
+    wanted = (name, version, about)
+    st.button("Preview", key="cfg_past_preview", icon=":material/calculate:", on_click=_preview_llm, args=(wanted,))
+    of, r = st.session_state.get("cfg_past_previewed", (None, None))
+    if of != wanted:
+        return
     if not r["records"]:
         return st.caption("Nothing to analyse: every record it is for has this version's output, or it is under way.")
-    cost = redo_requests.money(r["cost"], r["about"])
-    st.markdown(f"**{redo_requests.analyses(r['records'])}** ({', '.join(f'{n} {reason}' for reason, n in r['reasons'].items())}), "
-                f"estimated cost **{cost}**" + ("." if r["left"] is None else
-                                                f"; ${r['left']:.2f} left of this month's limit."))
-    if st.button(f"Run {redo_requests.analyses(r['records'])} ({cost})", key="cfg_past_llm", disabled=not editor,
-                 icon=":material/history:"):
-        _write(redo_requests.ask, "llm", about, name, version, r["records"],
-               said="Approved: the ticks of a running pipeline run it, after what new collections need.")
+    n, cost = redo_requests.analyses(r["records"]), redo_requests.money(r["cost"], r["about"])
+    reasons = ", ".join(f"{k} {reason}" for reason, k in r["reasons"].items())
+    left = "" if r["left"] is None else f"; ${r['left']:.2f} left of this month's limit"
+    st.markdown(f"**{n}** ({reasons}), estimated cost **{cost}**{left}.")
+    st.button(f"Run {n} ({cost})", key="cfg_past_llm", disabled=not editor, icon=":material/history:",
+              on_click=_ask_llm, args=(editor, wanted, r))
+
+
+def _preview_llm(wanted):
+    st.session_state["cfg_past_previewed"] = (wanted, _fresh(redo_requests.llm_preview, *wanted))
+
+
+def _ask_llm(editor, wanted, shown):
+    """The click, with the preview the button was drawn with; refused, the preview is made again."""
+    name, version, about = wanted
+    try:
+        _fresh(redo_requests.ask, editor, "llm", about, name, version, shown["records"], shown["cost"])
+    except config_tables.ConfigError as e:
+        st.session_state["cfg_past"] = ("error", f"{str(e)[0].upper()}{str(e)[1:]}.")
+        return _preview_llm(wanted)
+    del st.session_state["cfg_past_previewed"]
+    st.session_state["cfg_past"] = ("success", "Approved: the ticks of a running pipeline run it, after what new "
+                                               "collections need.")
 
 
 def _initial(key, **default):

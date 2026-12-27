@@ -1,5 +1,7 @@
 """Pipeline: is everything connected, start or pause the pipeline, and follow what it does (collections, queue, Azure
 batches, logs), with the full export."""
+import hashlib
+
 import pandas as pd
 import streamlit as st
 
@@ -18,21 +20,23 @@ def _fresh(fn, *args):
         con.close()
 
 
-def _do(action, *args):
-    """What an editor asked for: action(con, *args). Its ConfigError is shown (something changed since the page was
-    drawn); returns None then."""
+def _act(key, action, *args, said):
+    """A button's work: action(con, *args), before the page is drawn again. Streamlit calls it with the arguments the
+    button was drawn with, so what the person saw is what action() compares with today's data. Whatever happens is
+    said (_said(key)): said(its result), or the ConfigError of something that changed since."""
     con = db.connect()
     try:
-        return action(con, *args)
+        st.session_state[key] = ("success", said(action(con, *args)))
     except config_tables.ConfigError as e:
-        st.error(f"{e}.")
+        st.session_state[key] = ("error", f"{str(e)[0].upper()}{str(e)[1:]}.")
     finally:
         con.close()
 
 
 def _said(key):
-    if done := st.session_state.pop(key, None):
-        st.success(done)
+    if key in st.session_state:
+        kind, text = st.session_state.pop(key)
+        (st.success if kind == "success" else st.error)(text)
 
 
 def _past(editor):
@@ -43,24 +47,7 @@ def _past(editor):
     st.caption("Past records change only when someone asks: from Configuration, below under Failed work, or with "
                "`python src/redo.py`. The LLM analyses that this brings wait here until someone says yes or no.")
     for r in rows:
-        with st.container(border=True):
-            st.markdown(f"**{r['about']}** · {r['state']}")
-            st.caption(f"Request {r['id']}, by {r['editor']}, {r['requested_at'][:16]} UTC."
-                       + (f" {r['did']}." if r["did"] else ""))
-            cost = redo_requests.money(r["cost"], r["roughly"])
-            if r["waits"]:
-                st.markdown(f"**{redo_requests.analyses(r['waits'])}** wait{'s' * (r['waits'] == 1)} for an OK, estimated cost **{cost}**.")
-            yes, no = st.columns(2)
-            if r["answerable"] and yes.button(f"Approve {r['waits']:,} ({cost})", key=f"past_yes_{r['id']}",
-                                              type="primary", disabled=not editor, icon=":material/check:"):
-                if n := _do(redo_requests.approve, editor, r["id"], r["waits"]):
-                    st.session_state["answered"] = f"{redo_requests.analyses(n)} approved: the next ticks of a running pipeline run what was approved."
-                    st.rerun()
-            if r["declinable"] and no.button("Decline" if r["answerable"] else "Stop", key=f"past_no_{r['id']}",
-                                             disabled=not editor, icon=":material/close:"):
-                if (n := _do(redo_requests.decline, editor, r["id"])) is not None:
-                    st.session_state["answered"] = f"Request {r['id']} is over: {redo_requests.analyses(n)} declined."
-                    st.rerun()
+        _request(r, editor)
     if not rows:
         st.caption("Nothing is waiting or at work.")
     if over:
@@ -70,10 +57,43 @@ def _past(editor):
                              "did": st.column_config.TextColumn("what it did", width="large")})
 
 
+def _request(r, editor):
+    """An open request, with yes and no."""
+    with st.container(border=True):
+        st.markdown(f"**{r['about']}** · {r['state']}")
+        st.caption(f"Request {r['id']}, by {r['editor']}, {r['requested_at'][:16]} UTC."
+                   + (f" {r['did']}." if r["did"] else ""))
+        if r["links"][0]:
+            st.caption(f"{redo_requests.links_text(*r['links'])}; given up once no route could be used for "
+                       f"{alerts.GIVE_UP_AFTER.days} days.")
+        cost = redo_requests.money(r["cost"], r["roughly"])
+        if r["waits"]:
+            st.markdown(f"**{redo_requests.analyses(r['waits'])}** wait{'s' * (r['waits'] == 1)} for an OK, estimated "
+                        f"cost **{cost}**.")
+        yes, no = st.columns(2)
+        if r["answerable"]:
+            yes.button(f"Approve {r['waits']:,} ({cost})", key=f"past_yes_{r['id']}", type="primary",
+                       disabled=not editor, icon=":material/check:", on_click=_act,
+                       args=("answered", redo_requests.approve, editor, r["id"], r["waits"], r["cost"]),
+                       kwargs={"said": lambda n: f"{redo_requests.analyses(n)} approved: the next ticks of a running "
+                                                 "pipeline run what was approved."})
+        if r["declinable"]:
+            no.button("Decline" if r["answerable"] else "Stop", key=f"past_no_{r['id']}", disabled=not editor,
+                      icon=":material/close:", on_click=_act,
+                      args=("answered", redo_requests.decline, editor, r["id"]),
+                      kwargs={"said": lambda n: f"Request {r['id']} is over: {redo_requests.analyses(n)} declined."})
+
+
 def _failed(editor):
     st.subheader("Failed work")
     _said("retried")
     rows = _fresh(retries.failed)
+    # Streamlit keeps a selection as row numbers: a list with other lines is another table, with none selected.
+    table = "failed_work_" + hashlib.sha256(repr([(r["what"], r["id"]) for r in rows]).encode()).hexdigest()[:12]
+    before = st.session_state.get("failed_table")
+    st.session_state["failed_table"] = table
+    if before not in (None, table) and _selected(st.session_state.get(before)):
+        st.warning("The list has changed, and what was selected with it: select again.")
     if not rows:
         return st.caption("Nothing to try again.")
     st.caption("What failed for good, and nothing tries again by itself: replies of the latest collection (an older one "
@@ -81,19 +101,25 @@ def _failed(editor):
                "fetches and LLM analyses. Trying again starts the attempts over; a page gets one more fetch. LLM "
                "analyses that a link's reply brings wait for an OK above.")
     event = st.dataframe(pd.DataFrame(rows)[["what", "item", "reason", "at", "attempts", "price"]], hide_index=True,
-                         width="stretch", on_select="rerun", selection_mode="multi-row", key="failed_work",
+                         width="stretch", on_select="rerun", selection_mode="multi-row", key=table,
                          column_config={"item": st.column_config.TextColumn(width="large"),
                                         "reason": st.column_config.TextColumn(width="large"),
                                         "price": st.column_config.TextColumn("trying again costs")})
-    picked = [rows[i] for i in (event.selection.rows if event and event.selection else []) if i < len(rows)]
+    picked = [rows[i] for i in _selected(event)]
     label = f"Try the {len(picked)} selected again" if picked else f"Try all {len(rows)} again"
-    if st.button(f"{label} ({retries.total(picked or rows)})", disabled=not editor, key="failed_again",
-                 icon=":material/replay:"):
-        done = _do(retries.again, editor, [(r["what"], r["id"]) for r in picked or rows])
-        if done is not None:
-            st.session_state["retried"] = (", ".join(f"{what} {n}" for what, n in done.items()) or "Nothing") + \
-                " queued: the next ticks of a running pipeline do the work."
-            st.rerun()
+    st.button(f"{label} ({retries.total(picked or rows)})", disabled=not editor, key="failed_again",
+              icon=":material/replay:", on_click=_try_again, args=(editor, picked or rows, not picked))
+
+
+def _selected(event):
+    return event["selection"]["rows"] if event else []
+
+
+def _try_again(editor, shown, everything):
+    st.session_state.pop("failed_table", None)   # whatever happens, the page says it: no word about the selection too
+    _act("retried", retries.again_as_shown, editor, shown, everything, said=lambda done: (
+        ", ".join(f"{what} {n}" for what, n in done.items()) or "Nothing")
+        + " queued: the next ticks of a running pipeline do the work.")
 
 
 def render(f=None):

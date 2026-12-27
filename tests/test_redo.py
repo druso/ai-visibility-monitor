@@ -732,6 +732,80 @@ def test_a_no_is_kept_and_a_later_request_takes_the_marks_over(con, azure, monke
     assert {state(con, r)[0] for r in asked} == {"due"} and llm(con) == 2
 
 
+def test_a_no_while_the_tick_marks_is_a_no(con, azure, monkeypatch):
+    """It comes after the request was read and its records were worked out."""
+    reply_id = ask(con, f"{HALL}.")
+    llm(con)
+    version(con, "mood", "v2")
+    id_ = redo_requests.ask(con, ED, "llm", ALL, "mood", agreed=1)
+    con.commit()
+    due = redo_requests.llm_due
+
+    def then_no(con, *args):
+        out = due(con, *args)
+        con.commit()
+        with contextlib.closing(db.connect()) as other:
+            redo_requests.decline(other, ED, id_)
+        return out
+    monkeypatch.setattr(redo_requests, "llm_due", then_no)
+    past.work(con, kinds=("llm",))
+    assert llm(con) == 0 and state(con, reply_id) == ("done", "v1")
+    assert redo_requests.last_done(con)[0]["state"].startswith("declined on")
+
+
+def test_a_yes_and_a_no_at_the_same_time_are_one_after_the_other(con, azure, monkeypatch):
+    id_, asked = brings_work(con, monkeypatch)
+    con.commit()
+    said, estimate = [], redo_requests.estimate
+
+    def no():
+        with contextlib.closing(db.connect()) as other:
+            try:
+                redo_requests.decline(other, ED, id_)
+            except ct.ConfigError as e:
+                said.append(str(e))
+
+    def meanwhile(*args):
+        monkeypatch.setattr(redo_requests, "estimate", estimate)
+        thread.start()
+        thread.join(1)
+        assert thread.is_alive()   # it waits for the yes
+        return estimate(*args)
+    thread = threading.Thread(target=no)
+    monkeypatch.setattr(redo_requests, "estimate", meanwhile)
+    assert redo_requests.approve(con, ED, id_, 2) == 2
+    thread.join(20)
+    assert "nothing left to decline" in said[0] and redo_requests.get(con, id_)["declined_at"] is None
+    assert llm(con) == 2
+
+
+def test_a_request_is_open_while_its_analyses_are_due_or_under_way(con, azure, monkeypatch):
+    id_, _ = brings_work(con, monkeypatch)
+    redo_requests.approve(con, ED, id_)
+    redo_requests.close(con)
+    assert not redo_requests.get(con, id_)["done_at"]                  # due
+    jobqueue.sweep(con, "analyse_answer")
+    redo_requests.close(con)
+    assert not redo_requests.get(con, id_)["done_at"]                  # under way
+    assert llm(con) == 2
+    redo_requests.close(con)
+    assert redo_requests.get(con, id_)["done_at"]
+
+
+def test_a_yes_to_another_number_or_a_higher_cost_than_shown_is_refused(con, azure, monkeypatch):
+    id_, _ = brings_work(con, monkeypatch)
+    monkeypatch.setattr(redo_requests, "estimate", lambda con, numbers: (2.5, False))
+    for shown in (2, 0):
+        with pytest.raises(ct.ConfigError, match=r"cost is \$2.50 now"):
+            redo_requests.approve(con, ED, id_, 2, shown)
+    assert waits(con, id_) == 2
+    for shown, now in ((2.5, None), (1, 1.2)):
+        assert redo_requests.dearer(shown, now)
+    for shown, now in ((None, 3), (None, None), (3, 2.5), (2.5, 2.501)):
+        assert not redo_requests.dearer(shown, now)
+    assert redo_requests.approve(con, ED, id_, 2, 3) == 2
+
+
 def test_the_captions_say_who_waits_and_who_was_declined(con, azure, monkeypatch):
     from dashboard.views import common
     monkeypatch.setattr(common, "naming_text", lambda analysis: "")
@@ -804,7 +878,7 @@ def test_more_than_was_agreed_to_is_asked_again(con, azure):
     ask(con, f"{HALL}, first.")
     llm(con)
     version(con, "mood", "v2")
-    with pytest.raises(ct.ConfigError, match="about 1 LLM analyses now, not 7"):
+    with pytest.raises(ct.ConfigError, match="about 1 LLM analysis now, not 7"):
         redo_requests.ask(con, ED, "llm", ALL, "mood", agreed=7)
     id_ = redo_requests.ask(con, ED, "llm", ALL, "mood", agreed=1)
     reply_id = builders.reply(con, builders.collection(con), 1, ENGINE)
@@ -1213,6 +1287,8 @@ def test_the_app_asks_about_the_past_and_answers(con, azure, monkeypatch):
     assert "They have been asked to be read again" in shown(at)
     at.session_state["cfg_section"] = "Analyses"
     at.run()
+    assert "1 LLM analysis" not in shown(at)
+    press(at, "Preview")
     assert "**1 LLM analysis** (1 earlier version)" in shown(at)
     press(at, "Run 1 LLM analysis")
     con.commit()
@@ -1243,3 +1319,143 @@ def test_the_app_asks_about_the_past_and_answers(con, azure, monkeypatch):
     press(at.run(), "Approve 2")
     con.commit()
     assert "2 LLM analyses approved" in shown(at) and llm(con) == 2
+
+
+def app(view, **state):
+    """A page of the app, unlocked."""
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    st.cache_data.clear()
+
+    def configuration():
+        from dashboard.views import configuration
+        configuration.render()
+
+    def pipeline():
+        from dashboard.views import pipeline
+        pipeline.render()
+    at = AppTest.from_function({"configuration": configuration, "pipeline": pipeline}[view], default_timeout=60)
+    for k, v in {"editor": "Sam", **state}.items():
+        at.session_state[k] = v
+    return at.run()
+
+
+def refused(at, label, why):
+    """Click the button as it was drawn: the page says why nothing was done."""
+    next(b for b in at.button if b.label.startswith(label)).click().run()
+    assert not at.exception and [why in e.value for e in at.error] == [True], [e.value for e in at.error]
+
+
+def test_a_click_approves_what_was_shown_or_nothing(con, azure, monkeypatch):
+    monkeypatch.setenv("admin_password", "secret")
+    id_, _ = brings_work(con, monkeypatch)
+    con.commit()
+    at = app("pipeline")
+    late = ask(con, "The glasshouse, later.")
+    con.execute("UPDATE marks SET waits = 1, request_id = ? WHERE answer_id = ?", (id_, the_answer(con, late)))
+    con.commit()
+    refused(at, "Approve 2 (", "It is about 3 LLM analyses now, not 2")
+    con.commit()
+    assert waits(con, id_) == 3 and not redo_requests.get(con, id_)["approved_at"]
+    dearer = {"cost": 1.0}
+    monkeypatch.setattr(redo_requests, "estimate", lambda con, numbers: (dearer["cost"], False))
+    at.run()
+    dearer["cost"] = 1.5
+    refused(at, "Approve 3 ($1.00)", "estimated cost is $1.50 now, not $1.00")
+    redo_requests.decline(con, ED, id_)
+    refused(at, "Approve 3 ($1.50)", "was declined on")                # the button is gone, not the answer to the click
+    con.commit()
+    assert llm(con) == 0
+
+
+def test_a_click_runs_the_preview_that_was_shown_or_nothing(con, azure, monkeypatch):
+    monkeypatch.setenv("admin_password", "secret")
+    ask(con, f"{HALL}, one.")
+    llm(con)
+    version(con, "mood", "v2")
+    con.commit()
+    previews, real = [], redo_requests.llm_preview
+    monkeypatch.setattr(redo_requests, "llm_preview", lambda *a: previews.append(1) or real(*a))
+    at = app("configuration", cfg_section="Analyses")
+    assert previews == []                                              # only when asked for
+    press(at, "Preview")
+    at.run()
+    assert len(previews) == 1
+    version(con, "mood", "v1")
+    ask(con, f"{HALL}, two.")
+    llm(con)
+    version(con, "mood", "v2")
+    con.commit()
+    refused(at, "Run 1 LLM analysis", "It is about 2 LLM analyses now, not 1")
+    con.commit()
+    assert one(con, "SELECT COUNT(*) FROM redo_requests") == 0
+    press(at, "Run 2 LLM analyses")
+    con.commit()
+    assert one(con, "SELECT agreed FROM redo_requests") == 2
+
+
+def test_a_click_applies_to_the_past_what_was_shown_or_nothing(con, azure, monkeypatch):
+    monkeypatch.setenv("admin_password", "secret")
+    ask(con, f"{HALL}, one.")
+    brand(con, MOSS, "competitor", ["mossbank"])
+    con.commit()
+    at = app("configuration")
+    assert "also those never made for these answers" in shown(at)
+    brand(con, FERNLEY, "competitor", ["fernley|one"])
+    con.commit()
+    refused(at, "Apply to the past", "has changed since it was shown")
+    redo_requests.ask(con, ED, "light", ALL)
+    refused(at, "Apply to the past", "asked for this already")
+    con.commit()
+    assert one(con, "SELECT COUNT(*) FROM redo_requests") == 1
+
+
+def test_a_click_tries_again_the_lines_that_were_shown_or_none(con, azure, monkeypatch):
+    monkeypatch.setenv("admin_password", "secret")
+    for i in range(3):
+        ask(con, f"{HALL}, {i}.")
+    llm(con)
+    ids = [r[0] for r in con.execute("SELECT id FROM jobs ORDER BY id")]
+
+    def fail(*some):
+        con.execute(f"UPDATE jobs SET status = 'failed', last_error = 'x' WHERE id IN ({','.join('?' * len(some))})", some)
+        con.commit()
+
+    def queued():
+        n = one(con, "SELECT COUNT(*) FROM jobs WHERE status = 'queued'")
+        con.commit()
+        return n
+    fail(ids[1])
+    at = app("pipeline")
+    fail(ids[0])
+    refused(at, "Try all 1 again", "What failed has changed since the list was shown")
+    assert queued() == 0
+    monkeypatch.setattr(redo_requests, "estimate", lambda con, numbers: (9.0, False))
+    refused(at, "Try all 2 again", "costs up to $18.00 now")
+    assert queued() == 0
+    rows = retries.failed(con)
+    with pytest.raises(ct.ConfigError, match="has changed"):           # a chosen line that is no longer there
+        con.execute("UPDATE jobs SET status = 'done' WHERE id = ?", (ids[0],))
+        retries.again_as_shown(con, ED, rows[:1])
+    fail(ids[2])
+    assert retries.again_as_shown(con, ED, [r for r in rows if r["id"] == ids[1]]) == {"analysis": 1}   # others may change
+    press(at.run(), "Try all 1 again")
+    assert queued() == 2
+
+
+def test_a_selection_is_of_the_lines_it_was_made_in(con, azure, monkeypatch):
+    """Streamlit keeps row numbers: with other lines it is another table, and the page says so."""
+    from dashboard.views import pipeline
+    monkeypatch.setenv("admin_password", "secret")
+    for i in range(2):
+        ask(con, f"{HALL}, {i}.")
+    llm(con)
+    con.execute("UPDATE jobs SET status = 'failed', last_error = 'x' WHERE id = (SELECT MAX(id) FROM jobs)")
+    con.commit()
+    at = app("pipeline")
+    table = at.session_state["failed_table"]
+    monkeypatch.setattr(pipeline, "_selected", lambda event: [0])
+    con.execute("UPDATE jobs SET status = 'failed', last_error = 'x'")
+    con.commit()
+    at.run()
+    assert at.session_state["failed_table"] != table and any("select again" in w.value for w in at.warning)

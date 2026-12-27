@@ -39,6 +39,10 @@ from storage.redo_requests import analyses
 from tasks import analyse
 
 
+BRINGS = ("LLM analyses that this brings, also those never made for these answers (of an analysis switched on since), "
+          "wait for a yes.")
+
+
 def counted(n, one, many):
     return f"{n:,} {one if n == 1 else many}"
 
@@ -83,7 +87,8 @@ def light_analysis(con, args, about):
     print(f"{counted(p['answers'], 'past answer', 'past answers')} read with earlier rules or settings, and "
           f"{counted(p['texts'], 'page text', 'page texts')} they were read with (other answers may share these)."
           + (f" Changed since: {', '.join(changed[:10])}{' …' if len(changed) > 10 else ''} ({len(changed)})."
-             if changed else ""))
+             if changed else "")
+          + (f" {BRINGS}" if p["answers"] else ""))
     if args.dry_run or not p["answers"]:
         return
     work(con, redo_requests.ask(con, args.editor, "light", about), "light")
@@ -102,7 +107,7 @@ def llm(con, args, about):
     if args.dry_run or not p["records"]:
         return None
     return "Analyse them?", lambda con: work(con, redo_requests.ask(
-        con, args.editor, "llm", about, d["name"], d["version"], p["records"]), "llm")
+        con, args.editor, "llm", about, d["name"], d["version"], p["records"], p["cost"]), "llm")
 
 
 def failed(con, args):
@@ -120,11 +125,11 @@ def failed(con, args):
           + (f"; trying again costs {retries.total(rows)}." if rows else "."))
     if args.dry_run or not rows:
         return None
-    return "Try them again?", lambda con: try_again(con, args.editor, [(r["what"], r["id"]) for r in rows])
+    return "Try them again?", lambda con: try_again(con, args.editor, rows, not args.lines)
 
 
-def try_again(con, editor, picked):
-    done = retries.again(con, editor, picked)
+def try_again(con, editor, rows, everything):
+    done = retries.again_as_shown(con, editor, rows, everything)
     print(f"Queued: {', '.join(f'{what} {n}' for what, n in done.items()) or 'nothing'}. The next ticks do the work.")
 
 

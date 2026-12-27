@@ -201,7 +201,9 @@ A request is about the answers of a range of days and of some prompts (default: 
 switched on for), and about the page texts these cite. What each reads again is in [database.md](database.md#requests).
 
 - **The preview** (`--dry-run`, or the form in the app) says how many records it is about: for `light` also which
-  settings changed since, for `llm` the number for each reason, the estimated cost and what is left of the month's limit.
+  settings changed since (it may also bring analyses never made for these answers, of an analysis switched on since),
+  for `llm`, in the app once asked for (Preview), the number for each reason, the estimated cost and what is left of
+  the month's limit.
   That of `extraction` reads everything and rolls back, so it takes as long as the request, and says what would differ
   and which LLM analyses would follow.
 - **Free work starts without a confirmation:** by command at once, from the app at the next tick, also while the
@@ -220,6 +222,11 @@ switched on for), and about the page texts these cite. What each reads again is 
   labels and rules.
 - **The cost** is the recorded average of that analysis, version and kind of record. A version that never ran uses the
   one before it, and the estimate says "about"; without a price for the model, or any earlier run, it is "unknown".
+- **What was shown is what is agreed to.** In the app a click counts for the number and the estimated cost, or the lines
+  of the failed work, that the page showed: if the number has changed since, the lines are others or the cost has gone
+  up, nothing is approved or queued, and the page says so and shows the new one.
+- **Errors.** A record that raises stays as it was and is counted ("met an error"); the others and the next requests go
+  on, and the tick ends as an error. Asking again tries it again.
 - **Stopped and repeated.** A request goes through its records in order of id and keeps the last one it did, with the
   work, so one that is killed goes on at the next tick. What is done carries the version that did it: asking twice does
   nothing twice. One request at a time, for at most `TICK["requests_s"]` per tick ([deployment.md](deployment.md#the-tick)).
