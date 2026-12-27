@@ -97,7 +97,7 @@ def test_a_tick_waits_on_nothing_with_a_transaction_open(kind, mode, world, tmp_
         con.commit()
         tick.tick(con, False)
         assert not tick.FAILED
-        assert con.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0]
+        assert con.execute("SELECT COUNT(*) FROM outputs").fetchone()[0]
     assert all(world.seen[k] for k in ("submit", "poll", "redirect", "robots", "page")), world.seen
     # conftest's no_transaction_while_waiting fails the test if any of these waits found a transaction open
 

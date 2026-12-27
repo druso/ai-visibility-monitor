@@ -25,7 +25,7 @@ export](#loading-an-older-export)).
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`), configuration tables, when the next collection opens (`schedule.py`), failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), export / restore. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables, when the next collection opens (`schedule.py`), failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -42,7 +42,7 @@ export](#loading-an-older-export)).
   | `config` | nothing |
   | `common` | `config` |
   | `connectors` | `common`, `config` |
-  | `storage` | `connectors` (each provider's unit, for costs), `config` |
+  | `storage` | `connectors` (each provider's unit, for costs), `llm` (an analysis's trigger and templates: `marks.py`), `config` |
   | `jobqueue` | `storage`, `config` |
   | `extraction.model` | nothing |
   | `extraction.parsers` | `extraction.model`, `common` (pure) |
@@ -92,7 +92,7 @@ export](#loading-an-older-export)).
   `analyses/<name>/report.yaml` only seed empty tables: editing a file changes nothing in a database that has rows.
   The rules of each file are there too, one function each (`…_problems()`, `read_…_file()`), used by the seed, the
   app's saves and [`check_config.py`](configuration.md#checking-the-folder): a new rule goes in that function, once. The
-  seed and a reader of a stored setting can't see an analysis's schema (`storage` doesn't import `llm`): the callers
+  seed and a reader of a stored setting can't see an analysis's schema (`config_tables.py` doesn't import `llm`): the callers
   that can pass its fields in.
   The app downloads the tables in those formats, to commit as the seed. A reworded prompt is a new row, never an edit.
   The Docker image holds no configuration folder ([configuration.md](configuration.md)): an instance builds `FROM`
@@ -101,7 +101,7 @@ export](#loading-an-older-export)).
   that reads: the brands, the labels, the declared site types or the page words. New records are read with it, past ones
   stay ([Light analysis](#light-analysis)). The dashboard writes only configuration tables (through `config_tables`,
   after `common.editor_form()`), confirmed false matches (`storage/false_matches.py`, logged) and, on the Pipeline page,
-  queues failed work again (`storage/retries.py`, logged); backfills and the retried work are the tick's.
+  queues failed work again (`storage/retries.py`, logged); the retried work is the tick's.
 - **Secrets** come from the service's variables when hosted and, locally, from the environment, the instance's `.env`,
   then the checkout's `.env` (`config.secret()`; [configuration.md](configuration.md#secrets); list in
   `.env.example`). Never print or commit them.
@@ -113,7 +113,7 @@ export](#loading-an-older-export)).
   `config.DB_PATH`, created if missing. `DATABASE_URL=` (empty) forces SQLite. The data folder is the instance folder's
   `data/` when `GEO_CONFIG_DIR` names one, else the checkout's `data/`; `GEO_DATA_DIR` / `GEO_DB` override the data
   folder and the SQLite path ([configuration.md](configuration.md#several-instances-on-one-checkout)).
-- **SQL both accept:** `?` placeholders, `ON CONFLICT`, `RETURNING`, `md5()` (registered on SQLite). No `INSERT OR
+- **SQL both accept:** `?` placeholders, `ON CONFLICT`, `RETURNING`. No `INSERT OR
   IGNORE`, no `lastrowid`, no SQLite date functions (compute dates in Python).
 - **Never `INSERT OR REPLACE`:** it deletes and re-inserts, giving a new id and breaking references. Upsert with `ON
   CONFLICT … DO UPDATE … RETURNING id`.
@@ -306,14 +306,16 @@ stores an `Answer` and knows no provider.
 `jobqueue.py`, table `jobs`; tasks register themselves from `tasks/`, their rules in `config.TASKS` (documented
 there). The module docstring describes the cycle; the rules a task must respect:
 
-- **Jobs are unique per (task, `item_key`, version).** A task's `version(con)` may return several current versions
-  (the LLM tasks: one per analysis); queued jobs of an old version are skipped *before* items are listed.
-- **Sweeps** list the items that qualify and have no job; filter with `jobqueue.not_queued()` (skipped jobs don't
-  count, though a skipped job of the same version still holds its key: only a backfill queues it again). Follow-ups need no hook: each sweep reads what other tasks produced. Analysis names are SQL literals in the
-  sweep: `llm.definitions.NAME` keeps them `[a-z0-9_]`. The sweeps' correlated SQL is fine at today's volume; check
-  the Postgres plans when it grows.
-- **A failed job stays failed** until its version changes, a backfill or a retry by hand
-  (`storage/retries.py`: the same row, attempts starting over; [llm_analysis.md](llm_analysis.md#backfills-and-retries)).
+- **Jobs are unique per (task, `item_key`, version).** A task's `version(con)` may return several versions (the LLM
+  tasks: those of their queued jobs, worked next to each other). Queued jobs the task no longer wants (`wanted=`; by
+  default those of another version) are skipped *before* items are listed, and never claimed in between.
+- **Sweeps** return the (item key, version) pairs that are due; `enqueue()` adds those without a job, and queues a
+  skipped one again. Follow-ups need no hook: each sweep reads what other tasks produced (the LLM tasks: the marks that
+  are due, view `mark_states`).
+- **A failed job stays failed** until a retry by hand (`storage/retries.py`: the same row, its attempts and its age
+  starting over; [llm_analysis.md](llm_analysis.md#retries-and-versions-set-by-hand)).
+- **Two processes may work the queue at once.** Claims don't overlap, and a batch collected by both counts once:
+  `poll()` goes over its jobs with `jobqueue.still_waiting()`.
 - **Claims:** `running` + `locked_until` (now + `TICK["lease_s"]`) + an attempt counted; `FOR UPDATE SKIP LOCKED` on
   Postgres. A job left `running` by a tick that died is queued again, after its `backoff_s`, once its lock
   expires (at the start of `work()`).
@@ -518,7 +520,8 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
     Overview).
   - The base set is the metric's own: the chosen provider, engines and prompt groups; every prompt asked for
     `ai_answer_rate`, the non-branded ones as seen from the chosen brand for the others, and for `headline_rate` only
-    those the analysis was on for by the collection's date (`prompt_analyses.since`). Prompts switched off since count:
+    those the analysis was on for by the collection's date
+    (`config_tables.switched_on_since()`, from the change log). Prompts switched off since count:
     their answers are in the figures.
   - In a collection, a prompt was asked whatever came back; an engine was there if at least one of its answers came
     back, so one that failed for a whole collection is reported and one failed answer isn't.

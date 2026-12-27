@@ -50,18 +50,6 @@ CREATE TABLE IF NOT EXISTS annotations (
     text        TEXT NOT NULL
 );
 
--- Backfills of an analysis requested in the app; the tick queues them and sets done_at.
-CREATE TABLE IF NOT EXISTS analysis_backfills (
-    id           INTEGER PRIMARY KEY,
-    analysis     TEXT NOT NULL,
-    prompt_ids   TEXT,                 -- JSON list; NULL = the prompts that have the analysis switched on
-    date_from    TEXT,                 -- collections on or after it; NULL = all
-    requested_at TEXT NOT NULL,
-    editor       TEXT,
-    done_at      TEXT,
-    n_queued     INTEGER
-);
-
 -- Every configuration change made in the app (or by a seed): who, when, which row, before and after (JSON).
 CREATE TABLE IF NOT EXISTS config_changes (
     id          INTEGER PRIMARY KEY,
@@ -476,8 +464,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS answers_fts USING fts5(
 CREATE TABLE IF NOT EXISTS jobs (
     id            INTEGER PRIMARY KEY,
     task          TEXT NOT NULL,         -- analyse_answer | analyse_page | fetch_page
-    item_key      TEXT NOT NULL,         -- what the job is about, e.g. <analysis>:<answer id>:<md5(answer_md)[:16]>
-    version       TEXT NOT NULL,         -- the task's (LLM: the analysis's) version; a new one can make items eligible again
+    item_key      TEXT NOT NULL,         -- what the job is about: LLM tasks, marks.id; fetch_page, <page id>:<due date>
+    version       TEXT NOT NULL,         -- the task's (LLM: the analysis's) version
     status        TEXT NOT NULL DEFAULT 'queued',   -- queued | running | waiting | done | failed | skipped
     run_after     TEXT,                  -- not before this (retry backoff); UTC ISO 8601
     attempts      INTEGER NOT NULL DEFAULT 0,
@@ -486,6 +474,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     locked_until  TEXT,                  -- while running
     external_id   TEXT,                  -- while waiting and after: e.g. the Azure batch id
     model         TEXT,                  -- LLM tasks: deployment used by the latest attempt
+    light_version TEXT,                  -- LLM tasks: the light analysis the latest request was filled from
+    input_hash    TEXT,                  -- LLM tasks: of what it was filled with (storage/marks.py, input_hash())
     output        TEXT,                  -- the result as JSON, for tasks that keep one
     input_tokens  INTEGER NOT NULL DEFAULT 0,   -- LLM tasks, summed over attempts
     output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -516,6 +506,7 @@ CREATE TABLE IF NOT EXISTS llm_batches (
     n_jobs         INTEGER NOT NULL,
     submitted_at   TEXT NOT NULL,
     status         TEXT NOT NULL,       -- Azure's: validating | in_progress | finalizing | completed | failed | expired | cancelled
+                                        -- ours: gone | no room (tasks/llm.py, ENDED)
     polled_at      TEXT,
     finished_at    TEXT,
     request_counts TEXT,                -- JSON: total, completed, failed
@@ -526,57 +517,91 @@ CREATE TABLE IF NOT EXISTS llm_batches (
 
 -- LLM analysis (tasks/analyse.py; definitions in analyses/<name>/, docs/llm_analysis.md) ----------
 
--- Every version of every analysis definition, loaded from analyses/<name>/ (rebuild.py analyses) or saved by the app;
--- is_current marks the one the sweep uses (one per name).
+-- Every version of every analysis definition, loaded from analyses/<name>/ (rebuild.py analyses) or saved by the app.
+-- The one made current last is the current one (current_analyses): new records want it, and its outputs count first.
 CREATE TABLE IF NOT EXISTS analyses (
-    name        TEXT NOT NULL,
-    version     TEXT NOT NULL,         -- hash of config + prompt + schema (llm.definitions.version())
-    is_current  INTEGER NOT NULL DEFAULT 0,
-    config      TEXT NOT NULL,         -- analysis.yaml as JSON
-    prompt      TEXT NOT NULL,
-    schema      TEXT NOT NULL,         -- JSON, with its {{placeholders}}
-    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (name, version)
+    name          TEXT NOT NULL,
+    version       TEXT NOT NULL,         -- hash of config + prompt + schema (llm.definitions.version())
+    current_since TEXT NOT NULL,         -- made current last at: UTC ISO 8601, always with microseconds
+    config        TEXT NOT NULL,         -- analysis.yaml as JSON
+    prompt        TEXT NOT NULL,
+    schema        TEXT NOT NULL,         -- JSON, with its {{placeholders}}
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (name, version),
+    UNIQUE (name, current_since)
 );
 
--- Which analyses run for which prompt, from the day each was switched on (forward only; --backfill for the past).
+-- Which analyses run for which prompt: on what is collected from the switch on. Its date is in the change log.
 CREATE TABLE IF NOT EXISTS prompt_analyses (
     prompt_id   INTEGER NOT NULL REFERENCES prompts(id) ON DELETE CASCADE,
     analysis    TEXT NOT NULL,         -- analyses.name
-    since       TEXT NOT NULL,         -- UTC date switched on: answers of collections on or after it are analysed
     PRIMARY KEY (prompt_id, analysis)
 );
 
--- One validated reply per analysis x item (an answer, or a page text). A re-analysis replaces the row.
-CREATE TABLE IF NOT EXISTS analysis_results (
+-- What was asked again for past records: which of them, by whom, what it was estimated to cost, and whether it was
+-- approved. Refused: done_at without approved_at.
+CREATE TABLE IF NOT EXISTS redo_requests (
     id           INTEGER PRIMARY KEY,
-    analysis     TEXT NOT NULL,
-    version      TEXT NOT NULL,        -- analyses.version that produced it
-    item_type    TEXT NOT NULL,        -- answer | page
-    answer_id    INTEGER REFERENCES answers(id) ON DELETE CASCADE,       -- answer
-    text_id      INTEGER REFERENCES page_texts(id) ON DELETE CASCADE,   -- page
-    job_id       INTEGER NOT NULL REFERENCES jobs(id),
-    model        TEXT NOT NULL,
-    status       TEXT NOT NULL,        -- ok | false_match (every trigger brand found is a false match: not in figures)
-    output       TEXT NOT NULL,        -- the validated JSON
-    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE (analysis, answer_id),
-    UNIQUE (analysis, text_id)
+    kind         TEXT NOT NULL CHECK (kind IN ('extraction', 'light', 'llm')),
+    date_from    TEXT,                 -- collections on or after it; NULL = all
+    date_to      TEXT,                 -- on or before it; NULL = all
+    analysis     TEXT,                 -- llm: analyses.name
+    version      TEXT,                 -- llm: the version wanted
+    scope        TEXT,                 -- which records of these collections
+    editor       TEXT NOT NULL,
+    requested_at TEXT NOT NULL,        -- UTC ISO 8601, like the two below
+    approved_at  TEXT,
+    done_at      TEXT,
+    counts       TEXT,                 -- JSON
+    est_cost     REAL                  -- USD
 );
 
--- analysis_results.output flattened (llm/flatten.py): what the dashboard reads.
+-- Which record needs which analysis, and in which version (storage/marks.py): one per analysis x answer or page text.
+-- A record no longer needed keeps its mark and its outputs, out of every figure.
+CREATE TABLE IF NOT EXISTS marks (
+    id             INTEGER PRIMARY KEY,
+    analysis       TEXT NOT NULL,      -- analyses.name
+    answer_id      INTEGER REFERENCES answers(id) ON DELETE CASCADE,
+    text_id        INTEGER REFERENCES page_texts(id) ON DELETE CASCADE,
+    needed         INTEGER NOT NULL,   -- 1: the record counts and the wanted version's trigger selects it
+    wanted_version TEXT NOT NULL,      -- analyses.version the queue makes
+    pinned_version TEXT,               -- set by hand: the version whose output counts
+    request_id     INTEGER REFERENCES redo_requests(id),   -- of a past record: what asked for it
+    collection_id  INTEGER NOT NULL,   -- the latest collection (its id) that asked for it: only a later one asks again
+    UNIQUE (analysis, answer_id),
+    UNIQUE (analysis, text_id),
+    CHECK ((answer_id IS NULL) <> (text_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS ix_marks_answer ON marks(answer_id);
+CREATE INDEX IF NOT EXISTS ix_marks_text ON marks(text_id);
+
+-- One validated reply per mark x version; the same version made again replaces it.
+CREATE TABLE IF NOT EXISTS outputs (
+    id            INTEGER PRIMARY KEY,
+    mark_id       INTEGER NOT NULL REFERENCES marks(id) ON DELETE CASCADE,
+    version       TEXT NOT NULL,       -- analyses.version that made it
+    light_version TEXT NOT NULL,       -- the light analysis it was made from
+    input_hash    TEXT NOT NULL,       -- of what its request was filled with (storage/marks.py, input_hash())
+    out_of_step   INTEGER NOT NULL DEFAULT 0,   -- 1: the record gives something else now
+    job_id        INTEGER NOT NULL REFERENCES jobs(id),
+    model         TEXT NOT NULL,
+    output        TEXT NOT NULL,       -- the validated JSON
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (mark_id, version)
+);
+
+-- outputs.output flattened (llm/flatten.py): what the dashboard reads.
 CREATE TABLE IF NOT EXISTS analysis_fields (
-    result_id   INTEGER NOT NULL REFERENCES analysis_results(id) ON DELETE CASCADE,
+    output_id   INTEGER NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
     record      TEXT NOT NULL,         -- top-level field of a list or object; '' for a top-level scalar
     position    INTEGER NOT NULL,      -- index (1…) in a top-level list of objects, else 0
     field       TEXT NOT NULL,         -- path inside the record, dots between levels
     n           INTEGER NOT NULL,      -- index (1…) in a list of scalars, else 0
     value       TEXT,
-    PRIMARY KEY (result_id, record, position, field, n)
+    PRIMARY KEY (output_id, record, position, field, n)
 );
 
 -- Indexes for the dashboard's queries (dashboard/queries/)
-CREATE INDEX IF NOT EXISTS ix_analysis_results_lookup ON analysis_results(analysis, item_type, status);
 CREATE INDEX IF NOT EXISTS ix_mentions_brand ON mentions(brand_id);
 
 -- The version of this schema the database has (storage/db.py, SCHEMA_VERSION): one row, written after the rest.
@@ -585,6 +610,10 @@ CREATE TABLE IF NOT EXISTS schema_version (
 );
 
 -- The views, dropped in the order they depend on each other.
+DROP VIEW IF EXISTS mark_states;
+DROP VIEW IF EXISTS current_outputs;
+DROP VIEW IF EXISTS mark_outputs;
+DROP VIEW IF EXISTS current_analyses;
 DROP VIEW IF EXISTS source_details;
 DROP VIEW IF EXISTS current_answers;
 
@@ -616,3 +645,51 @@ LEFT JOIN answer_sites w ON w.answer_id = s.answer_id AND w.domain = p.domain
 LEFT JOIN domain_types t ON t.type = w.site_type
 LEFT JOIN brands b ON b.id = w.brand_id
 LEFT JOIN source_light l ON l.source_id = s.id;
+
+-- Each analysis's current version: the one made current last.
+CREATE VIEW current_analyses AS
+SELECT a.name, a.version, a.current_since, a.config, a.prompt, a.schema, a.created_at
+FROM analyses a
+WHERE NOT EXISTS (SELECT 1 FROM analyses b WHERE b.name = a.name AND b.current_since > a.current_since);
+
+-- Per mark that has any, the output that would count: the pinned version's, else that of the version made current last.
+CREATE VIEW mark_outputs AS
+SELECT o.id AS output_id, o.mark_id, m.analysis, m.answer_id, m.text_id, m.needed, m.wanted_version, m.pinned_version,
+       o.version, o.light_version, o.out_of_step, o.job_id, o.model, o.output, o.created_at
+FROM marks m
+JOIN outputs o ON o.id = COALESCE(
+    (SELECT x.id FROM outputs x WHERE x.mark_id = m.id AND x.version = m.pinned_version),
+    (SELECT x.id FROM outputs x JOIN analyses v ON v.name = m.analysis AND v.version = x.version
+     WHERE x.mark_id = m.id ORDER BY v.current_since DESC LIMIT 1));
+
+-- The outputs that count, one per mark still needed: what the figures read.
+CREATE VIEW current_outputs AS
+SELECT output_id, mark_id, analysis, answer_id, text_id, wanted_version, pinned_version, version, light_version,
+       out_of_step, job_id, model, output, created_at
+FROM mark_outputs
+WHERE needed = 1;
+
+-- How far each mark is, for the queue, the captions, Data quality, the Pipeline page and the retries. state: of the
+-- version wanted; one made again by hand that failed is failed, and its earlier output still counts. output_id, version
+-- out_of_step and other_version (1: not the one wanted): of the output that counts, if any. It is found as mark_outputs
+-- finds it, not through that view: Postgres may join the two row by row when it has no statistics (after a load).
+CREATE VIEW mark_states AS
+SELECT m.id AS mark_id, m.analysis, m.answer_id, m.text_id, m.needed, m.wanted_version, m.pinned_version, m.request_id,
+       CASE WHEN m.needed = 0 THEN 'not needed'
+            WHEN j.status IN ('queued', 'running', 'waiting') THEN 'under way'
+            WHEN j.status = 'failed' THEN 'failed'
+            WHEN w.id IS NOT NULL THEN 'done'
+            WHEN r.id IS NOT NULL AND r.approved_at IS NULL AND r.done_at IS NULL THEN 'waiting for OK'
+            WHEN r.id IS NOT NULL AND r.approved_at IS NULL THEN 'declined'
+            ELSE 'due' END AS state,
+       j.id AS job_id, j.status AS job_status, j.last_error AS reason, c.id AS output_id, c.version, c.out_of_step,
+       CASE WHEN c.version <> m.wanted_version THEN 1 ELSE 0 END AS other_version
+FROM marks m
+LEFT JOIN jobs j ON j.task = CASE WHEN m.answer_id IS NULL THEN 'analyse_page' ELSE 'analyse_answer' END
+                AND j.item_key = CAST(m.id AS TEXT) AND j.version = m.wanted_version
+LEFT JOIN outputs w ON w.mark_id = m.id AND w.version = m.wanted_version
+LEFT JOIN outputs c ON m.needed = 1 AND c.id = COALESCE(
+    (SELECT x.id FROM outputs x WHERE x.mark_id = m.id AND x.version = m.pinned_version),
+    (SELECT x.id FROM outputs x JOIN analyses v ON v.name = m.analysis AND v.version = x.version
+     WHERE x.mark_id = m.id ORDER BY v.current_since DESC LIMIT 1))
+LEFT JOIN redo_requests r ON r.id = m.request_id;

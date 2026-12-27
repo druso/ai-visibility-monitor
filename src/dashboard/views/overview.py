@@ -83,11 +83,11 @@ def render(f):
     elif analysis:
         head = c.q(m.report, analysis)["headline"]
         cov = c.q(m.coverage, f, analysis)
-        waiting = cov["eligible"] - cov["ok"]
+        missing = cov["needed"] - cov["analysed"]
         c.kpi(tiles[3], "headline_rate", _one(c.q_compare("headline_rate", f, analysis=analysis)),
               label=f"{head.get('label', 'Headline rate')}*",
-              note=f"of {cov['eligible']} answers{c.naming_text(analysis)}"
-                   + (f" ({waiting} waiting for the LLM)" if waiting > 0 else ""))
+              note=f"of {cov['needed']} answers{c.naming_text(analysis)}"
+                   + (f" ({missing} not analysed yet)" if missing else ""))
     else:
         tiles[3].info("No analysis has a headline (Configuration › Analyses).")
     fetched = c.q(qs.fetched, f)

@@ -61,7 +61,8 @@ def test_both_schemas_define_the_same():
     assert differences(LITE, PG) == []
     tables, indexes, views = parse(LITE)
     assert len(tables) == LITE.count("CREATE TABLE") and len(indexes) == LITE.count("INDEX IF NOT EXISTS")
-    assert views == ["current_answers", "source_details"]
+    assert views == ["current_answers", "source_details", "current_analyses", "mark_outputs", "current_outputs",
+                     "mark_states"]
 
 
 @pytest.mark.parametrize("written, instead", [
@@ -79,7 +80,7 @@ def test_a_difference_between_the_schemas_is_found(written, instead):
     assert written in PG and len(differences(LITE, PG.replace(written, instead, 1))) == 1
 
 
-@pytest.mark.parametrize("name", ["current_answers", "source_details"])
+@pytest.mark.parametrize("name", parse(LITE)[2])
 def test_a_view_is_the_same_sql_in_both(name):
     def view(sql):
         return " ".join(sql.split(f"CREATE VIEW {name} AS", 1)[1].split(";", 1)[0].split())
@@ -99,7 +100,7 @@ def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", s) for s in (LITE, PG))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (7, "fe7b465f7c73")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (8, "24c8419e68fc")
 
 
 def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():
@@ -146,7 +147,7 @@ def test_an_older_image_leaves_a_newer_database_alone(con, capsys):
 
 
 @pytest.mark.parametrize("version, table", [(None, "responses"), (4, "responses"), (5, "responses"),
-                                            (6, "confirmed_false_matches")])
+                                            (6, "confirmed_false_matches"), (7, "analysis_backfills")])
 def test_a_database_of_an_earlier_release_is_refused_with_the_way_out(con, version, table):
     """Known by a table that every earlier release had, whatever its version says."""
     con.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")

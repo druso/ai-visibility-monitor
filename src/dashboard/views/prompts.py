@@ -79,7 +79,7 @@ def show_answer(f, d, title):
                 st.markdown(f"{x['rank']}. [{x['domain']}]({x['url']}) {x['title'] or ''}"
                             + (" ★" if x["url"] in cited else ""))
     for r in d["results"]:
-        with st.expander(f"LLM analysis `{r['analysis']}` ({r['status']}, {r['model']})"):
+        with st.expander(f"LLM analysis `{r['analysis']}` ({r['model']}{c.output_note(r)})"):
             c.not_evaluated(False)
             st.json(r["output"], expanded=1)
 

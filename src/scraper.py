@@ -114,7 +114,7 @@ def print_versions(con, ref):
     for v in vs:
         brands = [r[0] for r in con.execute("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id "
                                             "WHERE m.text_id = ? ORDER BY m.first_pos", (v["id"],))]
-        analysed = [r[0] for r in con.execute("SELECT DISTINCT analysis FROM analysis_results WHERE text_id = ?",
+        analysed = [r[0] for r in con.execute("SELECT analysis FROM mark_outputs WHERE text_id = ? ORDER BY 1",
                                               (v["id"],))]
         print(f"\nVersion {v['id']}{' (current)' if v['id'] == p['current_text_id'] else ''}: {v['fetched_at']}, "
               f"{v['route']}, {v['word_count']} words; brands {brands or 'none'}; analysed by {analysed or 'none'}")

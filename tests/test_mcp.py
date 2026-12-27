@@ -209,9 +209,9 @@ def cut_path(tmp_path_factory):
         page = builders.page(con, url, text)
         for r in cited_by:
             builders.source(con, r, page)
-    result = con.execute("SELECT id FROM analysis_results WHERE answer_id = ?",
+    output = con.execute("SELECT output_id FROM current_outputs WHERE answer_id = ?",
                          (ids["Visit the Orchard"],)).fetchone()[0]
-    builders.result_fields(con, result, [("missed_brands", 0, "", i, b) for i, b in enumerate(
+    builders.fields(con, output, [("missed_brands", 0, "", i, b) for i, b in enumerate(
         ("Bramble Hollow", "Garden Zeta", "Oak Pavilion"), 1)])
     con.commit()
     con.close()

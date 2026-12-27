@@ -135,7 +135,7 @@ def store(con, page, out, setup=None):
                 if target["current_text_id"]:
                     # The page it points to is already fetched: done. Another version of a dynamic page fetched
                     # minutes later would only queue a second analysis of near-identical text.
-                    light.page(con, target["id"], setup)
+                    light.page(con, target["id"], setup, new=True)
                     return
         ex = out["extracted"]
         row = con.execute("SELECT id FROM page_texts WHERE page_id = ? AND content_hash = ?",
@@ -157,7 +157,7 @@ def store(con, page, out, setup=None):
         con.execute("UPDATE pages SET status = 'ok', route = ?, http_status = ?, last_fetched = ?, next_fetch = NULL, "
                     "attempts = 0, last_error = NULL, current_text_id = ? WHERE id = ?",
                     (out["route"], out["http_status"], ts, text_id, target["id"]))
-        light.page(con, target["id"], setup)   # and the pages that are aliases of it (this one included)
+        light.page(con, target["id"], setup, new=True)   # and the pages that are aliases of it (this one included)
         if out["tried"][:1] == ["direct"] and out["route"] != "direct":
             learn_route(con, domain, out["route"])
     elif status in ("blocked", "failed"):
@@ -223,7 +223,7 @@ def reextract(con, everything=False, dry_run=False, batch=50):
             counts["no longer thin"] += 1
         elif ex["word_count"] < min_words <= v["word_count"]:
             counts["now thin"] += 1
-        if con.execute("SELECT 1 FROM analysis_results WHERE text_id = ?", (vid,)).fetchone():
+        if con.execute("SELECT 1 FROM mark_outputs WHERE text_id = ?", (vid,)).fetchone():
             counts["changed with an LLM analysis of the old text"] += 1
         con.execute("UPDATE page_texts SET content_hash = ?, title = ?, description = ?, site_name = ?, lang = ?, "
                     "published = ?, modified = ?, word_count = ?, text_md = ?, links = ?, meta_types = ?, "
@@ -293,12 +293,12 @@ def scatter(rows):
     return out
 
 
-def sweep(con, version, reanalyse):
-    """Due pages without a job of this scraper version. Only this version's jobs count, so a job failed by a bug
-    is queued again once VERSION is bumped with the fix."""
+def sweep(con):
+    """The jobs of the due pages that have none of this scraper version. Only this version's jobs count, so a job failed
+    by a bug is queued again once VERSION is bumped with the fix."""
     queued = {r["item_key"] for r in con.execute(
-        "SELECT item_key FROM jobs WHERE task = ? AND version = ? AND status != 'skipped'", (TASK, version))}
-    return [r["key"] for r in scatter(scrape_list(con)) if r["key"] not in queued]
+        "SELECT item_key FROM jobs WHERE task = ? AND version = ? AND status != 'skipped'", (TASK, VERSION))}
+    return [(r["key"], VERSION) for r in scatter(scrape_list(con)) if r["key"] not in queued]
 
 
 def oxylabs_allowance():

@@ -27,7 +27,6 @@ def seed(con):
     LISTED. Every page but PLAIN is fetched and names Orchard Hall."""
     db.seed(con)
     analyse.sync_definitions(con)
-    con.execute("UPDATE prompt_analyses SET since = '2026-01-01'")
     naming = config_tables.prompts_naming(con)
     prompt = next(number for i, number in con.execute(
         "SELECT p.id, p.number FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "
@@ -49,9 +48,8 @@ def seed(con):
             cited = None if role is None else int(role == "cited")
             builders.source(con, rid, pages[domain], role, marked=cited, linked=cited)
         builders.organic(con, rid, 1, "organic.example")
-    job = builders.job(con, "other", status="done")
     for vid in versions.values():
-        builders.result(con, "orchard_hall", job, text_id=vid)
+        builders.output(con, "orchard_hall", text_id=vid)
     con.commit()
     return Seeded(con, answers, pages, versions)
 
@@ -97,7 +95,8 @@ def test_the_examples_count_the_role_asked_for(db_):
 def test_the_page_analyses_are_of_cited_pages(db_):
     sql, params = analyses.items_sql(F, "orchard_hall", "page", None, 0)
     assert [r["item_id"] for r in db_.con.execute(sql, params).fetchall()] == [db_.versions[CITED]]
-    assert analyses.page_coverage(db_.con, F, "orchard_hall") == {"analysed": 1, "eligible": 1}
+    assert analyses.page_coverage(db_.con, F, "orchard_hall") == {
+        "needed": 1, "analysed": 1, "states": {"done": 1}, "other_version": 0, "out_of_step": 0}
 
 
 def test_the_search_page_compares_with_cited_pages(db_):
@@ -140,13 +139,9 @@ def test_labels_and_thin_pages_count_the_answers_citing_them(db_, monkeypatch):
     assert thin == {f"https://{d}/gardens": n for d, n in ((CITED, 1), (LISTED, 0), (UNKNOWN, 0))}
 
 
-def test_only_cited_pages_are_fetched_and_analysed(db_):
+def test_only_cited_pages_are_fetched(db_):
     con = db_.con
     assert {r["domain"] for r in fetch_page.scrape_list(con, due_only=False)} == {CITED, PLAIN}
-    d = analyse.definition(con, "orchard_hall")
-    key = [(f"orchard_hall:{db_.pages[CITED]}:{db_.versions[CITED]}", d["version"])]
-    assert analyse.items(con, "page", d, False) == key
-    assert analyse.backfill_items(con, "page", d) == {"new": [], "failed": [], "older": [key[0][0]]}   # its result: old
 
 
 def test_an_answer_shows_each_role_under_its_own_label(tmp_path, monkeypatch):

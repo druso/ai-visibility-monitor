@@ -28,9 +28,15 @@ def con(request, tmp_path):
     with database(request.param, tmp_path / "t.db") as c:
         db.seed(c)
         analyse.sync_definitions(c)
-        c.execute("UPDATE prompt_analyses SET since = '2026-01-01'")
         c.commit()
         yield c
+
+
+def switched_on(con, date, number=None):
+    """The analyses of the prompt (all of them without a number) were switched on that day."""
+    con.execute("INSERT INTO config_changes (at, editor, table_name, key, new) SELECT ?, 'tester', 'prompt_analyses', "
+                "CAST(a.prompt_id AS TEXT) || ':' || a.analysis, '{}' FROM prompt_analyses a JOIN prompts p "
+                "ON p.id = a.prompt_id WHERE p.number = COALESCE(?, p.number)", (f"{date}T09:00:00+00:00", number))
 
 
 def collect(con, date, prompts=STEADY, answers=None, **more):
@@ -162,11 +168,10 @@ def test_a_new_branded_prompt_shows_where_branded_prompts_count(con):
 def test_an_analysis_switched_on_midway_shows_for_the_headline_only(con):
     for date in DATES:
         collect(con, date)
-    con.execute("UPDATE prompt_analyses SET since = ? WHERE prompt_id = (SELECT id FROM prompts WHERE number = 2)",
-                (DATES[2],))                                # the collection of that day included
+    switched_on(con, DATES[2], 2)                           # the collection of that day included
     assert changes(con, "headline_rate") == only_prompts(4, p2=2)
     assert [k for k in m.METRICS if changes(con, k)] == ["headline_rate"]
-    con.execute("UPDATE prompt_analyses SET since = ?", (DATES[2],))
+    switched_on(con, DATES[2])
     assert changes(con, "headline_rate") is None            # nothing analysed in the previous window: no comparison
 
 
@@ -260,8 +265,7 @@ def test_the_overview_says_it_under_the_tiles_and_the_table(con, tmp_path, monke
     everywhere = definitions.setup_text(changes(con), "visibility")
     assert lines(tmp_path, monkeypatch) == [everywhere] * 2                    # the tiles', then the table's
     ask(8)                                                                     # names Orchard Hall
-    con.execute("UPDATE prompt_analyses SET since = ? WHERE prompt_id = (SELECT id FROM prompts WHERE number = 2)",
-                (DATES[2],))
+    switched_on(con, DATES[2], 2)
     con.commit()
     label = m.report(con, config_tables.main_analysis(con))["headline"]["label"]
     assert lines(tmp_path, monkeypatch) == [

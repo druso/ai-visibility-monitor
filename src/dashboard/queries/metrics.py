@@ -17,6 +17,7 @@ A brand's kind and a site's type are the record's own: what they were when the a
 base of every share of answers citing something."""
 import inspect
 import json
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 
@@ -26,7 +27,8 @@ import config
 from common import urls
 from dashboard import stats
 from dashboard.queries import frame
-from storage import config_tables, false_matches, health
+from llm.triggers import trigger_brands
+from storage import config_tables, health, marks
 
 US = "Our brands"                      # the row standing for all our brands as one
 OUR_OTHER_BRANDS = "our_other_brands"  # under one brand, the owner of our other brands' sites (site_owner())
@@ -199,22 +201,22 @@ def false_match_source(con):
     """(analysis, its false_match_field) of the main analysis (config_tables.main_analysis), or None: only the main
     analysis's flags are alerts, so a second analysis of the same items doubles none."""
     name = config_tables.main_analysis(con)
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone()
+    row = con.execute("SELECT config FROM current_analyses WHERE name = ?", (name,)).fetchone()
     fm = json.loads(row[0]).get("false_match_field") if row else None
     return (name, fm) if fm else None
 
 
 def flagged_false_matches(con, f, start=None):
     """{(answer id, brand name)}: brands the main analysis listed in its false_match_field for an answer of the
-    base set: the alerts to review on Data quality."""
+    base set, one that no longer needs the analysis too: the alerts to review on Data quality."""
     source = false_match_source(con)
     if not source:
         return set()
     sql, params = base_sql(f, None, start=start)
     rows = con.execute(
-        f"SELECT ar.answer_id, af.value FROM analysis_results ar JOIN analysis_fields af ON af.result_id = ar.id "
-        f"WHERE ar.item_type = 'answer' AND ar.analysis = ? AND af.record = ? "
-        f"AND ar.answer_id IN (SELECT answer_id FROM ({sql}) b)", [*source, *params]).fetchall()
+        "SELECT o.answer_id, af.value FROM mark_outputs o JOIN analysis_fields af ON af.output_id = o.output_id "
+        f"WHERE o.analysis = ? AND af.record = ? AND o.answer_id IN (SELECT answer_id FROM ({sql}) b)",
+        [*source, *params]).fetchall()
     renamed = config_tables.renamed_brands(con)
     return {(r[0], renamed.get(r[1], r[1])) for r in rows}
 
@@ -399,8 +401,8 @@ def share_of_voice(con, f, by=(), brands=None):
 
 def analysis_about(con, analysis):
     """The brands an analysis is about (its trigger brands); [] = any (`trigger: always`)."""
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
-    return false_matches.trigger_brands(json.loads(row[0])) if row else []
+    row = con.execute("SELECT config FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
+    return trigger_brands(json.loads(row[0])["trigger"]) if row else []
 
 
 def analysis_applies(con, f, analysis):
@@ -416,56 +418,53 @@ def report(con, analysis):
     return config_tables.checked_setting(con, f"report.{analysis}")
 
 
-def _analysed(con, f, analysis, branded=0):
-    """The base set's answers with this analysis's result: answer_id, status."""
-    sql, params = base_sql(f, branded)
-    return frame(con, "SELECT ar.answer_id, ar.status FROM analysis_results ar WHERE ar.analysis = ? "
-                      f"AND ar.item_type = 'answer' AND ar.answer_id IN (SELECT answer_id FROM ({sql}) b)",
-                 [analysis, *params])
+def _in_figures(con, f, analysis, branded, where="", params=()):
+    """The base set's answers that need the analysis and have an output, those that meet `where` on it (alias o)."""
+    sql, base = base_sql(f, branded)
+    return {r[0] for r in con.execute(
+        f"SELECT o.answer_id FROM current_outputs o WHERE o.analysis = ? {where} "
+        f"AND o.answer_id IN (SELECT answer_id FROM ({sql}) b)", [analysis, *params, *base])}
 
 
 @metric("headline_rate")
 def headline_rate(con, f, analysis, by=(), branded=0):
-    """Analysed answers (status ok) with the headline value (report setting `headline`: field, value) of the analysed
-    answers; non-branded by default (the brand description block passes branded=1)."""
+    """Analysed answers with the headline value (report setting `headline`: field, value) of the analysed answers;
+    non-branded by default (the brand description block passes branded=1)."""
     head = (report(con, analysis) or {}).get("headline")
     if not head:
         raise ValueError(f"no headline in the report settings of {analysis}")
     ans = answers(con, f, branded=branded)
-    ok = _analysed(con, f, analysis, branded)
-    ok = set(ok.loc[ok["status"] == "ok", "answer_id"])
-    sql, params = base_sql(f, branded)
-    hit = {r[0] for r in con.execute(
-        "SELECT ar.answer_id FROM analysis_results ar JOIN analysis_fields af ON af.result_id = ar.id "
-        "WHERE ar.analysis = ? AND ar.item_type = 'answer' AND ar.status = 'ok' AND af.record = '' AND af.field = ? "
-        f"AND af.value = ? AND ar.answer_id IN (SELECT answer_id FROM ({sql}) b)",
-        [analysis, head["field"], str(head["value"]), *params])}
-    a = ans[ans["answer_id"].isin(ok)]
+    hit = _in_figures(con, f, analysis, branded,
+                      "AND EXISTS (SELECT 1 FROM analysis_fields af WHERE af.output_id = o.output_id AND af.record = '' "
+                      "AND af.field = ? AND af.value = ?)", (head["field"], str(head["value"])))
+    a = ans[ans["answer_id"].isin(_in_figures(con, f, analysis, branded))]
     return _count(a.assign(flag=a["answer_id"].isin(hit)), "flag", by)
 
 
-# SQL: the analysis (a parameter) was on for the prompt of a base set's answer (alias b) by its collection's date.
-SWITCHED_ON = ("EXISTS (SELECT 1 FROM prompt_analyses pa WHERE pa.prompt_id = b.prompt_id AND pa.analysis = ? "
-               "AND b.collected_on >= pa.since)")
+STATES = ("done", "under way", "due", "failed", "waiting for OK", "declined")   # of a mark still needed (mark_states)
+
+
+def mark_counts(con, analysis, item_type, items, params):
+    """How far an analysis is on the items a SELECT of their ids gives: {'needed': those that need it, 'analysed': of
+    them those with an output that counts, 'states': {state of the version each wants (STATES, those met): how many},
+    'other_version': outputs that count and are of another version, 'out_of_step': outputs that count and were made from
+    what the record no longer says}."""
+    column = marks.COLUMN[item_type]
+    wanted = {r[0] for r in con.execute(items, params)}   # not a subquery: Postgres compares each mark with each
+    rows = [r for r in con.execute(f"SELECT {column} AS item, state, output_id, other_version, out_of_step "
+                                   f"FROM mark_states WHERE needed = 1 AND analysis = ? AND {column} IS NOT NULL",
+                                   (analysis,)) if r["item"] in wanted]
+    states = Counter(r["state"] for r in rows)
+    return {"needed": len(rows), "analysed": sum(r["output_id"] is not None for r in rows),
+            "states": {s: states[s] for s in STATES if s in states},
+            **{k: sum(r[k] or 0 for r in rows) for k in ("other_version", "out_of_step")}}
 
 
 def coverage(con, f, analysis, branded=0):
-    """{'answers': the base set's answered answers, 'analysed': answers with a result (any status), 'ok': of them
-    status ok, 'eligible': answers of prompts with the analysis switched on, collected on or after `since`, naming a
-    trigger brand} over the base set."""
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
-    trigger = json.loads(row[0])["trigger"] if row else "always"
+    """How far the analysis is on the base set: {'answers': its answered answers, and mark_counts() of them}."""
     sql, params = base_sql(f, branded)
-    switched = f"SELECT b.answer_id FROM ({sql}) b WHERE {SWITCHED_ON}"
-    if isinstance(trigger, dict) and trigger.get("brands"):
-        eligible = con.execute("SELECT COUNT(DISTINCT m.answer_id) FROM mentions m JOIN brands br ON br.id = m.brand_id "
-                               f"WHERE br.name IN ({_in(trigger['brands'])}) AND m.answer_id IN ({switched})",
-                               [*trigger["brands"], *params, analysis]).fetchone()[0]
-    else:
-        eligible = con.execute(f"SELECT COUNT(*) FROM ({switched}) e", [*params, analysis]).fetchone()[0]
-    done = _analysed(con, f, analysis, branded)
-    answered = con.execute(f"SELECT COUNT(*) FROM ({sql}) b", params).fetchone()[0]
-    return {"answers": answered, "analysed": len(done), "ok": int((done["status"] == "ok").sum()) if len(done) else 0, "eligible": eligible}
+    return {"answers": con.execute(f"SELECT COUNT(*) FROM ({sql}) b", params).fetchone()[0],
+            **mark_counts(con, analysis, "answer", f"SELECT answer_id FROM ({sql}) b", params)}
 
 
 def _facts(con, f, ans):
@@ -554,9 +553,10 @@ def setup_changes(con, f, key, analysis=None):
     sql, params = questions_sql(f, start=f.previous().window.start)
     sql = ("SELECT b.collection_id, b.collected_on, b.prompt_id, b.number, b.engine, b.answer_id "
            f"FROM ({sql}) b WHERE b.ended_at IS NOT NULL")
-    if key == "headline_rate":
-        sql, params = f"{sql} AND {SWITCHED_ON}", [*params, analysis]
     asked = frame(con, sql, params)
+    if key == "headline_rate":
+        on = config_tables.switched_on_since(con, analysis)
+        asked = asked[[p in on and (on[p] or "") <= d for p, d in zip(asked["prompt_id"], asked["collected_on"])]]
     if key != "ai_answer_rate":
         asked = asked[~asked["prompt_id"].isin(config_tables.prompts_naming(con, f.perspective))]
     back = asked[asked["answer_id"].notna()]

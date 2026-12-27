@@ -490,8 +490,11 @@ def test_an_alias_of_a_fetched_page_adds_no_version(scon):
     fetched(scon, target, LISTICLE)
     alias = cited_page(scon, "https://guide.example/old-gardens")   # its canonical link is /best-gardens
     first = scon.execute("SELECT current_text_id FROM pages WHERE id = ?", (target["id"],)).fetchone()[0]
+    builders.analysis(scon, "tone", version="v2")   # every page: the later collection wants it of the text it cites
+    scon.execute("INSERT INTO prompt_analyses (prompt_id, analysis) SELECT id, 'tone' FROM prompts")
     a = fetched(scon, alias, LISTICLE.replace(b"Book\nahead in summer.", b"Prices change daily."))
     assert (a["status"], a["alias_of"]) == ("alias", target["id"])
+    assert [tuple(r) for r in scon.execute("SELECT text_id, wanted_version FROM marks")] == [(first, "v2")]
     assert scon.execute("SELECT COUNT(*) FROM page_texts").fetchone()[0] == 1
     assert scon.execute("SELECT current_text_id FROM pages WHERE id = ?", (target["id"],)).fetchone()[0] == first
 

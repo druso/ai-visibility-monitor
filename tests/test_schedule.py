@@ -732,5 +732,5 @@ def test_no_code_assumes_a_day_or_a_week():
     src = Path(config.__file__).parent
     found = {(str(p.relative_to(src)), m.group()) for p in src.rglob("*") if p.suffix in (".py", ".sql", ".sh")
              for m in re.finditer(r"\b86_?400\b|\brun_date\b|\bcollect_every_days\b", p.read_text(encoding="utf-8"))}
-    assert found == {(p, "run_date") for p in ("llm/templates.py", "llm/evaluate.py", "tasks/analyse.py")}, \
+    assert found == {(p, "run_date") for p in ("llm/templates.py", "llm/evaluate.py", "storage/marks.py")}, \
         "run_date is the analyses' template variable, and nothing else"

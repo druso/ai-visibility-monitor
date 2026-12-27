@@ -1,5 +1,5 @@
-"""The configuration tables: brands, prompts, domain labels, settings, annotations, backfill requests, and the log of
-every change (config_changes). The database is the source of truth. The files (brands.json, prompts.csv,
+"""The configuration tables: brands, prompts, domain labels, settings, annotations, and the log of every change
+(config_changes). The database is the source of truth. The files (brands.json, prompts.csv,
 domain_types.csv, analyses/<name>/report.yaml and explain.yaml) only seed empty tables (seed()), and the app downloads
 the tables back in the same formats to commit as the new seed.
 
@@ -13,11 +13,12 @@ import json
 import math
 import re
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import yaml
 
 import config
+from storage import alerts, db
 
 KINDS = ("own", "own_property", "competitor")
 OWN_KINDS = ("own", "own_property")
@@ -41,10 +42,6 @@ class ConfigError(ValueError):
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def today():
-    return now()[:10]
 
 
 def _empty(con, table):
@@ -435,8 +432,8 @@ def seed(con):
         if not row:      # seeded at the same moment by another process (dashboard start and first tick)
             continue
         pid = row[0]
-        con.executemany("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?) "
-                        "ON CONFLICT DO NOTHING", [(pid, a, today()) for a in p["analyses"]])
+        con.executemany("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?,?) ON CONFLICT DO NOTHING",
+                        [(pid, a) for a in p["analyses"]])
         n_new += 1
     ids = {b["name"]: b["id"] for b in brands(con)}
     con.executemany("INSERT INTO domain_labels (domain, type, brand_id, source, note) VALUES (?,?,?,?,?) "
@@ -549,7 +546,7 @@ def main_analysis(con):
     whose missed brands and false-match flags are read. Other analyses of the same content show only in the
     selectors and on Compare analyses. The setting when it names a current analysis, else the first current one by
     name with report settings, else None."""
-    names = [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]
+    names = [r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")]
     chosen = setting(con, "main_analysis")
     if chosen in names:
         return chosen
@@ -558,7 +555,7 @@ def main_analysis(con):
 
 def set_main_analysis(con, editor, name):
     """Make `name` (a current analysis) the main analysis. Logged."""
-    if not con.execute("SELECT 1 FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone():
+    if not con.execute("SELECT 1 FROM current_analyses WHERE name = ?", (name,)).fetchone():
         raise ConfigError(f"no current analysis named {name!r}")
     set_setting(con, editor, "main_analysis", name)
 
@@ -593,7 +590,7 @@ def light_settings(brands_, labels_):
 def analysis_brands(con):
     """{brand name: [analyses]} for the brands named in a current analysis's trigger or stopper."""
     out = {}
-    for r in con.execute("SELECT name, config FROM analyses WHERE is_current = 1"):
+    for r in con.execute("SELECT name, config FROM current_analyses"):
         cfg = json.loads(r["config"])
         for section in ("trigger", "stopper"):
             cond = cfg.get(section)
@@ -827,7 +824,7 @@ def prompt_problems(text, weight):
 
 
 def add_prompt(con, editor, text, group_code, group_name, intent=None, weight=1.0, analyses=()):
-    """A new prompt (asked from the next collection on), with the analyses switched on from today. The text is never
+    """A new prompt (asked from the next collection on), with the analyses switched on. The text is never
     edited afterwards: a reworded prompt is a new row. Returns its id."""
     text = (text or "").strip()
     if problems := prompt_problems(text, weight):
@@ -839,7 +836,7 @@ def add_prompt(con, editor, text, group_code, group_name, intent=None, weight=1.
                       "VALUES (?,?,?,?,?,?) RETURNING id",
                       (number, group_code, group_name, text, intent or None, float(weight))).fetchone()[0]
     for a in analyses:
-        con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?)", (pid, a, today()))
+        con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?,?)", (pid, a))
     log(con, editor, "prompts", pid, None, {**_prompt(con, pid), "analyses": list(analyses)})
     con.commit()
     return pid
@@ -862,65 +859,65 @@ def update_prompt(con, editor, prompt_id, **fields):
 
 
 def switch_analysis(con, editor, analysis, prompt_ids, on):
-    """Switch an analysis on (from today: forward only) or off for these prompts. Returns the rows changed."""
+    """Switch an analysis on or off for these prompts, for what is collected from now on: past records keep their marks.
+    Logged, which dates it (switched_on_since()). Returns the rows changed."""
     n = 0
     for pid in prompt_ids:
-        row = con.execute("SELECT since FROM prompt_analyses WHERE prompt_id = ? AND analysis = ?",
+        row = con.execute("SELECT 1 FROM prompt_analyses WHERE prompt_id = ? AND analysis = ?",
                           (pid, analysis)).fetchone()
         if on and not row:
-            con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?)",
-                        (pid, analysis, today()))
-            log(con, editor, "prompt_analyses", f"{pid}:{analysis}", None, {"since": today()})
+            con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?,?)", (pid, analysis))
+            log(con, editor, "prompt_analyses", f"{pid}:{analysis}", None, {"on": True})
             n += 1
         elif not on and row:
             con.execute("DELETE FROM prompt_analyses WHERE prompt_id = ? AND analysis = ?", (pid, analysis))
-            log(con, editor, "prompt_analyses", f"{pid}:{analysis}", {"since": row[0]}, None)
+            log(con, editor, "prompt_analyses", f"{pid}:{analysis}", {"on": True}, None)
             n += 1
     con.commit()
     return n
 
 
-def request_backfill(con, editor, analysis, prompt_ids=None, date_from=None):
-    """Ask the tick to queue an analysis's earlier items (tasks.analyse.backfill()). Returns the request id."""
-    rid = con.execute("INSERT INTO analysis_backfills (analysis, prompt_ids, date_from, requested_at, editor) "
-                      "VALUES (?,?,?,?,?) RETURNING id",
-                      (analysis, _json(list(prompt_ids)) if prompt_ids is not None else None, date_from, now(),
-                       editor)).fetchone()[0]
-    log(con, editor, "analysis_backfills", rid, None,
-        {"analysis": analysis, "prompt_ids": prompt_ids, "date_from": date_from})
-    con.commit()
-    return rid
-
-
-def pending_backfills(con):
-    return con.execute("SELECT id, analysis, prompt_ids, date_from, editor FROM analysis_backfills "
-                       "WHERE done_at IS NULL ORDER BY id").fetchall()
-
-
-def finish_backfill(con, request_id, editor, counts):
-    """Mark a request done: its total in n_queued, the counts by kind in the change log. The caller commits."""
-    con.execute("UPDATE analysis_backfills SET done_at = ?, n_queued = ? WHERE id = ?",
-                (now(), sum(counts.values()), request_id))
-    log(con, editor, "analysis_backfills", request_id, {"done_at": None}, {"queued": counts})
+def switched_on_since(con, analysis):
+    """{prompt id: the UTC date the analysis was last switched on for it} of the prompts that have it on; None: with the
+    prompt itself, or by the seed."""
+    out = {r[0]: None for r in con.execute("SELECT prompt_id FROM prompt_analyses WHERE analysis = ?", (analysis,))}
+    for key, at in con.execute("SELECT key, at FROM config_changes WHERE table_name = 'prompt_analyses' "
+                               "AND new IS NOT NULL ORDER BY id"):
+        prompt_id, _, name = key.partition(":")
+        if name == analysis and int(prompt_id) in out:
+            out[int(prompt_id)] = at[:10]
+    return out
 
 
 # ---- Analyses -------------------------------------------------------------------------------------------------------
+
+def _next_since(con, name):
+    """A current_since for a version of this analysis: now, and later than every other version's."""
+    db.lock_table(con, "analyses")
+    at = datetime.now(timezone.utc)
+    if last := con.execute("SELECT MAX(current_since) FROM analyses WHERE name = ?", (name,)).fetchone()[0]:
+        at = max(at, datetime.fromisoformat(last) + timedelta(microseconds=1))
+    return at.isoformat(timespec="microseconds")
+
+
+def add_version(con, name, version, cfg, prompt, schema):
+    """Store a new version of an analysis, the current one from now on. The caller commits."""
+    con.execute("INSERT INTO analyses (name, version, current_since, config, prompt, schema) VALUES (?,?,?,?,?,?)",
+                (name, version, _next_since(con, name), json.dumps(cfg, ensure_ascii=False), prompt,
+                 json.dumps(schema, ensure_ascii=False)))
+
 
 def save_analysis(con, editor, name, version, cfg, prompt, schema):
     """Make this content the analysis's current version (validated by the caller with llm.definitions.from_parts(),
     which gives the version). A content already known as a version becomes current again. Returns True if a new
     version row was added."""
-    before = con.execute("SELECT version FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone()
+    before = con.execute("SELECT version FROM current_analyses WHERE name = ?", (name,)).fetchone()
     if before and before[0] == version:
         return False
-    known = con.execute("SELECT 1 FROM analyses WHERE name = ? AND version = ?", (name, version)).fetchone()
-    con.execute("UPDATE analyses SET is_current = 0 WHERE name = ?", (name,))
-    if known:
-        con.execute("UPDATE analyses SET is_current = 1 WHERE name = ? AND version = ?", (name, version))
-    else:
-        con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES (?,?,1,?,?,?)",
-                    (name, version, json.dumps(cfg, ensure_ascii=False), prompt,
-                     json.dumps(schema, ensure_ascii=False)))
+    known = con.execute("UPDATE analyses SET current_since = ? WHERE name = ? AND version = ?",
+                        (_next_since(con, name), name, version)).rowcount
+    if not known:
+        add_version(con, name, version, cfg, prompt, schema)
     log(con, editor, "analyses", name, {"version": before[0]} if before else None, {"version": version})
     con.commit()
     return not known
@@ -934,7 +931,10 @@ def scheduler_enabled(con):
 
 
 def set_scheduler(con, editor, enabled):
-    """Start (True) or pause (False) the pipeline: the next tick follows it. Logged."""
+    """Start (True) or pause (False) the pipeline: the next tick follows it. Logged. A start counts a provider's
+    refusals from now (alerts.py)."""
+    if enabled and not scheduler_enabled(con):
+        alerts.start_again(con)
     set_setting(con, editor, "scheduler", {"enabled": bool(enabled)})
 
 
@@ -1023,7 +1023,7 @@ def analysis_zip(con, name):
     """The current version of an analysis as its folder (analysis.yaml, prompt.md, schema.json, report.yaml,
     explain.yaml), zipped.
     YAML comments of the original folder are not kept."""
-    row = con.execute("SELECT config, prompt, schema FROM analyses WHERE name = ? AND is_current = 1",
+    row = con.execute("SELECT config, prompt, schema FROM current_analyses WHERE name = ?",
                       (name,)).fetchone()
     if not row:
         raise ConfigError(f"no current analysis {name!r}")

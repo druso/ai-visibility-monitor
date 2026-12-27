@@ -25,8 +25,8 @@ trigger:
 quote_fields: [evidence.quote]
 
 # A list of the found brands the content uses for something else. Only an alert: a person confirms it on the Data
-# quality page; once every trigger brand found is confirmed, the result gets status `false_match` (kept, left out of
-# figures).
+# quality page; once every trigger brand found is confirmed, the item no longer needs the analysis (its output is kept,
+# left out of the figures).
 false_match_field: false_matches
 
 # The user message per item type; {{variables}} are listed in README.md.

@@ -1,11 +1,11 @@
 """Compare analyses: two analyses of the same items, field by field and on cost (the Compare analyses page;
 docs/llm_analysis.md, "Analyses side by side").
 
-Items are those with an `ok` result of the current version from both analyses: the window's answers (all prompts, as
+Items are those with an output of the current version of both analyses: the window's answers (all prompts, as
 an analysis reads them) or the page texts their citations were read with. Fields are those both schemas share, matched
 on name and kind (analyses.fields()): enum, occurrence (a list of objects with an enum), stances (an object of
-{enum, quote}), strings (a list of names, folded as the eval folds them). The outputs are read from
-analysis_results.output (each item's whole reply, with its quotes)."""
+{enum, quote}), strings (a list of names, folded as the eval folds them). The outputs are read from outputs.output
+(each item's whole reply, with its quotes)."""
 import json
 import unicodedata
 from collections import Counter
@@ -16,27 +16,27 @@ import pandas as pd
 import config
 from dashboard.queries import analyses as qa
 from dashboard.queries import frame
+from storage.retries import ITEM_TASKS
 
 KINDS = ("enum", "occurrence", "stances", "strings")
-TASKS = {"answer": "analyse_answer", "page": "analyse_page"}
 
 
 def _current(con, analysis):
-    row = con.execute("SELECT version FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()
+    row = con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
     return row[0] if row else None
 
 
 def common_items(con, f, a, b, item_type="answer", engine=None):
-    """The items both analyses read (status ok, current version) in the window: item_id, engine, item (engine #prompt
+    """The items both analyses read (current version) in the window: item_id, engine, item (engine #prompt
     and its text, or the page URL), page_id (pages), out_a, out_b (the parsed replies). engine narrows the answers
     (pages: those its answers cite)."""
     if engine:
         f = replace(f, engines=(engine,))
     outs = []
     for name in (a, b):
-        sql, params = qa.items_sql(f, name, item_type, [_current(con, name)], None)
-        outs.append(frame(con, f"SELECT i.item_id, ar.output FROM ({sql}) i JOIN analysis_results ar "
-                               "ON ar.id = i.result_id", params).set_index("item_id")["output"])
+        sql, params = qa.items_sql(f, name, item_type, _current(con, name), None)
+        outs.append(frame(con, f"SELECT i.item_id, o.output FROM ({sql}) i JOIN outputs o "
+                               "ON o.id = i.output_id", params).set_index("item_id")["output"])
     both = pd.DataFrame({"out_a": outs[0], "out_b": outs[1]}).dropna()
     cols = ["item_id", "engine", "item", "page_id", "out_a", "out_b"]
     if both.empty:
@@ -190,10 +190,10 @@ def cost(con, analyses, item_type="answer"):
     more than one attempt), usd_per_item and usd_per_100 (None when a model's price is unknown)."""
     rows = []
     for name in analyses:
-        prefix = f"{name}:"
-        jobs = frame(con, "SELECT model, attempts, input_tokens, output_tokens FROM jobs WHERE task = ? AND version = ? "
-                          "AND status = 'done' AND substr(item_key, 1, ?) = ?",
-                     (TASKS[item_type], _current(con, name), len(prefix), prefix))
+        jobs = frame(con, "SELECT j.model, j.attempts, j.input_tokens, j.output_tokens FROM jobs j "
+                          "JOIN marks m ON j.item_key = CAST(m.id AS TEXT) WHERE m.analysis = ? AND j.task = ? "
+                          "AND j.version = ? AND j.status = 'done'",
+                     (name, ITEM_TASKS[item_type], _current(con, name)))
         if jobs.empty:
             rows.append({"analysis": name, "model": None, "items": 0})
             continue

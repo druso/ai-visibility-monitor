@@ -100,13 +100,13 @@ AI Overview fragments). No fixture comes from an instance's collected data: when
 a small reply of that shape.
 
 **Rows put into a database by hand** come from `tests/builders.py`, one function per row (`collection`, `reply`,
-`answer`, `page`, `version`, `source`, `organic`, `job`, `result`): the test names what it is about and the builder
-fills in the rest, so a change to a table is one change there. What a reply or a fetch would make goes through the code
-that stores it.
+`answer`, `page`, `version`, `source`, `organic`, `job`, `mark`, `output`, `fields`): the test names what it is about
+and the builder fills in the rest, so a change to a table is one change there. What a reply or a fetch would make goes
+through the code that stores it.
 
 **A new instance's first screens** are tested by `tests/test_empty_states.py`: every dashboard page (with and
 without a perspective) and every MCP tool on a database with the test configuration and a collection whose questions are
-all still queued, but no answers, pages or analysis results, with and without an analysis loaded. Each shows an empty
+all still queued, but no answers, pages or LLM outputs, with and without an analysis loaded. Each shows an empty
 state or a one-line reason, never an exception. A new page or tool belongs in its lists.
 
 **An instance's own configuration** is not tested here: `src/check_config.py` says whether it is valid

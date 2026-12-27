@@ -137,12 +137,11 @@ def test_the_monthly_limit_holds_both_llm_tasks_and_nothing_else(con, monkeypatc
 
 def test_a_model_without_a_price_is_reported(con):
     check = lambda: {c["check"]: c for c in ops.checks(con)}["Every LLM model in use has a price"]   # noqa: E731
-    con.execute("UPDATE analyses SET is_current = 0")
-    con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) VALUES ('garden_tone', 'v1', 1, "
-                "'{\"applies_to\": [\"answer\"], \"models\": {\"sync\": [\"new-model\"]}}', 'p', '{}')")
+    con.execute("DELETE FROM analyses")
+    builders.analysis(con, "garden_tone", {"applies_to": ["answer"], "models": {"sync": ["new-model"]}})
     assert check()["ok"]                                                     # not switched on: it spends nothing
     prompt = con.execute("SELECT MIN(id) FROM prompts").fetchone()[0]
-    con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?, 'garden_tone', '2026-12-01')",
+    con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?, 'garden_tone')",
                 (prompt,))
     assert not check()["ok"] and "new-model" in check()["detail"] and not check()["required"]
     con.execute("DELETE FROM prompt_analyses")

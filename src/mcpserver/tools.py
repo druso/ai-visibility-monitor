@@ -129,7 +129,7 @@ def _prompts_scope(f, prompts, item_type="answer"):
 
 
 def _current_analyses(con):
-    return [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]
+    return [r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")]
 
 
 def _analysis(con, analysis):
@@ -340,7 +340,7 @@ def get_analysis(con, analysis: Annotated[str | None, Field(description="Default
     analysis = _analysis(con, analysis)
     f = filters(con, provider, end, weeks, engines, groups, perspective)
     _applies(con, f, analysis)
-    version = con.execute("SELECT version FROM analyses WHERE name = ? AND is_current = 1", (analysis,)).fetchone()[0]
+    version = con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()[0]
     branded, out = _prompts_scope(f, prompts, item_type)
     out.update(analysis=analysis, version=version, item_type=item_type)
     if by and (field is None or item_type == "page"):

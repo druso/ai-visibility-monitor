@@ -1,6 +1,6 @@
-"""Data quality (Operations): what may skew the figures. Scraping by domain, LLM jobs and their rejections, false
-matches per brand, brand candidates per week, answers without sources or brands per engine, engine quotes found on
-the cited page, agreement with the hand-checked set (the eval cases). No Streamlit."""
+"""Data quality (Operations): what may skew the figures. Scraping by domain, how far the LLM analyses are and their
+rejections, false matches per brand, brand candidates per week, answers without sources or brands per engine, engine
+quotes found on the cited page, agreement with the hand-checked set (the eval cases). No Streamlit."""
 import json
 
 import pandas as pd
@@ -9,10 +9,9 @@ from common import brands as cb
 from dashboard import stats
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
+from dashboard.queries import ops
 from dashboard.queries.configuration import missed_brands
 from storage import config_tables
-
-LLM_TASKS = ("analyse_answer", "analyse_page")
 
 
 def scraping(con, limit=30):
@@ -34,24 +33,22 @@ def scraping(con, limit=30):
     return out.reset_index()
 
 
-def llm_jobs(con):
-    """LLM jobs per task, analysis and status: task, analysis, status, jobs, with_rejection (a check rejected a reply
-    at least once)."""
-    df = frame(con, f"SELECT task, item_key, status, rejected IS NOT NULL AS rejected FROM jobs "
-                    f"WHERE task IN ({','.join('?' * len(LLM_TASKS))})", LLM_TASKS)
-    if df.empty:
-        return pd.DataFrame(columns=["task", "analysis", "status", "jobs", "with_rejection"])
-    df["analysis"] = df["item_key"].str.split(":").str[0]
-    return df.groupby(["task", "analysis", "status"]).agg(jobs=("item_key", "size"),
-                                                          with_rejection=("rejected", "sum")).reset_index()
+def llm_marks(con):
+    """How far each LLM analysis is, over all its records (the view mark_states): analysis, items, state (of the version
+    each record wants), records, and of them with_rejection (a check rejected a reply at least once), other_version (the
+    output that counts is of another version) and out_of_step (it was made from what the record no longer says)."""
+    return frame(con, "SELECT s.analysis, CASE WHEN s.answer_id IS NULL THEN 'pages' ELSE 'answers' END AS items, "
+                      "s.state, COUNT(*) AS records, SUM(CASE WHEN j.rejected IS NULL THEN 0 ELSE 1 END) "
+                      "AS with_rejection, SUM(s.other_version) AS other_version, SUM(COALESCE(s.out_of_step, 0)) "
+                      "AS out_of_step FROM mark_states s LEFT JOIN jobs j ON j.id = s.job_id GROUP BY 1, 2, 3 ORDER BY 1, 2, 3")
 
 
 def rejections(con, limit=30):
-    """The latest LLM replies a check rejected: task, item_key, status, attempts, model, last_error, rejected (the
+    """The latest LLM replies a check rejected: task, analysis, item, status, attempts, model, last_error, rejected (the
     reply, cut), updated_at."""
-    return frame(con, f"SELECT task, item_key, status, attempts, model, last_error, rejected, updated_at FROM jobs "
-                      f"WHERE task IN ({','.join('?' * len(LLM_TASKS))}) AND rejected IS NOT NULL "
-                      "ORDER BY updated_at DESC LIMIT ?", [*LLM_TASKS, limit])
+    return frame(con, f"SELECT j.task, m.analysis, {ops.ITEM} AS item, j.status, j.attempts, j.model, j.last_error, "
+                      f"j.rejected, j.updated_at FROM {ops.JOBS} WHERE j.rejected IS NOT NULL "
+                      "ORDER BY j.updated_at DESC LIMIT ?", (limit,))
 
 
 def false_matches(con, f):
@@ -87,15 +84,16 @@ def false_match_flags(con, f):
         return pd.DataFrame(columns=cols)
     renamed = config_tables.renamed_brands(con)
     df = frame(con, f"""
-        SELECT ar.item_type, COALESCE(ar.answer_id, ar.text_id) AS item_id,
+        SELECT CASE WHEN o.answer_id IS NULL THEN 'page' ELSE 'answer' END AS item_type,
+               COALESCE(o.answer_id, o.text_id) AS item_id,
                COALESCE(p.url, r.engine || ' #' || pr.number || ' ' || pr.text) AS item, af.value AS brand,
-               ar.analysis, r.reply_id, ar.text_id
-        FROM analysis_results ar JOIN analysis_fields af ON af.result_id = ar.id
-        LEFT JOIN current_answers r ON r.answer_id = ar.answer_id LEFT JOIN prompts pr ON pr.id = r.prompt_id
-        LEFT JOIN page_texts v ON v.id = ar.text_id LEFT JOIN pages p ON p.id = v.page_id
-        WHERE ar.analysis = ? AND af.record = ? AND (ar.answer_id IN (SELECT answer_id FROM ({sql}) x)
-             OR ar.text_id IN ({m.CITED_TEXTS.format(answers=sql)}))
-        ORDER BY ar.item_type, item""", [*source, *params, *params])
+               o.analysis, r.reply_id, o.text_id
+        FROM mark_outputs o JOIN analysis_fields af ON af.output_id = o.output_id
+        LEFT JOIN current_answers r ON r.answer_id = o.answer_id LEFT JOIN prompts pr ON pr.id = r.prompt_id
+        LEFT JOIN page_texts v ON v.id = o.text_id LEFT JOIN pages p ON p.id = v.page_id
+        WHERE o.analysis = ? AND af.record = ? AND (o.answer_id IN (SELECT answer_id FROM ({sql}) x)
+             OR o.text_id IN ({m.CITED_TEXTS.format(answers=sql)}))
+        ORDER BY 1, item""", [*source, *params, *params])
     by = {(r[0], r[1], r[2]): r[3] for r in con.execute(
         "SELECT c.reply_id, c.text_id, b.name, c.editor FROM false_matches c JOIN brands b ON b.id = c.brand_id")}
     df["brand"] = [renamed.get(b, b) for b in df["brand"]]
@@ -110,9 +108,9 @@ def candidates_by_week(con, f, top=10):
     answers' collections (window and earlier): week, name, answers. The top names over the period only."""
     sql, params = m.base_sql(f, None, start="2000-01-01")
     analysis, field = missed_brands(con)
-    df = frame(con, "SELECT b.collected_on, af.value AS name FROM analysis_fields af JOIN analysis_results ar "
-                    "ON ar.id = af.result_id JOIN (" + sql + ") b ON b.answer_id = ar.answer_id "
-                    "WHERE af.record = ? AND ar.status = 'ok' AND ar.analysis = ?",
+    df = frame(con, "SELECT b.collected_on, af.value AS name FROM analysis_fields af JOIN current_outputs o "
+                    "ON o.output_id = af.output_id JOIN (" + sql + ") b ON b.answer_id = o.answer_id "
+                    "WHERE af.record = ? AND o.analysis = ?",
                [*params, field, analysis])
     if df.empty:
         return pd.DataFrame(columns=["week", "name", "answers"])
@@ -167,7 +165,7 @@ def page_quotes(con, f):
 def evaluation(con):
     """The pass rates on the eval cases, per analysis and field (settings `eval.<analysis>`): analysis, field,
     pass rate, version measured, current (that version is the analysis's current one), date; empty until published."""
-    current = {r[0]: r[1] for r in con.execute("SELECT name, version FROM analyses WHERE is_current = 1")}
+    current = {r[0]: r[1] for r in con.execute("SELECT name, version FROM current_analyses")}
     rows = []
     for key, value in con.execute("SELECT key, value FROM settings WHERE key LIKE 'eval.%'").fetchall():
         s, name = json.loads(value) or {}, key[5:]

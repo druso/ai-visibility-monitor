@@ -48,9 +48,9 @@ def test_the_schema_applies_again_on_a_database_that_has_it(pg_url):
 @needs_postgres
 def test_two_claims_never_take_the_same_job(pg_url, monkeypatch):
     """FOR UPDATE SKIP LOCKED: a claim skips the rows another open claim holds, instead of waiting or taking them."""
-    monkeypatch.setitem(jobqueue.TASKS, "pg_test", {"version": lambda con: "v"})
+    monkeypatch.setitem(jobqueue.TASKS, "pg_test", {"version": lambda con: "v", "wanted": None, "later": "1 = 0"})
     a, b = db.connect(), db.connect()
-    jobqueue.enqueue(a, "pg_test", ["1", "2", "3"], "v")
+    jobqueue.enqueue(a, "pg_test", [("1", "v"), ("2", "v"), ("3", "v")])
     a.commit()
     held = a.execute("SELECT id FROM jobs WHERE item_key = '1' FOR UPDATE").fetchone()[0]   # a claim in progress
     b.execute("SET lock_timeout = '2s'")   # waiting on the lock would fail the test, not hang it

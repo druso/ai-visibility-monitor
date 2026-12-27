@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 
 import config
-from dashboard.queries import ops
+from dashboard.queries import ops, quality
 from dashboard.views import common as c
 from storage import alerts, config_tables, db, export, health, retries, schedule
 
@@ -53,8 +53,9 @@ def _failed(editor):
         _retry_table(replies, ["provider", "collection", "engine", "prompt", "attempts", "reason", "at"],
                      "failed_replies", editor, retries.retry_replies, "replies")
     if jobs:
-        st.caption("Jobs that used up their attempts, or were refused by the content filter. Nothing tries them again "
-                   "by itself. A retry starts their attempts over and tells the model why a reply was rejected.")
+        st.caption("Jobs that used up their attempts, were refused by the content filter, or were given up while Azure "
+                   "refused us. Nothing tries them again by itself. A retry starts their attempts over and tells the "
+                   "model why a reply was rejected.")
         _retry_table(jobs, ["task", "analysis", "item", "reason", "at", "key"], "failed_jobs", editor,
                      retries.retry_jobs, "jobs")
     if pages:
@@ -78,6 +79,8 @@ def render(f=None):
         st.warning("**Paused.** Ticks only record their heartbeat and load the analyses' definitions: no collection, "
                    "no queue work, no spend.",
                    icon=":material/pause_circle:")
+    given_up = (f"LLM work that has waited {alerts.GIVE_UP_AFTER.days} days is given up once Azure has refused us for "
+                "as long, until it is queued again under Failed work, below.")
     for provider, v in state["rejected_keys"].items():
         if v.get("reason") == "quota used up":
             st.error(f"**{provider}: quota used up** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
@@ -86,11 +89,15 @@ def render(f=None):
         elif v.get("reason") == alerts.NOT_REACHABLE:
             st.warning(f"**{provider} can't be reached** since {v['since'][:16]} UTC, last met {v['last'][:16]} UTC "
                        f"({v['error']}). There is nothing to fix on our side: this clears at the next call that works. "
-                       "Queued work is tried again by itself; work whose tries ran out must be queued again under "
-                       "Failed work, below.", icon=":material/cloud_off:")
+                       f"Queued work is tried again by itself; {given_up}", icon=":material/cloud_off:")
+        elif v.get("reason") == alerts.NO_ROOM:
+            st.warning(f"**{provider} takes no work** since {v['since'][:16]} UTC, last tried {v['last'][:16]} UTC: it "
+                       f"refuses a single request for its quota while none of our batches is open ({v['error']}). "
+                       f"Check the deployment's quota. Each tick tries again; {given_up}", icon=":material/block:")
         else:
             st.error(f"**{provider} rejected its key** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
-                     "untouched, and each tick tries again; fix the key (Railway variables) and it carries on.",
+                     "untouched, and each tick tries again; fix the key (Railway variables) and it carries on. "
+                     + (given_up if provider == "azure" else ""),
                      icon=":material/key_off:")
     for a in _fresh(ops.source_health_alerts):
         (st.error if a["state"] in ("no sources", health.UNREADABLE) else st.warning)(
@@ -208,6 +215,8 @@ def render(f=None):
         if len(errors):
             with st.expander(f"Recent errors ({len(errors)}): a queued job with an error is waiting for its retry"):
                 st.dataframe(errors, hide_index=True, width="stretch")
+    st.caption("LLM analyses: how far the answers and pages that need each one are")
+    c.llm_marks(_fresh(quality.llm_marks))
     st.caption("Pages by scraper status")
     st.dataframe(_fresh(ops.pages).set_index("status").T, width="stretch")
     thin = _fresh(ops.thin_pages)

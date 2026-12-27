@@ -80,7 +80,7 @@ def page_analysis(con, f):
     report, None). (None, {}, why) when it doesn't apply to pages, has no report settings, or is not about the
     perspective's brand (its figures would be another brand's). f None: no perspective."""
     name = config_tables.main_analysis(con)
-    row = con.execute("SELECT config FROM analyses WHERE name = ? AND is_current = 1", (name,)).fetchone()
+    row = con.execute("SELECT config FROM current_analyses WHERE name = ?", (name,)).fetchone()
     if not row:
         return None, {}, "there is no main analysis (Configuration › Analyses)"
     if "page" not in json.loads(row[0]).get("applies_to", []):
@@ -185,9 +185,9 @@ class Context:
         return (u["domain_role"] == "reseller") & m.is_ours(self.f, u["domain_brand"], u["brand_kind"])
 
     def _fields(self, vids):
-        return frame(self.con, "SELECT ar.text_id, af.record, af.position, af.field, af.value FROM analysis_results "
-                               "ar JOIN analysis_fields af ON af.result_id = ar.id WHERE ar.analysis = ? AND "
-                               f"ar.item_type = 'page' AND ar.status = 'ok' AND ar.text_id IN ({_in(vids)})",
+        return frame(self.con, "SELECT o.text_id, af.record, af.position, af.field, af.value FROM current_outputs o "
+                               "JOIN analysis_fields af ON af.output_id = o.output_id WHERE o.analysis = ? "
+                               f"AND o.text_id IN ({_in(vids)})",
                      [self.analysis, *vids])
 
     # ---- helpers for the rules

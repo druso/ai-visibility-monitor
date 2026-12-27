@@ -13,44 +13,42 @@ from dashboard.queries import configuration as qc
 from dashboard.queries import metrics as m
 from dashboard.queries import quality as qq
 from mcpserver import tools
-from storage import config_tables, false_matches
+from storage import config_tables, false_matches, marks
 
 F = m.Filters("oxylabs", "2026-11-08", 4)
 LUNA = "orchard_hall_luna"
 IDS = {}   # the fixture's answer ids
 
 
-def add_result(con, analysis, resp, status, prominence, false_matches=(), missed=()):
-    job = con.execute("SELECT id FROM jobs ORDER BY id LIMIT 1").fetchone()[0]
+def add_output(con, analysis, resp, prominence, false_matches=(), missed=()):
     fields = [("", 0, "prominence", 0, prominence)]
     fields += [("false_matches", 0, "", i, b) for i, b in enumerate(false_matches, 1)]
     fields += [("missed_brands", 0, "", i, b) for i, b in enumerate(missed, 1)]
-    builders.result(con, analysis, job, fields, answer_id=resp, status=status, output={
+    builders.output(con, analysis, fields, answer_id=resp, reply={
         "prominence": prominence, "false_matches": list(false_matches), "missed_brands": list(missed)})
 
 
 @pytest.fixture(scope="module")
 def con(tmp_path_factory):
     """metrics_db plus `orchard_hall_luna`: a copy of orchard_hall's current definition and report settings, with its
-    own results on A1, A2, A6; both analyses list missed brands on A1, and luna flags Rosewood Gardens on A2."""
+    own outputs on A1, A2, A6; both analyses list missed brands on A1, and luna flags Rosewood Gardens on A2."""
     c = metrics_db.build(tmp_path_factory.mktemp("p") / "t.db")
     c.execute("DELETE FROM analyses WHERE name = ?", (LUNA,))   # the real folder's, loaded by the build: replaced
     c.execute("DELETE FROM settings WHERE key IN (?, ?)", (f"report.{LUNA}", f"explain.{LUNA}"))
-    c.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) SELECT ?, version, 1, "
-              "config, prompt, schema FROM analyses WHERE name = 'orchard_hall' AND is_current = 1", (LUNA,))
+    c.execute("INSERT INTO analyses (name, version, current_since, config, prompt, schema) SELECT ?, version, "
+              "current_since, config, prompt, schema FROM current_analyses WHERE name = 'orchard_hall'", (LUNA,))
     c.execute("INSERT INTO settings (key, value) SELECT ?, value FROM settings WHERE key = 'report.orchard_hall'",
               (f"report.{LUNA}",))
     ids = {t: c.execute("SELECT id FROM answers WHERE answer_md LIKE ?", (t + "%",)).fetchone()[0]
            for t in ("Visit the Orchard", "Rosewood Gardens is", "The Orchard Hall Nightclub")}
     a1, a2, a6 = ids.values()
-    add_result(c, LUNA, a1, "ok", "passing", missed=["Bramble Hollow", "Garden Zeta"])
-    add_result(c, LUNA, a2, "ok", "passing", false_matches=["Rosewood Gardens"])
-    add_result(c, LUNA, a6, "false_match", "passing", ["Orchard Hall"])
-    own = c.execute("SELECT id FROM analysis_results WHERE analysis = 'orchard_hall' AND answer_id = ?",
+    add_output(c, LUNA, a1, "passing", missed=["Bramble Hollow", "Garden Zeta"])
+    add_output(c, LUNA, a2, "passing", false_matches=["Rosewood Gardens"])
+    add_output(c, LUNA, a6, "passing", ["Orchard Hall"])
+    marks.mark(c, "answer", [a6])   # its false match was confirmed before luna read it
+    own = c.execute("SELECT output_id FROM current_outputs WHERE analysis = 'orchard_hall' AND answer_id = ?",
                    (a1,)).fetchone()[0]
-    builders.result_fields(c, own, [("missed_brands", 0, "", 1, "Bramble Hollow")])
-    c.execute("UPDATE analysis_results SET version = (SELECT a.version FROM analyses a WHERE a.is_current = 1 "
-              "AND a.name = analysis_results.analysis)")   # as stored: the restatus reads the result's own version
+    builders.fields(c, own, [("missed_brands", 0, "", 1, "Bramble Hollow")])
     c.commit()
     IDS.update(A1=a1, A2=a2, A6=a6)
     yield c
@@ -106,14 +104,13 @@ def test_shared_readers_read_the_main_analysis_once(con, main_is):
 
 def test_a_confirmed_false_match_applies_to_every_analysis(con):
     a1 = IDS["A1"]
-    status = lambda: dict(con.execute("SELECT analysis, status FROM analysis_results WHERE answer_id = ?",
-                                      (a1,)).fetchall())
+    reads = lambda: {r[0] for r in con.execute("SELECT analysis FROM current_outputs WHERE answer_id = ?", (a1,))}
     assert false_matches.confirm(con, "test", "answer", a1, "Orchard Hall")
     try:
-        assert status() == {"orchard_hall": "false_match", LUNA: "false_match"}
+        assert reads() == set()
     finally:
         false_matches.confirm(con, "test", "answer", a1, "Orchard Hall", confirmed_=False)
-    assert status() == {"orchard_hall": "ok", LUNA: "ok"}
+    assert reads() == {"orchard_hall", LUNA}
 
 
 # ---- Compare analyses (dashboard/queries/compare.py) -----------------------------------------------------------------
@@ -156,14 +153,15 @@ def test_compare_kinds_on_hand_made_replies():
     assert r["agreement"] == 0 and r["disagreements"].iloc[0][["a", "b"]].tolist() == ["Bramble Hollow", "Google"]
 
 
-def test_cost_per_item_by_job_key_prefix(con, monkeypatch):
-    version = con.execute("SELECT version FROM analyses WHERE name = 'orchard_hall' AND is_current = 1").fetchone()[0]
-    jobs = [("orchard_hall:1:h", "gpt-4.1-mini-global-batch", 1, 2000, 100),
-            ("orchard_hall:2:h", "gpt-4.1-mini-global-batch", 2, 2200, 100),
-            (f"{LUNA}:1:h", "gpt-6-luna-global-standard", 1, 3500, 500)]   # same version: only the prefix tells them
-    for key, model, attempts, tokens_in, tokens_out in jobs:
-        builders.job(con, key=key, version=version, status="done", model=model, attempts=attempts,
-                     input_tokens=tokens_in, output_tokens=tokens_out)
+def test_cost_per_item(con, monkeypatch):
+    con.execute("UPDATE jobs SET status = 'failed'")
+    jobs = [("orchard_hall", "A1", "gpt-4.1-mini-global-batch", 1, 2000, 100),
+            ("orchard_hall", "A2", "gpt-4.1-mini-global-batch", 2, 2200, 100),
+            (LUNA, "A1", "gpt-6-luna-global-standard", 1, 3500, 500)]   # the same version: only the mark tells them
+    for name, answer, *used in jobs:
+        con.execute("UPDATE jobs SET status = 'done', model = ?, attempts = ?, input_tokens = ?, output_tokens = ? "
+                    "WHERE item_key = (SELECT CAST(id AS TEXT) FROM marks WHERE analysis = ? AND answer_id = ?)",
+                    (*used, name, IDS[answer]))
     try:
         c = compare.cost(con, ("orchard_hall", LUNA)).set_index("analysis")
         assert c.loc["orchard_hall", "items"] == 2 and c.loc[LUNA, "items"] == 1
@@ -174,8 +172,7 @@ def test_cost_per_item_by_job_key_prefix(con, monkeypatch):
         c = compare.cost(con, ("orchard_hall", LUNA)).set_index("analysis")
         assert pd.isna(c.loc[LUNA, "usd_per_item"])
     finally:
-        con.execute("DELETE FROM jobs WHERE item_key LIKE '%:h'")
-        con.commit()
+        con.rollback()
 
 
 def test_the_page_renders(con, tmp_path, monkeypatch):

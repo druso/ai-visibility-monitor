@@ -3,6 +3,7 @@ before saving, brand candidates from the LLM analyses, the most used unlabelled 
 through storage/config_tables.py. No Streamlit."""
 import json
 import re
+from collections import defaultdict
 
 import pandas as pd
 import yaml
@@ -93,10 +94,9 @@ def candidates(con, limit=40):
     doubles none) that no tracked brand's patterns match, counted: name, answers, pages, last_seen (the latest
     result's date)."""
     analysis, field = missed_brands(con)
-    df = frame(con, "SELECT af.value AS name, ar.item_type, ar.created_at FROM analysis_fields af "
-                    "JOIN analysis_results ar ON ar.id = af.result_id WHERE af.record = ? AND ar.status = 'ok' "
-                    "AND ar.analysis = ? AND (ar.answer_id IS NULL OR ar.answer_id IN "
-                    "(SELECT answer_id FROM current_answers))", (field, analysis))
+    df = frame(con, "SELECT af.value AS name, CASE WHEN o.answer_id IS NULL THEN 'page' ELSE 'answer' END AS item_type, "
+                    "o.created_at FROM analysis_fields af JOIN current_outputs o ON o.output_id = af.output_id "
+                    "WHERE af.record = ? AND o.analysis = ?", (field, analysis))
     if df.empty:
         return pd.DataFrame(columns=["name", "answers", "pages", "last_seen"])
     tracked = cb.load_brands(con)
@@ -149,15 +149,15 @@ def unlabelled(con, limit=50):
 
 def prompts(con):
     """Every prompt with its editable fields, whether it names one of our brands (as they are today) and the analyses
-    switched on (with since)."""
+    switched on (with the date, when that was done later than the prompt)."""
     df = frame(con, "SELECT id, number, text, group_code, group_name, intent, weight, active, external_id "
                     "FROM prompts ORDER BY number")
     df.insert(8, "branded", df["id"].isin(config_tables.prompts_naming(con)).astype(int))
-    sw = frame(con, "SELECT prompt_id, analysis, since FROM prompt_analyses ORDER BY analysis")
-    on = sw.groupby("prompt_id").apply(lambda g: ", ".join(f"{a} (since {s})" for a, s in
-                                                           zip(g["analysis"], g["since"])),
-                                       include_groups=False) if len(sw) else pd.Series(dtype=str)
-    df["analyses"] = df["id"].map(on).fillna("")
+    on = defaultdict(list)
+    for (analysis,) in con.execute("SELECT DISTINCT analysis FROM prompt_analyses ORDER BY 1").fetchall():
+        for prompt_id, since in config_tables.switched_on_since(con, analysis).items():
+            on[prompt_id].append(f"{analysis} (since {since})" if since else analysis)
+    df["analyses"] = [", ".join(on[i]) for i in df["id"]]
     return df
 
 
@@ -166,23 +166,9 @@ def switched_on(con, analysis):
     return {r[0] for r in con.execute("SELECT prompt_id FROM prompt_analyses WHERE analysis = ?", (analysis,))}
 
 
-def backfills(con, limit=20):
-    """The latest backfill requests; once done, n_queued and how many of each kind (new, failed, older version), as
-    the change log keeps them."""
-    df = frame(con, "SELECT id, analysis, prompt_ids, date_from, requested_at, editor, done_at, n_queued "
-                    "FROM analysis_backfills ORDER BY id DESC LIMIT ?", (limit,))
-    done = {}
-    for key, new in con.execute("SELECT key, new FROM config_changes WHERE table_name = 'analysis_backfills'"):
-        if queued := json.loads(new or "{}").get("queued"):
-            done[key] = queued
-    for kind, column in (("new", "new"), ("failed", "failed"), ("older", "older_version")):
-        df[column] = pd.array([done.get(str(i), {}).get(kind) for i in df["id"]], dtype="Int64")
-    return df
-
-
 def analysis_parts(con, name):
     """The current version of an analysis as editable text: version, config (YAML), prompt, schema (JSON)."""
-    row = con.execute("SELECT version, config, prompt, schema FROM analyses WHERE name = ? AND is_current = 1",
+    row = con.execute("SELECT version, config, prompt, schema FROM current_analyses WHERE name = ?",
                       (name,)).fetchone()
     if not row:
         return None

@@ -197,32 +197,33 @@ SQLite (a local database): a local tick runs only with `tick.py --force`.
 
 **Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, core version, commit, service,
 database, which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then loads
-the analyses' definitions (step 6 below), queues nothing and exits, unless a deploy changed the rules of the pages'
-keys, or rows lack a cost: then it makes the keys again (step 5) and fills the costs ([Spending](#spending)), which
+the analyses' definitions (step 1 below), queues nothing and exits, unless a deploy changed the rules of the pages'
+keys, or rows lack a cost: then it makes the keys again (step 6) and fills the costs ([Spending](#spending)), which
 calls no API. `tick.py --force` runs a full tick while paused (and spends money); `tick.py --dry-run` shows what is due
 and what would be queued: like any start it creates the schema and seeds empty configuration tables, but it calls no API
 and writes nothing else.
 
 **A running tick**, in order:
 
-1. **Reads** the replies that are stored and not read yet, because the last tick was killed or met an error. While such
+1. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version; a
+   line names an analysis in use whose folder is gone or holds an earlier version, and nothing changes for it). A
+   new version asks for nothing of the past ([llm_analysis.md](llm_analysis.md#what-runs-on-what)). It comes first,
+   since an answer is marked for the versions current when it is read.
+2. **Reads** the replies that are stored and not read yet, because the last tick was killed or met an error. While such
    an error lasts (a deadlock, not a reply the parser can't read), each tick ends as an error naming "reading replies"
    ([development.md](development.md#collection)).
-2. **Opens a collection** for every provider with a key whose slot is due (below). From then on the provider's
+3. **Opens a collection** for every provider with a key whose slot is due (below). From then on the provider's
    earlier one sends nothing more ([database.md](database.md#reply)).
-3. **Sends** what is queued, for the first time or again, **polls** every reply under way for up to
+4. **Sends** what is queued, for the first time or again, **polls** every reply under way for up to
    `TICK["collect_poll_s"]`, and stores and reads those that are ready; later ticks get the rest.
-4. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s), and reads each reply once its own are
+5. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s), and reads each reply once its own are
    done ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
    ([configuration.md](configuration.md#proxy-and-robotstxt)). Then every collection with nothing left to wait for ends,
    and only then is it in the figures. The summary names each engine whose latest ended collection lost its sources or
    can't be read (source health, under Alerts).
-5. **Makes the pages' keys again** when a deploy changed their rules (`urls.VERSION`, in `scheduler_state` row `urls`;
+6. **Makes the pages' keys again** when a deploy changed their rules (`urls.VERSION`, in `scheduler_state` row `urls`;
    [database.md](database.md#tables)). Nothing else of the past is touched: what was read stays as it was read until
    you ask, with `src/rebuild.py`.
-6. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version; a
-   line names an analysis in use whose folder is gone or holds an earlier version, and nothing changes for it) and
-   queues the backfills asked for in the app or with `--backfill --request`.
 7. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as batches
    until `TICK["time_budget_s"]`. The LLM tasks come first; their sync analyses (a pool of parallel requests) get at
    most `TICK["llm_sync_s"]` (180 s) each, so a sync backlog leaves `fetch_page` its share of the time. Each task runs
@@ -277,8 +278,11 @@ account (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix 
 and the first call that works clears the alert. Amber for Azure: "azure can't be reached", since when and when it was
 last met: one pass of an LLM task met lost connections, timeouts or HTTP 5xx and not one call that worked. It clears at
 the next call that works. Queued work is tried again by itself ([llm_analysis.md](llm_analysis.md#on-the-queue)); work
-whose tries ran out must be queued again under Failed work, and with nothing else queued the alert stays until then. The
-tick's summary line and the page's checks name them all.
+whose tries ran out must be queued again under Failed work, and with nothing else queued the alert stays until then.
+Amber too: "azure takes no work", when it refuses a single request for the deployment's quota while no batch of ours is
+open. Whatever the reason, LLM work that has waited 7 days is given up once Azure has refused us for as long, and is
+then under Failed work ([llm_analysis.md](llm_analysis.md#on-the-queue), "Giving up"). The tick's summary line and the
+page's checks name them all.
 
 **Source health.** An engine can keep answering while its answers stop carrying their sources, or can't be read any more
 (a provider changes the shape of its reply, a parser no longer finds them): every collection looks healthy, and only

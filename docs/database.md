@@ -112,10 +112,12 @@ erDiagram
     page_texts ||--o{ page_mentions : "names"
     brands ||--o{ page_mentions : "named in"
     prompts ||--o{ prompt_analyses : "has switched on"
-    answers ||--o{ analysis_results : "analysed as"
-    page_texts ||--o{ analysis_results : "analysed as"
-    jobs ||--o{ analysis_results : "produced"
-    analysis_results ||--|{ analysis_fields : "flattened as"
+    answers ||--o{ marks : "may need"
+    page_texts ||--o{ marks : "may need"
+    redo_requests |o--o{ marks : "asked for"
+    marks ||--o{ outputs : "analysed as"
+    jobs ||--o{ outputs : "produced"
+    outputs ||--|{ analysis_fields : "flattened as"
     brands |o--o{ domain_labels : "owns or is resold by"
     answers ||--o{ question_brands : "its question names"
     brands ||--o{ question_brands : "named in"
@@ -242,14 +244,22 @@ erDiagram
         int prompt_id PK,FK
         text analysis PK
     }
-    analysis_results {
+    marks {
         int id PK
         int answer_id FK
         int text_id FK
+        int request_id FK
+    }
+    outputs {
+        int id PK
+        int mark_id FK
         int job_id FK
     }
     analysis_fields {
-        int result_id PK,FK
+        int output_id PK,FK
+    }
+    redo_requests {
+        int id PK
     }
     jobs {
         int id PK
@@ -300,17 +310,28 @@ erDiagram
 
 Soft links (not enforced): `replies.answer_id` (its answer that counts), `pages.current_text_id`, `pages.alias_of`, the
 `url_key` of `organic_results`, `offers`, `ads` and `places` ↔ `pages.url_key`, `answer_sites.domain` and
-`domains.domain` ↔ the `domain` of `pages` and of those four, `jobs.item_key` ↔ its item, `prompt_analyses.analysis` and
-`analysis_results.analysis` / `version` ↔ `analyses`. SQLite also has `answers_fts` (search index, keyed by
-`answer_id`). Foreign keys to `collections`, `pages`, `jobs`, `brands` and `light_versions`, `replies.prompt_id` and
+`domains.domain` ↔ the `domain` of `pages` and of those four, `jobs.item_key` ↔ its item, `marks.collection_id` ↔
+`collections`, `prompt_analyses.analysis`, `marks.analysis` (with `wanted_version`, `pinned_version` and
+`outputs.version`) ↔ `analyses`. SQLite also has `answers_fts` (search index, keyed by `answer_id`). Foreign keys to
+`collections`, `pages`, `jobs`, `redo_requests`, `brands` and `light_versions`, `replies.prompt_id` and
 `source_light.text_id` don't cascade; every other foreign key (`prompt_analyses.prompt_id` included) cascades on delete.
 
-Two views:
+The views:
 - **`current_answers`**: the answers that count, one per reply that has been read, with the collection each belongs to:
   `answer_id`, `reply_id`, `collection_id`, `provider`, `due_at`, `ended_at`, `collected_on` (the date of `due_at`),
   `prompt_id`, `engine`, `location`, `has_answer`, `answer_md`. A query that skips it counts a reply once per reading. A
   figure also asks for `ended_at IS NOT NULL`.
 - **`source_details`**: their sources, with page, site and type ([Light analysis](#light-analysis)).
+- **`current_analyses`**: each analysis's current version, the one made so last (`current_since`).
+- **`current_outputs`**: the LLM outputs that count, one per mark still needed that has one: that of the version set by
+  hand, else that of the version made current last. `output_id`, `mark_id`, `analysis`, `answer_id` or `text_id`,
+  `wanted_version`, `pinned_version`, `version`, `light_version`, `out_of_step`, `job_id`, `model`, `output`,
+  `created_at`. What the figures read, together with `ended_at IS NOT NULL` of the collection.
+- **`mark_outputs`**: the same with `needed`, also of the marks no longer needed (a confirmed false match).
+- **`mark_states`**: how far each mark is: `state` (`not needed`, `waiting for OK`, `declined`, `due`, `under way`,
+  `failed`, `done`) of the version wanted, its job (`job_id`, `job_status`, `reason`: why it failed last), and of the
+  output that counts, also when making it again failed, `output_id`, `version`, `out_of_step` and `other_version` (1:
+  not the version wanted).
 
 Two kinds of derived data:
 - **Extracted** (`extraction.store.extract()`): what a raw reply contains: answer text, sources, quotes, organic
@@ -330,8 +351,7 @@ tables ([development.md](development.md#conventions)).
 | `domain_labels` | labelled domain | `domain` (applies to subdomains), `type` (domain types below), `brand_id` (owner of an official site, brand resold), `source` (where the label came from: the CSV's own value, e.g. `hand`; `app` when set in the app), `note` |
 | `settings` | setting | `key`, `value` (JSON); the keys are below |
 | `annotations` | note on trend charts | `date`, `engine` (NULL = all), `text`. The trend charts also mark each analysis version's creation (`analyses.created_at`) |
-| `analysis_backfills` | backfill asked in the app | `analysis`, `prompt_ids` (JSON; NULL = those switched on), `date_from`, `requested_at`, `editor`, `done_at`, `n_queued` (set by the tick; how many of each kind: in `config_changes`) |
-| `config_changes` | configuration change, backfill or retry by hand | `at`, `editor`, `table_name`, `key`, `old`, `new` (JSON; NULL = added / deleted) |
+| `config_changes` | configuration change, retry or version set by hand | `at`, `editor`, `table_name`, `key`, `old`, `new` (JSON; NULL = added / deleted) |
 
 The `settings` keys:
 
@@ -603,34 +623,37 @@ from the full markdown. An answer without images is stored as it is.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: `<analysis>:<answer id>:<md5 of answer_md, 16 hex>`, `<analysis>:<page id>:<text id>`, `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue since its version was no longer current), `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `output` (validated JSON), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at`, `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
+| `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: LLM tasks the mark's id, `fetch_page` `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue: no longer wanted; queued again if it is), `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `light_version` and `input_hash` (LLM tasks: what the request last sent was made from), `output` (JSON, of `fetch_page`), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at` (queued first, or again by hand: its age), `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
 | `logs` | run of the tick or a CLI script | `source` (`tick`, `collect`, `scraper`, `llm_analysis`, `rebuild`), `started_at`, `finished_at` (NULL = running or killed), `status` (`running`, `ok`, `error`), `summary`, `text` (all its output; `storage/logs.py`) |
-| `llm_batches` | Azure OpenAI batch | `batch_id`, `task`, `model`, `n_jobs`, `submitted_at`, `status` (Azure's, as last polled; `gone` = Azure answered 404, its jobs queued again), `polled_at`, `finished_at`, `request_counts` (JSON), `errors`, `input_gz` / `output_gz` (the request and result lines, gzip) |
+| `llm_batches` | Azure OpenAI batch | `batch_id`, `task`, `model`, `n_jobs`, `submitted_at`, `status` (Azure's, as last polled; `gone` = Azure answered 404, its jobs queued again; `no room` = failed for the deployment's quota with nothing else of ours open there), `polled_at`, `finished_at`, `request_counts` (JSON), `errors`, `input_gz` / `output_gz` (the request and result lines, gzip) |
 
 `jobs.last_error` says what failed: `fetch: …` / `store: …` (a page fetch or its storage; `store: …` also an LLM
 reply that couldn't be stored), `request: …` (an LLM request that couldn't be built), `reply rejected: …` (a reply
 that failed a check; this reason is fed back to the model on the retry), `batch <status>: …` (an Azure batch that
 ended without a reply for the job), "the run working on this job stopped before it finished" (its lock expired:
 the tick died); otherwise the exception, or Azure's status, body and request id (`content_filter` in it: the job
-failed at once). A retry by hand keeps it.
+failed at once), and "Azure has refused us since …" for a job given up. A retry by hand keeps it.
 
 **The schema's version.** `schema_version`: one row, `version`, the `db.SCHEMA_VERSION` whose schema the database has.
 Written by the process that applied it. `db.copy()` leaves it out, since the target has its own, and the MCP server's
 role can't read it ([development.md](development.md#database-code)).
 
-**LLM analysis.** Definitions loaded from `analyses/<name>/` (`rebuild.py analyses`), results written by the queue
-tasks `analyse_answer` and `analyse_page` (`tasks/analyse.py`); [llm_analysis.md](llm_analysis.md).
+**LLM analysis.** Definitions loaded from `analyses/<name>/` (`rebuild.py analyses`), marks written with the
+light analysis (`storage/marks.py`), outputs by the queue tasks `analyse_answer` and `analyse_page`
+(`tasks/analyse.py`); [llm_analysis.md](llm_analysis.md).
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `analyses` | analysis × version | `name`, `version` (hash of config, prompt and schema), `is_current` (the one the sweep uses), `config` (`analysis.yaml` as JSON), `prompt`, `schema` (JSON, with its placeholders), `created_at` |
-| `prompt_analyses` | prompt × analysis switched on | `prompt_id`, `analysis`, `since` (UTC date switched on: answers of collections on or after it are analysed) |
-| `analysis_results` | analysis × item | `id`, `analysis`, `version`, `item_type` (`answer`, `page`), `answer_id` (answer) or `text_id` (page text), `job_id`, `model`, `status` (`ok`; `false_match`: every trigger brand found is a false match confirmed by hand, left out of figures: [False matches](#false-matches)), `output` (the validated JSON), `created_at` |
-| `analysis_fields` | value in a result | `result_id`, `record` (top-level list or object; `''` for a top-level scalar), `position` (1… in a list of objects, else 0), `field` (path inside, dots between levels), `n` (1… in a list of scalars, else 0), `value` (text; booleans `true` / `false`) |
+| `analyses` | analysis × version | `name`, `version` (hash of config, prompt and schema), `current_since` (when it was last made current, UTC with microseconds; the latest is the current one), `config` (`analysis.yaml` as JSON), `prompt`, `schema` (JSON, with its placeholders), `created_at` |
+| `prompt_analyses` | prompt × analysis switched on | `prompt_id`, `analysis`; when: in `config_changes` |
+| `marks` | analysis × answer or page text that needed it at some time | `id`, `analysis`, `answer_id` or `text_id`, `needed` (1: the record counts and the trigger of the version wanted selects it), `wanted_version` (what the queue makes), `pinned_version` (set by hand: the version whose output counts), `request_id` (of a past record: the request that asked for it), `collection_id` (the latest collection that asked for it: only a later one makes a text want the current version) |
+| `outputs` | mark × version | `id`, `mark_id`, `version`, `light_version` and `input_hash` (what it was made from), `out_of_step` (1: the record gives something else now), `job_id`, `model`, `output` (the validated JSON), `created_at` |
+| `analysis_fields` | value in an output | `output_id`, `record` (top-level list or object; `''` for a top-level scalar), `position` (1… in a list of objects, else 0), `field` (path inside, dots between levels), `n` (1… in a list of scalars, else 0), `value` (text; booleans `true` / `false`) |
+| `redo_requests` | request to make something of the past again | `kind` (`extraction`, `light`, `llm`), `date_from`, `date_to`, `analysis`, `version`, `scope`, `editor`, `requested_at`, `approved_at` (NULL: waits for an OK), `done_at` (without `approved_at`: declined), `counts` (JSON), `est_cost` (USD). Nothing writes it |
 
 Deleting a `replies` row deletes its redirects, its answers and its confirmed false matches; deleting an `answers` row,
 its sources (with their quotes and checks), organic results, products (with their offers), ads, places, search queries,
-light analysis and analysis results (not its pages). A brand deleted in the app is only marked (`brands.deleted_at`):
+light analysis, marks and LLM outputs (not its pages). A brand deleted in the app is only marked (`brands.deleted_at`):
 past records keep it, its domain labels lose it, and its name can't be taken by another brand; added again, it is the
 same brand. A brand named by a current analysis can be neither renamed nor deleted.
 
@@ -694,10 +717,9 @@ The text search finds a brand's words where another thing is meant. The LLM anal
 ([llm_analysis.md](llm_analysis.md#results)) and a person confirms or withdraws each on Data quality
 (`storage/false_matches.py`). A confirmation takes the brand out of the reply's or the text's mentions at once, brands
 named after it move up one place, and `removed` keeps the mention, to put it back on withdrawal. It holds for every
-later light analysis of that reply (each reading of it) or text. An LLM result whose trigger brands found are all
-confirmed gets the status `false_match` and is in no figure; a withdrawal brings it back. It stays
-out when a later pattern no longer finds the brand. A confirmation and a redo of the same record wait for each other
-(`false_matches.lock()`).
+later light analysis of that reply (each reading of it) or text. A record that an LLM analysis's trigger no longer
+selects without the brand stops needing it: its output is kept and is in no figure; a withdrawal brings it back. A
+confirmation and a redo of the same record wait for each other (`false_matches.lock()`).
 
 ### Domain types
 
@@ -792,11 +814,11 @@ LIMIT 20;
 For an analysis whose schema has a `risks` list of objects with a `risk` field:
 
 ```sql
-SELECT a.engine, f.value AS risk, COUNT(DISTINCT x.id) AS answers
-FROM analysis_results x
-JOIN analysis_fields f ON f.result_id = x.id AND f.record = 'risks' AND f.field = 'risk'
+SELECT a.engine, f.value AS risk, COUNT(DISTINCT x.output_id) AS answers
+FROM current_outputs x
+JOIN analysis_fields f ON f.output_id = x.output_id AND f.record = 'risks' AND f.field = 'risk'
 JOIN current_answers a ON a.answer_id = x.answer_id
-WHERE x.analysis = 'my_analysis' AND x.status = 'ok'
+WHERE x.analysis = 'my_analysis' AND a.ended_at IS NOT NULL
 GROUP BY 1, 2 ORDER BY 1, 3 DESC;
 ```
 

@@ -446,11 +446,11 @@ def stored(con, *engines, day=2, **more):
 def light_fails():
     real = light.answers
 
-    def broken(con, answer_ids, setup):
+    def broken(con, answer_ids, setup, new=False):
         if one(con, "SELECT r.engine FROM answers a JOIN replies r ON r.id = a.reply_id WHERE a.id = ?",
                answer_ids[0]) == "gemini":
             raise RuntimeError("deadlock detected")
-        real(con, answer_ids, setup)
+        real(con, answer_ids, setup, new)
     with pytest.MonkeyPatch.context() as m:
         m.setattr(light, "answers", broken)
         yield m
@@ -567,6 +567,17 @@ def run_cli(con, monkeypatch, *args):
     con.commit()   # the test's own reads: collect.py works on its connection
     monkeypatch.setattr(sys, "argv", ["collect.py", *args])
     collect.main()
+
+
+def test_by_hand_the_definitions_load_before_replies_are_read(con, oxy, monkeypatch):
+    """An answer is marked for the analyses as it is read, never later."""
+    assert not one(con, "SELECT COUNT(*) FROM analyses")
+    read = reading.read
+    monkeypatch.setattr(reading, "read", lambda c, *a: (seen.append(one(c, "SELECT COUNT(*) FROM analyses")),
+                                                        read(c, *a))[1])
+    seen = []
+    run_cli(con, monkeypatch, "--prompts", "1")
+    assert seen and all(seen)
 
 
 def test_by_hand_on_a_scheduled_day_both_are_made_and_count(con, oxy, monkeypatch, capsys):

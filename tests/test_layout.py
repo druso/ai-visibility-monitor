@@ -16,7 +16,7 @@ ALLOWED = {
     "config": set(),
     "common": {"config"},
     "connectors": {"common", "config"},
-    "storage": {"connectors", "config"},          # spend.py reads the connectors' prices
+    "storage": {"connectors", "llm", "config"},   # spend.py: the connectors' prices; marks.py: the triggers
     "jobqueue": {"storage", "config"},
     "extraction.model": set(),
     "extraction.parsers": {"extraction.model", "common"},
@@ -100,6 +100,7 @@ READ = {"dashboard/queries/ops.py": "the Pipeline page's collections and costs",
         "dashboard/queries/answers.py": "any answer by its id, a replaced one too",
         "analysis/light.py": "the light analysis of an answer as it is stored",
         "storage/false_matches.py": "a confirmation belongs to the reply",
+        "storage/marks.py": "what an output was made from, whichever answer counts now",
         "storage/health.py": "what failed or can't be read, and the questions asked whatever came back",
         "storage/spend.py": "money hangs off replies", "storage/retries.py": "failed replies tried again",
         "storage/export.py": "the search index of a whole copy"}
@@ -147,3 +148,12 @@ def test_the_names_of_earlier_releases_are_gone():
                 and facts.search(p.read_text())]
     schemas = "".join((SRC / "storage" / f).read_text() for f in ("schema.sql", "schema_pg.sql"))
     assert not re.search(SQL_NAME.format("(?:runs|responses)"), schemas)
+
+
+def test_one_module_says_which_record_needs_which_analysis():
+    """A trigger is evaluated where the marks are written; whoever else needs to know reads the marks."""
+    calls = re.compile(r"\btriggers\.where\(|\bfrom llm\.triggers import\b.*\bwhere\b")
+    assert {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if calls.search(p.read_text())} == {"storage/marks.py"}
+    gone = re.compile(r"\b(?:analysis_results|is_current|reanalyse)\b")
+    assert not [str(p.relative_to(SRC)) for p in SRC.rglob("*") if p.suffix in (".py", ".sql")
+                and gone.search(p.read_text())]

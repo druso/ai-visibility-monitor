@@ -81,9 +81,8 @@ def build(path):
     for rid in (5, 10):
         builders.organic(c, rid, 2, "rivercabins.example/stay")
     false_matches.confirm(c, "test", "answer", 7, "Orchard Hall")
-    job = builders.job(c, "analyse_page")
     for name in ("walks", "listed"):   # the main analysis flags Rosewood Gardens on both
-        builders.result(c, "orchard_hall", job, [("false_matches", 0, "", 1, "Rosewood Gardens")],
+        builders.output(c, "orchard_hall", [("false_matches", 0, "", 1, "Rosewood Gardens")],
                         text_id=builders.current(c, page[name]))
     c.commit()
     return c

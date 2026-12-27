@@ -86,14 +86,13 @@ def test_a_paused_tick_loads_the_definitions_and_queues_nothing(con, monkeypatch
     builders.answer(con, builders.collection(con), text="The Orchard Hall is lovely.")
     con.commit()
     monkeypatch.setattr(sys, "argv", ["tick.py"])
-    current = lambda: con.execute("SELECT name, version FROM analyses WHERE is_current = 1").fetchall()   # noqa: E731
+    current = lambda: con.execute("SELECT name, version FROM current_analyses ORDER BY name DESC").fetchall()   # noqa: E731
     tick.main()
     first = [tuple(r) for r in current()]
     assert [n for n, _ in first] == ["orchard_hall"] and "Analyses in use" not in capsys.readouterr().out
     # a newer version made in the app: the folder holds an earlier one; and an analysis without a folder
-    con.execute("UPDATE analyses SET is_current = 0")
-    con.executemany("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
-                    "VALUES (?, 'v9', 1, '{\"applies_to\": [\"answer\"]}', 'p', '{}')", [("orchard_hall",), ("gone",)])
+    for name in ("orchard_hall", "gone"):
+        builders.analysis(con, name, version="v9")
     con.commit()
     tick.main()
     assert ("Analyses in use that differ from the configuration folder: orchard_hall (its folder holds an earlier "
@@ -113,7 +112,7 @@ def test_the_paused_load_holds_the_tick_lock(con, monkeypatch):
         held.pop()
     loads = []
     monkeypatch.setattr(tick, "tick_lock", lock)
-    monkeypatch.setattr(tick, "load_definitions", lambda c: loads.append(bool(held)))
+    monkeypatch.setattr(tick.analyse, "load_definitions", lambda c: loads.append(bool(held)))
     monkeypatch.setattr(sys, "argv", ["tick.py"])
     tick.main()
     tick.main()          # the second has no past data to bring up to date
@@ -134,6 +133,20 @@ def test_a_views_file_the_database_refuses_does_not_end_the_tick(con, monkeypatc
     out = capsys.readouterr().out
     assert "Bad analysis, definitions not loaded (the previous ones stay in use): OperationalError" in out
     assert con.execute("SELECT status FROM logs ORDER BY id DESC").fetchone()[0] == "ok"   # past data, or the tick
+
+
+def test_the_definitions_load_before_stored_replies_are_read(con, monkeypatch):
+    """A reply kept from a tick that was killed is marked for the versions of this deploy."""
+    for k in SECRETS:                                              # no key: nothing to collect with
+        monkeypatch.delenv(k, raising=False)
+    con.execute("DELETE FROM analyses")
+    raw = {"results": [{"json": {"markdown_text": "Orchard Hall is lovely.", "response_text": "Orchard Hall is lovely.",
+                                 "citations": []}}]}
+    builders.received(con, builders.collection(con), raw, engine="gemini")
+    con.commit()
+    tick.tick(con, False)
+    assert con.execute("SELECT COUNT(*) FROM marks JOIN current_analyses v ON v.name = marks.analysis "
+                       "AND v.version = marks.wanted_version").fetchone()[0]
 
 
 @pytest.fixture
@@ -234,12 +247,11 @@ def test_analyses_are_optional_for_the_start(con):
     assert checks["Configuration seeded"]["ok"] and checks["Configuration seeded"]["required"]
     llm = checks["LLM analyses"]
     assert not llm["ok"] and not llm["required"] and llm["detail"].startswith("no LLM analysis")
-    con.execute("INSERT INTO analyses (name, version, is_current, config, prompt, schema) "
-                "VALUES ('garden_tone', 'v1', 1, '{\"applies_to\": [\"answer\"]}', 'p', '{}')")
+    builders.analysis(con, "garden_tone")
     llm = by_name()["LLM analyses"]
     assert not llm["ok"] and "none switched on" in llm["detail"]   # loaded but never runs
     prompt = con.execute("SELECT MIN(id) FROM prompts").fetchone()[0]
-    con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?, 'garden_tone', '2026-12-01')",
+    con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?, 'garden_tone')",
                 (prompt,))
     assert by_name()["LLM analyses"]["ok"]
 
@@ -423,7 +435,7 @@ def test_a_provider_that_cannot_be_reached_shows_since_when(con, monkeypatch):
     text = next(w.value for w in at.warning if "azure" in w.value)
     assert "can't be reached" in text and since in text and "last met 2026-12-24T09:30 UTC" in text
     assert "nothing to fix on our side" in text and "clears at the next call that works" in text
-    assert "Queued work is tried again by itself" in text and "must be queued again under Failed work" in text
+    assert "Queued work is tried again by itself" in text and "waited 7 days is given up" in text
     assert not any("rejected its key" in e.value for e in at.error)
 
 

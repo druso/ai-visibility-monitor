@@ -5,22 +5,23 @@ previous one is still going, so a tick must exit. Every tick first records a hea
 `tick_heartbeat`: time, core version, commit, database, which keys it sees), which the dashboard's Pipeline page shows;
 while the pipeline is paused (setting `scheduler`, started and paused on that page) it then only loads the analyses'
 definitions. A running tick:
-1. reads the replies stored and not read yet (a tick killed in between: collection/reading.py);
-2. opens a collection (collection/replies.py) for every provider with a key whose slot is due (storage/schedule.py): the
+1. loads the analyses' definitions, so what it reads is marked for their versions (storage/marks.py);
+2. reads the replies stored and not read yet (a tick killed in between: collection/reading.py);
+3. opens a collection (collection/replies.py) for every provider with a key whose slot is due (storage/schedule.py): the
    latest whole interval of the rhythm (Configuration › Schedule; default config.SCHEDULE), whatever time the tick
    starts. The collection itself marks its slot as used; a provider without a key opens none, and its slot stays due;
-3. sends what is queued, for the first time or again, polls every reply under way for up to TICK["collect_poll_s"],
+4. sends what is queued, for the first time or again, polls every reply under way for up to TICK["collect_poll_s"],
    and stores and reads those that are ready; later ticks get the rest;
-4. looks up Google's redirects among the replies' sources for up to TICK["redirects_s"]; a reply is read once its own
+5. looks up Google's redirects among the replies' sources for up to TICK["redirects_s"]; a reply is read once its own
    are done (collection/redirects.py). Then ends the collections with nothing left to wait for, and names, in its
    summary, each engine whose latest ended collection lost its sources or can't be read (storage/health.py);
-5. brings the pages' keys to url_key()'s rules when a deploy changed them (collection/reading.remap(); while the
-   pipeline is paused too: it calls nothing outside the database); queues the backfills requested in the app. A changed
-   brand, label or rule touches no past record: it reads what arrives from then on (analysis/light.py);
-6. queues each task's new items and works the queue until TICK["time_budget_s"] is up (jobqueue.py); the LLM
+6. brings the pages' keys to url_key()'s rules when a deploy changed them (collection/reading.remap(); while the
+   pipeline is paused too: it calls nothing outside the database). A changed brand, label or rule touches no past
+   record: it reads what arrives from then on (analysis/light.py);
+7. queues each task's new items and works the queue until TICK["time_budget_s"] is up (jobqueue.py); the LLM
    tasks come first, and their sync work (a pool of parallel calls) gets at most TICK["llm_sync_s"] each, so
    fetch_page keeps its share of the time;
-7. while LLM batches are out on Azure or sync LLM jobs are queued, stays to keep them moving (drain_llm()): each
+8. while LLM batches are out on Azure or sync LLM jobs are queued, stays to keep them moving (drain_llm()): each
    round runs the sync jobs until the next batch check is due (TICK["llm_poll_s"]), then collects the finished
    batches and submits the next queued jobs, until nothing is waiting or can run, TICK["llm_drain_s"] is up or the
    next collection is due. Azure's enqueued-token limit lets only ~200K tokens be in batches at once, and a batch takes
@@ -50,14 +51,13 @@ from storage import alerts, config_tables, db, health, logs, schedule, spend
 from storage.lock import tick_lock
 import jobqueue
 import tasks  # noqa: F401  (registers the queue tasks)
-from llm import definitions
 from tasks import analyse
 
 FAILED = []           # queue tasks that crashed in this tick (tick() carries on with the others)
 
 
 def open_due(con, now, dry_run):
-    """Step 2: open the collections whose slot is due, in one transaction with the start of the rhythm when it had none:
+    """Step 3: open the collections whose slot is due, in one transaction with the start of the rhythm when it had none:
     a tick killed in between leaves neither. Returns (a summary line or None, the Turns of the providers with a key)."""
     rhythm = schedule.rhythm(con)
     turns = schedule.turns(con, config.PROVIDERS, now, rhythm)
@@ -78,24 +78,6 @@ def open_due(con, now, dry_run):
     return f"collection opened ({', '.join(f'{p} {i}' for i, p in opened.items()) or 'none'})", keyed
 
 
-def load_definitions(con):
-    """Load analyses/<name>/: a folder edited since the last deploy is a new version. Says which analyses in use are not
-    what the folder holds. Queues nothing."""
-    try:
-        loaded = analyse.sync_definitions(con)
-    except Exception as e:   # a bad folder, or a views.sql the database refuses: the tick has other work
-        con.rollback()
-        what = "" if isinstance(e, definitions.DefinitionError) else f"{type(e).__name__}: "
-        print(f"Bad analysis, definitions not loaded (the previous ones stay in use): {what}{e}")
-        return
-    current = [r[0] for r in con.execute("SELECT name FROM analyses WHERE is_current = 1 ORDER BY name")]
-    con.commit()
-    differ = [f"{n} (its folder holds an earlier version)" for n, state in loaded.items() if state == "older"]
-    differ += [f"{n} (no folder)" for n in current if n not in loaded]
-    if differ:
-        print(f"Analyses in use that differ from the configuration folder: {', '.join(differ)}.")
-
-
 def tick(con, dry_run):
     FAILED.clear()
     deadline = time.time() + config.TICK["time_budget_s"]
@@ -103,6 +85,8 @@ def tick(con, dry_run):
     now = datetime.now(timezone.utc)
     if not dry_run and (n := spend.fill(con)):
         summary.append(f"costs added to {n} rows")
+    if not dry_run:
+        analyse.load_definitions(con)   # first: what is read below is marked for the versions that are current then
 
     if not dry_run and (read := reading.read_received(con)):
         summary.append("stored replies read (" + ", ".join(f"{k} {v}" for k, v in read.items()) + ")")
@@ -144,10 +128,6 @@ def tick(con, dry_run):
         if counts := reading.remap(con):
             summary.append("pages' keys (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
         con.commit()
-    if not dry_run:
-        load_definitions(con)
-    if backfills := analyse.run_backfills(con, dry_run=dry_run):
-        summary.append("backfills " + ", ".join(f"#{k}: {analyse.kinds(v)} queued" for k, v in backfills.items()))
     for name in jobqueue.TASKS:
         # A task that crashes (a bug, a value the database refuses) must not stop the tasks after it: its work is
         # rolled back, the traceback printed, and the tick goes on; main() then ends the run as an error.
@@ -188,7 +168,7 @@ def waiting_batches(con, tasks):
 
 
 def queued_sync(con, tasks):
-    """How many queued jobs of these tasks belong to a current version that runs sync."""
+    """How many queued jobs of these tasks are of a version that runs sync."""
     n = 0
     for name in tasks:
         t, mode = jobqueue.TASKS[name], jobqueue.rules(name)["mode"]
@@ -210,7 +190,7 @@ def add_counts(totals, counts):
 
 
 def drain_llm(con, until, sleep=time.sleep):
-    """Step 7: while LLM batches are out or sync LLM jobs are queued, work the LLM tasks in rounds, up to `until` (a
+    """Step 8: while LLM batches are out or sync LLM jobs are queued, work the LLM tasks in rounds, up to `until` (a
     time.time()). A round with sync work runs it until the next batch check is due (TICK["llm_poll_s"] from the round's
     start), then polls and submits; a round with only batches out waits TICK["llm_poll_s"] first. After a round that
     moved no job on (WORKED) the next one waits too, or, with no batch out, the drain ends. Skips a task that failed
@@ -297,7 +277,7 @@ def main():
             return
         if paused:
             print("Paused (start the pipeline on the dashboard's Pipeline page): no collection or queue work.")
-            load_definitions(con)
+            analyse.load_definitions(con)
         if paused and not (reading.remap_due(con) or spend.due(con)):
             con.close()
             return
