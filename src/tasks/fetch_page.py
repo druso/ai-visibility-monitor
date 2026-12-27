@@ -151,16 +151,17 @@ def store(con, page, out, setup=None):
         ex = out["extracted"]
         row = con.execute("SELECT id FROM page_texts WHERE page_id = ? AND content_hash = ?",
                           (target["id"], ex["content_hash"])).fetchone()
+        fetch = {"final_url": out["final_url"], "html_gz": gzip.compress(out["body"]), "route": out["route"],
+                 "location": out["location"]}
         if row:
             text_id = row["id"]
             con.execute("UPDATE page_texts SET replaced_by = NULL WHERE id = ?", (text_id,))   # what the page says now
+            # A stored page that other rules read, or none: today's instead, which today's rules read as this text.
+            con.execute(f"UPDATE page_texts SET {', '.join(f'{k} = ?' for k in fetch)}, extractor_version = ? "
+                        "WHERE id = ? AND (html_gz IS NULL OR extractor_version IS NULL OR extractor_version <> ?)",
+                        (*fetch.values(), extract.VERSION, text_id, extract.VERSION))
         else:
-            text_id = _insert_text(con, target["id"], ex, {
-                "fetched_at": ts, "final_url": out["final_url"], "html_gz": gzip.compress(out["body"]),
-                "route": out["route"], "location": out["location"]})
-        # The raw page is kept for the current version only.
-        con.execute("UPDATE page_texts SET html_gz = NULL WHERE page_id = ? AND id != ? AND html_gz IS NOT NULL",
-                    (target["id"], text_id))
+            text_id = _insert_text(con, target["id"], ex, {"fetched_at": ts, **fetch})
         con.execute("UPDATE pages SET status = 'ok', route = ?, http_status = ?, last_fetched = ?, next_fetch = NULL, "
                     "attempts = 0, last_error = NULL, current_text_id = ? WHERE id = ?",
                     (out["route"], out["http_status"], ts, text_id, target["id"]))
@@ -195,14 +196,17 @@ def stale(con, where="1 = 1", params=(), after=0):
         f"AND v.id > ? AND {where} ORDER BY v.id", [extract.VERSION, after, *params])]
 
 
-def read_again(con, text_id, setup, request):
+def read_again(con, text_id, setup, request, reading=()):
     """Read the stored page of a text again with today's rules, for a request: a site method's reply with that method, on
     or off, and any other as HTML. Another text becomes a row of its own (or the row of the page that has it already),
     with the date and the route of the fetch; it takes over the stored page, the old one points to it (replaced_by), and
-    the citations read with the old one follow (light.text_replaced()). The same text only gets today's version. Makes no
-    request. The caller commits. Returns the counts."""
-    v = con.execute("SELECT v.*, p.url, p.current_text_id FROM page_texts v JOIN pages p ON p.id = v.page_id "
-                    "WHERE v.id = ?", (text_id,)).fetchone()
+    the citations read with the old one follow (light.text_replaced()). The same text only gets today's version. A row
+    that has it already with a stored page of its own, still to be read again, is read first (reading: the texts being
+    read now): what that page says may be another text. Makes no request. The caller commits. Returns the counts."""
+    v = con.execute("SELECT v.*, p.url FROM page_texts v JOIN pages p ON p.id = v.page_id WHERE v.id = ?",
+                    (text_id,)).fetchone()
+    if v["html_gz"] is None or v["extractor_version"] == extract.VERSION:   # read before another text of its page
+        return Counter()
     try:
         body, method = gzip.decompress(v["html_gz"]), sites.by_route(v["route"])
         ex = sites.read(method, body) if method else extract.extract(body, v["final_url"] or v["url"])
@@ -213,23 +217,30 @@ def read_again(con, text_id, setup, request):
     if ex["content_hash"] == v["content_hash"]:
         con.execute("UPDATE page_texts SET extractor_version = ? WHERE id = ?", (extract.VERSION, text_id))
         return counts
+    known = con.execute("SELECT id FROM page_texts WHERE page_id = ? AND content_hash = ?",
+                        (v["page_id"], ex["content_hash"])).fetchone()
+    if known and known["id"] in reading:   # the two stored pages give each other's text: this one keeps its own
+        con.execute("UPDATE page_texts SET extractor_version = ? WHERE id = ?", (extract.VERSION, text_id))
+        return counts
     counts["page texts changed"] += 1
     if v["word_count"] < cfg()["min_words"] <= ex["word_count"]:
         counts["pages no longer thin"] += 1
     elif ex["word_count"] < cfg()["min_words"] <= v["word_count"]:
         counts["pages now thin"] += 1
-    known = con.execute("SELECT id FROM page_texts WHERE page_id = ? AND content_hash = ?",
-                        (v["page_id"], ex["content_hash"])).fetchone()
     if known:   # as another fetch gave it, or an earlier reading that this one goes back to
         new = known["id"]
-        con.execute("UPDATE page_texts SET replaced_by = NULL, extractor_version = ?, html_gz = COALESCE(html_gz, ?) "
-                    "WHERE id = ?", (extract.VERSION, v["html_gz"], new))
+        if stale(con, "v.id = ?", (new,)):
+            counts += read_again(con, new, setup, request, (*reading, text_id))
+        con.execute("UPDATE page_texts SET replaced_by = NULL WHERE id = ?", (new,))
+        con.execute("UPDATE page_texts SET html_gz = ?, final_url = ?, route = ?, location = ?, extractor_version = ? "
+                    "WHERE id = ? AND html_gz IS NULL",
+                    (v["html_gz"], v["final_url"], v["route"], v["location"], extract.VERSION, new))
     else:
         new = _insert_text(con, v["page_id"], ex, {k: v[k] for k in ("fetched_at", "final_url", "html_gz", "route",
                                                                      "location")})
     con.execute("UPDATE page_texts SET replaced_by = ?, html_gz = NULL WHERE id = ?", (new, text_id))
-    if v["current_text_id"] == text_id:
-        con.execute("UPDATE pages SET current_text_id = ? WHERE id = ?", (new, v["page_id"]))
+    con.execute("UPDATE pages SET current_text_id = ? WHERE id = ? AND current_text_id = ?",
+                (new, v["page_id"], text_id))
     light.text_replaced(con, text_id, new, setup, request)
     return counts
 
