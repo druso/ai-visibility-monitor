@@ -12,7 +12,6 @@ import pytest
 
 import config
 import instance
-import tick
 from conftest import DATABASES, database
 from storage import config_tables as ct
 from storage import db
@@ -176,7 +175,7 @@ VALID = [   # odd, and fine
     swap(f"{HALL}/report.yaml", "missed_brands_field: missed_brands", ""),
     swap(f"{HALL}/report.yaml", "  quote: quote\n", ""),
     put(f"{HALL}/explain.yaml", "prominence: {values: {'yes': good, 'no': bad, unclear: u}}"),
-    put(f"{HALL}/views.sql", "CREATE VIEW hall_wide AS SELECT id FROM analysis_results"),
+    put(f"{HALL}/views.sql", "CREATE VIEW hall_wide AS SELECT id FROM outputs"),
     put(f"{HALL}/views.sql", "-- none yet"),
     add("prompts.csv", "1000000000,A,G,Which garden?,,,,1000"),
     swap(f"{HALL}/analysis.yaml", "description: ", "description: # "),
@@ -199,7 +198,7 @@ def test_a_folder_the_check_calls_valid_is_loaded(folder, tmp_path, monkeypatch,
             db.seed(con)
         except ct.ConfigError:
             assert problems
-        tick.load_definitions(con)
+        analyse.load_definitions(con)
         loaded = con.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]
     said = capsys.readouterr().out
     if not problems:
@@ -219,12 +218,12 @@ def test_a_load_that_fails_half_way_writes_nothing(folder, tmp_path, monkeypatch
         views = "analyses/zz_later/views.sql"
         put(views, "CREATE VIEW half AS SELECT 1 AS x; CREATE VIEW broken AS SELECT FROM;")(folder)
         monkeypatch.setattr(analyse.sync_definitions, "__defaults__", (folder / "analyses",))
-        tick.load_definitions(con)
+        analyse.load_definitions(con)
         assert "Bad analysis" in capsys.readouterr().out
         assert [tuple(r) for r in con.execute("SELECT name, version, current_since FROM analyses")] == before
         con.execute("CREATE VIEW half AS SELECT 2 AS x")   # it isn't there
         put(views, "CREATE VIEW later AS SELECT ';' AS x; CREATE VIEW again AS SELECT 1 AS x")(folder)
-        tick.load_definitions(con)
+        analyse.load_definitions(con)
         assert con.execute("SELECT COUNT(*) FROM current_analyses").fetchone()[0] == 2
         assert con.execute("SELECT x FROM later").fetchone()[0] == ";" and con.execute("SELECT x FROM again").fetchone()
 

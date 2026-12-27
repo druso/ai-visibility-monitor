@@ -2,9 +2,9 @@
 
 A task is registered here by the module that implements it (register()); its rules are config.TASKS[name]. For
 each task, a tick:
-1. sweeps: the task lists the items that qualify (e.g. answers naming a tracked brand) and have no job yet; they
-   are queued, unique per (task, item_key, version). A task may have several current versions (the LLM tasks: one
-   per analysis); queued jobs of none of them are skipped;
+1. sweeps: the task lists the items that are due (e.g. the marks nothing holds: storage/marks.py); they are queued,
+   unique per (task, item_key, version). Queued jobs the task no longer wants are skipped, and queued again if it
+   wants them later. The LLM tasks work several versions at once, those their queued jobs name;
 2. polls (batch mode): jobs `waiting` on an external batch are handed back to the task with the batch's id;
 3. works: queued jobs are claimed (`running`, `locked_until` = now + lease) and submitted as a group (batch mode) or
    run through a pool of parallel requests (sync mode, work_pool()), until the tick's time is up, the task's limit
@@ -64,11 +64,12 @@ class Busy(Exception):
         self.last = last
 
 
-def register(name, *, version, sweep, errors=(), setup=None, modes=None, workers=None, prepare=None, call=None,
-             finish=None, submit=None, poll=None, hold=None, ended=None):
-    """Add a task. version(con) -> its current version, or a list of them; sweep(con, version, reanalyse) -> item
-    keys to queue (with several versions: (key, version) pairs; `version` is then the list); setup() -> a context
-    passed to the others (e.g. an API client), or None when the task isn't configured (jobs then stay queued).
+def register(name, *, version, sweep, wanted=None, later=None, errors=(), setup=None, modes=None, workers=None,
+             prepare=None, call=None, finish=None, submit=None, poll=None, hold=None, ended=None):
+    """Add a task. version(con) -> the version it works, or a list of them; sweep(con) -> the (item key, version) pairs
+    that are due; wanted: a SELECT of the ids of the jobs it still wants (default: those of its version); later: an SQL
+    condition on a job, those that meet it are worked after the rest; setup() -> a context passed to the others (e.g. an
+    API client), or None when the task isn't configured (jobs then stay queued).
     modes(con) -> {version: "sync" | "batch"} for versions that don't use the task's mode.
     Sync mode (work_pool()) needs prepare(con, ctx, job) -> what the call needs (main thread, may touch the
     database); call(ctx, prepared, deadline, note) -> the result (a worker thread: no database; note(key) counts an
@@ -78,9 +79,10 @@ def register(name, *, version, sweep, errors=(), setup=None, modes=None, workers
     calls complete() or fail() for each finished job. hold(con) -> why no more jobs may be claimed now, or None (batches
     already sent are still polled). ended(con) is called on the main thread at the end of each work(), after a Stop too.
     `errors`: the exception types worth a retry."""
-    TASKS[name] = {"version": version, "sweep": sweep, "errors": tuple(errors), "setup": setup or (lambda: True),
-                   "modes": modes, "workers": workers, "prepare": prepare, "call": call, "finish": finish,
-                   "submit": submit, "poll": poll, "hold": hold, "ended": ended}
+    TASKS[name] = {"version": version, "sweep": sweep, "wanted": wanted, "later": later or "1 = 0",
+                   "errors": tuple(errors), "setup": setup or (lambda: True), "modes": modes, "workers": workers,
+                   "prepare": prepare, "call": call, "finish": finish, "submit": submit, "poll": poll, "hold": hold,
+                   "ended": ended}
 
 
 def rules(name):
@@ -91,48 +93,36 @@ def now(offset_s=0):
     return (datetime.now(timezone.utc) + timedelta(seconds=offset_s)).isoformat(timespec="seconds")
 
 
-def not_queued(key_sql):
-    """SQL condition for a sweep: the item `key_sql` has no job of this task yet (with reanalyse: none of this
-    version). Skipped jobs don't count, but a skipped job of the same version (the version replaced, then current
-    again) still holds its key: enqueue() adds nothing for it, and only a backfill queues it again.
-    Parameters, in order: task, version, reanalyse."""
-    return (f"NOT EXISTS (SELECT 1 FROM jobs j WHERE j.task = ? AND j.item_key = CAST({key_sql} AS TEXT) "
-            f"AND j.status != 'skipped' AND (j.version = ? OR NOT ?))")
-
-
-def not_current(key_sql):
-    """SQL condition for a backfill: the item `key_sql` has no job of this task and version that is queued, running,
-    waiting or done. Parameters, in order: task, version."""
-    return (f"NOT EXISTS (SELECT 1 FROM jobs j WHERE j.task = ? AND j.item_key = CAST({key_sql} AS TEXT) "
-            f"AND j.version = ? AND j.status IN ('queued', 'running', 'waiting', 'done'))")
-
-
 # ---- Job state changes (the caller commits) ----------------------------------------------------------------------
 
 def versions(con, name):
-    """The task's current versions, as a list."""
+    """The versions the task works now, as a list."""
     v = TASKS[name]["version"](con)
     return [v] if isinstance(v, str) else list(v)
 
 
-def enqueue(con, name, keys, version):
-    """Queue keys under `version`; a key may be a (key, version) pair instead."""
-    con.executemany("INSERT INTO jobs (task, item_key, version) VALUES (?,?,?) ON CONFLICT DO NOTHING",
-                    [(name, str(k[0]), k[1]) if isinstance(k, tuple) else (name, str(k), version) for k in keys])
+def enqueue(con, name, items):
+    """Queue (item key, version) pairs; one that was skipped starts over, any other job of the same key and version
+    stays as it is."""
+    con.executemany("INSERT INTO jobs (task, item_key, version) VALUES (?,?,?) ON CONFLICT (task, item_key, version) "
+                    "DO UPDATE SET status = 'queued', attempts = 0, run_after = NULL, last_error = NULL, "
+                    "created_at = excluded.created_at, updated_at = excluded.updated_at WHERE jobs.status = 'skipped'",
+                    [(name, str(key), version) for key, version in items])
 
 
 def claim(con, name, version, n):
-    """Up to n queued jobs of the version (or list of versions) that are due, marked running; each claim counts as
-    an attempt. Commits."""
+    """Up to n queued jobs of the version (or list of versions) that are due and still wanted, marked running; each
+    claim counts as an attempt. Commits."""
     vs = [version] if isinstance(version, str) else list(version)
     if not vs:
         return []
+    wanted = f"AND id IN ({TASKS[name]['wanted']}) " if TASKS[name]["wanted"] else ""
     skip_locked = " FOR UPDATE SKIP LOCKED" if db.is_postgres() else ""
     rows = con.execute(
         "UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_until = ?, updated_at = ? "
         f"WHERE id IN (SELECT id FROM jobs WHERE task = ? AND version IN ({','.join('?' * len(vs))}) "
-        "AND status = 'queued' "
-        f"AND (run_after IS NULL OR run_after <= ?) ORDER BY id LIMIT ?{skip_locked}) RETURNING *",
+        f"AND status = 'queued' {wanted}AND (run_after IS NULL OR run_after <= ?) "
+        f"ORDER BY CASE WHEN {TASKS[name]['later']} THEN 1 ELSE 0 END, id LIMIT ?{skip_locked}) RETURNING *",
         (now(config.TICK["lease_s"]), now(), name, *vs, now(), n)).fetchall()
     con.commit()
     return sorted(rows, key=lambda r: r["id"])
@@ -143,6 +133,13 @@ def wait(con, job_ids, external_id, model=None):
     con.executemany("UPDATE jobs SET status = 'waiting', external_id = ?, model = COALESCE(?, model), "
                     "locked_until = NULL, updated_at = ? WHERE id = ?",
                     [(external_id, model, now(), i) for i in job_ids])
+
+
+def still_waiting(con, jobs):
+    """Those of these jobs that still wait on their external batch, held until the caller commits: another process may
+    have collected it meanwhile."""
+    return [j for j in jobs if con.execute("UPDATE jobs SET updated_at = updated_at WHERE id = ? AND status = 'waiting' "
+                                           "AND external_id = ?", (j["id"], j["external_id"])).rowcount]
 
 
 def complete(con, job, output=None):
@@ -169,7 +166,7 @@ def release(con, job_ids):
 
 def item_failed(con, job, stage, e):
     """One item of a batch failed (a bug or bad data in that item only): print its traceback and fail its job with
-    '<stage>: <Type>: <message>' (an attempt is used: failed after max_attempts, queued again by a version bump).
+    '<stage>: <Type>: <message>' (an attempt is used: failed after max_attempts).
     Returns the new status. The caller commits."""
     traceback.print_exception(e)
     print(f"[{job['task']}] Job {job['id']} ({job['item_key']}): {stage} failed: {type(e).__name__}: {str(e)[:200]}")
@@ -200,39 +197,30 @@ def waiting_retries(con, name):
 
 # ---- Sweep and work ----------------------------------------------------------------------------------------------
 
-def sweep(con, name, reanalyse=None, dry_run=False):
-    """Queue the task's new items. Returns how many."""
-    t, r = TASKS[name], rules(name)
-    raw = t["version"](con)
-    vs = versions(con, name)
-    # Skip first, so that the items of skipped jobs are queued again under the current version in this sweep.
-    keep = vs or [""]   # no current version: every queued job is skipped
-    con.execute(f"UPDATE jobs SET status = 'skipped', updated_at = ? WHERE task = ? AND status = 'queued' "
-                f"AND version NOT IN ({','.join('?' * len(keep))})", (now(), name, *keep))
-    keys = t["sweep"](con, raw, r["reanalyse"] if reanalyse is None else reanalyse)
+def sweep(con, name, dry_run=False):
+    """Skip the queued jobs the task no longer wants, and queue its items that are due. Returns how many."""
+    t = TASKS[name]
+    keep, params = (t["wanted"], []) if t["wanted"] else ("SELECT id FROM jobs WHERE task = ? AND version = ?",
+                                                          [name, t["version"](con)])
+    con.execute("UPDATE jobs SET status = 'skipped', updated_at = ? WHERE task = ? AND status = 'queued' "
+                f"AND id NOT IN ({keep})", (now(), name, *params))
+    items = t["sweep"](con)
     if dry_run:
         con.rollback()
-        return len(keys)
-    enqueue(con, name, keys, raw if isinstance(raw, str) else None)
+        return len(items)
+    enqueue(con, name, items)
     con.commit()
-    return len(keys)
+    return len(items)
 
 
 def work(con, name, deadline=None, mode=None, limit=None, workers=None, sync_s=None):
     """Poll the task's waiting batches, then submit the queued jobs of its batch versions and run those of its sync
     versions through the pool, until `deadline` (a time.time()), its limit or its hold. mode: "sync" runs
-    every version sync (tests, small backfills); "batch" every version that can (a sync-only one stays sync).
+    every version sync (by hand: llm_analysis.py --sync); "batch" every version that can (a sync-only one stays sync).
     workers: the pool's size (default: the task's). sync_s: the sync versions get at most this many seconds.
     Returns a Counter of outcomes."""
     t, r = TASKS[name], rules(name)
     limit = limit or r["limit"]
-    own = t["modes"](con) if t["modes"] else {}
-
-    def mode_of(v):
-        return "sync" if "sync" in (mode, own.get(v)) else (mode or own.get(v) or r["mode"])
-
-    vs = versions(con, name)
-    batch_vs, sync_vs = [v for v in vs if mode_of(v) == "batch"], [v for v in vs if mode_of(v) == "sync"]
     counts = Counter()
     if n := release_stale(con, name):
         print(f"[{name}] {n} jobs left running by an earlier run were released.")
@@ -256,6 +244,13 @@ def work(con, name, deadline=None, mode=None, limit=None, workers=None, sync_s=N
                     print(f"[{name}] Poll of batch {external_id} failed ({type(e).__name__}: {str(e)[:200]}); "
                           f"it stays waiting.")
                     counts["poll failed"] += 1
+        own = t["modes"](con) if t["modes"] else {}
+
+        def mode_of(v):
+            return "sync" if "sync" in (mode, own.get(v)) else (mode or own.get(v) or r["mode"])
+
+        vs = versions(con, name)   # after the polls, which queue jobs again
+        batch_vs, sync_vs = [v for v in vs if mode_of(v) == "batch"], [v for v in vs if mode_of(v) == "sync"]
         if batch_vs:
             submit_batches(con, name, ctx, batch_vs, deadline, limit, counts, claimed)
         if sync_vs:

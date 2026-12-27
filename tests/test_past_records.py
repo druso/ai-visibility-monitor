@@ -424,46 +424,49 @@ def test_confirmations_hold_through_a_redo_and_a_reply_read_again(con):
     assert named(con, again) == before and rows(con, "page_mentions", text) == page_before
 
 
-def result(con, brands, **item):
-    """An analysis's result about an answer or a page text, triggered by these brands."""
+def output(con, brands, **item):
+    """An analysis's output about an answer or a page text, triggered by these brands."""
     if not con.execute("SELECT 1 FROM analyses WHERE name = 'about'").fetchone():
         builders.analysis(con, "about", {"trigger": {"brands": brands}})
-    return builders.result(con, "about", builders.job(con), **item)
+    return builders.output(con, "about", **item)
 
 
-def status(con, result_id):
-    return con.execute("SELECT status FROM analysis_results WHERE id = ?", (result_id,)).fetchone()[0]
+def counts(con, output_id):
+    """Whether it is read in the figures."""
+    return bool(con.execute("SELECT 1 FROM current_outputs WHERE output_id = ?", (output_id,)).fetchone())
 
 
 def records(con):
-    """An answer and a page text, both TEXT: {item type: (the item's id, its column, what lists its brands)}."""
-    text = builders.current(con, builders.page(con, GUIDE, TEXT))
+    """An answer and a page text long enough to be analysed: {item type: (the item's id, its column, what
+    lists its brands)}."""
+    text = builders.current(con, builders.page(con, GUIDE, TEXT + "\n\n" + "More words here. " * 20))
     return {"answer": (ask(con, builders.collection(con)), "answer_id", named), "page": (text, "text_id", on_page)}
 
 
 @pytest.mark.parametrize("item_type", ["answer", "page"])
-def test_a_result_about_a_false_match_stays_out_when_the_pattern_is_corrected(con, item_type):
+def test_an_output_about_a_false_match_stays_out_when_the_pattern_is_corrected(con, item_type):
     item, column, brands = records(con)[item_type]
-    about = result(con, [HALL], **{column: item})
+    about = output(con, [HALL], **{column: item})
     false_matches.confirm(con, ED, item_type, item, HALL)
-    assert status(con, about) == "false_match"
+    assert not counts(con, about)
     edit(con, HALL, patterns=["nothing matches this"])
     light.rebuild(con)
-    assert HALL not in brands(con, item) and status(con, about) == "false_match"
+    assert HALL not in brands(con, item) and not counts(con, about)
+    # Withdrawn: the record names it again, as the light analysis it has says.
     false_matches.confirm(con, ED, item_type, item, HALL, confirmed_=False)
-    assert status(con, about) == "ok"
+    assert counts(con, about) == (HALL in brands(con, item))
 
 
 @pytest.mark.parametrize("item_type", ["answer", "page"])
-def test_a_redo_that_finds_another_trigger_brand_brings_the_result_back(con, item_type):
+def test_a_redo_that_finds_another_trigger_brand_brings_the_output_back(con, item_type):
     item, column, brands = records(con)[item_type]
     ct.save_brand(con, ED, "Foo Garden", "competitor", ["nothing matches this"])
-    about = result(con, [HALL, "Foo Garden"], **{column: item})
+    about = output(con, [HALL, "Foo Garden"], **{column: item})
     false_matches.confirm(con, ED, item_type, item, HALL)
-    assert status(con, about) == "false_match"
+    assert not counts(con, about)
     edit(con, "Foo Garden", patterns=["foo garden"])
     light.rebuild(con)
-    assert "Foo Garden" in brands(con, item) and status(con, about) == "ok"
+    assert "Foo Garden" in brands(con, item) and counts(con, about)
 
 
 def meanwhile(work):

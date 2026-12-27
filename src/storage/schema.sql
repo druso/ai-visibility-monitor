@@ -50,18 +50,6 @@ CREATE TABLE IF NOT EXISTS annotations (
     text        TEXT NOT NULL
 );
 
--- Backfills of an analysis requested in the app; the tick queues them and sets done_at.
-CREATE TABLE IF NOT EXISTS analysis_backfills (
-    id           INTEGER PRIMARY KEY,
-    analysis     TEXT NOT NULL,
-    prompt_ids   TEXT,                 -- JSON list; NULL = the prompts that have the analysis switched on
-    date_from    TEXT,                 -- collections on or after it; NULL = all
-    requested_at TEXT NOT NULL,
-    editor       TEXT,
-    done_at      TEXT,
-    n_queued     INTEGER
-);
-
 -- Every configuration change made in the app (or by a seed): who, when, which row, before and after (JSON).
 CREATE TABLE IF NOT EXISTS config_changes (
     id          INTEGER PRIMARY KEY,
@@ -476,8 +464,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS answers_fts USING fts5(
 CREATE TABLE IF NOT EXISTS jobs (
     id            INTEGER PRIMARY KEY,
     task          TEXT NOT NULL,         -- analyse_answer | analyse_page | fetch_page
-    item_key      TEXT NOT NULL,         -- what the job is about
-    version       TEXT NOT NULL,         -- the task's (LLM: the analysis's) version; a new one can make items eligible again
+    item_key      TEXT NOT NULL,         -- what the job is about: LLM tasks, marks.id; fetch_page, <page id>:<due date>
+    version       TEXT NOT NULL,         -- the task's (LLM: the analysis's) version
     status        TEXT NOT NULL DEFAULT 'queued',   -- queued | running | waiting | done | failed | skipped
     run_after     TEXT,                  -- not before this (retry backoff); UTC ISO 8601
     attempts      INTEGER NOT NULL DEFAULT 0,
@@ -542,11 +530,10 @@ CREATE TABLE IF NOT EXISTS analyses (
     UNIQUE (name, current_since)
 );
 
--- Which analyses run for which prompt, from the day each was switched on (forward only; --backfill for the past).
+-- Which analyses run for which prompt: on what is collected from the switch on. Its date is in the change log.
 CREATE TABLE IF NOT EXISTS prompt_analyses (
     prompt_id   INTEGER NOT NULL REFERENCES prompts(id) ON DELETE CASCADE,
     analysis    TEXT NOT NULL,         -- analyses.name
-    since       TEXT NOT NULL,         -- UTC date switched on: answers of collections on or after it are analysed
     PRIMARY KEY (prompt_id, analysis)
 );
 
@@ -601,36 +588,18 @@ CREATE TABLE IF NOT EXISTS outputs (
     UNIQUE (mark_id, version)
 );
 
--- One validated reply per analysis x item (an answer, or a page text). A re-analysis replaces the row.
-CREATE TABLE IF NOT EXISTS analysis_results (
-    id           INTEGER PRIMARY KEY,
-    analysis     TEXT NOT NULL,
-    version      TEXT NOT NULL,        -- analyses.version that produced it
-    item_type    TEXT NOT NULL,        -- answer | page
-    answer_id    INTEGER REFERENCES answers(id) ON DELETE CASCADE,       -- answer
-    text_id      INTEGER REFERENCES page_texts(id) ON DELETE CASCADE,   -- page
-    job_id       INTEGER NOT NULL REFERENCES jobs(id),
-    model        TEXT NOT NULL,
-    status       TEXT NOT NULL,        -- ok | false_match (every trigger brand found is a false match: not in figures)
-    output       TEXT NOT NULL,        -- the validated JSON
-    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE (analysis, answer_id),
-    UNIQUE (analysis, text_id)
-);
-
--- analysis_results.output flattened (llm/flatten.py): what the dashboard reads.
+-- outputs.output flattened (llm/flatten.py): what the dashboard reads.
 CREATE TABLE IF NOT EXISTS analysis_fields (
-    result_id   INTEGER NOT NULL REFERENCES analysis_results(id) ON DELETE CASCADE,
+    output_id   INTEGER NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
     record      TEXT NOT NULL,         -- top-level field of a list or object; '' for a top-level scalar
     position    INTEGER NOT NULL,      -- index (1…) in a top-level list of objects, else 0
     field       TEXT NOT NULL,         -- path inside the record, dots between levels
     n           INTEGER NOT NULL,      -- index (1…) in a list of scalars, else 0
     value       TEXT,
-    PRIMARY KEY (result_id, record, position, field, n)
+    PRIMARY KEY (output_id, record, position, field, n)
 );
 
 -- Indexes for the dashboard's queries (dashboard/queries/)
-CREATE INDEX IF NOT EXISTS ix_analysis_results_lookup ON analysis_results(analysis, item_type, status);
 CREATE INDEX IF NOT EXISTS ix_mentions_brand ON mentions(brand_id);
 
 -- The version of this schema the database has (storage/db.py, SCHEMA_VERSION): one row, written after the rest.

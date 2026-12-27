@@ -1,13 +1,16 @@
 """Providers whose calls don't work, for the Pipeline page and the tick summary: a rejected key (HTTP 401/403), a
-used-up quota (connectors/retry.py, QuotaExceeded), or Azure out of reach (tasks/llm.py). One scheduler_state row (task
-'key_rejected'), JSON in `version`: {provider: {"since", "last", "error", "reason"}}, reason "key rejected", "quota used
-up" or NOT_REACHABLE. A provider that refuses the account is skipped for the rest of the tick and tried again by the
-next one; the first call that works clears its entry."""
+used-up quota (connectors/retry.py, QuotaExceeded), or Azure out of reach or without room (tasks/llm.py). One
+scheduler_state row (task 'key_rejected'), JSON in `version`: {provider: {"first", "since", "last", "error", "reason"}},
+reason "key rejected", "quota used up", NOT_REACHABLE or NO_ROOM: `since` is of this reason, `first` of the first
+refusal since a call last worked, whatever the reasons. A provider that refuses the account is skipped for the rest of
+the tick and tried again by the next one; the first call that works clears its entry."""
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 TASK = "key_rejected"
 NOT_REACHABLE = "not reachable"
+NO_ROOM = "no room"
+GIVE_UP_AFTER = timedelta(days=7)   # refused for this long, Azure's work as old as that fails (tasks/llm.py)
 
 
 def _now():
@@ -15,8 +18,8 @@ def _now():
 
 
 def rejected_keys(con):
-    """{provider: {"since", "last", "error", "reason"}} for the providers refusing the account or out of reach, and not
-    yet working again."""
+    """{provider: {"first", "since", "last", "error", "reason"}} for the providers refusing the account or out of reach,
+    and not yet working again."""
     row = con.execute("SELECT version FROM scheduler_state WHERE task = ?", (TASK,)).fetchone()
     return json.loads(row[0]) if row and row[0] else {}
 
@@ -29,11 +32,11 @@ def _save(con, keys):
 
 
 def _record(con, provider, reason, error):
-    """`since` stays while the reason does."""
     keys = rejected_keys(con)
     old = keys.get(provider, {})
     since = old["since"] if old.get("reason", "key rejected") == reason and "since" in old else _now()
-    keys[provider] = {"since": since, "last": _now(), "error": str(error)[:300], "reason": reason}
+    keys[provider] = {"first": old.get("first", since), "since": since, "last": _now(), "error": str(error)[:300],
+                      "reason": reason}
     _save(con, keys)
 
 
@@ -51,6 +54,25 @@ def not_reachable(con, provider, error):
     """Record that the provider couldn't be reached (a lost connection, a timeout, HTTP 5xx). Commits."""
     _record(con, provider, NOT_REACHABLE, error)
     print(f"[{provider}] Not reachable: {str(error)[:200]}. Its work waits and is tried again.")
+
+
+def no_room(con, provider, error):
+    """Record that the provider refused a single request for its quota while nothing of ours was open there. Commits."""
+    _record(con, provider, NO_ROOM, error)
+    print(f"[{provider}] No room: {str(error)[:200]}. Its work waits and is tried again.")
+
+
+def refused_for(con, provider):
+    """How long the provider has refused us, whatever the reasons (a timedelta); None when its last call worked."""
+    entry = rejected_keys(con).get(provider)
+    return datetime.now(timezone.utc) - datetime.fromisoformat(entry["first"]) if entry else None
+
+
+def start_again(con):
+    """Every refusal counts from now: the pipeline was paused, so nobody was asking."""
+    keys = {provider: {**entry, "first": _now()} for provider, entry in rejected_keys(con).items()}
+    if keys:
+        _save(con, keys)
 
 
 def key_ok(con, provider):

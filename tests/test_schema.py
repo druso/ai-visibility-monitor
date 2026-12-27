@@ -100,7 +100,7 @@ def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", s) for s in (LITE, PG))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (8, "bb690f631082")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (8, "181227cd6bee")
 
 
 def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():
@@ -147,7 +147,7 @@ def test_an_older_image_leaves_a_newer_database_alone(con, capsys):
 
 
 @pytest.mark.parametrize("version, table", [(None, "responses"), (4, "responses"), (5, "responses"),
-                                            (6, "confirmed_false_matches")])
+                                            (6, "confirmed_false_matches"), (7, "analysis_backfills")])
 def test_a_database_of_an_earlier_release_is_refused_with_the_way_out(con, version, table):
     """Known by a table that every earlier release had, whatever its version says."""
     con.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")

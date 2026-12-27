@@ -1,5 +1,5 @@
-"""The configuration tables (storage/config_tables.py): seeding, the downloads round trip, edits and their log,
-rebuild on change (light.rebuild()), backfill requests. On a temporary SQLite database."""
+"""The configuration tables (storage/config_tables.py): seeding, the downloads round trip, edits and their log.
+On a temporary SQLite database."""
 import csv
 import io
 import json
@@ -11,7 +11,6 @@ from datetime import date
 import builders
 import pytest
 
-from analysis import light
 import config
 from conftest import DATABASES, database
 from llm import definitions, flatten, triggers
@@ -289,7 +288,7 @@ def test_a_new_prompt_is_branded_from_our_brands_and_switched_on(con):
     pid = ct.add_prompt(con, ED, "Is Linden Hotel worth it?", "Z", "New", weight=1.5, analyses=["orchard_hall"])
     row = con.execute("SELECT number, weight FROM prompts WHERE id = ?", (pid,)).fetchone()
     assert tuple(row) == (21, 1.5) and pid in ct.prompts_naming(con)
-    assert con.execute("SELECT since FROM prompt_analyses WHERE prompt_id = ?", (pid,)).fetchone()[0] == ct.today()
+    assert ct.switched_on_since(con, "orchard_hall")[pid] is None                # with the prompt itself
     with pytest.raises(ct.ConfigError, match="exists already"):
         ct.add_prompt(con, ED, "Is Linden Hotel worth it?", "Z", "New")
 
@@ -311,17 +310,6 @@ def test_a_definition_is_checked_against_the_brands_table(con):
     assert ct.save_analysis(con, ED, "orchard_hall", new["version"], cfg, new["prompt"], new["schema"])
     assert analyse.definition(con, "orchard_hall")["config"]["trigger"] == {"brands": ["Foo Garden"]}
     assert not ct.save_analysis(con, ED, "orchard_hall", new["version"], cfg, new["prompt"], new["schema"])
-
-
-def test_a_backfill_request_is_queued_by_the_tick(con):
-    light.rebuild(con)
-    rid = add_answer(con, "The Orchard Hall is lovely.")
-    light.rebuild(con)
-    req = ct.request_backfill(con, ED, "orchard_hall", prompt_ids=[1], date_from="2026-11-01")
-    assert analyse.run_backfills(con) == {req: {"new": 1, "failed": 0, "older": 0}}
-    assert con.execute("SELECT item_key FROM jobs").fetchone()[0] == f"orchard_hall:{rid}:{analyse.answer_hash('The Orchard Hall is lovely.')}"
-    assert analyse.run_backfills(con) == {}
-    assert con.execute("SELECT n_queued FROM analysis_backfills").fetchone()[0] == 1
 
 
 # ---- Settings ------------------------------------------------------------------------------------------------------

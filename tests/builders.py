@@ -143,8 +143,8 @@ def mark(con, analysis, answer_id=None, text_id=None, version=None, **more):
     return row[0]
 
 
-def output(con, analysis, fields=(), answer_id=None, text_id=None, reply=None, version=None, **more):
-    """An analysis's output about an answer or a page text, in step with it, with its done job and its mark. fields: what
+def output(con, analysis, rows=(), answer_id=None, text_id=None, reply=None, version=None, **more):
+    """An analysis's output about an answer or a page text, in step with it, with its done job and its mark. rows: what
     the dashboard reads of it, as (record, position, field, n, value)."""
     item_type, item = ("answer", answer_id) if answer_id else ("page", text_id)
     mark_id = mark(con, analysis, answer_id, text_id, version)
@@ -157,24 +157,14 @@ def output(con, analysis, fields=(), answer_id=None, text_id=None, reply=None, v
     job_id = job(con, f"analyse_{item_type}", str(mark_id), version, "done", model="m", **made)
     output_id = _insert(con, "outputs", {"mark_id": mark_id, "version": version, **made, "job_id": job_id, "model": "m",
                                          "output": json.dumps(reply or {}), **more})
+    fields(con, output_id, rows)
     return output_id
 
 
-def result(con, analysis, job_id, fields=(), answer_id=None, text_id=None, output=None, **more):
-    """An analysis's reply about an answer or a page version. fields: what the dashboard reads of it, as (record,
-    position, field, n, value)."""
-    result_id = _insert(con, "analysis_results", {
-        "analysis": analysis, "version": "v", "item_type": "answer" if answer_id else "page",
-        "answer_id": answer_id, "text_id": text_id, "job_id": job_id, "model": "m", "status": "ok",
-        "output": json.dumps(output or {}), **more})
-    result_fields(con, result_id, fields)
-    return result_id
-
-
-def result_fields(con, result_id, fields):
-    """More fields of a result, as result() takes them."""
-    con.executemany("INSERT INTO analysis_fields (result_id, record, position, field, n, value) "
-                    "VALUES (?, ?, ?, ?, ?, ?)", [(result_id, *f) for f in fields])
+def fields(con, output_id, rows):
+    """More fields of an output, as output() takes them."""
+    con.executemany("INSERT INTO analysis_fields (output_id, record, position, field, n, value) "
+                    "VALUES (?, ?, ?, ?, ?, ?)", [(output_id, *r) for r in rows])
 
 
 # ---- The LLM -------------------------------------------------------------------------------------------------------

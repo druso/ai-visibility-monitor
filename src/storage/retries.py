@@ -1,16 +1,13 @@
-"""Trying failed work again, by hand (llm_analysis.py --retry, a backfill, the Pipeline page): failed queue jobs,
-pages whose automatic retries are used up and failed replies. Only queues: the tick does the work. A requeued job keeps
-its row, with its attempts starting over, and its last_error, so a rejected reply's reason reaches the next attempt
-(tasks/llm.py). Results are replaced when a new reply is stored."""
+"""Trying failed work again, by hand (llm_analysis.py --retry, the Pipeline page): failed queue jobs, pages
+whose automatic retries are used up and failed replies. Only queues: the tick does the work. A requeued job keeps its
+row, with its attempts and its age starting over, and its last_error, so a rejected reply's reason reaches the next
+attempt (tasks/llm.py). An output is replaced when a new reply is stored."""
 from datetime import datetime, timezone
 
 import config
 from storage import config_tables, schedule
 
 ITEM_TASKS = {"answer": "analyse_answer", "page": "analyse_page"}   # the LLM tasks, by the item they analyse
-# The answer part of an answer job's key: what the prompt gets of the answer besides its question and engine. md5() is
-# Postgres's; storage.db registers it on SQLite.
-ANSWER_HASH = "substr(md5(coalesce(a.answer_md, '')), 1, 16)"
 
 
 def _now():
@@ -22,35 +19,14 @@ def _marks(values):
 
 
 def llm_jobs(con, statuses=("failed",)):
-    """The LLM jobs in these statuses that can run again: of their analysis's current version, on an item that is
-    still what their key names (an answer that counts, the page's current text). A job of an older version, answer or
-    page text is left to the sweep and to a backfill. Oldest change first: {id, task, analysis, item, key, status,
+    """The LLM jobs in these statuses that can run again: of a mark still needed, in the version it wants. A job of
+    another version is over: its output, if any, is kept. Oldest change first: {id, task, analysis, item, key, status,
     attempts, reason, at}."""
-    current = {(r["name"], r["version"]) for r in
-               con.execute("SELECT name, version FROM current_analyses")}
-    tasks = list(ITEM_TASKS.values())
-    jobs = [j for j in con.execute(f"SELECT * FROM jobs WHERE task IN ({_marks(tasks)}) "
-                                   f"AND status IN ({_marks(statuses)}) ORDER BY updated_at, id", (*tasks, *statuses))
-            if (j["item_key"].split(":")[0], j["version"]) in current]
-    answers = [int(j["item_key"].split(":")[1]) for j in jobs if j["task"] == ITEM_TASKS["answer"]]
-    hashes = {r[0]: r[1] for r in con.execute(
-        f"SELECT a.answer_id, {ANSWER_HASH} FROM current_answers a WHERE a.answer_id IN ({_marks(answers)})", answers)}
-    texts = [int(j["item_key"].split(":")[2]) for j in jobs if j["task"] == ITEM_TASKS["page"]]
-    urls = {r[0]: r[1] for r in con.execute(
-        "SELECT v.id, p.url FROM page_texts v JOIN pages p ON p.current_text_id = v.id "
-        f"WHERE p.alias_of IS NULL AND v.id IN ({_marks(texts)})", texts)}
-    out = []
-    for j in jobs:
-        analysis, item_id, rest = j["item_key"].split(":", 2)
-        if j["task"] == ITEM_TASKS["answer"]:
-            item = f"answer {item_id}" if hashes.get(int(item_id)) == rest else None
-        else:
-            item = urls.get(int(rest))
-        if item:
-            out.append({"id": j["id"], "task": j["task"], "analysis": analysis, "item": item, "key": j["item_key"],
-                        "status": j["status"], "attempts": j["attempts"], "reason": j["last_error"],
-                        "at": j["updated_at"]})
-    return out
+    return [dict(r) for r in con.execute(
+        "SELECT j.id, j.task, m.analysis, COALESCE(p.url, 'answer ' || m.answer_id) AS item, j.item_key AS key, "
+        "j.status, j.attempts, j.last_error AS reason, j.updated_at AS at FROM mark_states m "
+        "JOIN jobs j ON j.id = m.job_id LEFT JOIN page_texts v ON v.id = m.text_id LEFT JOIN pages p ON p.id = v.page_id "
+        f"WHERE m.needed = 1 AND j.status IN ({_marks(statuses)}) ORDER BY j.updated_at, j.id", list(statuses))]
 
 
 def failed_jobs(con):
@@ -71,13 +47,13 @@ def failed_jobs(con):
 
 
 def requeue(con, ids):
-    """Queue failed, done or skipped jobs again, their attempts starting over. The caller commits. Returns the ids
-    queued (a job in any other status is left alone)."""
+    """Queue failed or done jobs again, their attempts and their age (tasks/llm.py, give_up()) starting over. The caller
+    commits. Returns the ids queued (a job in any other status is left alone)."""
     out = []
     for i in ids:
         if con.execute("UPDATE jobs SET status = 'queued', attempts = 0, run_after = NULL, locked_until = NULL, "
-                       "updated_at = ? WHERE id = ? AND status IN ('failed', 'done', 'skipped')",
-                       (_now(), int(i))).rowcount:
+                       "created_at = ?, updated_at = ? WHERE id = ? AND status IN ('failed', 'done')",
+                       (_now()[:19].replace("T", " "), _now(), int(i))).rowcount:
             out.append(int(i))
     return out
 

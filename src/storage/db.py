@@ -4,7 +4,6 @@ Postgres when DATABASE_URL is set (in .env or the environment), otherwise the SQ
 (data/geo.db), created on first use. The code writes SQLite-style SQL (`?` placeholders); on Postgres, PgConnection
 translates it, so every module runs unchanged on both. Rows support both row["name"] and row[0], as sqlite3.Row.
 """
-import hashlib
 import itertools
 import re
 import sqlite3
@@ -19,13 +18,13 @@ SRC = Path(__file__).parent
 
 # Tables in foreign-key order, for copy(). Not domain_types: each database gets it from the configuration it is opened
 # with, nor answers_fts (SQLite only), which export.build_export() fills.
-TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "analysis_backfills", "config_changes",
+TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "config_changes",
           "analyses", "prompt_analyses", "collections", "replies", "answers", "reply_redirects", "scheduler_state",
           "pages", "page_texts", "sources", "quotes", "organic_results", "products", "offers", "ads", "places",
           "search_queries", "coverage", "light_versions", "answer_light", "question_brands", "mentions",
           "product_brands", "ad_brands", "place_brands", "answer_sites", "source_light", "text_light", "page_mentions",
           "false_matches", "quote_checks", "domains", "jobs", "logs", "llm_batches", "redo_requests",
-          "marks", "outputs", "analysis_results", "analysis_fields"]
+          "marks", "outputs", "analysis_fields"]
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
@@ -83,7 +82,6 @@ def connect_readonly(path=None):
         raise FileNotFoundError(f"no database at {db_path}")
     con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30, check_same_thread=False)
     con.row_factory = sqlite3.Row
-    con.create_function("md5", 1, md5, deterministic=True)
     return con
 
 
@@ -137,16 +135,10 @@ def lock_table(con, table):
         con.execute("BEGIN IMMEDIATE")
 
 
-def md5(text):
-    """Postgres's md5(text): the hex MD5 of the text's UTF-8 bytes (NULL stays NULL)."""
-    return None if text is None else hashlib.md5(text.encode()).hexdigest()
-
-
 def connect_sqlite(db_path):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(db_path, timeout=30)
     con.row_factory = sqlite3.Row
-    con.create_function("md5", 1, md5, deterministic=True)   # Postgres has md5() built in
     con.execute("PRAGMA foreign_keys = ON")
     con.execute("PRAGMA journal_mode = WAL")
     if str(db_path.resolve()) not in _schema_done:
@@ -162,7 +154,7 @@ OLD_SCHEMA = ("{where} was made by an earlier release, whose tables this one can
               "`python scripts/load_export.py <zip>`.")
 
 
-EARLIER_TABLES = ("responses", "confirmed_false_matches")   # every earlier release had one of them
+EARLIER_TABLES = ("responses", "confirmed_false_matches", "analysis_backfills")   # every earlier release had one
 
 
 class OldDatabase(SystemExit):

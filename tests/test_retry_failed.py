@@ -1,8 +1,7 @@
-"""Failed work tried again: what a backfill takes, the retry by hand (storage/retries.py, llm_analysis.py --retry,
+"""Failed work tried again: the retry by hand (storage/retries.py, llm_analysis.py --retry,
 the Pipeline page), Azure's content filter. On SQLite, and on Postgres with TEST_DATABASE_URL."""
 import copy
 import json
-import shutil
 import sys
 
 import openai
@@ -12,18 +11,17 @@ import pytest
 import config
 import jobqueue
 import llm_analysis
-from dashboard.queries import configuration as qc
-from storage import config_tables, db, retries
+from storage import config_tables, db, false_matches, retries
 from tasks import analyse, fetch_page, llm
-from test_analyse import (ANALYSES, REPLY, TEXT, H, add_answer, add_page, con, fake, status_error,  # noqa: F401
+from test_analyse import (REPLY, TEXT, add_answer, add_page, con, fake, status_error,  # noqa: F401
                           due, switch_on, swept)
 
 __all__ = ["con", "fake"]
 
 ANSWER = "analyse_answer"
+LONG = TEXT + "\n\n" + "More words here. " * 20
 BAD = copy.deepcopy(REPLY)
 BAD["values"]["nature"]["quote"] = "It was built by monks in the year 900 as a royal herb garden."
-ZERO = {"new": 0, "failed": 0, "older": 0}
 
 
 def the(con):
@@ -32,9 +30,8 @@ def the(con):
 
 def answers(con, n, date="2026-11-12", text=TEXT):
     run = builders.collection(con, date)
-    ids = [add_answer(con, run, i + 1, f"{text}\n\nItem {date} {i}.") for i in range(n)]
-    switch_on(con, range(1, n + 1), "2026-11-10")
-    return ids
+    switch_on(con, range(1, n + 1))
+    return [add_answer(con, run, i + 1, f"{text}\n\nItem {date} {i}.") for i in range(n)]
 
 
 def jobs(con, task=ANSWER):
@@ -46,86 +43,16 @@ def fail_all(con, error="boom"):
     con.commit()
 
 
-def new_version(con, tmp_path):
-    """orchard_hall with its prompt changed, loaded as the current version."""
-    folder = tmp_path / "v2" / "orchard_hall"
-    shutil.copytree(ANALYSES / "orchard_hall", folder)
-    with open(folder / "prompt.md", "a") as f:
-        f.write("\nBe brief.\n")
-    assert analyse.sync_definitions(con, tmp_path / "v2") == {"orchard_hall": "new"}
-
-
-# ---- Backfill -------------------------------------------------------------------------------------------------------
-
-def test_a_backfill_takes_new_failed_and_older_version_items_and_never_a_current_one_twice(con, fake, tmp_path):
-    old = answers(con, 3, "2026-10-25")          # before the switch: only a backfill takes them
-    analyse.backfill(con, the(con), prompt_ids=None)
-    con.commit()
-    assert jobqueue.work(con, ANSWER, mode="sync")["done"] == 3
-    new_version(con, tmp_path)
-    done_now, failed_now, _ = old
-    # One analysed by the current version, one whose job of it failed, one left with the old version's result; one new.
-    d = the(con)
-    key = lambda i: con.execute("SELECT item_key FROM jobs WHERE item_key LIKE ?", (f"orchard_hall:{i}:%",)
-                                ).fetchone()[0]   # noqa: E731
-    jobqueue.enqueue(con, ANSWER, [key(done_now), key(failed_now)], d["version"])
-    con.execute("UPDATE jobs SET status = 'done' WHERE version = ? AND item_key = ?", (d["version"], key(done_now)))
-    con.execute("UPDATE jobs SET status = 'failed', attempts = 3, last_error = ? WHERE version = ? AND item_key = ?",
-                (llm.REJECTED + "the quote", d["version"], key(failed_now)))
-    con.commit()
-    run = builders.collection(con, "2026-10-26")
-    add_answer(con, run, 1, TEXT + "\n\nNever analysed.")
-
-    expected = {ANSWER: {"new": 1, "failed": 1, "older": 1}, "analyse_page": ZERO}
-    assert analyse.backfill(con, d, dry_run=True) == expected
-    assert analyse.backfill(con, d) == expected
-    con.commit()
-    queued = [j for j in jobs(con) if j["status"] == "queued"]
-    assert len(queued) == 3 and {j["version"] for j in queued} == {d["version"]}
-    revived = next(j for j in queued if j["item_key"] == key(failed_now))
-    assert revived["attempts"] == 0 and revived["last_error"] == llm.REJECTED + "the quote"
-    assert analyse.backfill(con, d) == {ANSWER: ZERO, "analyse_page": ZERO}   # asked again: nothing
-    assert jobqueue.work(con, ANSWER, mode="sync")["done"] == 3
-    assert analyse.backfill(con, d) == {ANSWER: ZERO, "analyse_page": ZERO}
-
-
-def test_a_backfill_takes_a_job_that_failed_under_an_older_version_and_a_skipped_one(con, tmp_path):
-    answers(con, 1)
-    assert swept(con)
-    first = the(con)
-    fail_all(con)
-    new_version(con, tmp_path)
-    assert analyse.backfill(con, the(con), dry_run=True)[ANSWER] == {"new": 0, "failed": 1, "older": 0}
-    # Queued, skipped when another version became current, then this version again: enqueue() adds nothing for it.
-    con.execute("UPDATE jobs SET status = 'skipped'")
-    config_tables.save_analysis(con, "t", "orchard_hall", first["version"], first["config"], first["prompt"], first["schema"])
-    con.commit()
-    jobqueue.sweep(con, ANSWER)
-    assert [j["status"] for j in jobs(con)] == ["skipped"]
-    assert analyse.backfill(con, the(con))[ANSWER]["new"] == 1
-    assert [j["status"] for j in jobs(con)] == ["queued"]
-
-
-def test_a_requested_backfill_stores_how_many_of_each_kind(con):
-    answers(con, 2, "2026-10-25")
-    rid = config_tables.request_backfill(con, "editor", "orchard_hall")
-    assert analyse.run_backfills(con, dry_run=True) == {rid: {"new": 2, "failed": 0, "older": 0}}
-    assert not jobs(con)
-    assert analyse.run_backfills(con) == {rid: {"new": 2, "failed": 0, "older": 0}}
-    row = qc.backfills(con).iloc[0]
-    assert (row["n_queued"], row["new"], row["failed"], row["older_version"]) == (2, 2, 0, 0)
-    pending = config_tables.request_backfill(con, "editor", "orchard_hall")
-    assert qc.backfills(con).set_index("id").loc[pending, ["new", "failed", "older_version"]].isna().all()
-
-
 # ---- Retry by hand ----------------------------------------------------------------------------------------------------
 
-def test_retry_queues_only_jobs_of_the_current_version_and_item_and_logs_them(con, tmp_path):
+def test_retry_queues_only_what_a_mark_still_wants_and_logs_it(con):
     a, b, c = answers(con, 3)
     swept(con)
     fail_all(con)
     builders.read(con, con.execute("SELECT reply_id FROM answers WHERE id = ?", (b,)).fetchone()[0], TEXT)   # b is replaced
-    con.execute("UPDATE jobs SET version = 'gone' WHERE item_key LIKE ?", (f"orchard_hall:{c}:%",))
+    con.execute("UPDATE jobs SET version = 'gone' WHERE item_key = "
+                "(SELECT CAST(id AS TEXT) FROM marks WHERE answer_id = ?)", (c,))
+    con.execute("UPDATE jobs SET created_at = '2026-11-01 00:00:00'")
     con.commit()
     found = retries.failed_jobs(con)
     assert [(j["item"], j["analysis"], j["reason"]) for j in found] == [(f"answer {a}", "orchard_hall", "boom")]
@@ -133,18 +60,18 @@ def test_retry_queues_only_jobs_of_the_current_version_and_item_and_logs_them(co
     assert retries.retry_jobs(con, "editor", [found[0]["id"]]) == 1
     assert [j["status"] for j in jobs(con)] == ["queued", "failed", "failed"]
     assert (jobs(con)[0]["attempts"], jobs(con)[0]["last_error"]) == (0, "boom")
+    assert str(jobs(con)[0]["created_at"])[:10] == config_tables.now()[:10]     # its age starts over
     assert retries.retry_jobs(con, "editor", [ids[0]]) == 0          # queued already
     log = con.execute("SELECT editor, table_name, old, new FROM config_changes WHERE table_name = 'jobs'").fetchall()
     assert len(log) == 1 and log[0]["editor"] == "editor" and '"failed"' in log[0]["old"]
 
 
-def test_failed_page_analyses_are_listed_while_the_version_is_current(con):
-    rid = answers(con, 1)[0]
-    vid = add_page(con, "https://a.eu/x", TEXT, rid)
+def test_failed_page_analyses_are_listed_while_the_text_needs_them(con):
+    vid = add_page(con, "https://a.eu/x", LONG, answers(con, 1)[0])
     swept(con, "analyse_page")
     fail_all(con)
     assert [j["item"] for j in retries.failed_jobs(con)] == ["https://a.eu/x"]
-    con.execute("UPDATE pages SET current_text_id = ? WHERE url = 'https://a.eu/x'", (vid + 1,))
+    false_matches.confirm(con, "editor", "page", vid, "Orchard Hall")
     assert retries.failed_jobs(con) == []
 
 
@@ -175,15 +102,15 @@ def test_a_done_item_is_run_again_by_its_key_and_its_result_replaced(con, fake, 
     retry = lambda keys, dry: llm_analysis.retry(con, None, keys, "editor", dry)   # noqa: E731
     retry([], False)                                               # nothing failed: done jobs are left alone
     assert "0 jobs queued again" in capsys.readouterr().out
-    retry([key, "orchard_hall:0:nothing"], True)
+    retry([key, "999"], True)
     out = capsys.readouterr().out
-    assert "1 jobs would be queued" in out and "Not queued: orchard_hall:0:nothing" in out
+    assert "1 jobs would be queued" in out and "Not queued: 999" in out
     assert [j["status"] for j in jobs(con)] == ["done", "done"]
     fake.reply = lambda body: {**REPLY, "false_matches": ["Orchard Hall"]}
     retry([key], False)
     assert [j["status"] for j in jobs(con)] == ["queued", "done"]
     assert jobqueue.work(con, ANSWER, mode="sync")["done"] == 1
-    results = [r[0] for r in con.execute("SELECT output FROM analysis_results ORDER BY answer_id")]
+    results = [r[0] for r in con.execute("SELECT output FROM current_outputs ORDER BY answer_id")]
     assert len(results) == 2 and [json.loads(o)["false_matches"] for o in results] == [["Orchard Hall"], []]
 
 
@@ -210,10 +137,10 @@ def test_a_crashed_page_fetch_is_listed_until_a_newer_job_has_its_key(con):
     rid = answers(con, 1)[0]
     add_page(con, "https://a.eu/x", TEXT, rid)
     pid = con.execute("SELECT id FROM pages").fetchone()[0]
-    jobqueue.enqueue(con, "fetch_page", [f"{pid}:new"], "1")
+    jobqueue.enqueue(con, "fetch_page", [(f"{pid}:new", "1")])
     fail_all(con, "fetch: KeyError")
     assert [(j["task"], j["item"]) for j in retries.failed_jobs(con)] == [("fetch_page", "https://a.eu/x")]
-    jobqueue.enqueue(con, "fetch_page", [f"{pid}:new"], "2")
+    jobqueue.enqueue(con, "fetch_page", [(f"{pid}:new", "2")])
     assert retries.failed_jobs(con) == []
 
 
@@ -272,30 +199,35 @@ def cli(tmp_path, monkeypatch):
     c.close()
 
 
-def test_cli_backfill_request_switch_and_retry(cli, capsys):
+def test_cli_switch_retry_and_pin(cli, capsys):
     con, run = cli
-    add_answer(con, builders.collection(con, "2026-10-25"), 1, TEXT)
     run("--switch", "on", "--prompts", "1")
     assert con.execute("SELECT editor FROM config_changes WHERE table_name = 'prompt_analyses'").fetchone()[0] == "cli"
-
-    for bad in (("--request",), ("--backfill", "--request", "--to", "2026-11-01")):
-        with pytest.raises(SystemExit):
-            run(*bad)
-    run("--backfill", "--request", "--dry-run")
-    assert not config_tables.pending_backfills(con) and not jobs(con)
-    run("--backfill", "--request", "--from", "2026-10-01")
-    assert "1 (new 1, failed 0, older version 0) items would be queued" in capsys.readouterr().out
-    assert len(config_tables.pending_backfills(con)) == 1 and not jobs(con)
-
-    run("--backfill", "--to", "2026-10-31")                        # no Azure credentials: it only queues
+    a = add_answer(con, builders.collection(con, "2026-10-25"), 1, TEXT)
+    run()                                                          # no Azure credentials: it only queues
     assert [j["status"] for j in jobs(con)] == ["queued"]
-    assert con.execute("SELECT new FROM config_changes WHERE key = 'cli'").fetchone()[0].count('"new": 1') == 1
 
     fail_all(con)
     run("--retry", "--dry-run")
-    assert f"orchard_hall:" in capsys.readouterr().out and jobs(con)[0]["status"] == "failed"
+    assert f"[{ANSWER}] {jobs(con)[0]['item_key']} (failed): boom" in capsys.readouterr().out
+    assert jobs(con)[0]["status"] == "failed"
     run("--retry")
     assert jobs(con)[0]["status"] == "queued"
+
+    version = the(con)["version"]
+    for bad in (("--pin", str(a)), ("--version", version), ("--pin", str(a), "--version", version)):   # no output yet
+        with pytest.raises(SystemExit):
+            run(*bad)
+    con.execute("DELETE FROM jobs")
+    builders.output(con, "orchard_hall", answer_id=a)
+    con.commit()
+    pinned = lambda: con.execute("SELECT pinned_version FROM marks").fetchone()[0]   # noqa: E731
+    run("--pin", f"a{a}", "--version", version)
+    assert pinned() == version
+    run("--unpin", f"a{a}")
+    assert pinned() is None
+    run("--list")
+    assert "done 1" in capsys.readouterr().out
 
 
 # ---- Pipeline page ----------------------------------------------------------------------------------------------------

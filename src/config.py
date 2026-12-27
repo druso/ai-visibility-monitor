@@ -219,22 +219,19 @@ TICK = {
 #   max_attempts  attempts per job, the first included; backoff_s: seconds before the first retry, doubled for each
 #                 further one, whatever the failure (docs/llm_analysis.md, "On the queue")
 #   limit         jobs claimed per tick (None = no cap); batch_size: jobs per claim in batch mode
-#   reanalyse     True = a new task version (prompt or schema change) queues again the items an older one did
-TASK_DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000,
-                 "reanalyse": False}
+TASK_DEFAULTS = {"mode": "sync", "max_attempts": 3, "backoff_s": 0, "limit": None, "batch_size": 1000}
 TASKS = {
     # src/tasks/analyse.py: the LLM analyses (analyses/<name>/), one job per analysis x answer / page version, through
     # Azure OpenAI. Secrets in .env / the environment: AZURE_OPENAI_ENDPOINT (the
     # https://<resource>.openai.azure.com/openai/v1 endpoint) and AZURE_API_KEY. Models are Azure deployment names:
     # batch ones need a GlobalBatch SKU. An analysis's own `models` (analysis.yaml) override these. Attempt 1 uses the
     # first model, each retry the next one (the last is reused), so a model-specific failure doesn't repeat. Which
-    # items: the analyses switched on per prompt (table prompt_analyses), from the day each was switched on.
+    # items: storage/marks.py.
     "analyse_answer": {
         "mode": "batch",                  # 24 h window; fine at weekly volume
         "max_attempts": 3,
         "backoff_s": 1800,                # tries about 0, 30 and 90 minutes after the first failure
         "batch_size": 10_000,             # per Azure batch file (limit 100,000 / 200 MB)
-        "reanalyse": True,                # a new analysis version re-analyses earlier items
         "batch_models": ["gpt-4.1-mini-global-batch"],   # the evaluated model; others after their own eval
         "sync_models": ["gpt-4.1-mini-global-standard"],
     },
@@ -243,7 +240,6 @@ TASKS = {
         "max_attempts": 3,
         "backoff_s": 1800,
         "batch_size": 10_000,
-        "reanalyse": True,                # a new analysis version re-analyses earlier items
         "batch_models": ["gpt-4.1-mini-global-batch"],   # the evaluated model; others after their own eval
         "sync_models": ["gpt-4.1-mini-global-standard"],
     },

@@ -94,7 +94,6 @@ def texts(con, text_ids, setup):
         _upsert(con, "text_light", "text_id", ("light_version", *text.FIELDS, "site_type"),
                 [(r["id"], setup.version, *(facts[r["id"]][f] for f in text.FIELDS), setup.site(r["domain"])[0])
                  for r in rows])
-        false_matches.restatus(con, "page", ids)
         marks.mark(con, "page", ids)
 
 
@@ -199,7 +198,6 @@ def answers(con, answer_ids, setup, new=False):
         quotes.check_quotes(con, answer_ids=ids)
         _upsert(con, "answer_light", "answer_id", ("light_version", "words", "n_cited"),
                 [(r["id"], setup.version, text.words(r["answer_md"]), r["n_cited"]) for r in rows])
-        false_matches.restatus(con, "answer", ids)
         marks.mark(con, "answer", ids, new=ids if new else ())
 
 

@@ -1,5 +1,5 @@
-"""The configuration tables: brands, prompts, domain labels, settings, annotations, backfill requests, and the log of
-every change (config_changes). The database is the source of truth. The files (brands.json, prompts.csv,
+"""The configuration tables: brands, prompts, domain labels, settings, annotations, and the log of every change
+(config_changes). The database is the source of truth. The files (brands.json, prompts.csv,
 domain_types.csv, analyses/<name>/report.yaml and explain.yaml) only seed empty tables (seed()), and the app downloads
 the tables back in the same formats to commit as the new seed.
 
@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 import yaml
 
 import config
-from storage import db
+from storage import alerts, db
 
 KINDS = ("own", "own_property", "competitor")
 OWN_KINDS = ("own", "own_property")
@@ -42,10 +42,6 @@ class ConfigError(ValueError):
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def today():
-    return now()[:10]
 
 
 def _empty(con, table):
@@ -436,8 +432,8 @@ def seed(con):
         if not row:      # seeded at the same moment by another process (dashboard start and first tick)
             continue
         pid = row[0]
-        con.executemany("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?) "
-                        "ON CONFLICT DO NOTHING", [(pid, a, today()) for a in p["analyses"]])
+        con.executemany("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?,?) ON CONFLICT DO NOTHING",
+                        [(pid, a) for a in p["analyses"]])
         n_new += 1
     ids = {b["name"]: b["id"] for b in brands(con)}
     con.executemany("INSERT INTO domain_labels (domain, type, brand_id, source, note) VALUES (?,?,?,?,?) "
@@ -828,7 +824,7 @@ def prompt_problems(text, weight):
 
 
 def add_prompt(con, editor, text, group_code, group_name, intent=None, weight=1.0, analyses=()):
-    """A new prompt (asked from the next collection on), with the analyses switched on from today. The text is never
+    """A new prompt (asked from the next collection on), with the analyses switched on. The text is never
     edited afterwards: a reworded prompt is a new row. Returns its id."""
     text = (text or "").strip()
     if problems := prompt_problems(text, weight):
@@ -840,7 +836,7 @@ def add_prompt(con, editor, text, group_code, group_name, intent=None, weight=1.
                       "VALUES (?,?,?,?,?,?) RETURNING id",
                       (number, group_code, group_name, text, intent or None, float(weight))).fetchone()[0]
     for a in analyses:
-        con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?)", (pid, a, today()))
+        con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?,?)", (pid, a))
     log(con, editor, "prompts", pid, None, {**_prompt(con, pid), "analyses": list(analyses)})
     con.commit()
     return pid
@@ -863,46 +859,34 @@ def update_prompt(con, editor, prompt_id, **fields):
 
 
 def switch_analysis(con, editor, analysis, prompt_ids, on):
-    """Switch an analysis on (from today: forward only) or off for these prompts. Returns the rows changed."""
+    """Switch an analysis on or off for these prompts, for what is collected from now on: past records keep their marks.
+    Logged, which dates it (switched_on_since()). Returns the rows changed."""
     n = 0
     for pid in prompt_ids:
-        row = con.execute("SELECT since FROM prompt_analyses WHERE prompt_id = ? AND analysis = ?",
+        row = con.execute("SELECT 1 FROM prompt_analyses WHERE prompt_id = ? AND analysis = ?",
                           (pid, analysis)).fetchone()
         if on and not row:
-            con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?,?,?)",
-                        (pid, analysis, today()))
-            log(con, editor, "prompt_analyses", f"{pid}:{analysis}", None, {"since": today()})
+            con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?,?)", (pid, analysis))
+            log(con, editor, "prompt_analyses", f"{pid}:{analysis}", None, {"on": True})
             n += 1
         elif not on and row:
             con.execute("DELETE FROM prompt_analyses WHERE prompt_id = ? AND analysis = ?", (pid, analysis))
-            log(con, editor, "prompt_analyses", f"{pid}:{analysis}", {"since": row[0]}, None)
+            log(con, editor, "prompt_analyses", f"{pid}:{analysis}", {"on": True}, None)
             n += 1
     con.commit()
     return n
 
 
-def request_backfill(con, editor, analysis, prompt_ids=None, date_from=None):
-    """Ask the tick to queue an analysis's earlier items (tasks.analyse.backfill()). Returns the request id."""
-    rid = con.execute("INSERT INTO analysis_backfills (analysis, prompt_ids, date_from, requested_at, editor) "
-                      "VALUES (?,?,?,?,?) RETURNING id",
-                      (analysis, _json(list(prompt_ids)) if prompt_ids is not None else None, date_from, now(),
-                       editor)).fetchone()[0]
-    log(con, editor, "analysis_backfills", rid, None,
-        {"analysis": analysis, "prompt_ids": prompt_ids, "date_from": date_from})
-    con.commit()
-    return rid
-
-
-def pending_backfills(con):
-    return con.execute("SELECT id, analysis, prompt_ids, date_from, editor FROM analysis_backfills "
-                       "WHERE done_at IS NULL ORDER BY id").fetchall()
-
-
-def finish_backfill(con, request_id, editor, counts):
-    """Mark a request done: its total in n_queued, the counts by kind in the change log. The caller commits."""
-    con.execute("UPDATE analysis_backfills SET done_at = ?, n_queued = ? WHERE id = ?",
-                (now(), sum(counts.values()), request_id))
-    log(con, editor, "analysis_backfills", request_id, {"done_at": None}, {"queued": counts})
+def switched_on_since(con, analysis):
+    """{prompt id: the UTC date the analysis was last switched on for it} of the prompts that have it on; None: with the
+    prompt itself, or by the seed."""
+    out = {r[0]: None for r in con.execute("SELECT prompt_id FROM prompt_analyses WHERE analysis = ?", (analysis,))}
+    for key, at in con.execute("SELECT key, at FROM config_changes WHERE table_name = 'prompt_analyses' "
+                               "AND new IS NOT NULL ORDER BY id"):
+        prompt_id, _, name = key.partition(":")
+        if name == analysis and int(prompt_id) in out:
+            out[int(prompt_id)] = at[:10]
+    return out
 
 
 # ---- Analyses -------------------------------------------------------------------------------------------------------
@@ -947,7 +931,10 @@ def scheduler_enabled(con):
 
 
 def set_scheduler(con, editor, enabled):
-    """Start (True) or pause (False) the pipeline: the next tick follows it. Logged."""
+    """Start (True) or pause (False) the pipeline: the next tick follows it. Logged. A start counts a provider's
+    refusals from now (alerts.py)."""
+    if enabled and not scheduler_enabled(con):
+        alerts.start_again(con)
     set_setting(con, editor, "scheduler", {"enabled": bool(enabled)})
 
 
