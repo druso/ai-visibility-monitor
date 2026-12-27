@@ -16,7 +16,7 @@ import pandas as pd
 import config
 from dashboard.queries import analyses as qa
 from dashboard.queries import frame
-from storage.retries import ITEM_TASKS
+from storage import marks
 
 KINDS = ("enum", "occurrence", "stances", "strings")
 
@@ -193,7 +193,7 @@ def cost(con, analyses, item_type="answer"):
         jobs = frame(con, "SELECT j.model, j.attempts, j.input_tokens, j.output_tokens FROM jobs j "
                           "JOIN marks m ON j.item_key = CAST(m.id AS TEXT) WHERE m.analysis = ? AND j.task = ? "
                           "AND j.version = ? AND j.status = 'done'",
-                     (name, ITEM_TASKS[item_type], _current(con, name)))
+                     (name, marks.TASKS[item_type], _current(con, name)))
         if jobs.empty:
             rows.append({"analysis": name, "model": None, "items": 0})
             continue

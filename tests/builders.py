@@ -2,7 +2,7 @@
 about, fills in the rest and returns the row's id. Any other column goes by its name (`error="boom"`). None commits.
 
 Rows of answers, citations and page texts get their light analysis as they would when they arrive (analysis/light.py);
-a test that edits brands, labels or rows afterwards and wants past records read again calls light.rebuild().
+a test that edits brands, labels or rows afterwards and wants past records read again calls light_again().
 
 A row that a real reply or fetch would make goes through the code that stores it instead (extraction/store.py,
 collection/reading.py, tasks/fetch_page.py). `FakeAzure` stands for the OpenAI client."""
@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from conftest import external
 
 from analysis import light
+from collection import reading
 from common import urls
 from storage import config_tables, marks
 
@@ -66,6 +67,32 @@ def read(con, reply_id, text=None, **more):
     first = not con.execute("SELECT 1 FROM answers WHERE reply_id = ? AND id <> ?", (reply_id, answer_id)).fetchone()
     light.answers(con, [answer_id], light.load(con), new=first)
     return answer_id
+
+
+def light_again(con):
+    """Today's light analysis of every page text and every answer that counts, for no request: what they need is worked
+    out again, and nothing new is asked for."""
+    setup = light.load(con)
+    light.texts(con, [r[0] for r in con.execute("SELECT id FROM page_texts ORDER BY id")], setup)
+    light.answers(con, [r[0] for r in con.execute("SELECT answer_id FROM current_answers ORDER BY answer_id")], setup)
+
+
+def read_again(con, everything=True):
+    """The stored replies read again for a request, whatever version read them, or only those that src/redo.py would."""
+    replies = con.execute("SELECT r.id, r.engine, r.answer_id, c.provider FROM replies r JOIN collections c "
+                          "ON c.id = r.collection_id WHERE r.raw_json IS NOT NULL ORDER BY r.id").fetchall() \
+        if everything else reading.stale(con, "1 = 1", ())
+    return dict(reading.read_again(con, replies, light.load(con), request(con)))
+
+
+def request(con, kind="extraction", **more):
+    """A request about the past whose own work is done."""
+    return _insert(con, "redo_requests", {"kind": kind, "editor": "tester", "requested_at": config_tables.now(), **more})
+
+
+def everything(con, table):
+    """The rows of a table, by id."""
+    return [dict(r) for r in con.execute(f"SELECT * FROM {table} ORDER BY id")]
 
 
 def page(con, url, text=None, links=(), **more):

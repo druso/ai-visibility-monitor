@@ -12,7 +12,7 @@ import requests
 
 import collect
 import config
-import rebuild
+import redo
 import tick
 from analysis import light
 from collection import reading, replies
@@ -260,7 +260,7 @@ def test_a_reply_the_parser_crashes_on_is_kept_and_read_once_it_is_fixed(con, ox
     work(con)
     assert oxy.sent.count("chatgpt") == 1                          # never bought again
     monkeypatch.setattr(parsers, "parse", real)
-    assert reading.read_again(con) == {"read": 1}
+    assert builders.read_again(con, everything=False) == {"read": 1}
     assert state(con, collection_id, "chatgpt") == ("read", None)
 
 
@@ -357,31 +357,32 @@ def test_a_failed_reply_tried_again_by_hand_counts_once_read(con, oxy):
     collection_id = open_one(con)
     replies.collect(con, ["oxylabs"], timeout_s=600)
     ended_at = one(con, "SELECT ended_at FROM collections")
-    (failed,) = retries.failed_replies(con)
-    assert (failed["engine"], failed["attempts"], failed["reason"]) == ("gemini", config.MAX_ATTEMPTS,
-                                                                        "RuntimeError: job faulted")
+    (failed,) = retries.failed(con)
+    assert (failed["what"], failed["attempts"], failed["reason"]) == ("reply", config.MAX_ATTEMPTS,
+                                                                      "RuntimeError: job faulted")
+    assert ", gemini: " in failed["item"] and failed["price"] == "$0.0015"
     f = metrics.Filters("oxylabs", "2026-11-02", 1)
     read = lambda: len(metrics.answers(con, f, branded=None))   # noqa: E731
     before = read()
 
     oxy.answers["gemini"] = gemini(BASE)
-    assert retries.retry_replies(con, "Sam", [failed["id"]]) == 1
+    assert retries.again(con, "Sam", [("reply", failed["id"])]) == {"reply": 1}
     assert state(con, collection_id, "gemini") == ("queued", "RuntimeError: job faulted")   # the reason stays
     assert ended(con, collection_id) and read() == before
     assert one(con, "SELECT editor FROM config_changes WHERE table_name = 'replies'") == "Sam"
     work(con)
     assert state(con, collection_id, "gemini") == ("read", None) and read() == before + 1
     assert one(con, "SELECT ended_at FROM collections") == ended_at
-    assert retries.retry_replies(con, "Sam", [failed["id"]]) == 0   # nothing failed any more
+    assert retries.again(con, "Sam", [("reply", failed["id"])]) == {}   # nothing failed any more
 
 
 def test_a_failed_reply_of_an_older_collection_is_refused(con, oxy):
     first = open_one(con)
     open_one(con, 9)
     ids = [r[0] for r in con.execute("SELECT id FROM replies WHERE collection_id = ?", (first,))]
-    assert retries.failed_replies(con) == []
+    assert retries.failed(con) == []
     with pytest.raises(config_tables.ConfigError, match="oxylabs collection of 2026-11-02.*a later one has started"):
-        retries.retry_replies(con, "Sam", ids)
+        retries.again(con, "Sam", [("reply", i) for i in ids])
     assert {s for s, _ in state(con, first).values()} == {"failed"}
 
 
@@ -399,7 +400,7 @@ def test_only_replies_still_failed_are_queued_again_and_logged(con, oxy, monkeyp
         logged.append(key)
         real(c, editor, table, key, *more)
     monkeypatch.setattr(config_tables, "log", log)
-    assert retries.retry_replies(con, "Sam", [a, b]) == 1 and logged == [a]
+    assert retries.again(con, "Sam", [("reply", a), ("reply", b)]) == {"reply": 1} and logged == [a]
     assert tuple(con.execute("SELECT status, attempts FROM replies WHERE id = ?", (b,)).fetchone()) == ("pending", 1)
     assert one(con, "SELECT COUNT(*) FROM config_changes WHERE table_name = 'replies'") == 1 and ended(con, first) is False
 
@@ -446,11 +447,11 @@ def stored(con, *engines, day=2, **more):
 def light_fails():
     real = light.answers
 
-    def broken(con, answer_ids, setup, new=False):
+    def broken(con, answer_ids, setup, **more):
         if one(con, "SELECT r.engine FROM answers a JOIN replies r ON r.id = a.reply_id WHERE a.id = ?",
                answer_ids[0]) == "gemini":
             raise RuntimeError("deadlock detected")
-        real(con, answer_ids, setup, new)
+        real(con, answer_ids, setup, **more)
     with pytest.MonkeyPatch.context() as m:
         m.setattr(light, "answers", broken)
         yield m
@@ -508,7 +509,7 @@ def test_the_next_collection_is_the_last_try(con, oxy, light_fails, fixed):
     assert ended(con, collection_id) and state(con, collection_id, "gemini") == (
         ("read", None) if fixed else ("unreadable", "RuntimeError: deadlock detected"))
     light_fails.undo()
-    assert reading.read_again(con) == ({} if fixed else {"read": 1})
+    assert builders.read_again(con, everything=False) == ({} if fixed else {"read": 1})
 
 
 def test_reading_again_with_an_error_leaves_the_earlier_answer(con, light_fails):
@@ -521,7 +522,7 @@ def test_reading_again_with_an_error_leaves_the_earlier_answer(con, light_fails)
     with pytest.MonkeyPatch.context() as m:
         m.setattr(light, "answers", lambda *a: 1 / 0)
         m.setattr(reading, "parser_version", lambda *a: "newer")
-        assert reading.read_again(con) == {"not read": 1, "unreadable": 1}
+        assert builders.read_again(con, everything=False) == {"not read": 1, "unreadable": 1}
     assert [tuple(r) for r in con.execute("SELECT id, status, answer_id, error FROM replies ORDER BY id")] == before
     assert counts(con) == rows
 
@@ -610,20 +611,23 @@ def test_resume_goes_on_with_what_is_under_way(con, oxy, monkeypatch, capsys):
 
 
 def test_by_hand_a_reply_not_read_is_an_error_too(con, oxy, light_fails, monkeypatch, capsys):
-    """For collect.py, and for rebuild.py extract, which leaves the answer it had."""
+    """For collect.py, and for redo.py extraction, which leaves the answer it had."""
     stored(con, "gemini")
     with pytest.raises(SystemExit, match="1 stored replies met an error"):
         run_cli(con, monkeypatch, "--resume")
     light_fails.undo()
     run_cli(con, monkeypatch, "--resume")
     assert ended(con, 1)
+    con.execute("UPDATE answers SET parser_version = 'before'")
     con.commit()
-    monkeypatch.setattr(sys, "argv", ["rebuild.py", "extract", "--all"])
-    rebuild.main()
-    monkeypatch.setattr(light, "answers", lambda *a: 1 / 0)
-    with pytest.raises(SystemExit, match="keep the answer they had"):
-        rebuild.main()
-    assert "Stored replies: not read 1" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["redo.py", "extraction"])
+    redo.main()
+    monkeypatch.setattr(light, "answers", lambda *a, **k: 1 / 0)
+    con.execute("UPDATE answers SET parser_version = 'before'")
+    con.commit()
+    with pytest.raises(SystemExit, match="what met one stays as it was"):
+        redo.main()
+    assert "not read 1" in capsys.readouterr().out
     assert one(con, "SELECT COUNT(*) FROM answers") == 2
     assert one(con, "SELECT answer_id FROM replies") == one(con, "SELECT MAX(id) FROM answers")
 

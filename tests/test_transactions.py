@@ -21,7 +21,7 @@ from collection import oxylabs as submitter
 from connectors import azure_openai, oxylabs, retry, web
 from conftest import DATABASES, database, external, needs_postgres, postgres
 from llm import definitions
-from storage import db
+from storage import db, marks
 from tasks import analyse
 from test_analyse import REPLY, TEXT
 
@@ -83,7 +83,7 @@ def world(monkeypatch):
 def test_a_tick_waits_on_nothing_with_a_transaction_open(kind, mode, world, tmp_path, monkeypatch):
     azure = FakeAzure(lambda body: REPLY)
     monkeypatch.setattr(azure_openai, "client", lambda: azure)
-    for name in analyse.ITEM_TASKS.values():
+    for name in marks.TASKS.values():
         monkeypatch.setitem(tick.jobqueue.TASKS[name], "setup", lambda: azure)
     if mode == "sync":
         root = tmp_path / "analyses"

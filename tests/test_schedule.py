@@ -114,7 +114,7 @@ class Clock:
             @classmethod
             def now(cls, tz=None):
                 return clock.now.astimezone(tz)
-        for module in (tick, collect, replies, redirects, reading, store, alerts, config_tables, ops, retries,
+        for module in (tick, collect, replies, redirects, reading, store, alerts, config_tables, ops,
                        tick.jobqueue, tick.spend):
             monkeypatch.setattr(module, "datetime", Datetime)
         monkeypatch.setattr(time, "time", lambda: clock.now.timestamp())
@@ -443,7 +443,7 @@ def test_the_wait_for_batches_ends_in_time_for_the_next_slot(world, monkeypatch)
     """Batches out for ever: each slot is still opened by the tick of its hour, also after a tick that came late."""
     monkeypatch.setattr(tick, "waiting_batches", lambda con, tasks: 1)
     monkeypatch.setattr(tick, "queued_sync", lambda con, tasks: 0)
-    monkeypatch.setattr(tick.jobqueue, "TASKS", {name: {} for name in tick.analyse.ITEM_TASKS.values()})
+    monkeypatch.setattr(tick.jobqueue, "TASKS", {name: {} for name in tick.marks.TASKS.values()})
     monkeypatch.setattr(tick.jobqueue, "sweep", lambda con, name, **kw: 0)
     monkeypatch.setattr(tick.jobqueue, "work", lambda con, name, **kw: {})
     world.rhythm("1 hour")
@@ -551,7 +551,7 @@ def test_the_pipelines_tables_name_each_collection_by_its_time(shown):
     assert ops.source_health(con)["due_at"].tolist() == ["2026-11-02 18:00", "2026-11-02 06:00"]
     c = builders.collection(con, due_at="2026-11-03T00:00:00+00:00")
     builders.reply(con, c, status="failed", error="refused")
-    assert [r["collection"] for r in retries.failed_replies(con)] == ["2026-11-03 00:00"]
+    assert "oxylabs, 2026-11-03 00:00, chatgpt: " in retries.failed(con)[0]["item"]
 
 
 def test_other_spending_counts_under_the_collection_started_by_then(con_costs):

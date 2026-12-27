@@ -96,7 +96,7 @@ def snapshot(con):
 def test_a_redo_with_the_same_settings_changes_nothing(con, data):
     before = snapshot(con)
     assert all(before[t] for t in ("mentions", "answer_sites", "source_light", "text_light"))
-    light.rebuild(con)
+    builders.light_again(con)
     assert snapshot(con) == before
 
 

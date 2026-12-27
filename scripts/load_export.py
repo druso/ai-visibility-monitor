@@ -45,6 +45,8 @@ def _as_today(src):
                         "THEN 'unfinished in the export' ELSE COALESCE(error, 'no reply in the export') END"}
     if table == "replies":
         _view(src, "replies", "replies", {**changed, "answer_id": "NULL"})   # its answers stay behind
+        if "reply_redirects" in has:
+            _view(src, "reply_redirects", "reply_redirects", {"request_id": "NULL"})   # the requests too
     else:
         _view(src, "collections", "runs", {"kind": "'scheduled'", "due_at": "started_at", "ended_at": "finished_at"})
         _view(src, "replies", "responses",

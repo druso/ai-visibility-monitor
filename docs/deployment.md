@@ -121,8 +121,8 @@ itself for a moment, so on Postgres:
   dashboard and the tick; and Postgres lets the queue claim jobs safely (`FOR UPDATE SKIP LOCKED`). With
   `DATABASE_URL` set, the database, the tick lock (a Postgres advisory lock) and the logs (table `logs`) are all in
   Postgres: no service needs a volume.
-- **The dashboard rebuilds nothing** on start (it wakes often, and a rebuild would race a running tick): it only seeds
-  empty configuration tables. Re-deriving past data after a code change is the tick's ([The tick](#the-tick)).
+- **The dashboard derives nothing** on start (it wakes often, and would race a running tick): it only seeds empty
+  configuration tables. What is asked again of the past is the tick's work ([The tick](#the-tick)).
 - **Waking up.** The first request to a sleeping service takes a few seconds and may get a 502: load the page or
   repeat the call.
 - **Database URLs.** The services use the private URL (the platform's internal network) in `DATABASE_URL`. From a
@@ -197,11 +197,11 @@ SQLite (a local database): a local tick runs only with `tick.py --force`.
 
 **Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, core version, commit, service,
 database, which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then loads
-the analyses' definitions (step 1 below), queues nothing and exits, unless a deploy changed the rules of the pages'
-keys, or rows lack a cost: then it makes the keys again (step 6) and fills the costs ([Spending](#spending)), which
-calls no API. `tick.py --force` runs a full tick while paused (and spends money); `tick.py --dry-run` shows what is due
-and what would be queued: like any start it creates the schema and seeds empty configuration tables, but it calls no API
-and writes nothing else.
+the analyses' definitions (step 1 below), queues nothing and exits, unless there is work that calls no API and spends
+nothing: the pages' keys after a deploy changed their rules (step 6), rows without a cost ([Spending](#spending)), and
+the `extraction` and `light` requests about the past (step 7). `tick.py --force` runs a full tick while paused (and
+spends money); `tick.py --dry-run` shows what is due and what would be queued: like any start it creates the schema and
+seeds empty configuration tables, but it calls no API and writes nothing else.
 
 **A running tick**, in order:
 
@@ -218,18 +218,23 @@ and writes nothing else.
    `TICK["collect_poll_s"]`, and stores and reads those that are ready; later ticks get the rest.
 5. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s), and reads each reply once its own are
    done ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
-   ([configuration.md](configuration.md#proxy-and-robotstxt)). Then every collection with nothing left to wait for ends,
+   ([configuration.md](configuration.md#proxy-and-robotstxt)). When no route can be used they wait: those of a
+   collection until the next one opens, those of a request about the past for 7 days
+   ([requests](database.md#requests)). Then every collection with nothing left to wait for ends,
    and only then is it in the figures. The summary names each engine whose latest ended collection lost its sources or
    can't be read (source health, under Alerts).
 6. **Makes the pages' keys again** when a deploy changed their rules (`urls.VERSION`, in `scheduler_state` row `urls`;
-   [database.md](database.md#tables)). Nothing else of the past is touched: what was read stays as it was read until
-   you ask, with `src/rebuild.py`.
-7. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as batches
+   [database.md](database.md#tables)). Nothing else of the past is touched without a request.
+7. **Works on what was asked again of the past** ([requests](llm_analysis.md#asking-for-the-past-again)) for up to
+   `TICK["requests_s"]` (180 s), and never into the 10 minutes before the next slot; the next tick goes on where it
+   stopped. One request at a time, oldest first; one that raises, or a record of it, holds up no other, and the tick ends
+   as an error.
+8. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as batches
    until `TICK["time_budget_s"]`. The LLM tasks come first; their sync analyses (a pool of parallel requests) get at
    most `TICK["llm_sync_s"]` (180 s) each, so a sync backlog leaves `fetch_page` its share of the time. Each task runs
    in its own `try`: a crash is rolled back and printed, the next task still runs, and the tick ends as an error naming
    it.
-8. **Drains the LLM queue.** While Azure batches are out or sync LLM jobs are queued, it stays (`drain_llm()`), up to
+9. **Drains the LLM queue.** While Azure batches are out or sync LLM jobs are queued, it stays (`drain_llm()`), up to
    `TICK["llm_drain_s"]`, in rounds: a round runs the sync jobs until the next batch check is due
    (`TICK["llm_poll_s"]`), then collects the finished batches and sends the next jobs that fit; with only batches out,
    it waits `TICK["llm_poll_s"]` first. A round that moved no job on (none finished, failed, was queued again or sent: a
@@ -268,8 +273,9 @@ the SQLite file locally); a second tick, or `collect.py` (which takes the same l
 
 **Records.** Each tick is a row in `logs`: start, end, status, a summary line and its whole output ([Logs and
 backups](#logs-and-backups)). The Pipeline page shows the core's version, the checks, the next collection, the
-collections, source health per engine, costs, the queue, the thin pages, the failed work (with a retry for each, behind
-the admin password like start and pause), Azure batches and the logs.
+collections, source health per engine, costs, the queue, the thin pages, the requests about the past (each with yes and
+no), the failed work (with a button to try it again; all behind the admin password like start and pause), Azure batches
+and the logs.
 
 **Alerts.** Above them, the Pipeline page shows an alert per provider whose calls don't work. Red when it refuses the
 account (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"
@@ -311,7 +317,7 @@ of the last 8 collections per engine, the tick's summary, a note on the Overview
 collection falls in the window, and the MCP server's `get_overview` ([mcp.md](mcp.md#using-it-each-person-once)). When
 it fires: open a few of the collection's answers for that engine (Explorer), compare with the provider's raw reply, and
 check the redirects and the parser ([development.md](development.md#extraction)). After fixing the parser, `python
-src/rebuild.py extract` reads the stored replies again.
+src/redo.py extraction` reads the stored replies again.
 
 ## Spending
 

@@ -16,19 +16,22 @@ from storage import db
 WAITING = "EXISTS (SELECT 1 FROM reply_redirects x WHERE x.reply_id = r.id AND x.status = 'pending')"
 
 
-def read(con, reply, setup, last=False, new=True):
+def read(con, reply, setup, last=False, request=None):
     """Read one stored reply ({id, engine, provider}; setup: light.load()). Returns "read", "waiting" (for its
     redirects), "unreadable", or "not read" after an error that isn't the reply's: it is read again later, or, when
-    this is the `last` try, is unreadable too. One that had been read before keeps its earlier answer. new: it is read
-    for the first time, so the LLM analyses may read the answer (storage/marks.py). The caller commits. Raises db.TransactionLost, with nothing marked."""
+    this is the `last` try, is unreadable too. One that had been read before keeps its earlier answer. request: the one
+    it is read again for (redo_requests.id), or for the first time after it couldn't be read; without one, its answer is
+    a new record, which the LLM analyses read (storage/marks.py). The caller commits. Raises db.TransactionLost, with
+    nothing marked."""
     reply_id = reply["id"]
     try:
         with db.savepoint(con):
-            answer_id = store.extract(con, reply_id, reply["engine"], reply["provider"], store.raw_reply(con, reply_id))
+            answer_id = store.extract(con, reply_id, reply["engine"], reply["provider"], store.raw_reply(con, reply_id),
+                                      request)
             if answer_id is None:
                 con.execute("UPDATE replies SET error = NULL WHERE id = ? AND status = 'received'", (reply_id,))
                 return "waiting"
-            light.answers(con, [answer_id], setup, new)
+            light.answers(con, [answer_id], setup, new=request is None, request=request)
         return "read"
     except db.TransactionLost:
         raise
@@ -86,29 +89,29 @@ def _content(con, answer_id):
             {tuple(r) for r in con.execute("SELECT page_id, role FROM sources WHERE answer_id = ?", (answer_id,))})
 
 
-def read_again(con, everything=False, dry_run=False):
-    """Read the stored replies again: those another parser version read, and the unreadable ones; every one with
-    `everything`. Each gives a new answer beside the earlier one, which stays and no longer counts. By hand only
-    (rebuild.py extract); no LLM analysis reads the new answers. dry_run rolls everything back. Returns the
-    counts, with what differs from the earlier answers."""
+def stale(con, where, params, after=0):
+    """The stored replies that another parser version read, or that couldn't be read ({id, engine, provider, answer_id}),
+    with an id above `after`. where, params: which of them, on replies r and collections c."""
     rows = con.execute(
         "SELECT r.id, r.engine, r.answer_id, c.provider, a.parser_version FROM replies r "
         "JOIN collections c ON c.id = r.collection_id LEFT JOIN answers a ON a.id = r.answer_id "
-        "WHERE r.raw_json IS NOT NULL ORDER BY r.id").fetchall()
-    todo = [r for r in rows if everything or r["parser_version"] != parser_version(r["provider"], r["engine"])]
-    counts, setup = Counter(), light.load(con)
-    for i, r in enumerate(todo, 1):
-        state = read(con, r, setup, new=False)
-        counts[state] += 1
+        f"WHERE r.status IN ('read', 'unreadable') AND r.id > ? AND {where} ORDER BY r.id", [after, *params]).fetchall()
+    return [r for r in rows if r["parser_version"] != parser_version(r["provider"], r["engine"])]
+
+
+def read_again(con, replies, setup, request):
+    """Read these stored replies (stale()) again for a request: each gets a new answer beside the earlier one, which stays
+    and no longer counts. The caller commits. Returns the counts, with what differs from the earlier answers."""
+    counts = Counter()
+    for r in replies:
+        state = read(con, r, setup, request=request)
+        counts["kept their answer (not readable any more)" if state == "unreadable" and r["answer_id"] else state] += 1
         if state == "read" and r["answer_id"]:
             now_counts = con.execute("SELECT answer_id FROM replies WHERE id = ?", (r["id"],)).fetchone()[0]
             (text, pages), (new_text, new_pages) = _content(con, r["answer_id"]), _content(con, now_counts)
             counts["texts changed"] += text != new_text
             counts["sources added"] += len(new_pages - pages)
             counts["sources removed"] += len(pages - new_pages)
-        if not dry_run and i % 200 == 0:
-            con.commit()
-    con.rollback() if dry_run else con.commit()
     return +counts   # without the zeros
 
 

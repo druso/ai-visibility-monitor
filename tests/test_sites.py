@@ -10,6 +10,7 @@ import pytest
 import config
 import jobqueue
 import scraper
+from analysis import light
 from common import urls
 from conftest import DATABASES, database, external
 from connectors import oxylabs, retry
@@ -564,11 +565,14 @@ def test_the_stored_reply_is_read_again_by_its_method(con, oxy, monkeypatch):
     con.commit()
     monkeypatch.setitem(config.SCRAPER, "site_methods", {"youtube": "off", "reddit": "off"})   # reading needs none on
     monkeypatch.setattr(extract, "extract", lambda *a: pytest.fail("read as HTML"))
-    counts = fetch_page.reextract(con)
-    assert counts["read"] == counts["changed"] == 2 and fetch_page.reextract(con) == {}
-    assert {r["id"]: r["text_md"] for r in con.execute("SELECT id, text_md FROM page_texts")} == before
-    stored = {r["route"]: json.loads(gzip.decompress(bytes(r["html_gz"])))
-              for r in con.execute("SELECT route, html_gz FROM page_texts")}
+    asker, setup = builders.request(con), light.load(con)
+    for text_id in before:
+        assert fetch_page.read_again(con, text_id, setup, asker)["page texts changed"] == 1
+    assert not fetch_page.stale(con)
+    now = con.execute("SELECT v.text_md, v.route, v.html_gz FROM pages p JOIN page_texts v ON v.id = p.current_text_id "
+                      "WHERE v.replaced_by IS NULL ORDER BY v.id").fetchall()
+    assert [r["text_md"] for r in now] == list(before.values())
+    stored = {r["route"]: json.loads(gzip.decompress(bytes(r["html_gz"]))) for r in now}
     assert set(stored["oxylabs_youtube"]) == {"metadata", "subtitles"} and len(stored["oxylabs_reddit"]) == 2
 
 

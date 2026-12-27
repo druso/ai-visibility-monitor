@@ -27,7 +27,7 @@ def con(request, tmp_path):
         db.seed(c)
         for date in ("2026-10-28", "2026-11-04", "2026-11-11"):
             collect(c, date)
-        light.rebuild(c)
+        builders.light_again(c)
         yield c
 
 
@@ -76,8 +76,8 @@ def test_a_replay_moves_no_figure(con):
     before, old = figures(con), {t: con.execute(f"SELECT * FROM {t} ORDER BY id").fetchall()
                                  for t in ("answers", "sources", "organic_results", "quotes")}
     counts = {t: len(rows) for t, rows in old.items()}
-    assert reading.read_again(con, everything=True) == {"read": 27}
-    light.rebuild(con)
+    assert builders.read_again(con) == {"read": 27}
+    builders.light_again(con)
     assert figures(con) == before
     for t, rows in old.items():
         now = [tuple(r) for r in con.execute(f"SELECT * FROM {t} ORDER BY id")]
@@ -105,8 +105,8 @@ def test_a_reply_that_becomes_readable_or_no_longer_is(con, monkeypatch):
         return real(provider, engine, gemini(BASE) if raw == {"odd": True} else raw)
     monkeypatch.setattr(parsers, "parse", newer)
     kept = con.execute("SELECT answer_id FROM replies WHERE id = ?", (lost,)).fetchone()[0]
-    assert reading.read_again(con) == {"read": 1}                          # only what isn't read by today's parser
-    assert reading.read_again(con, everything=True) == {"read": 19, "unreadable": 9}
+    assert builders.read_again(con, everything=False) == {"read": 1}   # only what today's parser hasn't read
+    assert builders.read_again(con) == {"read": 19, "kept their answer (not readable any more)": 9}
     assert tuple(con.execute("SELECT status, answer_id FROM replies WHERE id = ?", (lost,)).fetchone()) == ("read", kept)
     assert con.execute("SELECT status FROM replies WHERE id = ?", (odd,)).fetchone()[0] == "read"
     after = figures(con)
@@ -132,5 +132,5 @@ def test_a_prompt_switched_off_keeps_its_answers(con):
     before = figures(con)
     con.execute("UPDATE prompts SET active = 0 WHERE number = 2")
     con.commit()
-    light.rebuild(con)
+    builders.light_again(con)
     assert figures(con) == before

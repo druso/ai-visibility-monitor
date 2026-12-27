@@ -3,14 +3,20 @@ used-up quota (connectors/retry.py, QuotaExceeded), or Azure out of reach or wit
 scheduler_state row (task 'key_rejected'), JSON in `version`: {provider: {"first", "since", "last", "error", "reason"}},
 reason "key rejected", "quota used up", NOT_REACHABLE or NO_ROOM: `since` is of this reason, `first` of the first
 refusal since a call last worked, whatever the reasons. A provider that refuses the account is skipped for the rest of
-the tick and tried again by the next one; the first call that works clears its entry."""
+the tick and tried again by the next one; the first call that works clears its entry.
+
+A second row (task 'links_refused') has the time since when no route could be used for Google's redirects
+(collection/redirects.py)."""
 import json
 from datetime import datetime, timedelta, timezone
 
 TASK = "key_rejected"
 NOT_REACHABLE = "not reachable"
 NO_ROOM = "no room"
-GIVE_UP_AFTER = timedelta(days=7)   # refused for this long, Azure's work as old as that fails (tasks/llm.py)
+LINKS = "links_refused"
+# Refused for this long, the work as old as that is given up: Azure's (tasks/llm.py), and the redirects looked up for a
+# request (collection/redirects.py).
+GIVE_UP_AFTER = timedelta(days=7)
 
 
 def _now():
@@ -76,6 +82,22 @@ def start_again(con, provider=None):
         keys[p]["first"] = _now()
     if keys:
         _save(con, keys)
+    if provider is None:
+        links_ok(con)
+
+
+def links_refused(con):
+    """No route could be used for Google's redirects: since how long, from the first time on (a timedelta). The caller
+    commits."""
+    con.execute("INSERT INTO scheduler_state (task, last_started) VALUES (?, ?) ON CONFLICT (task) DO NOTHING",
+                (LINKS, _now()))
+    since = con.execute("SELECT last_started FROM scheduler_state WHERE task = ?", (LINKS,)).fetchone()[0]
+    return datetime.now(timezone.utc) - datetime.fromisoformat(since)
+
+
+def links_ok(con):
+    """A redirect was looked up, or none is left, or nobody was asking (start_again()). The caller commits."""
+    con.execute("DELETE FROM scheduler_state WHERE task = ?", (LINKS,))
 
 
 def key_ok(con, provider):

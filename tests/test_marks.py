@@ -89,7 +89,7 @@ def request(con, item_type, item, **more):
     r = {"kind": "llm", "editor": ED, "requested_at": ct.now(), **more}
     id_ = con.execute(f"INSERT INTO redo_requests ({', '.join(r)}) VALUES ({', '.join('?' * len(r))}) RETURNING id",
                       list(r.values())).fetchone()[0]
-    con.execute(f"UPDATE marks SET request_id = ? WHERE {marks.COLUMN[item_type]} = ?", (id_, item))
+    con.execute(f"UPDATE marks SET request_id = ?, waits = 1 WHERE {marks.COLUMN[item_type]} = ?", (id_, item))
     return id_
 
 
@@ -146,7 +146,7 @@ def test_switching_on_or_off_is_for_new_records(con, item_type):
     before, other = record(con, item_type), record(con, item_type, prompt=3)
     ct.switch_analysis(con, ED, "tone", [3], True)
     ct.switch_analysis(con, ED, "tone", [1], False)
-    light.rebuild(con)
+    builders.light_again(con)
     assert the(con, item_type, before) == (1, "v1", None, None) and the(con, item_type, other) is None
     assert the(con, item_type, record(con, item_type)) is None
     assert the(con, item_type, record(con, item_type, prompt=3)) == (1, "v1", None, None)
@@ -159,12 +159,13 @@ def test_a_new_version_is_for_the_next_collection_and_the_texts_it_cites_again(c
     earlier = builders.collection(con)
     cite(con, page, collection=earlier)
     output(con, "page", text_id)
-    request(con, "page", text_id)
+    asker = builders.request(con)
+    con.execute("UPDATE marks SET request_id = ? WHERE text_id = ?", (asker, text_id))   # it was made for a request
     new_version(con, "v2")
-    light.rebuild(con)
+    builders.light_again(con)
     assert the(con, "answer", a)[1] == the(con, "page", text_id)[1] == "v1"
     cite(con, page, collection=earlier)   # the same collection carries on: nothing is paid a second time
-    assert the(con, "page", text_id)[1] == "v1" and the(con, "page", text_id)[3]
+    assert the(con, "page", text_id) == (1, "v1", None, asker)
     cite(con, page, prompt=3)             # a prompt that has it switched off
     assert the(con, "page", text_id)[1] == "v1"
     cite(con, page)
@@ -250,7 +251,7 @@ def test_needed_is_worked_out_again_and_the_versions_stay(con, item_type):
 def test_the_trigger_is_that_of_the_version_wanted(con, item_type):
     item = record(con, item_type, f"{HALL} and {ROSE}.")
     new_version(con, "v2", {"trigger": {"brands": ["Hidden Garden"]}})
-    light.rebuild(con)
+    builders.light_again(con)
     assert the(con, item_type, item) == (1, "v1", None, None)
 
 
@@ -262,7 +263,7 @@ def test_a_renamed_brand_still_triggers_the_versions_that_name_it_as_before(con,
     hall = next(b for b in ct.brands(con) if b["name"] == HALL)
     con.execute("DELETE FROM settings WHERE key = 'perspective'")
     ct.save_brand(con, ED, "The Hall", hall["kind"], hall["patterns"], old_name=HALL)
-    light.rebuild(con)
+    builders.light_again(con)
     assert the(con, item_type, item) == (1, "v1", None, None)
 
 
@@ -309,22 +310,23 @@ def test_a_new_citation_holds_its_text_before_it_is_marked(con, monkeypatch):
     did, lock, mark = [], false_matches.lock, marks.mark
     monkeypatch.setattr(false_matches, "lock", lambda c, t, keys: (did.append(("hold", t, set(keys))),
                                                                    lock(c, t, keys))[1])
-    monkeypatch.setattr(marks, "mark", lambda c, t, ids, new=(): (did.append(("mark", t, bool(new))),
-                                                                  mark(c, t, ids, new))[1])
+    monkeypatch.setattr(marks, "mark", lambda c, t, ids, new=(), request=None: (
+        did.append(("mark", t, bool(new))), mark(c, t, ids, new, request))[1])
     cite(con, page)
     at = did.index(("mark", "page", True))
     assert ("hold", "page", {text_id}) in did[:at]
 
 
-def test_only_a_reply_read_for_the_first_time_is_new(con):
-    """Through the code that reads replies: once when it arrives, then by hand."""
+def test_the_mark_of_a_reply_read_again_is_the_one_it_had(con):
+    """Through the code that reads replies: once when it arrives, then on request, with the same text."""
     raw = {"results": [{"json": {"markdown_text": f"{HALL} is lovely.", "response_text": f"{HALL} is lovely.",
                                  "citations": []}}]}
     builders.received(con, builders.collection(con), raw, engine="gemini")
     assert reading.read_received(con) == {"read": 1}
     assert [tuple(r) for r in con.execute("SELECT needed, wanted_version FROM marks")] == [(1, "v1")]
-    assert reading.read_again(con, everything=True)["read"] == 1
-    assert [tuple(r) for r in con.execute("SELECT needed, wanted_version FROM marks")] == [(0, "v1")]
+    assert builders.read_again(con)["read"] == 1
+    assert [tuple(r) for r in con.execute("SELECT needed, wanted_version, waits FROM marks")] == [(1, "v1", 0)]
+    assert con.execute("SELECT m.answer_id FROM marks m JOIN replies r ON r.answer_id = m.answer_id").fetchall()[0][0] == 2
 
 
 # ---- In step ---------------------------------------------------------------------------------------------------------
@@ -337,10 +339,10 @@ def test_a_brand_edit_and_a_redo_put_out_of_step_only_what_sends_the_brands(con,
         output(con, item_type, item, name)
     ct.save_brand(con, ED, "Zeta Arboretum", "competitor", ["zeta arboretum"])
     assert counts(con, item_type, item) == ("v1", 0)                      # an edit reaches no past record by itself
-    light.rebuild(con)
+    builders.light_again(con)
     assert counts(con, item_type, item) == ("v1", 1) and counts(con, item_type, item, "plain") == ("v1", 0)
     ct.delete_brand(con, ED, "Zeta Arboretum")
-    light.rebuild(con)
+    builders.light_again(con)
     assert counts(con, item_type, item) == ("v1", 0)                      # it gives again what was sent
 
 
@@ -370,7 +372,7 @@ def test_a_version_set_by_hand_counts_through_a_new_version_and_a_redo(con, item
     assert marks.pin(con, ED, "tone", item_type, item, "v1") and not marks.pin(con, ED, "tone", item_type, item, "v1")
     new_version(con, "v3")
     output(con, item_type, item, version="v3")
-    light.rebuild(con)
+    builders.light_again(con)
     assert counts(con, item_type, item) == ("v1", 0)
     assert marks.pin(con, ED, "tone", item_type, item, None)
     assert counts(con, item_type, item) == ("v3", 0)
@@ -391,8 +393,8 @@ def test_a_version_without_an_output_cannot_be_set_by_hand(con):
 
 STATES = {"not needed": lambda c, i, m: c.execute("UPDATE marks SET needed = 0 WHERE id = ?", (m,)),
           "waiting for OK": lambda c, i, m: request(c, *i),
-          "declined": lambda c, i, m: request(c, *i, done_at=ct.now()),
-          "due": lambda c, i, m: request(c, *i, approved_at=ct.now()),
+          "declined": lambda c, i, m: request(c, *i, declined_at=ct.now()),
+          "due": lambda c, i, m: (request(c, *i, approved_at=ct.now()), c.execute("UPDATE marks SET waits = 0 WHERE id = ?", (m,))),
           "under way": lambda c, i, m: job(c, i, m, "queued"),
           "failed": lambda c, i, m: job(c, i, m, "failed", last_error="why"),
           "done": lambda c, i, m: output(c, *i)}
@@ -452,7 +454,7 @@ def test_the_marks_are_read_once_for_their_states(con):
 def test_a_queued_job_finds_its_mark_by_its_id(con, item_type):
     """Not by a join with every mark, which a plan made without statistics may walk through for every job."""
     record(con, item_type)
-    wanted = f"SELECT id FROM jobs WHERE {jobqueue.TASKS[retries.ITEM_TASKS[item_type]]['wanted']}"
+    wanted = f"SELECT id FROM jobs WHERE {jobqueue.TASKS[marks.TASKS[item_type]]['wanted']}"
     if db.is_postgres():
         con.execute("SET LOCAL enable_seqscan = off")   # so few marks are quicker read whole: can the index be used?
         plan = [r[0] for r in con.execute(f"EXPLAIN {wanted}")]
@@ -470,8 +472,8 @@ def test_a_job_made_again_that_fails_is_failed_and_its_output_counts(con, item_t
     output(con, item_type, item)
     con.execute("UPDATE jobs SET status = 'failed', last_error = 'why'")
     assert tuple(con.execute("SELECT state, reason, version FROM mark_states").fetchone()) == ("failed", "why", "v1")
-    assert len(retries.llm_jobs(con)) == 1 and counts(con, item_type, item) == ("v1", 0)
-    assert jobqueue.sweep(con, retries.ITEM_TASKS[item_type], dry_run=True) == 0
+    assert len(retries.failed(con)) == 1 and counts(con, item_type, item) == ("v1", 0)
+    assert jobqueue.sweep(con, marks.TASKS[item_type], dry_run=True) == 0
 
 
 @ITEMS

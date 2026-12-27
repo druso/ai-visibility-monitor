@@ -447,16 +447,17 @@ STATES = ("done", "under way", "due", "failed", "waiting for OK", "declined")   
 def mark_counts(con, analysis, item_type, items, params):
     """How far an analysis is on the items a SELECT of their ids gives: {'needed': those that need it, 'analysed': of
     them those with an output that counts, 'states': {state of the version each wants (STATES, those met): how many},
-    'other_version': outputs that count and are of another version, 'out_of_step': outputs that count and were made from
-    what the record no longer says}."""
+    'declined_on': {day: how many were declined then}, 'other_version': outputs that count and are of another version,
+    'out_of_step': outputs that count and were made from what the record no longer says}."""
     column = marks.COLUMN[item_type]
     wanted = {r[0] for r in con.execute(items, params)}   # not a subquery: Postgres compares each mark with each
-    rows = [r for r in con.execute(f"SELECT {column} AS item, state, output_id, other_version, out_of_step "
-                                   f"FROM mark_states WHERE needed = 1 AND analysis = ? AND {column} IS NOT NULL",
+    rows = [r for r in con.execute(f"SELECT {column} AS item, state, output_id, other_version, out_of_step, "
+                                   f"declined_at FROM mark_states WHERE needed = 1 AND analysis = ? AND {column} IS NOT NULL",
                                    (analysis,)) if r["item"] in wanted]
     states = Counter(r["state"] for r in rows)
     return {"needed": len(rows), "analysed": sum(r["output_id"] is not None for r in rows),
             "states": {s: states[s] for s in STATES if s in states},
+            "declined_on": dict(sorted(Counter(r["declined_at"][:10] for r in rows if r["state"] == "declined").items())),
             **{k: sum(r[k] or 0 for r in rows) for k in ("other_version", "out_of_step")}}
 
 

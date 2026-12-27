@@ -50,7 +50,7 @@ def test_a_subdomain_with_a_label_of_its_own_is_not_its_parents(fresh, cited):
     if cited:
         for d in linked:
             builders.source(con, 3, add_page(con, f"{d}/z"))
-    light.rebuild(con)
+    builders.light_again(con)
 
     def links(brand):
         return {x["url"].split("/")[2] for x in qs.page(con, by(con, brand), page)["context"]["links_to_us"]}
@@ -70,7 +70,7 @@ def test_a_moved_label_is_read_at_once_for_a_link_and_by_new_answers(fresh):
     assert m.our_sites(fresh, by(fresh, HALL), [site]) == {site} and not m.our_sites(fresh, by(fresh, RIVER), [site])
     after = {b: qs.top_domains(fresh, by(fresh, b)).set_index("domain")["owner"][site] for b in (HALL, RIVER)}
     assert after == before == {HALL: m.OUR_OTHER_BRANDS, RIVER: "ours"}
-    light.rebuild(fresh)
+    builders.light_again(fresh)
     assert qs.top_domains(fresh, by(fresh, HALL)).set_index("domain")["owner"][site] == "ours"
 
 
@@ -81,7 +81,7 @@ def test_a_page_has_the_site_the_view_gives_it(fresh, brand):
     label(con, "nobrand.example", "official", None)
     for url in ("nobrand.example/a", "rosewoodgardens.com/a", "odd.example/a", "town.gov/a"):
         builders.source(con, 3, add_page(con, url))
-    light.rebuild(con)
+    builders.light_again(con)
     con.execute("UPDATE answer_sites SET site_type = 'bygone', site_role = NULL WHERE domain = 'odd.example'")
     f = by(con, brand)
     cols = ["domain", "domain_role", "domain_brand", "brand_kind", "owner", "type_group", "page_type", "text_id"]
@@ -118,7 +118,7 @@ def test_a_page_action_goes_by_the_main_address(fresh):
     for r in (3, 4, 7):
         builders.source(con, r, short)
         builders.source(con, r, moved)
-    light.rebuild(con)
+    builders.light_again(con)
 
     def fired(brand, page):
         df = qact.actions(con, by(con, brand))
@@ -147,7 +147,7 @@ def test_the_source_to_own_goes_by_the_site_as_cited(fresh):
     builders.source(con, 8, short)
     builders.source(con, 9, short)
     config_tables.set_setting(con, "Tester", "actions", {"min_answers": 1})
-    light.rebuild(con)
+    builders.light_again(con)
     f = by(con, HALL)
     df = qact.actions(con, f)
     own = df[(df["rule"] == "own_the_source") & (df["number"] == 4)].set_index("engine")

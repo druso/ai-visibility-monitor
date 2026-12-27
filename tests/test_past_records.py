@@ -1,6 +1,6 @@
 """What was read once stays as it was read: an edit of the brands, labels, site types, page words or rules is for new
 records, a deleted brand stays in the past ones, a confirmed false match changes its own record only, and
-`rebuild.py light` reads them all again (docs/database.md, "Light analysis"). On SQLite and Postgres."""
+`redo.py light` reads them all again (docs/database.md, "Light analysis"). On SQLite and Postgres."""
 import json
 import re
 import sys
@@ -13,9 +13,9 @@ from conftest import DATABASES, database
 
 import config
 import tick
-from analysis import light, mentions
+from analysis import light
 from collection import reading
-from common import urls
+from common import light_rules, urls
 from dashboard.queries import answers as qans
 from dashboard.queries import configuration as qc
 from dashboard.queries import metrics as m
@@ -99,8 +99,8 @@ EDITS = {
         **config.DOMAIN_TYPES, "blog": {**config.DOMAIN_TYPES["blog"], "role": "forum"}}),
     "a page word": lambda con, mp: mp.setattr(config, "PAGE_WORDS", {
         **config.PAGE_WORDS, next(iter(config.PAGE_WORDS)): ["newword"]}),
-    "a rule": lambda con, mp: mp.setattr(light, "VERSION", light.VERSION + 1),
-    "a rule for brands": lambda con, mp: mp.setattr(mentions, "VERSION", mentions.VERSION + 1),
+    "a rule": lambda con, mp: mp.setattr(light_rules, "VERSION", light_rules.VERSION + 1),
+    "a rule for brands": lambda con, mp: mp.setattr(light_rules, "MENTIONS", light_rules.MENTIONS + 1),
 }
 
 
@@ -111,7 +111,7 @@ def test_an_edit_changes_no_past_record_and_the_next_answer_has_its_version(con,
     before, v1 = everything(con), version_of(con, old)
     assert v1 == light.version(con) and all(before[t] for t in before if t != "question_brands")
     EDITS[edit](con, monkeypatch)
-    assert everything(con) == before and qc.earlier_settings(con) == int(not edit.startswith("a rule"))
+    assert everything(con) == before and qc.earlier_settings(con)["answers"] == 1
     new = ask(con, builders.collection(con, "2026-11-04"), cites=())
     after = everything(con)
     assert all(set(before[t]) <= set(after[t]) for t in before)
@@ -119,8 +119,8 @@ def test_an_edit_changes_no_past_record_and_the_next_answer_has_its_version(con,
     kept = dict(con.execute("SELECT version, config FROM light_versions").fetchall())
     assert kept[light.version(con)] == today(con) and set(kept) == {v1, light.version(con)}
     assert m.light_versions(con, F) == 2 and builders.current(con, page)
-    light.rebuild(con)                                                                        # by hand
-    assert m.light_versions(con, F) == 1 and qc.earlier_settings(con) == 0
+    builders.light_again(con)   # on request
+    assert m.light_versions(con, F) == 1 and qc.earlier_settings(con)["answers"] == 0
 
 
 def test_a_text_cited_again_is_read_again_and_one_only_listed_is_not(con):
@@ -146,12 +146,13 @@ def test_a_text_cited_again_is_read_again_and_one_only_listed_is_not(con):
 def test_a_reply_read_again_is_no_new_citation_of_its_pages(con):
     page = builders.page(con, GUIDE, TEXT)
     ask(con, builders.collection(con))
-    text, before = builders.current(con, page), rows(con, "text_light")
+    text = builders.current(con, page)
     builders.version(con, page, f"{HIDDEN} only.")                      # fetched again since
     ct.save_brand(con, ED, "Foo Garden", "competitor", ["foo garden"])
-    assert reading.read_again(con, everything=True) == {"read": 1}
+    assert builders.read_again(con) == {"read": 1}
     assert {r[0] for r in con.execute("SELECT text_id FROM source_light")} == {text}
-    assert set(before) <= set(rows(con, "text_light"))
+    assert con.execute("SELECT light_version FROM text_light WHERE text_id = ?", (text,)).fetchone()[0] == \
+        light.version(con)                                               # but it is read with today's settings
 
 
 def test_a_citation_keeps_the_text_it_was_read_with(con):
@@ -170,7 +171,7 @@ def test_a_citation_keeps_the_text_it_was_read_with(con):
     later = builders.version(con, page, f"{HIDDEN} only.")
     new = builders.source(con, builders.answer(con, builders.collection(con, "2026-11-04")), page)
     assert read_with() == {first: text, by_alias: text, new: later}
-    light.rebuild(con)
+    builders.light_again(con)
     assert read_with() == {first: text, by_alias: text, new: later}
 
 
@@ -279,7 +280,7 @@ def test_a_redo_checks_the_quotes_not_checked_yet(con):
     page = builders.page(con, GUIDE, TEXT)
     source = builders.source(con, builders.answer(con, builders.collection(con)), page)
     con.execute("INSERT INTO quotes (source_id, kind, text, position) VALUES (?, 'page', ?, 1)", (source, HIDDEN))
-    light.rebuild(con)
+    builders.light_again(con)
     assert [tuple(r) for r in con.execute("SELECT text_id, found FROM quote_checks")] == [(builders.current(con, page), 1)]
 
 
@@ -304,7 +305,7 @@ def test_a_competitor_that_becomes_ours_is_us_from_the_next_answer_on(con):
     assert us == {old: False, new: True}
     found = quality.false_matches(con, F)
     assert found[["brand", "kind", "found"]].values.tolist() == [[ROSE, "own_property", 2]]
-    light.rebuild(con)
+    builders.light_again(con)
     assert visible(con, m.US) == (2, 2)
 
 
@@ -350,7 +351,7 @@ def test_a_page_text_keeps_the_side_its_brands_had(con):
     edit(con, ROSE, "own_property")
     shown = lambda: sources.top_pages(con, F)[["names_us", "us_first"]].astype(bool).values.tolist()   # noqa: E731
     assert m.page_mentions(con, [text])["kind"].tolist() == ["competitor"] and shown() == [[False, False]]
-    light.rebuild(con)
+    builders.light_again(con)
     assert m.page_mentions(con, [text])["kind"].tolist() == ["own_property"] and shown() == [[True, True]]
 
 
@@ -414,9 +415,9 @@ def test_confirmations_hold_through_a_redo_and_a_reply_read_again(con):
     before, page_before = named(con, one), rows(con, "page_mentions", text)
     false_matches.confirm(con, ED, "answer", one, HALL)
     false_matches.confirm(con, ED, "page", text, ROSE)
-    light.rebuild(con)
+    builders.light_again(con)
     assert named(con, one) == [ROSE, HIDDEN] and on_page(con, text) == [HALL, HIDDEN]
-    assert reading.read_again(con, everything=True) == {"read": 1}
+    assert builders.read_again(con) == {"read": 1}
     again = con.execute("SELECT answer_id FROM replies").fetchone()[0]
     assert again != one and named(con, again) == [ROSE, HIDDEN]
     false_matches.confirm(con, ED, "answer", again, HALL, confirmed_=False)
@@ -450,7 +451,7 @@ def test_an_output_about_a_false_match_stays_out_when_the_pattern_is_corrected(c
     false_matches.confirm(con, ED, item_type, item, HALL)
     assert not counts(con, about)
     edit(con, HALL, patterns=["nothing matches this"])
-    light.rebuild(con)
+    builders.light_again(con)
     assert HALL not in brands(con, item) and not counts(con, about)
     # Withdrawn: the record names it again, as the light analysis it has says.
     false_matches.confirm(con, ED, item_type, item, HALL, confirmed_=False)
@@ -465,7 +466,7 @@ def test_a_redo_that_finds_another_trigger_brand_brings_the_output_back(con, ite
     false_matches.confirm(con, ED, item_type, item, HALL)
     assert not counts(con, about)
     edit(con, "Foo Garden", patterns=["foo garden"])
-    light.rebuild(con)
+    builders.light_again(con)
     assert "Foo Garden" in brands(con, item) and counts(con, about)
 
 
@@ -538,7 +539,7 @@ def test_a_label_edit_does_not_move_a_past_search(con):
     assert before == ([[False, False]] * 4, 0)
     ct.save_label(con, ED, "town.example", "official", HALL)
     assert quadrants() == before
-    light.rebuild(con)
+    builders.light_again(con)
     assert sorted(quadrants()[0]) == [[False, False], [False, True], [True, False], [True, True]]
 
 
@@ -553,7 +554,7 @@ def test_a_prompt_that_becomes_branded_moves_no_figure_until_a_redo(con):
     assert (visible(con, ROSE), qans.prompt_grid(con, F)["branded"].tolist()) == figures[:2] == ((1, 1), [0])
     own = m.with_perspective(con, F, "Foo Garden")
     assert len(m.answers(con, own)) == 1 and len(m.answers(con, own, branded=1)) == 0
-    light.rebuild(con)
+    builders.light_again(con)
     assert visible(con, ROSE) is None and len(m.answers(con, own, branded=1)) == 1
 
 

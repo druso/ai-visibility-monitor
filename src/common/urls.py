@@ -1,6 +1,6 @@
 """URLs as the pipeline identifies them: a page's url_key, the cleaned URL the scraper fetches, the domain, and the
 passages a #:~:text= fragment points at. url_key()'s rules are pinned by tests/test_urls.py; changing them bumps
-VERSION, and the rebuild remaps pages.url_key (docs/database.md, "Tables", after the `pages` table)."""
+VERSION, and the next tick remaps pages.url_key (docs/database.md, "Tables", after the `pages` table)."""
 import re
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse, urlsplit, urlunsplit
 

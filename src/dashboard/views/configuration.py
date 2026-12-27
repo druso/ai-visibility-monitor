@@ -16,7 +16,7 @@ from dashboard.queries import ops
 from dashboard.views import common as c
 from llm import definitions as llm_definitions
 from llm import flatten
-from storage import config_tables, db
+from storage import config_tables, db, redo_requests
 from storage import schedule as rhythm
 
 SECTIONS = ["Brands", "Prompts", "Analyses", "Domain labels", "Actions", "Schedule", "Annotations", "Downloads",
@@ -50,11 +50,102 @@ def _write(fn, *args, **kw):
     return out
 
 
-def _applies_note():
-    """What an edit of the brands or labels changes: the answers read from now on."""
-    n = _fresh(qc.earlier_settings)
+def _past_said():
+    """What a button about the past did or why it did nothing (_ask_light(), _ask_llm())."""
+    if "cfg_past" in st.session_state:
+        kind, text = st.session_state.pop("cfg_past")
+        (st.success if kind == "success" else st.error)(text)
+
+
+def _past_light(editor):
+    """What an edit of the brands or labels changes: the answers read from now on, and past ones once asked for."""
+    _past_said()
+    n = _fresh(qc.earlier_settings)["answers"]
     st.caption("Applies to new answers." + (f" {n:,} past answer{'s were' if n > 1 else ' was'} read with earlier "
                                             "settings." if n else ""))
+    if not (editor and n):
+        return
+    if _fresh(redo_requests.next_one, ("light",)):
+        return st.caption("They have been asked to be read again: the next ticks do it (Pipeline).")
+    with st.expander("Apply to the past"):
+        since = st.date_input("Answers from", value=None, key="cfg_past_from", help="Empty: every past answer.")
+        since = since and since.isoformat()
+        p = _fresh(qc.earlier_settings, since)
+        changed = ", ".join(p["settings"][:10]) + (" …" if len(p["settings"]) > 10 else "")
+        st.caption(f"{p['answers']:,} answers and the {p['texts']:,} page texts they were read with, which other "
+                   "answers may share, are read again with today's settings"
+                   + (f" (changed since: {changed})" if changed else "") + ". That spends nothing. LLM analyses that it "
+                   "brings, also those never made for these answers (of an analysis switched on since), wait for an OK "
+                   "on the Pipeline page.")
+        st.button("Apply to the past", key="cfg_past_light", icon=":material/history:", disabled=not p["answers"],
+                  on_click=_ask_light, args=(editor, since, p))
+
+
+def _ask_light(editor, since, shown):
+    """The click, with what was shown when the button was drawn."""
+    if _fresh(redo_requests.next_one, ("light",)):
+        st.session_state["cfg_past"] = ("error", "Someone has asked for this already. Nothing was asked again.")
+    elif _fresh(qc.earlier_settings, since) != shown:
+        st.session_state["cfg_past"] = ("error", "What it would read again has changed since it was shown: look at it "
+                                                 "again. Nothing was asked.")
+    else:
+        _fresh(redo_requests.ask, editor, "light", redo_requests.scope(since))
+        st.cache_data.clear()
+        st.session_state["cfg_past"] = ("success", "Asked: the next tick reads them again, also while the pipeline is "
+                                                   "paused.")
+
+
+def _past_analyses(name, editor):
+    """A request to have past records analysed in a version. What it would run is worked out when asked for, and what
+    was shown is what is agreed to."""
+    st.subheader("Past answers and pages")
+    _past_said()
+    st.caption("A version is for what is collected from the day it became current. Past records get it, and what is "
+               "missing, failed or out of step is made again, only when asked for here.")
+    versions = dict(_fresh(qc.versions, name))
+    p = _fresh(qc.prompts)
+    label = dict(zip(p["id"], [f"#{n} {t}" for n, t in zip(p["number"], p["text"])]))
+    cols = st.columns(3)
+    version = cols[0].selectbox("Version", list(versions), key=f"cfg_past_version_{name}",
+                                format_func=lambda v: f"{v} (current since {versions[v]})")
+    since, until = (cols[i].date_input(text, value=None, key=f"cfg_past_{text}_{name}", help="Empty: no limit.")
+                    for i, text in ((1, "Answers from"), (2, "Answers to")))
+    chosen = st.multiselect("Of these prompts", list(label), format_func=label.get, key=f"cfg_past_prompts_{name}",
+                            placeholder="Those it is switched on for")
+    try:
+        about = redo_requests.scope(since and since.isoformat(), until and until.isoformat(), chosen or None)
+    except config_tables.ConfigError as e:
+        return st.error(str(e))
+    wanted = (name, version, about)
+    st.button("Preview", key="cfg_past_preview", icon=":material/calculate:", on_click=_preview_llm, args=(wanted,))
+    of, r = st.session_state.get("cfg_past_previewed", (None, None))
+    if of != wanted:
+        return
+    if not r["records"]:
+        return st.caption("Nothing to analyse: every record it is for has this version's output, or it is under way.")
+    n, cost = redo_requests.analyses(r["records"]), redo_requests.money(r["cost"], r["about"])
+    reasons = ", ".join(f"{k} {reason}" for reason, k in r["reasons"].items())
+    left = "" if r["left"] is None else f"; ${r['left']:.2f} left of this month's limit"
+    st.markdown(f"**{n}** ({reasons}), estimated cost **{cost}**{left}.")
+    st.button(f"Run {n} ({cost})", key="cfg_past_llm", disabled=not editor, icon=":material/history:",
+              on_click=_ask_llm, args=(editor, wanted, r))
+
+
+def _preview_llm(wanted):
+    st.session_state["cfg_past_previewed"] = (wanted, _fresh(redo_requests.llm_preview, *wanted))
+
+
+def _ask_llm(editor, wanted, shown):
+    """The click, with the preview the button was drawn with; refused, the preview is made again."""
+    name, version, about = wanted
+    try:
+        _fresh(redo_requests.ask, editor, "llm", about, name, version, shown["records"], shown["cost"])
+    except config_tables.ConfigError as e:
+        st.session_state["cfg_past"] = ("error", f"{str(e)[0].upper()}{str(e)[1:]}.")
+        return _preview_llm(wanted)
+    del st.session_state["cfg_past_previewed"]
+    st.session_state["cfg_past"] = ("success", "Approved: the ticks of a running pipeline run it, after what new "
+                                               "collections need.")
 
 
 def _initial(key, **default):
@@ -130,7 +221,7 @@ def brands(editor):
         sure = b3.checkbox("Delete this brand", key=f"cfg_b_del_{k}")
         if sure and b3.button("Confirm delete", icon=":material/delete:", key="cfg_b_delete"):
             _write(config_tables.delete_brand, sel)
-    _applies_note()
+    _past_light(editor)
     result = st.session_state.get("cfg_b_result")
     if result and result[0] == k:
         r = result[1]
@@ -284,6 +375,8 @@ def analyses(editor):
             st.session_state["cfg_saved"] = "Switches saved."
             st.rerun()
 
+    _past_analyses(name, editor)
+
     st.subheader("Report settings and explanations")
     st.caption("What the Perception page shows, what the action rules look for and where missed brands are listed "
                "(report), and what each field and value means (explain). Not part of the analysis's version: saving "
@@ -360,7 +453,7 @@ def labels(editor):
             note = cols[3].text_input("Note")
             if st.form_submit_button("Save the label", type="primary"):
                 _write(config_tables.save_label, domain, type_, brand or None, note or None)
-        _applies_note()
+        _past_light(editor)
     st.markdown("**Labels**")
     lab = c.q(qc.labels)
     find = st.text_input("Filter", key="cfg_l_find", placeholder="domain, type or brand")
@@ -498,8 +591,8 @@ def downloads(editor):
 
 
 def change_log(editor):
-    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "marks", "jobs", "pages",
-              "domain_labels", "settings", "annotations"]
+    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "marks", "redo_requests", "jobs", "pages",
+              "replies", "domain_labels", "settings", "annotations"]
     table = st.selectbox("Table", tables, format_func=lambda t: t or "all")
     log = _fresh(qc.changes, 500, table or None)
     st.dataframe(log, hide_index=True, width="stretch",

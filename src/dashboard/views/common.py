@@ -16,7 +16,7 @@ import streamlit as st
 import config
 from dashboard import definitions, stats
 from dashboard.queries import metrics as m
-from storage import config_tables, db, health, schedule
+from storage import config_tables, db, health, redo_requests, schedule
 
 TTL = 600
 ENGINE_COLORS = {"chatgpt": "#2a78d6", "gemini": "#eb6834", "google_ai_overview": "#1baf7a",
@@ -413,11 +413,17 @@ def output_note(r):
 
 
 def _progress(cov, what):
-    """': 178 done, 2 under way, 1 failed. 12 were made with an earlier version.' of metrics.mark_counts()."""
+    """': 178 done, 2 under way, 1 failed. 45 more wait for an OK on the Pipeline page. 12 were made with an earlier
+    version.' of metrics.mark_counts()."""
     if not cov["needed"]:
         return ""
     states = cov["states"]
-    text = ": all done." if set(states) == {"done"} else ": " + ", ".join(f"{n} {s}" for s, n in states.items()) + "."
+    text = ": all done." if set(states) == {"done"} else ": " + (", ".join(
+        f"{n} {s}" for s, n in states.items() if s not in ("waiting for OK", "declined")) or "none done") + "."
+    if n := states.get("waiting for OK"):
+        text += f" {n} more {'waits' if n == 1 else 'wait'} for an OK on the Pipeline page."
+    for day, n in cov["declined_on"].items():
+        text += f" {n} {'was' if n == 1 else 'were'} not analysed: declined on {redo_requests.day(day)}."
     if n := cov["other_version"]:
         text += f" {n} {'was' if n == 1 else 'were'} made with an earlier version."
     if n := cov["out_of_step"]:

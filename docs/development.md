@@ -7,9 +7,10 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 
 ## Code layout
 
-`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `rebuild`, `labels`, `scraper`,
+`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `redo`, `labels`, `scraper`,
 `llm_analysis`, `export`, `mcp_server`, `check_config`; `streamlit run src/app.py`), `config.py` (the settings we choose),
-`jobqueue.py` (the queue), `instance.py` (a configuration folder as a whole: its check, and
+`jobqueue.py` (the queue), `past.py` (the work of a [request about the
+past](llm_analysis.md#asking-for-the-past-again)), `instance.py` (a configuration folder as a whole: its check, and
 [what an instance's own tests may use](testing.md#an-instances-own-tests)) and one package per layer. `scripts/`
 holds the maintainer's tools, which are not in the image: `release_check.py`
 ([testing.md](testing.md#before-and-after-a-release)), `check_neutral.py`
@@ -25,8 +26,8 @@ export](#loading-an-older-export)).
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`), configuration tables, when the next collection opens (`schedule.py`), failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
-| `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables, when the next collection opens (`schedule.py`), what failed and trying it again (`retries.py`), requests about the past (`redo_requests.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
+| `common/` | URL normalisation (`url_key`), brand matching, the light analysis's version (`light_rules.py`), helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
 
@@ -52,6 +53,7 @@ export](#loading-an-older-export)).
   | `llm` | `common`, `config` (pure: no connection) |
   | `tasks` | `jobqueue`, `llm`, `scraping`, `analysis`, `connectors`, `storage`, `common`, `config` |
   | `dashboard` | `llm` (to validate an analysis edited in the app; the kinds of its schema's fields), `storage`, `common`, `config` |
+  | `past` | `collection`, `tasks`, `analysis`, `storage` |
   | `instance` | `llm`, `storage`, `analysis`, `common`, `config` |
   | `mcpserver` | `dashboard` (queries, definitions, statistics), `storage`, `config` |
 
@@ -100,8 +102,9 @@ export](#loading-an-older-export)).
 - **A configuration change** makes a new version of the light analysis (`analysis.light.version()`) when it touches what
   that reads: the brands, the labels, the declared site types or the page words. New records are read with it, past ones
   stay ([Light analysis](#light-analysis)). The dashboard writes only configuration tables (through `config_tables`,
-  after `common.editor_form()`), confirmed false matches (`storage/false_matches.py`, logged) and, on the Pipeline page,
-  queues failed work again (`storage/retries.py`, logged); the retried work is the tick's.
+  after `common.editor_form()`), confirmed false matches (`storage/false_matches.py`, logged), requests about the past
+  and the yes or no to them (`storage/redo_requests.py`, logged) and, on the Pipeline page, queues failed work again
+  (`storage/retries.py`, logged); the work itself is the tick's.
 - **Secrets** come from the service's variables when hosted and, locally, from the environment, the instance's `.env`,
   then the checkout's `.env` (`config.secret()`; [configuration.md](configuration.md#secrets); list in
   `.env.example`). Never print or commit them.
@@ -234,7 +237,7 @@ stores an `Answer` and knows no provider.
   first reply known to hold them (none: only documented); `Answer.not_told` lists those one reply couldn't tell. A role
   is never guessed: when a reply doesn't settle it, the sources have role NULL and `cited` is in `not_told`.
 - **`COVERS` is the truth, the `coverage` table its copy,** for SQL. `store.write_coverage()` makes it equal at the
-  start of every process that reads replies or shows figures (the tick, the app, `collect.py`, `rebuild.py`).
+  start of every process that reads replies or shows figures (the tick, the app, `collect.py`, `redo.py`).
 - **Extraction is not analysis.** `store.extract()` writes a new answer: it merges the uses of a page (`url_key`) into
   one row of `sources`, with its `quotes`, adds new pages to `pages` (never deleted or rewritten: the scraper's state
   hangs off it), and writes Google organic results to `organic_results` (SEO, never in `sources`). Products, offers,
@@ -257,12 +260,13 @@ stores an `Answer` and knows no provider.
 - **After changing a parser,** bump its engine's number in that parser module's `VERSION` (for `google.py` and
   `chatgpt.py`: their engines' numbers in every provider's module; for `common.py`, `model.py` and `store.by_page()`:
   `parsers/common.py`'s `VERSION`). `parser_version()` is `c<common>.e<engine>`. New replies are read with it; the
-  stored ones stay as they were read until you ask, never by the tick:
-  1. `python src/rebuild.py extract --dry-run`: reads again the replies another version read, and the unreadable ones,
-     and rolls back, printing how many texts would change and how many sources are added and removed;
-  2. `python src/rebuild.py extract` writes a new answer for each, which counts from then on (`--all`: every reply). The
-     earlier answers stay, with their LLM results, and count no more: the analyses read the new ones, which costs a
-     request each. A reply the new parser can't read keeps the answer it had.
+  stored ones stay as they were read until you ask ([llm_analysis.md](llm_analysis.md#asking-for-the-past-again)):
+  1. `python src/redo.py extraction --dry-run`: reads again the replies another version read, and the unreadable ones,
+     and rolls back, printing how many texts would change, how many sources are added and removed, and how many LLM
+     analyses would follow;
+  2. `python src/redo.py extraction` writes a new answer for each, which counts from then on; the earlier ones stay and
+     count no more. An answer with the same text takes over the LLM outputs of the earlier one; those of a changed text
+     wait for an OK. A reply the new parser can't read keeps the answer it had, and the request counts it.
 - **Parser bugs are the biggest accuracy risk:** keep fixtures per engine (`tests/fixtures/`) and bump the version with
   every fix.
 - **`url_key()`** (`common/urls.py`) must stay stable ([database.md](database.md#tables)). It raises `ValueError` on an
@@ -278,14 +282,14 @@ stores an `Answer` and knows no provider.
 - **`light.load(con)`** gives the `Setup`: today's rules and configuration, read once for a pass over many records and
   passed to every function. A pass keeps the one it started with.
 - **Where it runs:** `light.answers()` from `collection.reading.read()`, `light.page()` after each page fetch,
-  `light.text_changed()` for a stored page read again, `light.let_go()` for an alias that is a page of its own again,
-  `light.rebuild()` by hand (`rebuild.py light`). The caller commits, but for `rebuild()`.
-- **Version** = a hash of `light.VERSION`, `mentions.VERSION` and `config_tables.light_settings()`. After changing a
-  rule, bump `light.VERSION` (there, or in `domains.py`, `pages.py`, `text.py`) or `mentions.VERSION` (there, or in
-  `common/brands.py`): new records are read with the new rule, and past ones keep the old until someone runs `rebuild.py
+  `light.text_replaced()` for a stored page that newer rules read as another text, `light.let_go()` for an alias that is a
+  page of its own again, and `src/past.py` for a request. The caller commits.
+- **Version** (`common/light_rules.py`) = a hash of its `VERSION`, its `MENTIONS` and `config_tables.light_settings()`.
+  After changing a rule, bump `VERSION` (`light.py`, `domains.py`, `pages.py`, `text.py`) or `MENTIONS` (`mentions.py`,
+  `common/brands.py`): new records are read with the new rule, and past ones keep the old until someone runs `redo.py
   light`. A setting the light analysis reads goes in `light_settings()`.
-- **`rebuild.py light`** changes past figures, and there is no way back but a copy: export the database first
-  (`python src/export.py export`). It makes no request.
+- **`redo.py light`** changes past figures, and there is no way back but a copy: export the database first
+  (`python src/export.py export`). It calls no API.
 - **Figures read the records**, never today's kinds or labels: `kind` of the mention tables, `answer_sites`,
   `source_light`, `question_brands`. `tests/test_layout.py` lists the few that ask about today (the filters' choices,
   the configuration pages).
@@ -295,8 +299,7 @@ stores an `Answer` and knows no provider.
   agree; change both. `metrics.page_sites()` reads it for a page's main address, which answers may cite only
   through an alias; a test holds it to the view too. It is the part that doesn't depend on whose figures "us" are
   (Dashboard, "Perspective").
-- Incremental results must equal a full rebuild (tested): after storing answers and pages one by one, with nothing
-  changed in between, `rebuild.py light` changes no row.
+- A record read again with nothing changed gives the same rows (tested).
 - **Brand patterns** are matched on `common.brands.squeeze(text)` (every run of whitespace as one space, offsets
   mapped back), so patterns are written with plain spaces, not `\s+`: Python look-behinds must be fixed-width.
 - Labelling domains: [database.md](database.md#domain-types).
@@ -313,7 +316,7 @@ there). The module docstring describes the cycle; the rules a task must respect:
   skipped one again. Follow-ups need no hook: each sweep reads what other tasks produced (the LLM tasks: the marks that
   are due, view `mark_states`).
 - **A failed job stays failed** until a retry by hand (`storage/retries.py`: the same row, its attempts and its age
-  starting over; [llm_analysis.md](llm_analysis.md#retries-and-versions-set-by-hand)).
+  starting over; [llm_analysis.md](llm_analysis.md#what-failed)).
 - **Two processes may work the queue at once.** Claims don't overlap, and a batch collected by both counts once:
   `poll()` goes over its jobs with `jobqueue.still_waiting()`.
 - **Claims:** `running` + `locked_until` (now + `TICK["lease_s"]`) + an attempt counted; `FOR UPDATE SKIP LOCKED` on
@@ -404,15 +407,15 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 - **Thin pages:** fetched, but under `min_words` words even rendered (a bot or paywall page, a page built in the
   browser): page analyses skip them, and the Pipeline page lists them, most cited first.
 - **After changing the extraction,** bump `scraping/extract.py`'s `VERSION` (recorded per text as
-  `page_texts.extractor_version`). `python src/rebuild.py pages --dry-run` reads the stored pages of the stale versions
-  and rolls back, printing how many changed, are no longer (or now) thin, and already had an LLM analysis of the old
-  text; then `python src/rebuild.py pages` reads them, committed every 50 pages. The `extractor_version` stamp keeps
-  what is done, so a run that stopped carries on where it was. The tick never does it: until then stored pages keep the
-  text they have. A page takes about 0.2 s to read again (both modes, measured on 200 stored pages, database writes not
-  included), so ~3,000 stored pages take about 10 minutes. Each version is read again in place: same id, date and route,
-  new text, hash, metadata, light analysis (that of the citations read with it too) and quote checks, since the page
-  didn't change, only the reading of it. Only current versions keep their HTML or JSON; older ones keep their text. LLM
-  analyses of a re-read version are not redone.
+  `page_texts.extractor_version`). `python src/redo.py extraction --dry-run` also reads the stored pages of the stale
+  versions and rolls back, printing how many changed and are no longer (or now) thin; `python src/redo.py extraction`
+  reads them. Until someone asks, stored pages keep the text they have. A page takes about 0.2 s to read again (both
+  modes, measured on 200 stored pages, database writes not included), so ~3,000 stored pages take about 10 minutes. One
+  that reads the same only gets the newer version's number. Another text becomes a row of its own, with the date and the
+  route of the fetch: the old row stays and points to it (`page_texts.replaced_by`), and what was read with the old one
+  follows, with today's light analysis (the page, every citation, the quote checks, the confirmed false matches and what
+  the LLM analyses want of it, which waits for an OK). Only the text a page has now, or its newer reading, keeps the
+  HTML or JSON.
 - **No headless browser:** `oxylabs_js` covers JavaScript pages and challenges; Chromium would add ~400 MB to the image.
 - **Workers never touch the database** (SQLite connections are per thread): `scraping.fetch.fetch_page()` returns an
   outcome, `store()` writes it in the main thread, then runs the text's light analysis, and the citations' that waited
@@ -452,7 +455,7 @@ and replies: [providers.md](providers.md#pages).
   `u/name` and Reddit addresses that name a user (their page, a message to them; also inside another site's URL) out of
   every text, before the reply is stored. A name written without `u/` stays.
 - **What is stored** in `page_texts.html_gz` is the reply as JSON: for YouTube both replies of the provider, for
-  Reddit the site's own JSON without its users. `reextract()` reads it with the route's method, on or off. A change to
+  Reddit the site's own JSON without its users. `fetch_page.read_again()` reads it with the route's method, on or off. A change to
   a method's reading bumps `scraping/extract.py`'s `VERSION`, like any extraction rule.
 - **Page analyses** count the citations of such a page's aliases, since answers may never cite the clean address
   ([llm_analysis.md](llm_analysis.md)).
@@ -543,7 +546,7 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 
 ## Logs
 
-- The tick and the CLI scripts (`collect`, `scraper`, `llm_analysis`, `rebuild`) run inside
+- The tick and the CLI scripts (`collect`, `scraper`, `llm_analysis`, `redo`) run inside
   `storage.logs.capture(source)`: everything printed goes to stdout and to a `logs` row, saved every 20 s on Postgres
   (a killed tick keeps what it printed) and at the end on SQLite (a second writer would wait for the pipeline's lock).
   The copy uses its own connection and a failure to save never stops the run.

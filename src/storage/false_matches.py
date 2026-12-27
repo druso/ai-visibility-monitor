@@ -1,8 +1,9 @@
 """False matches: a brand the text search found in an answer or a page text that a person says is something else (Data
 quality). An LLM analysis with a false_match_field only flags one; a confirmation takes the mention out of the record,
 the brands after it move up, and withdrawing it puts it back as it was. A confirmation belongs to the reply or the page
-text, so it holds when the reply is read again and when the light analysis is made again (leave_out()). An LLM analysis
-that no brand left in the record triggers isn't needed any more: its output is in no figure (storage/marks.py)."""
+text, so it holds when either is read again (follow_text()) and when the light analysis is made again (leave_out()). An
+LLM analysis that no brand left in the record triggers isn't needed any more: its output is in no figure
+(storage/marks.py)."""
 import json
 
 from storage import config_tables, db, marks
@@ -64,6 +65,13 @@ def write(con, item_type, item_id, mentions):
     con.execute(f"DELETE FROM {table} WHERE {column} = ?", (item_id,))
     con.executemany(f"INSERT INTO {table} ({column}, {', '.join(MENTION)}) VALUES (?,?,?,?,?,?)",
                     [(item_id, *(m[c] for c in MENTION)) for m in mentions])
+
+
+def follow_text(con, old, new):
+    """What was confirmed about a page text holds for the one that newer rules read in its place. The caller holds both
+    and makes the light analysis of the new one."""
+    con.execute("INSERT INTO false_matches (text_id, brand_id, editor, at) SELECT ?, brand_id, editor, at "
+                "FROM false_matches WHERE text_id = ? ON CONFLICT DO NOTHING", (new, old))
 
 
 def _brand_ids(con):

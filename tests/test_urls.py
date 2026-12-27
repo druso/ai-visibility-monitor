@@ -1,7 +1,7 @@
 """URL normalisation (common/urls.py). Run with:  .venv/bin/pytest
 
-url_key() is the permanent link between rebuilt sources and kept pages (and the scraped content behind them).
-If one of these cases has to change, bump common/urls.py's VERSION: the rebuild then remaps pages.url_key
+url_key() is the permanent link between the sources of every reading and the pages (and the scraped content behind them).
+If one of these cases has to change, bump common/urls.py's VERSION: the next tick then remaps pages.url_key
 (extraction/store.remap_pages(); docs/database.md, "Tables", after `pages`)."""
 import pytest
 

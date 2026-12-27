@@ -120,7 +120,7 @@ def test_share_of_voice_counts_us_once(con):
 def test_headline_rate_and_coverage(con):
     assert kn(m.headline_rate(con, F, "orchard_hall").iloc[0]) == (1, 2)    # A1 key, of A1 A2 (A6 not ok)
     assert m.coverage(con, F, "orchard_hall") == {
-        "answers": 4, "needed": 2, "analysed": 2, "states": {"done": 2},              # A1 A2 A3 A6 answered
+        "answers": 4, "needed": 2, "analysed": 2, "states": {"done": 2}, "declined_on": {},   # A1 A2 A3 A6 answered
         "other_version": 0, "out_of_step": 0}                                         # A6: confirmed false
     with pytest.raises(ValueError):
         m.headline_rate(con, F, "nope")
@@ -418,7 +418,7 @@ def test_an_analysis_applies_only_under_a_perspective_it_is_about(con):
 def test_coverage_captions_say_what_is_read(monkeypatch):
     from dashboard.views import common as c
     monkeypatch.setattr(c, "q", lambda fn, *a, **kw: ["Orchard Hall"])   # analysis_about, without a database
-    cov = {"answers": 319, "needed": 261, "analysed": 261, "states": {"done": 261}, "other_version": 0,
+    cov = {"answers": 319, "needed": 261, "analysed": 261, "states": {"done": 261}, "declined_on": {}, "other_version": 0,
            "out_of_step": 0}
     assert c.coverage_caption("orchard_hall", cov) == ("261 answers naming Orchard Hall need this analysis (of 319 "
                                                       "answers to non-branded prompts): all done.")

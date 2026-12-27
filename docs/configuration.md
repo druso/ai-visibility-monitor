@@ -178,7 +178,7 @@ domain_types:                                    # a maker of bicycles
   database already has is kept: its sites are third parties in the group `other`, without a role, and every start, the
   tick's summary and Configuration › Domain labels name it with its number of labels.
 - **A changed declaration** applies at the next start of each service: a type's group to every figure, its role to new
-  answers. `python src/rebuild.py light` applies it to the past ones ([database.md](database.md#light-analysis)).
+  answers. `python src/redo.py light` applies it to the past ones ([database.md](database.md#light-analysis)).
 
 **To rename or replace a type,** change it in `settings.yaml` and in `domain_types.csv`, deploy, then apply the file:
 

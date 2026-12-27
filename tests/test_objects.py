@@ -11,7 +11,7 @@ import pytest
 
 import config
 import export
-import rebuild
+import redo
 from analysis import light
 from card_replies import ACLK, AI_MODE, CHATGPT, GUIDE, OVERVIEW, SHOP, VIEWER
 from collection import reading
@@ -266,7 +266,7 @@ def test_products_ads_and_places_are_no_mention_and_no_source(con):
     assert rows(con, "SELECT s.answer_id, p.url_key, s.role FROM sources s JOIN pages p ON p.id = s.page_id "
                      "ORDER BY 1") == [(i, GUIDE, "cited") for i in (1, 2, 3)]
     assert rows(con, "SELECT url_key FROM pages") == [(GUIDE,)]   # nothing of theirs is ever fetched
-    light.rebuild(con)
+    builders.light_again(con)
     assert rows(con, "SELECT COUNT(*) FROM mentions") == [(0,)]
     assert rows(con, "SELECT DISTINCT n_cited FROM answer_light") == [(1,)]
 
@@ -289,7 +289,7 @@ def test_their_sites_get_the_same_labels_as_any_other(con):
     assert types["potting-shed.example"] == types["supplies.example"] == types["tours.example"] == "unclassified"
     before = everything(con, ("answer_sites",))
     con.execute("DELETE FROM answer_sites")
-    light.rebuild(con)
+    builders.light_again(con)
     assert everything(con, ("answer_sites",)) == before
 
 
@@ -309,7 +309,7 @@ def test_a_card_with_an_unreadable_url_is_stored_without_its_page(con):
 def test_a_reply_read_again_gets_new_rows_beside_the_old(con):
     before = everything(con)
     con.execute("UPDATE answers SET parser_version = 'old'")
-    assert reading.read_again(con) == {"read": 3}   # nothing differs
+    assert builders.read_again(con, everything=False) == {"read": 3}   # nothing differs
     after = everything(con)
     for t in TABLES:
         assert set(before[t]) < set(after[t]) and len(after[t]) == 2 * len(before[t])
@@ -343,33 +343,35 @@ def test_brands_are_matched_as_in_an_answer(con):
     assert named(con, "place") == {("Rosewood Gardens", "Rosewood Gardens"), ("Hidden Garden", "Hidden Garden")}
     con.execute("UPDATE products SET name = 'Orchard Hall Cider'")            # excluded by the brand's pattern
     con.execute("UPDATE ads SET advertiser = 'Orchard', title = 'Hall seeds'")   # a name across two fields is none
-    light.rebuild(con)
+    builders.light_again(con)
     assert not named(con, "product") and not named(con, "ad")
 
 
 def test_brands_are_matched_again_when_they_change(con):
-    light.rebuild(con)
+    builders.light_again(con)
     before = everything(con, ("product_brands", "ad_brands", "place_brands"))
     config_tables.save_brand(con, "Tester", "Potting Shed", "competitor", ["potting shed"])
     assert everything(con, tuple(before)) == before     # by new answers, or by hand
-    light.rebuild(con)
+    builders.light_again(con)
     assert ("Potting Shed", "The Cliffside Trowel") in named(con, "ad")
     config_tables.delete_brand(con, "Tester", "Potting Shed")
-    light.rebuild(con)
+    builders.light_again(con)
     assert everything(con, tuple(before)) == before
 
 
 def test_the_command_matches_brands_again(tmp_path, monkeypatch, con):
-    """python src/rebuild.py light: also the brands of products, ads and places."""
+    """python src/redo.py light: also the brands of products, ads and places."""
     if not isinstance(con, db.PgConnection):
         monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
     tables = ("product_brands", "ad_brands", "place_brands")
     before = everything(con, tables)
     for table in tables:
         con.execute(f"DELETE FROM {table}")
+    con.execute("INSERT INTO light_versions (version, rules, config, first_used) VALUES ('before', '', '', 'then')")
+    con.execute("UPDATE answer_light SET light_version = 'before'")
     con.commit()
-    monkeypatch.setattr("sys.argv", ["rebuild.py", "light"])
-    rebuild.main()
+    monkeypatch.setattr("sys.argv", ["redo.py", "light"])
+    redo.main()
     assert everything(con, tables) == before
 
 
@@ -445,4 +447,4 @@ def test_a_reply_that_fails_leaves_the_others(con, monkeypatch):
     con.execute("UPDATE replies SET raw_json = ? WHERE id = 2", (gzip.compress(json.dumps([]).encode()),))
     parse = parsers.parse
     monkeypatch.setattr(parsers, "parse", lambda p, e, raw: 1 / 0 if raw == [] else parse(p, e, raw))
-    assert reading.read_again(con) == {"read": 2, "unreadable": 1}
+    assert builders.read_again(con, everything=False) == {"read": 2, "kept their answer (not readable any more)": 1}

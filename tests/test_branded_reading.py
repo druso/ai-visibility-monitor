@@ -100,7 +100,7 @@ def test_mcp_analysis_reads_the_prompts_asked_for(path):
     assert {r["value"]: r["k"] for r in themes["rates"]["rows"]} == {"visits": 2, "families": 1}
     fields = call(path, "get_analysis", prompts="branded", **END)
     assert fields["coverage"] == {"answers": 3, "needed": 3, "analysed": 3, "states": {"done": 3},
-                                  "other_version": 0, "out_of_step": 0}
+                                  "declined_on": {}, "other_version": 0, "out_of_step": 0}
     assert fields["report"]["strengths"] == REPORT["strengths"]
 
 

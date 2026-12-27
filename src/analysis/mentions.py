@@ -1,10 +1,9 @@
 """Brand mentions per answer and per page text: which tracked brands a text names, in which order, less the confirmed
 false matches; and the tracked brands of an answer's question, products, ads and places, which are never mentions. Each
-is kept with the brand's kind of the day. Part of the light analysis (light.py), which calls all of it."""
+is kept with the brand's kind of the day. Part of the light analysis (light.py), which calls all of it. After a change
+to a matching rule: common/light_rules.py, MENTIONS."""
 from common.brands import brand_mentions
 from storage import false_matches
-
-VERSION = 2   # bump after changing a matching rule (here or in common/brands.py): light.version() then changes
 
 
 def _in(ids):

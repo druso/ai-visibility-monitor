@@ -75,8 +75,8 @@ def print_status(con):
     for r in con.execute("SELECT COALESCE(status, 'not fetched') s, COUNT(*) n FROM pages GROUP BY 1 ORDER BY 2 DESC"):
         print(f"  {r['s']}: {r['n']}")
     v = con.execute("SELECT COUNT(*) n, COUNT(DISTINCT page_id) p, "
-                    "SUM(CASE WHEN word_count >= ? THEN 1 ELSE 0 END) usable FROM page_texts",
-                    (cfg()["min_words"],)).fetchone()
+                    "SUM(CASE WHEN word_count >= ? THEN 1 ELSE 0 END) usable FROM page_texts "
+                    "WHERE replaced_by IS NULL", (cfg()["min_words"],)).fetchone()
     print(f"  {v['n']} versions of {v['p']} pages, {v['usable'] or 0} with ≥{cfg()['min_words']} words; "
           f"Oxylabs spend ${spend.jobs_this_month(con, llm=False):.3f} this month")
     for r in con.execute("SELECT route, COUNT(*) n FROM pages WHERE status = 'ok' GROUP BY 1"):
@@ -109,7 +109,7 @@ def print_versions(con, ref):
     p = con.execute("SELECT id, url, status, current_text_id FROM pages WHERE id = ?", (page["id"],)).fetchone()
     print(f"Page {p['id']} {p['url']} ({p['status']})")
     vs = con.execute("SELECT id, fetched_at, route, word_count, text_md FROM page_texts WHERE page_id = ? "
-                     "ORDER BY id", (p["id"],)).fetchall()
+                     "AND replaced_by IS NULL ORDER BY id", (p["id"],)).fetchall()
     prev = None
     for v in vs:
         brands = [r[0] for r in con.execute("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id "

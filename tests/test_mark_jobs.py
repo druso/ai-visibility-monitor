@@ -21,7 +21,7 @@ from dashboard.queries import metrics as m
 from dashboard.queries import quality
 from dashboard.views import common
 from mcpserver import tools
-from storage import alerts, config_tables, false_matches, marks, retries
+from storage import alerts, config_tables, false_matches, marks, redo_requests, retries
 from tasks import analyse, llm
 
 __all__ = ["con", "fake"]
@@ -59,7 +59,7 @@ def the_output(con):
 def another_brand(con):
     """The text names one more brand from now on, also in what was read before."""
     config_tables.save_brand(con, ED, "Zeta Arboretum", "competitor", ["more words here", r"item \d"])
-    light.rebuild(con)
+    builders.light_again(con)
 
 
 @pytest.mark.parametrize("task", [ANSWER, PAGE])
@@ -77,7 +77,7 @@ def test_a_light_analysis_that_changes_while_a_batch_is_out_puts_its_output_out_
     assert before["light_version"] != light.version(con)
     assert con.execute("SELECT out_of_step FROM current_outputs").fetchone()[0] == 1       # it counts all the same
     config_tables.delete_brand(con, ED, "Zeta Arboretum")
-    light.rebuild(con)
+    builders.light_again(con)
     assert the_output(con)["out_of_step"] == 0                                             # what was sent is right again
 
 
@@ -95,18 +95,18 @@ def test_an_output_that_changes_nothing_is_in_step(con, fake):
     sent(con, fake)
     before = light.version(con)
     config_tables.save_brand(con, ED, "Zeta Arboretum", "competitor", ["named nowhere"])
-    light.rebuild(con)
+    builders.light_again(con)
     assert collect(con)["done"] == 1 and the_output(con)["out_of_step"] == 0
     assert the_output(con)["light_version"] == before != light.version(con)
 
 
 def test_a_reply_is_checked_against_the_text_that_was_sent(con, fake):
-    """A page read again meanwhile: the paid reply quotes the text it was given, so it is kept."""
+    """A page typed over meanwhile: the paid reply quotes the text it was given, so it is kept."""
     vid = add_page(con, "https://a.eu/1", LONG, ask(con)[0])
     swept(con, PAGE)
     sent(con, fake, task=PAGE)
     con.execute("UPDATE page_texts SET text_md = 'Orchard Hall, in other words.' WHERE id = ?", (vid,))
-    light.text_changed(con, vid, light.load(con))
+    light.texts(con, [vid], light.load(con))
     assert collect(con, PAGE)["done"] == 1 and the_output(con)["out_of_step"] == 1
 
 
@@ -301,7 +301,7 @@ def test_work_as_old_as_the_refusals_is_given_up_after_seven_days(running, fake,
     old, young = con.execute("SELECT * FROM jobs ORDER BY id").fetchall()
     assert (old["status"], young["status"]) == ("failed", "queued")
     assert old["last_error"].startswith("Azure has refused us since") and reason in old["last_error"]
-    assert retries.retry_jobs(con, ED, [old["id"]]) == 1                       # by hand it gets seven days more
+    assert retries.again(con, ED, [("analysis", old["id"])]) == {"analysis": 1}                       # by hand it gets seven days more
     refused_run(con, fake, reason)
     assert statuses(con) == [("queued", 0)] * 2
 
@@ -490,7 +490,9 @@ def test_the_queue_the_captions_and_the_figures_count_the_same_marks(con, item_t
     assert cov["states"] == needed and cov["needed"] == sum(needed.values())
     assert tools.get_analysis(con, analysis="tone", item_type=item_type, end="2026-11-12")["coverage"] == cov
     text = common._progress(cov, "the answer")
-    assert all(f"{n} {s}" in text for s, n in needed.items())
+    said = {"waiting for OK": "2 more wait for an OK on the Pipeline page",
+            "declined": f"3 were not analysed: declined on {redo_requests.day(config_tables.now())}"}
+    assert all(said.get(s, f"{n} {s}") in text for s, n in needed.items())
     # Data quality and the Pipeline page.
     table = quality.llm_marks(con)
     assert dict(table[table["items"] == item_type + "s"][["state", "records"]].values) == expected
@@ -499,20 +501,21 @@ def test_the_queue_the_captions_and_the_figures_count_the_same_marks(con, item_t
     assert sorted(r[0] for r in con.execute(f"SELECT {column} FROM current_outputs WHERE {column} IS NOT NULL")) == \
         items["done"]
     # The retries and the queue.
-    ids = {r[0]: r[1] for r in con.execute(f"SELECT CAST(id AS TEXT), {column} FROM marks")}
-    assert sorted(ids[j["key"]] for j in retries.llm_jobs(con)) == items["failed"]
-    assert jobqueue.sweep(con, retries.ITEM_TASKS[item_type], dry_run=True) == needed["due"]
-    assert swept(con, retries.ITEM_TASKS[item_type]) == sorted(items["due"] + items["under way"])
+    ids = {r[0]: r[1] for r in con.execute(f"SELECT j.id, m.{column} FROM marks m JOIN jobs j ON j.item_key = "
+                                           "CAST(m.id AS TEXT)")}
+    assert sorted(ids[j["id"]] for j in retries.failed(con)) == items["failed"]
+    assert jobqueue.sweep(con, marks.TASKS[item_type], dry_run=True) == needed["due"]
+    assert swept(con, marks.TASKS[item_type]) == sorted(items["due"] + items["under way"])
 
 
 def test_the_captions_say_what_is_missing_and_why(con, monkeypatch):
     monkeypatch.setattr(common, "naming_text", lambda analysis: "")
-    cov = {"answers": 319, "needed": 181, "analysed": 178, "states": {"done": 178, "under way": 2, "failed": 1},
+    cov = {"answers": 319, "needed": 181, "analysed": 178, "states": {"done": 178, "under way": 2, "failed": 1}, "declined_on": {},
            "other_version": 12, "out_of_step": 0}
     assert common.coverage_caption("x", cov) == (
         "181 answers need this analysis (of 319 answers to non-branded prompts): 178 done, 2 under way, 1 failed. "
         "12 were made with an earlier version.")
-    cov = {"needed": 1, "analysed": 1, "states": {"done": 1}, "other_version": 0, "out_of_step": 1}
+    cov = {"needed": 1, "analysed": 1, "states": {"done": 1}, "declined_on": {}, "other_version": 0, "out_of_step": 1}
     assert common.page_coverage_caption("x", cov) == (
         "1 cited page needs this analysis: all done. 1 was made before the page was read as it is now.")
 

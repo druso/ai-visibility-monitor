@@ -19,16 +19,16 @@ SRC = Path(__file__).parent
 # Tables in foreign-key order, for copy(). Not domain_types: each database gets it from the configuration it is opened
 # with, nor answers_fts (SQLite only), which export.build_export() fills.
 TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "config_changes",
-          "analyses", "prompt_analyses", "collections", "replies", "answers", "reply_redirects", "scheduler_state",
-          "pages", "page_texts", "sources", "quotes", "organic_results", "products", "offers", "ads", "places",
-          "search_queries", "coverage", "light_versions", "answer_light", "question_brands", "mentions",
+          "analyses", "prompt_analyses", "collections", "replies", "redo_requests", "answers", "reply_redirects",
+          "scheduler_state", "pages", "page_texts", "sources", "quotes", "organic_results", "products", "offers", "ads",
+          "places", "search_queries", "coverage", "light_versions", "answer_light", "question_brands", "mentions",
           "product_brands", "ad_brands", "place_brands", "answer_sites", "source_light", "text_light", "page_mentions",
-          "false_matches", "quote_checks", "domains", "jobs", "logs", "llm_batches", "redo_requests",
+          "false_matches", "quote_checks", "domains", "jobs", "logs", "llm_batches",
           "marks", "outputs", "analysis_fields"]
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
 # lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.
@@ -154,7 +154,8 @@ OLD_SCHEMA = ("{where} was made by an earlier release, whose tables this one can
               "`python scripts/load_export.py <zip>`.")
 
 
-EARLIER_TABLES = ("responses", "confirmed_false_matches", "analysis_backfills")   # every earlier release had one
+EARLIER_TABLES = ("responses", "confirmed_false_matches", "analysis_backfills")   # an earlier release had one of them,
+SINCE = ("page_texts", "replaced_by")                                              # or this table without this column
 
 
 class OldDatabase(SystemExit):
@@ -162,9 +163,11 @@ class OldDatabase(SystemExit):
 
 
 def made_by_an_earlier_release(con):
-    """By its shape: a table that only earlier releases had. Not by its version, which may have been deleted to apply
-    the schema again (docs/deployment.md)."""
-    return any(_has_table(con, table) for table in EARLIER_TABLES)
+    """By its shape: a table that only earlier releases had, or one that lacks a column. Not by its version, which may
+    have been deleted to apply the schema again (docs/deployment.md)."""
+    table, column = SINCE
+    return any(_has_table(con, t) for t in EARLIER_TABLES) or _has_table(con, table) and column not in [
+        c[0] for c in con.execute(f"SELECT * FROM {table} LIMIT 0").description]
 
 
 def _has_table(con, name):

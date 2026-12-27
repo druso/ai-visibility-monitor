@@ -153,7 +153,7 @@ def page_context(con, f, text_id):
     page = con.execute("SELECT * FROM pages WHERE id = ?", (v["page_id"],)).fetchone()
     names_us, us = m.branded_sql(f)
     versions = con.execute("SELECT id, fetched_at, content_hash, word_count FROM page_texts WHERE page_id = ? "
-                           "ORDER BY fetched_at", (page["id"],)).fetchall()
+                           "AND replaced_by IS NULL ORDER BY fetched_at", (page["id"],)).fetchall()
     ids = [page["id"]] + [r["id"] for r in con.execute("SELECT id FROM pages WHERE alias_of = ?", (page["id"],))]
     rows = con.execute(
         "SELECT s.id, s.answer_id, s.role, s.linked, s.rank, s.url, l.text_id, t.fetched_at, a.engine, a.due_at, "

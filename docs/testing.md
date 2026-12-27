@@ -160,6 +160,8 @@ Some tests read files rather than run code, or hold every module of a kind to on
   ([development.md](development.md#database-code)); no statement names a table or a column that is gone.
 - `tests/test_current_answers.py`: every figure of the dashboard stays the same when the stored replies are read again,
   while a collection is under way and when a reply can't be read, and follows the new reading when it differs.
+- `tests/test_redo.py`: the past made again on request, from a collection to the preview, the yes or no and the tick;
+  what is taken over, what waits, and that nothing is paid twice.
 - `tests/test_docs.py`: every relative link and anchor in the tracked Markdown resolves, and no tracked file points at
   local, untracked notes (everything needed is in these docs and the README).
 

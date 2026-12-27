@@ -102,7 +102,7 @@ def test_a_redo_of_the_light_analysis_leaves_extraction_alone(con):
     extract(con, gemini(BASE))
     before = snapshot(con)
     con.execute("UPDATE brands SET patterns = ? WHERE name = 'Rosewood Gardens'", (json.dumps(["nothing matches this"]),))
-    light.rebuild(con)
+    builders.light_again(con)
     assert snapshot(con) == before
     assert "Rosewood Gardens" not in {r[0] for r in con.execute(
         "SELECT b.name FROM mentions m JOIN brands b ON b.id = m.brand_id")}

@@ -858,6 +858,24 @@ def update_prompt(con, editor, prompt_id, **fields):
     con.commit()
 
 
+def prompt_ids(con, spec, active=True):
+    """Prompt ids from `all` or numbers and ranges (`1-25,48`), by prompts.number; active: of active prompts only. Raises
+    ConfigError."""
+    rows = con.execute("SELECT id, number FROM prompts" + (" WHERE active = 1" if active else "")).fetchall()
+    if spec == "all":
+        return [r["id"] for r in rows]
+    wanted = set()
+    for part in spec.split(","):
+        a, _, b = part.strip().partition("-")
+        if not (a.isdigit() and (b or a).isdigit()):
+            raise ConfigError(f"{part.strip()!r} is no prompt number or range (1-25,48)")
+        wanted |= set(range(int(a), int(b or a) + 1))
+    by_number = {r["number"]: r["id"] for r in rows}
+    if missing := sorted(wanted - set(by_number)):
+        raise ConfigError(f"there is no {'active ' if active else ''}prompt numbered {', '.join(map(str, missing))}")
+    return [by_number[n] for n in sorted(wanted)]
+
+
 def switch_analysis(con, editor, analysis, prompt_ids, on):
     """Switch an analysis on or off for these prompts, for what is collected from now on: past records keep their marks.
     Logged, which dates it (switched_on_since()). Returns the rows changed."""

@@ -102,7 +102,7 @@ def test_resolved_redirects_become_sources(con):
         ("answer", "Orchard Hall is open from 8 AM."), ("page", "rose walk")}
     assert one(con, "SELECT COUNT(*) FROM source_light") == 4   # light analyses follow
     # Offline from here on: reading the reply again takes the stored targets.
-    assert reading.read_again(con, everything=True) == {"read": 2}
+    assert builders.read_again(con) == {"read": 2}
     assert urls_of(con, 1) == [PAGE_A, REAL, PAGE_B]
     assert redirects.resolve(con, direct=Direct({})) == {}
 
@@ -116,7 +116,7 @@ def test_a_dead_redirect_fails_after_its_attempts(con):
     assert direct.calls.count(A) == 2 and direct.calls.count(B) == 3
     assert redirects.resolve(con, direct=direct) == {}
     assert urls_of(con, 1) == [PAGE_A, REAL]   # written without its page
-    reading.read_again(con, everything=True)
+    builders.read_again(con)
     assert urls_of(con, 1) == [PAGE_A, REAL] and states(con, 1)[1] == (B, "failed", 3)
 
 
@@ -164,11 +164,11 @@ def test_an_answer_arriving_after_the_next_collection_opened_waits_for_no_route(
 
 
 def test_a_late_answers_failing_lookups_keep_their_attempts(con):
-    """One per tick: its collection ends after MAX_ATTEMPTS ticks at most, and no source is lost sooner."""
+    """One per tick: its collection ends after REDIRECT_ATTEMPTS ticks at most, and no source is lost sooner."""
     next_opened(con)
     con.execute("DELETE FROM reply_redirects WHERE reply_id = 3")
     direct = Direct({A: to(PAGE_A), B: {"status": 200}})
-    for attempt in range(1, redirects.MAX_ATTEMPTS + 1):
+    for attempt in range(1, config.REDIRECT_ATTEMPTS + 1):
         assert replies.end(con) == []
         redirects.resolve(con, direct=direct)
         assert states(con, 4)[1][2] == attempt
