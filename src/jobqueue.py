@@ -47,7 +47,12 @@ class Permanent(Exception):
 
 
 class Stop(Exception):
-    """A configuration problem: the job is released without using an attempt and the task stops for this run."""
+    """A configuration problem: the job is released without using an attempt and the task stops for this run. counts:
+    the outcomes that a batch task's submit() would have returned."""
+
+    def __init__(self, message, counts=()):
+        super().__init__(message)
+        self.counts = Counter(counts)
 
 
 class Defer(Exception):
@@ -74,10 +79,10 @@ def register(name, *, version, sweep, wanted=None, later=None, errors=(), setup=
     may touch the database); call(ctx, prepared, deadline, note) -> the result (a worker thread: no database; note(key)
     counts an event, e.g. a rate-limit wait; raises Busy); finish(con, ctx, job, prepared, result) -> output (stored as
     JSON in jobs.output) or None (main thread); workers(con, versions) -> the pool's size (default 1). Batch mode needs
-    submit(con, ctx, jobs), which calls wait(), and poll(con, ctx, external_id, jobs) -> Counter of outcomes, which
-    calls complete() or fail() for each finished job. hold(con) -> why no more jobs may be claimed now, or None (batches
-    already sent are still polled). ended(con) is called on the main thread at the end of each work(), after a Stop or
-    without a configuration too. `errors`: the exception types worth a retry."""
+    submit(con, ctx, jobs), which calls wait() (and may return a Counter of outcomes), and poll(con, ctx, external_id,
+    jobs) -> Counter of outcomes, which calls complete() or fail() for each finished job. hold(con) -> why no more jobs
+    may be claimed now, or None (batches already sent are still polled). ended(con) is called on the main thread at the
+    end of each work(), after a Stop or without a configuration too. `errors`: the exception types worth a retry."""
     TASKS[name] = {"version": version, "sweep": sweep, "wanted": wanted, "later": later or "1 = 0",
                    "errors": tuple(errors), "setup": setup or (lambda: True), "modes": modes, "workers": workers,
                    "prepare": prepare, "call": call, "finish": finish, "submit": submit, "poll": poll, "hold": hold,
@@ -161,6 +166,18 @@ def release(con, job_ids):
     con.executemany("UPDATE jobs SET status = 'queued', attempts = attempts - 1, locked_until = NULL, updated_at = ? "
                     "WHERE id = ?", [(now(), i) for i in job_ids])
     return len(job_ids)
+
+
+def put_off(con, job_id, seconds):
+    """release() a job that this run can't do, so that this run doesn't claim it again: not for `seconds`."""
+    release(con, [job_id])
+    con.execute("UPDATE jobs SET run_after = ? WHERE id = ?", (now(seconds), job_id))
+
+
+def skip(con, job):
+    """The task no longer wants this job: sweep() may queue it again."""
+    con.execute("UPDATE jobs SET status = 'skipped', locked_until = NULL, updated_at = ? WHERE id = ?",
+                (now(), job["id"]))
 
 
 def item_failed(con, job, stage, e):
@@ -259,7 +276,7 @@ def work(con, name, deadline=None, mode=None, limit=None, workers=None, sync_s=N
             work_pool(con, name, ctx, sync_vs, until, limit, size, counts, claimed)
     except Stop as e:
         con.rollback()
-        release(con, [j["id"] for j in _still_running(con, claimed)])
+        release(con, [j["id"] for j in still_running(con, claimed)])
         con.commit()
         print(f"[{name}] Stopped: {e}")
         counts["stopped"] += 1
@@ -289,13 +306,14 @@ def submit_batches(con, name, ctx, vs, deadline, limit, counts, claimed):
             break
         claimed += [j["id"] for j in jobs]
         try:
-            t["submit"](con, ctx, jobs)
+            counts.update(t["submit"](con, ctx, jobs) or {})
             counts["submitted"] += len(jobs)
-        except Stop:
+        except Stop as e:
+            counts.update(e.counts)
             raise
         except Defer as e:
             con.rollback()
-            left = [j["id"] for j in _still_running(con, [j["id"] for j in jobs])]
+            left = [j["id"] for j in still_running(con, [j["id"] for j in jobs])]
             counts["submitted"] += len(jobs) - len(left)
             counts["deferred"] += release(con, left)
             con.commit()
@@ -304,7 +322,7 @@ def submit_batches(con, name, ctx, vs, deadline, limit, counts, claimed):
         except (Permanent, *t["errors"]) as e:
             con.rollback()
             print(f"[{name}] {type(e).__name__}: {str(e)[:300]}")
-            for job in _still_running(con, [j["id"] for j in jobs]):
+            for job in still_running(con, [j["id"] for j in jobs]):
                 counts[fail(con, job, e, permanent=isinstance(e, Permanent))] += 1
         except Exception as e:   # a bug in the task, not in one item: the claim is released (work()), the task stops
             con.rollback()
@@ -429,8 +447,9 @@ def work_pool(con, name, ctx, vs, deadline, limit, size, counts, claimed):
         raise stop
 
 
-def _still_running(con, ids):
+def still_running(con, ids):
+    """The jobs of these that this run claimed and that are not done, failed, released or skipped."""
     if not ids:
         return []
-    return con.execute(f"SELECT * FROM jobs WHERE status = 'running' AND id IN ({','.join('?' * len(ids))})",
-                       ids).fetchall()
+    return con.execute(f"SELECT * FROM jobs WHERE status = 'running' AND id IN ({','.join('?' * len(ids))}) "
+                       "ORDER BY id", ids).fetchall()

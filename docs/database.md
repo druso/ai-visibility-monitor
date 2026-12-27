@@ -456,7 +456,7 @@ that time.
 | `question_brands` | tracked brand named in an answer's question | `answer_id`, `brand_id`, `kind` |
 | `product_brands`, `ad_brands`, `place_brands` | tracked brand in a product, an ad or a place | `product_id` / `ad_id` / `place_id`, `brand_id`, `kind`. Same patterns as `mentions` (`analysis.mentions.object_brands()`); an ad's advertiser and title are matched each on its own |
 | `answer_sites` | answer × domain among its sources, organic results, offers, ads and places | `answer_id`, `domain`, `site_type` (see [Domain types](#domain-types)), `site_role`, `brand_id` (role `official`: its owner; `reseller`: the brand it resells), `brand_kind` |
-| `source_light` | source | `source_id`, `light_version`, `text_id` (the page text the citation was read with; NULL = none fetched yet), `page_type`, `age_days`: see [Light analysis](#light-analysis) |
+| `source_light` | source | `source_id`, `light_version`, `text_id` (the page text the citation was read with; NULL = none yet, or it waits for the page to be fetched again), `page_type`, `age_days`: see [Light analysis](#light-analysis) |
 | `text_light` | page text | `text_id`, `light_version`, `words`, `question_headings`, `site_type` (of its page's domain) |
 | `page_mentions` | tracked brand named in a page text | `text_id`, `brand_id`, `kind`, `first_pos`, `mention_count`, `snippet` |
 | `false_matches` | brand × reply or page text confirmed by hand as a false match on Data quality ([False matches](#false-matches)) | `id`, `reply_id` or `text_id`, `brand_id`, `editor`, `at`, `removed` (JSON: the mention left out; NULL = the brand isn't found there) |
@@ -469,7 +469,7 @@ the scraper's content) survives.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `pages` | page that is a source of an answer (organic results, offers, ads and places don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`. The scraper's state: `status` (NULL = never fetched, also when put off for want of Oxylabs requests, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`; `oxylabs_youtube`, `oxylabs_reddit`: a [site method](development.md#site-methods)), `http_status` (the site's own; NULL when an Oxylabs reply names none), `last_fetched`, `next_fetch` (due again: a failed fetch's retry, a page put off by a run without Oxylabs requests left, whatever its status, or made due by hand; no scheduled refetch), `attempts` (failed fetches in a row), `last_error`, `current_text_id`, `alias_of` (the page a redirect or canonical link points to, or the one with the clean address of the same video or thread) |
+| `pages` | page that is a source of an answer (organic results, offers, ads and places don't create pages) | `id`, `url_key` (unique), `url` (to fetch: the first URL given for it, minus fragment and tracking parameters), `domain`. The scraper's state: `status` (NULL = never fetched, also when put off for want of Oxylabs requests, `ok`, `alias`, `gone`, `blocked`, `failed`, `skipped:social`/`pdf`/`binary`/`robots`/`unsafe`/`too_large`/`unusable`), `route` (`direct`, `oxylabs`, `oxylabs_js`; `oxylabs_youtube`, `oxylabs_reddit`: a [site method](development.md#site-methods)), `http_status` (the site's own; NULL when an Oxylabs reply names none), `last_fetched` (the last try), `checked_at` (the last fetch that gave a text, the same one too: its age says when a new citation has the page [fetched again](configuration.md#fetching-again)), `next_fetch` (due again: a failed fetch's retry, a page put off by a run without Oxylabs requests left, or made due by hand; not set by a new citation), `attempts` (failed fetches in a row), `last_error`, `current_text_id`, `alias_of` (the page a redirect or canonical link points to, or the one with the clean address of the same video or thread) |
 
 `url_key` (`common.urls.url_key()`) is the URL with `https`, a lower-case host without `www.` or a default port, no
 fragment, tracking tags or shop state (`common.urls.TRACKING`: `utm_*`, `gclid`, `fbclid`, `srsltid`, `mc_*`, `ref`,
@@ -505,11 +505,12 @@ page_texts ─► pages (and the pages that are its aliases) ─► sources ─�
 - **`url_key` is the link**, so it must stay stable (above, after the `pages` table): `pages` and the scraped content
   behind them are kept whenever replies are read again.
 - **The text a citation was read with** is `source_light.text_id`: the page's text when the answer arrived, or the first
-  fetched after it when there was none, flagged `fetched_after_answer` (it may differ from what the engine saw). A later
+  fetched after it when there was none or the page was due to be [fetched again](configuration.md#fetching-again),
+  flagged `fetched_after_answer` (it may differ from what the engine saw). A later
   text of the page changes nothing for the earlier citations. `quote_checks` says whether each page quote is on it.
 
 `page_context(con, f, text_id)` in `dashboard/queries/sources.py` assembles this per page text: the page, its
-versions, brands found, links to our sites (from the perspective of the filters `f`), and every source of it or of its
+versions (its own, and any of another address that one of its citations was read with), brands found, links to our sites (from the perspective of the filters `f`), and every source of it or of its
 aliases with the answer, prompt, engine, date, first URL as given, its answer quotes, and its page quotes with
 `found_at_answer` (whether each is on the text the citation was read with).
 
@@ -623,13 +624,13 @@ from the full markdown. An answer without images is stored as it is.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `page_texts` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown; of a video its title, description and transcript, of a thread its post and comments), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (current text only: gzip HTML, or on a [site method](development.md#site-methods)'s route its JSON reply, a Reddit one without its users), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs, and for YouTube), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; another than the current one: read again by `redo.py extraction`), `replaced_by` (the text that newer rules read in the same stored page: this one counts no more) |
+| `page_texts` | page × distinct content | `page_id`, `fetched_at` (first with this text), `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown; of a video its title, description and transcript, of a thread its post and comments), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (the stored page behind the text, kept for every text; NULL once `replaced_by` took it over: gzip HTML, or on a [site method](development.md#site-methods)'s route its JSON reply, a Reddit one without its users), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs, and for YouTube), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; another than the current one: read again by `redo.py extraction`), `replaced_by` (the text that newer rules read in the same stored page: this one counts no more) |
 
 **Job queue.** Written by `jobqueue.py` and the tasks, worked by `tick.py`.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: LLM tasks the mark's id, `fetch_page` `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue: no longer wanted; queued again if it is), `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `light_version` and `input_hash` (LLM tasks: what the request last sent was made from), `output` (JSON, of `fetch_page`), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at` (queued first, or again by hand: its age), `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
+| `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: LLM tasks the mark's id, `fetch_page` `<page id>:<due>`, or `<page id>:again:<last try>` for a new citation), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue: no longer wanted; queued again if it is), `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `light_version` and `input_hash` (LLM tasks: what the request last sent was made from), `output` (JSON, of `fetch_page`), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at` (queued first, or again by hand: its age), `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
 | `logs` | run of the tick or a CLI script | `source` (`tick`, `collect`, `scraper`, `llm_analysis`, `redo`), `started_at`, `finished_at` (NULL = running or killed), `status` (`running`, `ok`, `error`), `summary`, `text` (all its output; `storage/logs.py`) |
 | `llm_batches` | Azure OpenAI batch | `batch_id`, `task`, `model`, `n_jobs`, `submitted_at`, `status` (Azure's, as last polled; `gone` = Azure answered 404, its jobs queued again; `no room` = failed for the deployment's quota with nothing else of ours open there), `polled_at`, `finished_at`, `request_counts` (JSON), `errors`, `input_gz` / `output_gz` (the request and result lines, gzip) |
 
@@ -678,8 +679,10 @@ domain type's group, and the default perspective.
 
 **When it runs:**
 - An answer is written: the answer, its question, its sites and its citations (each with the page's current text, if the
-  page has one). An error there undoes the answer too: the reply stays `received` and is tried again.
-- A page's text arrives: the text; and the citations that had none are read with it.
+  page has one and isn't due to be [fetched again](configuration.md#fetching-again)). An error there undoes the answer
+  too: the reply stays `received` and is tried again.
+- A page's text arrives: the text; and the citations that had none are read with it. A page fetched again gives those
+  that waited its text whatever came of the fetch.
 - An answer of a new collection cites a page fetched earlier: the text again, if its version isn't today's. A page only
   listed doesn't.
 - A false match is confirmed or withdrawn: that reply or text alone ([below](#false-matches)).

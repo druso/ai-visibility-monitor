@@ -87,15 +87,17 @@ default. Details: [llm_analysis.md](llm_analysis.md).
 ### 4. Cited pages
 
 The queue task `fetch_page` (`tasks/fetch_page.py`, fetching in `scraping/`) fetches every page that answers cite
-(one `pages` row each), once: a fetched page is done (refetch by hand with `scraper.py --refetch-page` and compare
-with `--versions`). It tries a plain request first and the Oxylabs Web Scraper API only when a site blocks it or needs
-JavaScript; it obeys robots.txt (both are settings, [configuration.md](configuration.md#proxy-and-robotstxt)), skips
-social networks and files, and refuses any URL that points at a private or internal address. Two sites have a method
-of their own through Oxylabs ([configuration.md](configuration.md#site-methods)): a YouTube video gives its title,
-description and transcript, a Reddit thread its post and comments (off by default, since Reddit's robots.txt disallows
-it). From each page it keeps the main text as Markdown (trafilatura), its title, dates, outbound links and the tracked
-brands it names, as a new version when the text changes. Every version can be traced back to the answers, prompts and
-quotes that cited it (`page_context()` in `dashboard/queries/sources.py`).
+(one `pages` row each), once, or again after a set number of days while new collections cite it
+([configuration.md](configuration.md#fetching-again)). By hand, `scraper.py --refetch-page` fetches a page again and
+`--versions` compares its texts. It tries a plain request first and the Oxylabs Web Scraper API only when a site blocks
+it or needs JavaScript; it obeys robots.txt (both are settings,
+[configuration.md](configuration.md#proxy-and-robotstxt)), skips social networks and files, and refuses any URL that
+points at a private or internal address. Two sites have a method of their own through Oxylabs
+([configuration.md](configuration.md#site-methods)): a YouTube video gives its title, description and transcript, a
+Reddit thread its post and comments (off by default, since Reddit's robots.txt disallows it). From each page it keeps
+the main text as Markdown (trafilatura), its title, dates, outbound links and the tracked brands it names, as a new
+version when the text changes. Every version can be traced back to the answers, prompts and quotes that cited it
+(`page_context()` in `dashboard/queries/sources.py`).
 Details: [development.md](development.md#page-scraper).
 
 ### 5. LLM analysis of pages
@@ -127,6 +129,10 @@ about.
 
 The share of answers citing a site is out of the answers that cite any source. A site is the domain as cited, its
 subdomains apart; a page counts once, under its main address, when several addresses lead to it.
+
+On the SEO vs AI page, the share of pages naming us reads a cited page with the text it was cited with, and an organic
+result with the text its page has now: no citation records which text it had then. So the organic side of a past week can
+move when a page is [fetched again](configuration.md#fetching-again).
 
 - **Start here:** a landing page ("About this project": the aim, how it works, live counts, a map of the pages).
 - **Analysis:** **Overview** (KPI strip, what changed in our own set-up, visibility trend with bands, engine × prompt

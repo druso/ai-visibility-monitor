@@ -54,6 +54,9 @@ def page_detail(f, page_id):
     if not ctx:
         st.caption("Not fetched: no text, brands or analysis yet.")
         return
+    if p["last_error"] and p["last_fetched"] > (p["checked_at"] or ""):   # not when it was only put off
+        st.caption(f"The last fetch, on {p['last_fetched'][:10]}, gave no text: the page keeps the one it had. "
+                   f"Latest reason noted: {p['last_error']}.")
     st.markdown("Brands on the page: " + (" → ".join(b["name"] for b in ctx["brands"]) or "_none_"))
     for r in d["results"]:
         with st.expander(f"LLM analysis `{r['analysis']}` ({r['model']}{c.output_note(r)})"):
@@ -71,10 +74,24 @@ def page_detail(f, page_id):
                               for s in ctx["sources"] for q in s["answer_quotes"]]).drop_duplicates()
         if len(backs):
             st.dataframe(backs, hide_index=True, width="stretch")
-        st.dataframe(srcs[["collected_on", "provider", "engine", "prompt_number", "prompt", "role", "linked", "rank"]],
-                     hide_index=True, width="stretch")
+        dates = {v["id"]: v["fetched_at"][:10] for v in ctx["versions"]}
+        srcs["read with the text of"] = [dates[s["text_id"]] if s["text_id"] else "waits for a fetch"
+                                         for s in ctx["sources"]]
+        st.dataframe(srcs[["collected_on", "provider", "engine", "prompt_number", "prompt", "role", "linked", "rank",
+                           "read with the text of"]], hide_index=True, width="stretch")
+    st.markdown("The page's texts" if len(ctx["versions"]) > 1 else "The page's text")
+    st.dataframe(page_texts(ctx), hide_index=True, width="stretch")
     with st.expander("Page text"):
         st.markdown(ctx["version"]["text_md"] or "_no text extracted_")
+
+
+def page_texts(ctx):
+    """The page's texts, and those of other addresses that its citations were read with, the latest first: the address,
+    when each was first fetched, its words, how many citations were read with it, and which one is the current one."""
+    read = pd.Series([s["text_id"] for s in ctx["sources"] if s["role"] == "cited"], dtype=object).value_counts()
+    return pd.DataFrame([{"address": v["url"], "first fetched": v["fetched_at"][:10], "words": v["word_count"],
+                          "citations read with it": int(read.get(v["id"], 0)),
+                          "current": v["id"] == ctx["page"]["current_text_id"]} for v in reversed(ctx["versions"])])
 
 
 def gap_table(f, gap):

@@ -164,6 +164,16 @@ TERMS = {
         "'Prompts' choice of the Analysis explorer, Examples and Prompts, and `prompts: branded` in the MCP server's "
         "get_analysis and get_examples. The two are never pooled: an answer to a prompt naming us names us by "
         "construction."),
+    "pages_naming_us": Definition(
+        "Pages naming us, organic vs AI Overview",
+        "An organic result is read with the text its page has now, so an earlier week's figure can move when the page "
+        "is fetched again; a cited page with the text it was cited with, which stays.",
+        "Of the organic top results and of the AI Overview's cited pages, how many have a fetched page, and how many "
+        "of those name us (from a perspective: that brand). No answer cites an organic result, so nothing records the "
+        "text it had then: the figure reads the page's current text, for past weeks too. When a page is fetched again, "
+        "because a new collection cites it or by hand, and its text is another, the organic side of every week that "
+        "lists it follows. The cited side reads each citation with the text it was read with, and doesn't move with a "
+        "later fetch. Compare the two sides within one window; don't read a trend from the organic side."),
     "answered": Definition(
         "Answered",
         "A reply that holds an AI answer.",

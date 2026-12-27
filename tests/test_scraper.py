@@ -686,8 +686,8 @@ def test_a_bad_page_fails_only_its_own_job(scon, monkeypatch):
             raise ValueError("a page the fetcher can't handle")
         return fetch.fetch_page(dict(page), ctx(FakeDirect()))
     store = fetch_page.store
-    def fake_store(con, page, out, setup=None):
-        store(con, page, out, setup)
+    def fake_store(con, page, out, setup=None, **more):
+        store(con, page, out, setup, **more)
         if page["id"] == unstorable["id"]:
             raise TypeError("a value store() can't handle")   # after writing: those writes must go
     monkeypatch.setattr(fetch_page, "fetch_page", fake_fetch)

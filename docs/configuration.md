@@ -89,7 +89,7 @@ Each top-level key names a setting of `src/config.py` in lower case and override
 - anything else (a list, a number, a text) replaces the default;
 - an unknown name, at any depth, or a value of another kind than the setting takes stops the start, and
   [the check](#checking-the-folder), with a line for each. In `llm_models`, `llm_prices`, `llm_batch.enqueued_tokens`,
-  `llm_sync.workers`, `scraper.domain_routes` and `domain_types` the names are yours.
+  `llm_sync.workers`, `scraper.domain_routes`, `scraper.refetch_domains` and `domain_types` the names are yours.
 
 The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `perspective`,
 `provider_prices`, `schedule`, `tick`, `tasks`, `scraper`, `redirects`, `llm_models`, `llm_batch`, `llm_sync`, `llm_prices`,
@@ -119,6 +119,7 @@ scraper:
   since: "2026-01-15"             # only pages cited by answers of collections on or after this date
   domain_routes:                  # sites known to refuse a direct request: the route to start with
     hard-to-read.example: oxylabs_js    # direct, oxylabs or oxylabs_js (with JavaScript); direct without Oxylabs
+  refetch_days: 30                # fetch a page that is cited again after 30 days (default: never)
 ```
 
 ### Schedule
@@ -266,6 +267,36 @@ scraper:
   ```
 
 How it works: [development.md](development.md#site-methods).
+
+### Fetching again
+
+A cited page is fetched once, and later answers that cite it are read with the text it had then. To have the text
+followed, set after how many days a page that is still cited is fetched again:
+
+```yaml
+scraper:
+  refetch_days: 30              # left out, empty or never: never (the default)
+  refetch_domains:              # these overrule it, subdomains included; the most specific one wins
+    news.example: 7
+    archive.example: never
+```
+
+- **When:** a new collection cites the page, and its last fetch that gave a text is that many days old. Days are
+  counted between UTC dates. A page that no answer cites any more isn't fetched, nor is one only listed. Cited through
+  another address, the page it leads to counts. A page never read keeps its own retries.
+- **A whole number of days** from 1, or `never`; anything else stops the start. With collections every 7 days, `7`
+  fetches a page at every collection that cites it, unless the fetch before it slipped past midnight UTC: `6` has room.
+- **The new citation waits for the fetch,** usually the same tick, and until then its page counts as not read yet. Then
+  it takes the text there is, the new one or, when the fetch gave none, the one the page had. While a failed fetch by
+  hand still has retries to come (by default after 1, 3 and 7 days), it waits for those. Earlier citations keep the text
+  they were read with. One figure reads a page's current text for past weeks too: the organic side of the pages naming us
+  ([overview.md](overview.md), SEO vs AI).
+- **Every change is a new text,** a changed date on the page too, and the LLM analyses of pages read each new text once:
+  a page that says the same costs its fetch only.
+- **By hand,** whatever the setting: `python src/scraper.py --refetch-page <id or URL>`.
+
+A setting changed takes effect at the next tick, for the citations that wait too. How it works:
+[development.md](development.md#page-scraper); what it costs: [deployment.md](deployment.md#spending).
 
 ## Secrets
 

@@ -42,11 +42,13 @@ def mix(con, f, roles=("cited",)):
 
 
 def fetched(con, f):
-    """{'pages': pages cited in the window, each under its main address, 'fetched': of them with a fetched version}."""
+    """{'pages': pages cited in the window, each under its main address, 'fetched': of them with a text that a citation
+    of the window was read with}."""
     sql, params = m.base_sql(f, 0)
     row = con.execute(
-        "SELECT COUNT(DISTINCT t.id), COUNT(DISTINCT CASE WHEN t.current_text_id IS NOT NULL THEN t.id END) "
-        "FROM sources s JOIN pages p ON p.id = s.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
+        "SELECT COUNT(DISTINCT t.id), COUNT(DISTINCT CASE WHEN l.text_id IS NOT NULL THEN t.id END) "
+        "FROM sources s JOIN source_light l ON l.source_id = s.id "
+        "JOIN pages p ON p.id = s.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
         f"WHERE s.role = 'cited' AND s.answer_id IN (SELECT answer_id FROM ({sql}) b)",
         params).fetchone()
     return {"pages": row[0], "fetched": row[1]}
@@ -144,16 +146,15 @@ def gap_matrix(con, f, limit=20):
 
 
 def page_context(con, f, text_id):
-    """A page version with everything that explains why it was scraped: the page, its versions, brands found,
-    links to our sites (metrics.our_sites()), and every source row of it or of its aliases (answer, prompt, engine,
-    date, role, first URL as given, quotes). For each, `text_id` is the version the citation was read with (None: none
-    yet), `fetched_after_answer` whether that one was fetched after the answer's date. Each page quote has
-    `found_at_answer`: whether it is on that version (quote_checks; None without one)."""
+    """A page version with everything that explains why it was scraped: the page, its versions (its own, and any other
+    page's that a citation of it was read with: `url` says whose; the oldest first), brands found, links to our sites
+    (metrics.our_sites()), and every source row of it or of its aliases (answer, prompt, engine, date, role, first URL
+    as given, quotes). For each, `text_id` is the version the citation was read with (None: none yet),
+    `fetched_after_answer` whether that one was fetched after the answer's date. Each page quote has `found_at_answer`:
+    whether it is on that version (quote_checks; None without one)."""
     v = con.execute("SELECT * FROM page_texts WHERE id = ?", (text_id,)).fetchone()
     page = con.execute("SELECT * FROM pages WHERE id = ?", (v["page_id"],)).fetchone()
     names_us, us = m.branded_sql(f)
-    versions = con.execute("SELECT id, fetched_at, content_hash, word_count FROM page_texts WHERE page_id = ? "
-                           "AND replaced_by IS NULL ORDER BY fetched_at", (page["id"],)).fetchall()
     ids = [page["id"]] + [r["id"] for r in con.execute("SELECT id FROM pages WHERE alias_of = ?", (page["id"],))]
     rows = con.execute(
         "SELECT s.id, s.answer_id, s.role, s.linked, s.rank, s.url, l.text_id, t.fetched_at, a.engine, a.due_at, "
@@ -163,6 +164,12 @@ def page_context(con, f, text_id):
         "JOIN source_light l ON l.source_id = s.id LEFT JOIN page_texts t ON t.id = l.text_id "
         f"JOIN prompts p ON p.id = a.prompt_id WHERE s.page_id IN ({','.join('?' * len(ids))}) "
         "ORDER BY a.due_at, a.engine", [*us, *ids]).fetchall()
+    read = sorted({c["text_id"] for c in rows if c["text_id"]})
+    versions = con.execute(
+        "SELECT t.id, t.fetched_at, t.content_hash, t.word_count, p.url FROM page_texts t "
+        "JOIN pages p ON p.id = t.page_id "
+        f"WHERE t.page_id = ? AND t.replaced_by IS NULL OR t.id IN ({','.join('?' * len(read)) or 'NULL'}) "
+        "ORDER BY t.fetched_at, t.id", [page["id"], *read]).fetchall()
     quotes = defaultdict(list)
     if rows:
         sids = [c["id"] for c in rows]

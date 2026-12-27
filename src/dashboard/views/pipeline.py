@@ -139,11 +139,14 @@ def render(f=None):
                    icon=":material/pause_circle:")
     given_up = (f"LLM work that has waited {alerts.GIVE_UP_AFTER.days} days is given up once Azure has refused us for "
                 "as long, until it is queued again under Failed work, below.")
+    pages_given_up = (f" A page that has waited {alerts.GIVE_UP_AFTER.days} days for it is given up once it has "
+                      "refused us for as long.")
     for provider, v in state["rejected_keys"].items():
+        of_pages = pages_given_up if provider == "oxylabs" else ""
         if v.get("reason") == "quota used up":
             st.error(f"**{provider}: quota used up** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
                      "untouched, and each tick tries again with one request; it carries on once the plan renews or "
-                     "is raised.", icon=":material/money_off:")
+                     f"is raised.{of_pages}", icon=":material/money_off:")
         elif v.get("reason") == alerts.NOT_REACHABLE:
             st.warning(f"**{provider} can't be reached** since {v['since'][:16]} UTC, last met {v['last'][:16]} UTC "
                        f"({v['error']}). There is nothing to fix on our side: this clears at the next call that works. "
@@ -155,7 +158,7 @@ def render(f=None):
         else:
             st.error(f"**{provider} rejected its key** since {v['since'][:16]} UTC ({v['error']}). Its work waits, "
                      "untouched, and each tick tries again; fix the key (Railway variables) and it carries on. "
-                     + (given_up if provider == "azure" else ""),
+                     + (given_up if provider == "azure" else of_pages.strip()),
                      icon=":material/key_off:")
     for a in _fresh(ops.source_health_alerts):
         (st.error if a["state"] in ("no sources", health.UNREADABLE) else st.warning)(

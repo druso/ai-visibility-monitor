@@ -243,7 +243,7 @@ each line with its reason, its date and what trying it again costs. Nothing on i
 |---|---|
 | `reply`: a failed reply of its provider's latest collection. An older collection buys nothing more: an answer bought now would be dated then | sends the question again; the answer is a new record |
 | `links`: a reply of any collection read without some of Google's redirects, `failed` or `given_up` | looks them up again, then reads the reply again, also with the same parser; the LLM analyses this brings wait for an OK. Not listed while `redirects.obey_robots` is on: nothing can look them up |
-| `page`: a failed or blocked page whose automatic retries are used up ([development.md](development.md#page-scraper)) | one more fetch |
+| `page`: a failed or blocked page whose automatic retries are used up, or that Oxylabs refused for 7 days ([development.md](development.md#page-scraper)). Not a page fetched again in vain: it has a text | one more fetch |
 | `fetch`: a page fetch that crashed out of its attempts | one more fetch |
 | `analysis`: a failed LLM job of a mark still needed, in the version it wants | the attempts start over |
 

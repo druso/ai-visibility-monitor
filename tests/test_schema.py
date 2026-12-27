@@ -100,7 +100,7 @@ def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", s) for s in (LITE, PG))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (9, "cb1048b1cc8d")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (10, "307b2fbb8a72")
 
 
 def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():
@@ -159,15 +159,16 @@ def test_a_database_of_an_earlier_release_is_refused_with_the_way_out(con, versi
     assert db.schema_version(con) == (version or 0) and not db._has_table(con, "source_details")   # left as it was
 
 
-def test_a_database_of_version_8_is_refused_by_the_column_it_lacks(con):
+@pytest.mark.parametrize("version, table, column", [(8, "page_texts", "replaced_by"), (9, "pages", "checked_at")])
+def test_an_earlier_releases_database_is_refused_by_the_column_it_lacks(con, version, table, column):
     for view in ("current_outputs", "mark_states", "source_details"):
         con.execute(f"DROP VIEW IF EXISTS {view}{' CASCADE' if db.is_postgres() else ''}")
-    con.execute("ALTER TABLE page_texts DROP COLUMN replaced_by")
-    con.execute("UPDATE schema_version SET version = 8")
+    con.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    con.execute("UPDATE schema_version SET version = ?", (version,))
     con.commit()
     with pytest.raises(SystemExit, match="scripts/load_export.py"):
         db.ensure_schema(con, "test")
-    assert db.schema_version(con) == 8
+    assert db.schema_version(con) == version
 
 
 def test_the_dashboard_says_the_way_out_of_an_earlier_releases_database(tmp_path, monkeypatch):

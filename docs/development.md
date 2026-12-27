@@ -352,11 +352,30 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 
 - **The scrape list:** pages with role `cited` (not only `listed`) in answers that count, of collections on or after
   `SCRAPER["since"]`, not aliases (an alias's citations count for the page it points to). A new kind of page to fetch is
-  its own explicit rule there. One job per page and due date (`<page id>:<next_fetch>`, or `<page id>:new` without one),
-  ordered round-robin by domain (`scatter()`).
-- **A fetched page is done:** nothing refetches on a schedule. `refetch()` (`scraper.py --refetch-page <id or url>`)
-  makes it due; unchanged text reuses the version, changed text is a new version, analysed again. `scraper.py --versions
-  <page>` prints a page's versions and how each differs from the previous.
+  its own explicit rule there. One job per page and due date (`<page id>:<next_fetch>`, `<page id>:new` without one, or
+  `<page id>:again:<last_fetched>`, next), ordered round-robin by domain (`scatter()`).
+- **Fetched again for a new citation** ([configuration.md](configuration.md#fetching-again)): `light.awaited()` says
+  which pages are due, and nothing is stored about it. The page has a text, its `checked_at` is old enough, and an
+  answer that counts, of a collection started after the page was last tried, cites it with a citation that has no text
+  yet. When the fetch is one made due by hand, its retries are waited for too. So a changed setting, or an answer that
+  no longer counts, ends it by itself.
+  - **The citation waits:** `light._citations()`, which every pass goes through, gives it no text while its page is
+    awaited, so no LLM is asked about the old one for it. Not the citations that only a request about the past brought:
+    they take the text there is, and make no page due.
+  - **What comes of it:** `store(again=True)`. The same text moves `checked_at`; another is a new row, or the row the
+    page had with it before; `gone` changes the status; anything else (failed, blocked, skipped) only leaves its reason
+    in `last_error`, isn't retried and isn't under Failed work. Whatever it was, the page has been tried
+    (`last_fetched`), so its citations take the text there is, as new ones of it.
+  - **An answer read again** isn't a new citation: it keeps the text an earlier reading of the reply read that page with,
+    whichever of the page's addresses each of them found (`light._before()`).
+  - **Every wait ends:** `settle()`, at each sweep, gives the text to the citations without one whose page isn't awaited
+    (any more), and takes a job that crashed out of its attempts for a try. A page that raises there is left for the
+    next sweep and the others go on; while one is left (`unsettled()`), each tick ends as an error naming `fetch_page`.
+    `submit()` asks once more before it fetches.
+  - A gone page that is still cited is tried again like any other.
+- **Fetched again by hand:** `refetch()` (`scraper.py --refetch-page <id or url>`) makes a page due. A failure then is a
+  failure like that of a new page: its status, and its retries. `scraper.py --versions <page>` prints a page's versions
+  and how each differs from the previous.
 - **An alias refetched by hand** asks for its own address, not its target's: `leave_target()` makes it a page of its own
   again (with the text it had itself, if any), and the fetch decides: an alias again if it still leads there, `gone`, or
   a page with its own text. One that no answer cites stays an alias, since it isn't on the scrape list. An address of a
@@ -376,7 +395,12 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
   a page still needed, the page is *deferred*, also after a refused direct request: it keeps its status (NULL if it was
   never fetched), uses no attempt and is due for the next run. A thin text already in hand is stored instead. A page
   that had a whole run's allowance to itself isn't put off, since no later run has more for it. When Oxylabs refuses the
-  account, the pages it refused or kept from a route give their jobs back, unless another route reads them.
+  account, the pages it refused or kept from a route give their jobs back, unless another route reads them. A page
+  fetched again for a new citation that is put off keeps its job, for the next run (`jobqueue.put_off()`).
+- **Given up:** once Oxylabs has refused us for 7 days (`alerts.GIVE_UP_AFTER`), a page that it refuses and whose job is
+  7 days old is `failed` with the reason ("Oxylabs has refused us since …"), until someone has it tried again under
+  Failed work. One fetched again for a new citation keeps its text and status, and its citations take that text. A pause
+  of the pipeline starts the 7 days over, and a page put off for our own allowance is never given up.
 - **Challenge pages** count as blocked: on an error status, a challenge pattern anywhere in the page's start; on a 200,
   only in its `<title>` (real pages mention captchas).
 - **Retries:** a failed or blocked page is retried by the sweep after 1, 3, 7 days (`retry_after_days`), then given up.
@@ -414,8 +438,8 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
   that reads the same only gets the newer version's number. Another text becomes a row of its own, with the date and the
   route of the fetch: the old row stays and points to it (`page_texts.replaced_by`), and what was read with the old one
   follows, with today's light analysis (the page, every citation, the quote checks, the confirmed false matches and what
-  the LLM analyses want of it, which waits for an OK). Only the text a page has now, or its newer reading, keeps the
-  HTML or JSON.
+  the LLM analyses want of it, which waits for an OK). Every text keeps its stored page (HTML or JSON), an older one
+  too, so each is read again; a text that newer rules read as another one hands it over.
 - **No headless browser:** `oxylabs_js` covers JavaScript pages and challenges; Chromium would add ~400 MB to the image.
 - **Workers never touch the database** (SQLite connections are per thread): `scraping.fetch.fetch_page()` returns an
   outcome, `store()` writes it in the main thread, then runs the text's light analysis, and the citations' that waited
