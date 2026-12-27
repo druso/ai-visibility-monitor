@@ -115,6 +115,9 @@ erDiagram
     answers ||--o{ marks : "may need"
     page_texts ||--o{ marks : "may need"
     redo_requests |o--o{ marks : "asked for"
+    redo_requests |o--o{ answers : "had read again"
+    redo_requests |o--o{ reply_redirects : "had looked up"
+    page_texts |o..o{ page_texts : "replaced_by (no FK)"
     marks ||--o{ outputs : "analysed as"
     jobs ||--o{ outputs : "produced"
     outputs ||--|{ analysis_fields : "flattened as"
@@ -152,6 +155,7 @@ erDiagram
     answers {
         int id PK
         int reply_id FK
+        int request_id FK
         text parser_version
     }
     sources {
@@ -217,6 +221,7 @@ erDiagram
     reply_redirects {
         int id PK
         int reply_id FK
+        int request_id FK
     }
     mentions {
         int answer_id PK,FK
@@ -308,8 +313,8 @@ erDiagram
     }
 ```
 
-Soft links (not enforced): `replies.answer_id` (its answer that counts), `pages.current_text_id`, `pages.alias_of`, the
-`url_key` of `organic_results`, `offers`, `ads` and `places` ↔ `pages.url_key`, `answer_sites.domain` and
+Soft links (not enforced): `replies.answer_id` (its answer that counts), `pages.current_text_id`, `pages.alias_of`,
+`page_texts.replaced_by`, the `url_key` of `organic_results`, `offers`, `ads` and `places` ↔ `pages.url_key`, `answer_sites.domain` and
 `domains.domain` ↔ the `domain` of `pages` and of those four, `jobs.item_key` ↔ its item, `marks.collection_id` ↔
 `collections`, `prompt_analyses.analysis`, `marks.analysis` (with `wanted_version`, `pinned_version` and
 `outputs.version`) ↔ `analyses`. SQLite also has `answers_fts` (search index, keyed by `answer_id`). Foreign keys to
@@ -336,7 +341,7 @@ The views:
 Two kinds of derived data:
 - **Extracted** (`extraction.store.extract()`): what a raw reply contains: answer text, sources, quotes, organic
   results, products, offers, ads, places, search queries. Written once with the answer, and never changed: a newer parser
-  writes a new answer, only when asked to (`python src/rebuild.py extract`), and what pointed at the earlier one stays.
+  writes a new answer, only when asked to (`python src/redo.py extraction`), and what pointed at the earlier one stays.
 - **Analysis**: light analysis, quote checks, LLM analyses. Reads extracted data, writes only its own tables. Each
   record keeps the analysis it got when it arrived: a changed brand, label or rule reads new records only, and past ones
   again only when asked to ([Light analysis](#light-analysis)).
@@ -378,7 +383,7 @@ their false-match field); readers map old names to the current one through the b
 |---|---|---|
 | `collections` | provider × kind × time it stands for | `provider` (`oxylabs`, `brightdata`), `due_at`, `kind` (`scheduled`, `manual`), `started_at`, `ended_at` (NULL = under way) |
 | `replies` | prompt × engine × location × sample in a collection | `collection_id`, `prompt_id`, `engine` (`chatgpt`, `gemini`, `google_ai_overview`, `google_ai_mode`), `location` (country code), `sample_no`, `status` ([Reply](#reply)), `attempts` (times sent), `error` (why the last attempt failed, or why it can't be read or isn't yet), `request_id` (provider job id), `submitted_at`, `received_at`, `answer_id` (the answer that counts; NULL = none), `raw_json`, `cost` and `cost_unit` (`USD`, `credits`: every finished attempt, at the price of its day; empty until one finishes; [deployment.md](deployment.md#spending)) |
-| `reply_redirects` | Google redirect (`google.com/goto`) among a reply's sources | `id`, `reply_id`, `url` (the redirect), `target` (the page it leads to), `status` (`pending`, `resolved`, `failed` = no attempt left, `given_up` = not looked up: forbidden by the settings, or the next collection started), `attempts`, `error`, `cost` (USD, lookups through Oxylabs), `checked_at`. Unique: `reply_id`, `url`. Added when the reply is first read, looked up by `collection/redirects.py`, never deleted: the raw reply has only the redirect ([development.md](development.md#extraction)) |
+| `reply_redirects` | Google redirect (`google.com/goto`) among a reply's sources | `id`, `reply_id`, `url` (the redirect), `target` (the page it leads to), `status` (`pending`, `resolved`, `failed` = no attempt left, `given_up` = not looked up: forbidden by the settings, or the next collection started), `attempts`, `error`, `cost` (USD, lookups through Oxylabs), `checked_at`, `request_id` (the [request](#requests) it is looked up for, of a reply read before). Unique: `reply_id`, `url`. Added when the reply is first read, looked up by `collection/redirects.py`, never deleted: the raw reply has only the redirect ([development.md](development.md#extraction)) |
 | `scheduler_state` | recurring task, or state the pipeline keeps | `task`, `last_started` (when it last ran), `version` (text or JSON); the rows are below |
 
 The `scheduler_state` rows:
@@ -419,7 +424,7 @@ light analysis.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `answers` | reading of a reply | `reply_id`, `parser_version` (`extraction.parser_version()`), `extracted_at`, `has_answer` (0 = Google showed no AI Overview), `answer_md`, `model`, `not_told` (JSON list, see [Concepts](#concepts)) |
+| `answers` | reading of a reply | `reply_id`, `parser_version` (`extraction.parser_version()`), `extracted_at`, `has_answer` (0 = Google showed no AI Overview), `answer_md`, `model`, `not_told` (JSON list, see [Concepts](#concepts)), `request_id` (the [request](#requests) its reply was read again for; NULL: when it arrived) |
 | `sources` | page an AI answer uses | `id`, `answer_id`, `page_id` (→ `pages`), `url` (the first address the engine gave for the page, raw: tracking tags and `#:~:text=` fragments kept; any other is only in the reply), `role`, `marked`, `linked`, `rank` ([Concepts](#concepts)), `title` (of a page only linked: the link's text), `source_name` (the engine's label for the site), `description` (the summary the engine showed). Unique: `answer_id`, `page_id` |
 | `quotes` | quote attached to a source | `id`, `source_id`, `kind` (`page`, `answer`), `text`, `position` |
 | `organic_results` | Google organic result of an AI Overview search | `id`, `answer_id`, `rank` (the order among the results kept, 1 = first, unique per answer; not Google's own position number, which counts what isn't kept), `url`, `url_key` (to compare with `pages.url_key`; no `pages` row), `domain`, `title` |
@@ -617,14 +622,14 @@ from the full markdown. An answer without images is stored as it is.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `page_texts` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown; of a video its title, description and transcript, of a thread its post and comments), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (current version only: gzip HTML, or on a [site method](development.md#site-methods)'s route its JSON reply, a Reddit one without its users), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs, and for YouTube), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; another than the current one: read again by `rebuild.py pages`) |
+| `page_texts` | page × distinct content | `page_id`, `fetched_at`, `content_hash` (of the normalised text), `final_url`, `title`, `description`, `site_name`, `lang`, `published`, `modified`, `word_count`, `text_md` (main text, Markdown; of a video its title, description and transcript, of a thread its post and comments), `links` (JSON list of `{url, text}`: the page's outbound links, not sources), `meta_types` (JSON list: `og:<og:type>` and the JSON-LD `@type` values), `html_gz` (current text only: gzip HTML, or on a [site method](development.md#site-methods)'s route its JSON reply, a Reddit one without its users), `route`, `location` (country asked of Oxylabs, `SCRAPER["location"]`; NULL on the direct route, which fetches from wherever the code runs, and for YouTube), `extractor_version` (`scraping/extract.py` `VERSION` that read the text; another than the current one: read again by `redo.py extraction`), `replaced_by` (the text that newer rules read in the same stored page: this one counts no more) |
 
 **Job queue.** Written by `jobqueue.py` and the tasks, worked by `tick.py`.
 
 | Table | One row per | Main columns |
 |---|---|---|
 | `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: LLM tasks the mark's id, `fetch_page` `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue: no longer wanted; queued again if it is), `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `light_version` and `input_hash` (LLM tasks: what the request last sent was made from), `output` (JSON, of `fetch_page`), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at` (queued first, or again by hand: its age), `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
-| `logs` | run of the tick or a CLI script | `source` (`tick`, `collect`, `scraper`, `llm_analysis`, `rebuild`), `started_at`, `finished_at` (NULL = running or killed), `status` (`running`, `ok`, `error`), `summary`, `text` (all its output; `storage/logs.py`) |
+| `logs` | run of the tick or a CLI script | `source` (`tick`, `collect`, `scraper`, `llm_analysis`, `redo`), `started_at`, `finished_at` (NULL = running or killed), `status` (`running`, `ok`, `error`), `summary`, `text` (all its output; `storage/logs.py`) |
 | `llm_batches` | Azure OpenAI batch | `batch_id`, `task`, `model`, `n_jobs`, `submitted_at`, `status` (Azure's, as last polled; `gone` = Azure answered 404, its jobs queued again; `no room` = failed for the deployment's quota with nothing else of ours open there), `polled_at`, `finished_at`, `request_counts` (JSON), `errors`, `input_gz` / `output_gz` (the request and result lines, gzip) |
 
 `jobs.last_error` says what failed: `fetch: …` / `store: …` (a page fetch or its storage; `store: …` also an LLM
@@ -638,7 +643,7 @@ failed at once), and "Azure has refused us since …" for a job given up. A retr
 Written by the process that applied it. `db.copy()` leaves it out, since the target has its own, and the MCP server's
 role can't read it ([development.md](development.md#database-code)).
 
-**LLM analysis.** Definitions loaded from `analyses/<name>/` (`rebuild.py analyses`), marks written with the
+**LLM analysis.** Definitions loaded from `analyses/<name>/` (by each tick), marks written with the
 light analysis (`storage/marks.py`), outputs by the queue tasks `analyse_answer` and `analyse_page`
 (`tasks/analyse.py`); [llm_analysis.md](llm_analysis.md).
 
@@ -646,10 +651,10 @@ light analysis (`storage/marks.py`), outputs by the queue tasks `analyse_answer`
 |---|---|---|
 | `analyses` | analysis × version | `name`, `version` (hash of config, prompt and schema), `current_since` (when it was last made current, UTC with microseconds; the latest is the current one), `config` (`analysis.yaml` as JSON), `prompt`, `schema` (JSON, with its placeholders), `created_at` |
 | `prompt_analyses` | prompt × analysis switched on | `prompt_id`, `analysis`; when: in `config_changes` |
-| `marks` | analysis × answer or page text that needed it at some time | `id`, `analysis`, `answer_id` or `text_id`, `needed` (1: the record counts and the trigger of the version wanted selects it), `wanted_version` (what the queue makes), `pinned_version` (set by hand: the version whose output counts), `request_id` (of a past record: the request that asked for it), `collection_id` (the latest collection that asked for it: only a later one makes a text want the current version) |
+| `marks` | analysis × answer or page text that needed it at some time | `id`, `analysis`, `answer_id` or `text_id`, `needed` (1: the record counts and the trigger of the version wanted selects it), `wanted_version` (what the queue makes), `pinned_version` (set by hand: the version whose output counts), `request_id` (of a past record: the [request](#requests) that asked for it), `waits` (1: until someone says yes to that request), `collection_id` (the latest collection that asked for it: only a later one makes a text want the current version) |
 | `outputs` | mark × version | `id`, `mark_id`, `version`, `light_version` and `input_hash` (what it was made from), `out_of_step` (1: the record gives something else now), `job_id`, `model`, `output` (the validated JSON), `created_at` |
 | `analysis_fields` | value in an output | `output_id`, `record` (top-level list or object; `''` for a top-level scalar), `position` (1… in a list of objects, else 0), `field` (path inside, dots between levels), `n` (1… in a list of scalars, else 0), `value` (text; booleans `true` / `false`) |
-| `redo_requests` | request to make something of the past again | `kind` (`extraction`, `light`, `llm`), `date_from`, `date_to`, `analysis`, `version`, `scope`, `editor`, `requested_at`, `approved_at` (NULL: waits for an OK), `done_at` (without `approved_at`: declined), `counts` (JSON), `est_cost` (USD). Nothing writes it |
+| `redo_requests` | [request](#requests) to make something of the past again | `kind` (`extraction`, `light`, `llm`), `date_from`, `date_to`, `prompts` (JSON list of ids; NULL: all), `analysis`, `version` (`llm`), `editor`, `requested_at`, `approved_at` (the last yes), `declined_at`, `done_at` (nothing left), `step` (of its own work: `replies`, `pages`, `redirects`, `answers`, `marks`; NULL: done), `last_id` (the last record done in it), `counts` (JSON: what it did), `agreed` and `est_cost` (the number and the USD last said yes to) |
 
 Deleting a `replies` row deletes its redirects, its answers and its confirmed false matches; deleting an `answers` row,
 its sources (with their quotes and checks), organic results, products (with their offers), ads, places, search queries,
@@ -677,9 +682,9 @@ domain type's group, and the default perspective.
 - An answer of a new collection cites a page fetched earlier: the text again, if its version isn't today's. A page only
   listed doesn't.
 - A false match is confirmed or withdrawn: that reply or text alone ([below](#false-matches)).
-- By hand, `python src/rebuild.py light`: every answer that counts and every page text, with today's rules and
-  configuration. Citations keep the text they were read with. There is no way back to the earlier figures but a restored
-  copy ([development.md](development.md#light-analysis)).
+- Someone asks for it ([Requests](#requests)): the answers, their citations and texts, with today's rules and
+  configuration. Citations keep the text they were read with, or take its newer reading. There is no way back to the
+  earlier figures but a restored copy ([development.md](development.md#light-analysis)).
 
 **`page_type`** (`analysis/pages.py`), of the address a citation leads to (an alias's: its target's), the first rule
 that matches. The instance's words are those of its `page_words` ([configuration.md](configuration.md#page-type-words)):
@@ -711,6 +716,22 @@ page, site as it was for that answer (`domain_type`, `type_group`, `domain_role`
 answer**, however many of its pages the answer cites
 ([example](#example-share-of-cited-sites-by-owner-and-domain-type-per-engine)).
 
+### Requests
+
+The past changes only for a **request** (`redo_requests`; [how to ask, and what is paid
+for](llm_analysis.md#asking-for-the-past-again)). Its own work runs step by step (`src/past.py`):
+
+- `extraction`: the stored **replies** that another parser version read, or that are `unreadable`. A new answer is
+  written beside the earlier one, with `answers.request_id`, and counts; one that can't be read leaves the earlier
+  answer in place. Then the stored **pages** of the texts these answers cite (of every page, when no day or prompt is
+  given). Then it waits for the **redirects** that the new parser found (`reply_redirects.request_id`), whose replies
+  are read as the tick looks them up.
+- `light`: the **answers** whose light version isn't today's, their citations, and every text these were read with.
+- `llm`: the **marks**, in one transaction: the version wanted, and what has to run in the queue.
+
+A mark that a request brings has its `request_id`, and `waits` until someone says yes. A request is done once its own
+work is and none of its marks waits, is due or is under way; without LLM work, by itself.
+
 ### False matches
 
 The text search finds a brand's words where another thing is meant. The LLM analyses flag these
@@ -740,8 +761,8 @@ two rules (`analysis/domains.py`, `classify()`), which give types named after a 
 Else `unclassified`.
 
 **Labelling** (Configuration › Domain labels, or the seed CSV): that page lists the unclassified domains by the answers
-citing them, the worklist. A label is read by new answers; `python src/rebuild.py light` applies it to the past ones.
-**Every tracked brand's own site needs a label**, or the lookalike rule calls it a reseller of itself (so do other
+citing them, the worklist. A label is read by new answers; `python src/redo.py light`, or the button on that page,
+applies it to the past ones. **Every tracked brand's own site needs a label**, or the lookalike rule calls it a reseller of itself (so do other
 businesses named after a brand or its place). Check a lookalike hit's homepage before trusting it: other businesses
 share brand names (a restaurant abroad, a place with a similar name); a wrong hit becomes a label (`official`, no
 brand).

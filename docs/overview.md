@@ -54,14 +54,14 @@ only then does it count in the figures ([database.md](database.md#reply)).
 text (with full-text search), the **sources** of each answer, for Google searches the **organic results**, and the
 **products** with their offers, **ads**, **places** and search queries the reply gives. Every source and quote is a row
 with its own id, so analyses can point at them, and never changes. After a parser fix the stored replies can be read
-again, by hand: each gives a new answer, which counts from then on, and the earlier one stays. Then `analysis/` runs
+again, on request: each gives a new answer, which counts from then on, and the earlier one stays. Then `analysis/` runs
 the **light analysis** (`analysis/light.py`, no LLM): the **brand mentions** in order of appearance (your own brands and
 your competitors, as name patterns in the `brands` table, which `brands.json` only seeds), each source's domain type and
 owner (yours, a competitor's, a third party's; from the `domain_labels` table, seeded from `domain_types.csv`, plus
 rules), each page's type (home, product, listing, article, …), and a few counts per answer and page (words, question
 headings, pages cited, page age). A page that is fetched gets its own then. Each record keeps the light analysis it got:
 after adding a brand or labelling a domain, new answers are read with the change and past ones stay as they are, unless
-you ask for all of it to be made again ([database.md](database.md#light-analysis)).
+you ask for them to be read again ([llm_analysis.md](llm_analysis.md#asking-for-the-past-again)).
 
 Sources are kept per page, not per URL: the variants of one URL share a `url_key` and are one page (`pages`, only ever
 added to; [database.md](database.md#tables)). Each answer × page row (`sources`) says how the answer used the page,

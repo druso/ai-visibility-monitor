@@ -11,8 +11,7 @@ the pipeline collects and the dashboard shows the text-search figures, and the P
 
 ## What runs on what
 
-- **Definitions.** `rebuild.py analyses` (also each tick and each `llm_analysis.py` run) loads
-  every folder of `analyses/` (not `_…`) into the `analyses` table, after validating it (`llm/definitions.py`): known
+- **Definitions.** Each tick (a paused one too) and each `llm_analysis.py` run (`--list` calls no API) loads every folder of `analyses/` (not `_…`) into the `analyses` table, after validating it (`llm/definitions.py`): known
   keys, trigger kinds and brands, placeholders, strict-mode schema, the shape rule, quote paths. A folder whose
   content is not yet a version becomes a new, current version (version = hash of the parsed YAML, prompt and schema,
   so YAML comments don't count). A prompt saved in the app (Configuration › Analyses) is hashed the same way: content
@@ -38,11 +37,14 @@ the pipeline collects and the dashboard shows the text-search figures, and the P
 | a page text cited for the first time by an answer of such a prompt (at least `SCRAPER["min_words"]` words; a citation of an alias counts for its page's text) | the same |
 | the text is cited again, by a later collection than any that asked for it (`marks.collection_id`) | wants the current version from then on, and waits for no request any more |
 | the light analysis is made again, a false match is confirmed or withdrawn | only `needed` is worked out again, by the trigger of the version wanted; a record without a mark gets none |
-| a reply read again by a newer parser | the earlier answer is no longer needed; the new one gets no mark, nor does the text of a page that only the new one cites |
+| a reply read again, the same text | the mark moves to the new answer as it is, with every output, the version wanted, the one set by hand and any job under way |
+| a reply or a page read again as another text | the new record gets a mark that wants the same version and keeps the one set by hand; what it needs waits for the request's OK. The earlier one is no longer needed |
+| a request makes past records again ([below](#asking-for-the-past-again)) and they need an analysis they didn't have: the light analysis selects them now, a reply can be read for the first time, a page only a later reading of a reply cites is fetched | needed, and waits for the request's OK (`marks.waits`) |
 | a new version, an earlier version made current again, a switch, a brand or label edit | nothing |
 
 So nothing that was collected before is ever paid for by a change of the set-up: it is asked for by what comes in, or on
-purpose. A new version takes effect with the next answers read and the texts cited again.
+purpose, by a [request](#asking-for-the-past-again). A new version takes effect with the next answers read and the texts
+cited again.
 
 - **Which output counts.** A record keeps one output per version (`outputs`). The figures read, for each mark still
   needed, the output of the version set by hand (`--pin`), else that of the version made current last among those it has
@@ -144,7 +146,7 @@ clause, so a verbatim quote from such a page can still fail when the page's mark
 
 A reply that fails, or a request that errors, is requeued, up to `max_attempts` (3), then `failed`; Azure's content
 filter (a refused request, or a reply it cut off) fails the job at once, since the same request would be refused
-again. Nothing tries a failed job again by itself ([retries by hand](#retries-and-versions-set-by-hand)).
+again. Nothing tries a failed job again by itself ([what failed](#what-failed)).
 
 **The wait between tries** is `backoff_s` of the task (`config.TASKS`: 1800 s), doubled for each further one: a job's
 three tries fall at about 0, 30 and 90 minutes, each at the first tick after its time. It holds for every failed try: a
@@ -184,30 +186,72 @@ Models: the analysis's `models`, else `config.TASKS[...]` `batch_models` /
 content sent, the model, the checks) needs an eval run that holds the current pass rates first
 ([Evaluation](#evaluation)).
 
-## Retries and versions set by hand
+## Asking for the past again
 
-**Retry** (`llm_analysis.py --retry`, or the Pipeline page). Queues again the failed jobs of the marks still needed, in
-the version each wants; `--analysis` keeps to one. With job keys (`--retry <mark id> ...`; they are on the Pipeline page
-and in `--retry --dry-run`) it also runs DONE items again, and the new reply replaces that version's output. A retry
-keeps the job's row: its attempts and its age start over and its `last_error` stays, so if the last reply was rejected,
-the next request says what was refused, as every retry of a rejected reply does. A request never tried before is the
-plain one. A done item's request is the plain one too, so a model at temperature 0 may well reply the same; if it fails,
-the item is `failed` and listed as such, and the output it had still counts. Each job
-retried is logged in the change log.
+What was collected before changes only when a person asks, with one kind of request (`storage/redo_requests.py`, table
+`redo_requests`, [database.md](database.md#requests)), from the app or with `src/redo.py`:
 
-**A version set by hand** (`llm_analysis.py --analysis <name> --pin <item> --version <v>`, `--unpin <item>`): the output
-of that version counts for the item, through newer versions and new light analyses, until it is unset. The item must
-have an output of that version. Logged in the change log.
+| Kind | What it does | In the app |
+|---|---|---|
+| `extraction` | reads the stored replies that another parser version read, or that couldn't be read, and the stored pages that other extraction rules read. A new answer or page text joins the old one and counts from then on. Free | |
+| `light` | today's light analysis (rules, brands, labels) of the answers that another version read, their citations and the page texts these read. Free | Configuration › Brands, Domain labels: "Apply to the past" |
+| `llm` | wants one version of one analysis for past records, and runs what is missing: never analysed, analysed by an earlier version, failed, out of step. Paid | Configuration › Analyses, "Past answers and pages" |
 
-The Pipeline page also lists page fetches that crashed out of their attempts, and the failed or blocked pages whose
-automatic retries are used up ([development.md](development.md#page-scraper)): a retry there fetches each once more; and
-the failed replies of each provider's latest collection, which it sends again ([database.md](database.md#reply)).
+A request is about the answers of a range of days and of some prompts (default: every one; `llm`: those the analysis is
+switched on for), and about the page texts these cite. What each reads again is in [database.md](database.md#requests).
+
+- **The preview** (`--dry-run`, or the form in the app) says how many records it is about: for `light` also which
+  settings changed since, for `llm` the number for each reason, the estimated cost and what is left of the month's limit.
+  That of `extraction` reads everything and rolls back, so it takes as long as the request, and says what would differ
+  and which LLM analyses would follow.
+- **Free work starts without a confirmation:** by command at once, from the app at the next tick, also while the
+  pipeline is paused.
+- **Nothing is paid without a yes.** An `llm` request is confirmed with its number and cost, and runs that number: if it
+  has grown by the time the tick takes it up, it asks again. The LLM analyses that a free request brings wait, with their
+  number and cost, on the Pipeline page and in `redo.py list`, until someone approves or declines them; without an
+  answer they wait for as long as it takes. Those that come later under the same request (a page fetched for an answer
+  read again) wait for a yes of their own. Declined ones are not analysed; a later request can ask for them again.
+- **A new collection never waits.** If one of its answers cites a text that waits for a request, the text is analysed
+  for the collection. Its work comes first in the queue, and the monthly limit holds for both.
+- **An answer read again gets today's settings:** its light analysis is made when it is written, with today's brands,
+  labels and rules.
+- **The cost** is the recorded average of that analysis, version and kind of record. A version that never ran uses the
+  one before it, and the estimate says "about"; without a price for the model, or any earlier run, it is "unknown".
+- **Stopped and repeated.** A request goes through its records in order of id and keeps the last one it did, with the
+  work, so one that is killed goes on at the next tick. What is done carries the version that did it: asking twice does
+  nothing twice. One request at a time, for at most `TICK["requests_s"]` per tick ([deployment.md](deployment.md#the-tick)).
+
+The captions say what waits ("45 more wait for an OK on the Pipeline page.") and what was declined ("45 were not
+analysed: declined on 12 January.").
+
+## What failed
+
+One list (`storage/retries.py`, `failed()`), on the Pipeline page under Failed work and in `redo.py failed --dry-run`,
+each line with its reason, its date and what trying it again costs. Nothing on it is tried again by itself:
+
+| What | Trying it again |
+|---|---|
+| `reply`: a failed reply of its provider's latest collection. An older collection buys nothing more: an answer bought now would be dated then | sends the question again; the answer is a new record |
+| `links`: a reply of any collection read without some of Google's redirects, `failed` or `given_up` | looks them up again, then reads the reply again, also with the same parser; the LLM analyses this brings wait for an OK |
+| `page`: a failed or blocked page whose automatic retries are used up ([development.md](development.md#page-scraper)) | one more fetch |
+| `fetch`: a page fetch that crashed out of its attempts | one more fetch |
+| `analysis`: a failed LLM job of a mark still needed, in the version it wants | the attempts start over |
+
+`again()` only queues, and logs each in the change log; the ticks do the work. A job keeps its row: its attempts and its
+age start over and its `last_error` stays, so if the last reply was rejected, the next request says what was refused, as
+every retry of a rejected reply does. One made again that fails is `failed`, and the output it had still counts.
+
+## A version set by hand
+
+`llm_analysis.py --analysis <name> --pin <item> --version <v>` (`--unpin <item>`): the output of that version counts for
+the item, through newer versions, new light analyses and new readings, until it is unset. The item must have an output
+of that version. Logged in the change log.
 
 ## Results
 
 - `outputs`: one row per mark and version, the validated JSON in `output`, the model, and what it was made from. Read
   them through `current_outputs`, which has the one that counts per record. `mark_states` says how far each mark is:
-  `not needed`, `waiting for OK` or `declined` (a request for past records), `due`, `under way`, `failed` (with the
+  `not needed`, `waiting for OK` or `declined` (a [request](#asking-for-the-past-again) for past records), `due`, `under way`, `failed` (with the
   reason; also a done one made again by hand that failed) or `done`, always of the version wanted, and whether the
   output that counts is of another version or out of step.
 - **False matches.** The analysis's `false_match_field` is only an alert (the model also flags passing mentions, such
@@ -364,7 +408,7 @@ so); `--model <deployment>` (every attempt to that deployment, to score another 
 the draft goes live only if no problem's pass rate falls below the current one's and it improves what it targets
 (keep the report's table with the change). Then publish the run of the version that went live:
 `llm_analysis.py --eval <name> --publish data/eval/<name>/<time>` (with `DATABASE_URL` set to the target database;
-`--editor` names the change, as for `--switch`, `--pin` and `--retry`) writes the setting `eval.<name>` (logged): its
+`--editor` names the change, as for `--switch` and `--pin`) writes the setting `eval.<name>` (logged): its
 pass rate per field, for that version.
 
 **Scoring one analysis on another's cases.** An analysis without cases of its own (e.g. the same questions on another
@@ -397,9 +441,17 @@ python src/llm_analysis.py --analysis my_analysis --item 3087       # one reques
 python src/llm_analysis.py --analysis my_analysis --switch on --prompts 1-25
 python src/llm_analysis.py --analysis my_analysis --pin 3087 --version <v>   # this version's output counts for it
 python src/llm_analysis.py --analysis my_analysis --unpin 3087               # the one of the version current last again
-python src/llm_analysis.py --retry [--analysis my_analysis] --dry-run    # the failed jobs, and their keys
-python src/llm_analysis.py --retry [--analysis my_analysis]              # queue them again
-python src/llm_analysis.py --retry <mark id> [<mark id> ...]             # these, failed or done
 python src/llm_analysis.py --eval my_analysis [--variant <folder> ...]   # score prompts on the eval cases
 python src/llm_analysis.py --eval my_analysis --publish data/eval/my_analysis/<time>   # its pass rates go live
+
+python src/redo.py extraction --dry-run                 # what today's parsers would read otherwise; without it: read
+python src/redo.py light --from 2026-11-01              # today's light analysis, for the answers from that day on
+python src/redo.py llm --analysis my_analysis --dry-run # how many past records it would analyse, why, and the cost
+python src/redo.py llm --analysis my_analysis --prompts 1-25   # ... and, after a yes, run them (--version: another one)
+python src/redo.py list                                 # the requests: number and cost of what waits for a yes
+python src/redo.py approve 4                            # yes; `decline 4`: no
+python src/redo.py failed --dry-run                     # what failed, why, and what trying again costs
+python src/redo.py failed analysis page:311             # try these again (default: everything on the list)
 ```
+
+`redo.py` takes the ticks' lock, except while it waits for your yes: while a tick runs, it changes nothing and says so.

@@ -169,7 +169,7 @@ another name (`claude mcp add --transport http --scope user geo-hosted https://<
 ## The database roles
 
 Group `geo_mcp` (no login) has `SELECT` on the tables in `mcpserver.GRANTED` only (not `logs`, `llm_batches`, `jobs`,
-`redo_requests`: the view `mark_states` says how far each LLM analysis is without them). Logins in it: `geo_mcp_service`
+`redo_requests`: the view `mark_states` says how far each LLM analysis is without them, and when one was declined). Logins in it: `geo_mcp_service`
 (the hosted service) and one `geo_mcp_<name>` per developer for local use. Each login is read-only by default, with a 15
 s statement timeout, a 60 s idle-in-transaction timeout and at most 10 connections: enough for three servers sharing it
 (e.g. three Claude Code sessions), each with at most 3 open. A login created with a lower limit is raised with the admin
