@@ -21,7 +21,8 @@ def brands(con):
     df = frame(con, "SELECT b.name, b.kind, b.patterns, "
                     "(SELECT COUNT(*) FROM mentions m JOIN current_answers a ON a.answer_id = m.answer_id "
                     " WHERE m.brand_id = b.id) AS answers, "
-                    "(SELECT COUNT(*) FROM page_mentions m WHERE m.brand_id = b.id) AS pages FROM brands b "
+                    "(SELECT COUNT(*) FROM page_mentions m JOIN page_texts v ON v.id = m.text_id "
+                    " WHERE m.brand_id = b.id AND v.replaced_by IS NULL) AS pages FROM brands b "
                     "WHERE b.deleted_at IS NULL")
     df["patterns"] = ["\n".join(json.loads(p)) for p in df["patterns"]]
     used = config_tables.analysis_brands(con)

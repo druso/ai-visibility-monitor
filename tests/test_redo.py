@@ -3,8 +3,10 @@ what it takes over, and what waits for a yes. On SQLite and Postgres, without a 
 docs/llm_analysis.md, "Asking for the past again"."""
 import contextlib
 import gzip
+import hashlib
 import json
 import sys
+import threading
 from datetime import datetime, timezone
 
 import builders
@@ -17,17 +19,19 @@ import export
 import jobqueue
 import past
 import redo
+import scraper
 import tasks  # noqa: F401  (registers the queue tasks)
 import tick
 from collection import reading, redirects, replies
 from connectors import azure_openai
+from dashboard.queries import configuration, sources
 from dashboard.queries import metrics as m
 from extraction import parsers
 from scraping import extract
 from storage import config_tables as ct
 from storage import export as export_files
 from storage import db, false_matches, marks, redo_requests, retries
-from tasks import analyse
+from tasks import analyse, fetch_page
 
 ED, ENGINE = "tester", "google_ai_mode"
 HALL, FERNLEY, MOSS = "Orchard Hall", "Fernley Park", "Mossbank"
@@ -517,6 +521,83 @@ def test_a_page_only_an_answer_read_again_cites_waits_for_the_same_yes(con, azur
     assert llm(con) == 1
     redo_requests.close(con)
     assert redo_requests.open_requests(con) == []
+
+
+def page_with(con, text, prompt=1):
+    """A cited page with a stored page behind its text; (page id, text id)."""
+    ask(con, "No brand here.", NEWS, prompt=prompt)
+    page_id = page_of(con, NEWS)
+    return page_id, builders.version(con, page_id, text, final_url=NEWS, html_gz=gzip.compress(b"<html></html>"))
+
+
+def reads_pages_as(monkeypatch, text, rules):
+    monkeypatch.setattr(extract, "VERSION", rules)
+    monkeypatch.setattr(extract, "extract", lambda body, url: extracted(text))
+
+
+def extracted(text):
+    return {"content_hash": hashlib.sha256(text.encode()).hexdigest(), "title": "T", "description": None,
+            "site_name": None, "lang": "en", "published": None, "modified": None, "word_count": len(text.split()),
+            "text_md": text, "links": []}
+
+
+def test_a_page_read_again_keeps_its_confirmed_false_matches(con, azure, monkeypatch):
+    page_id, old = page_with(con, f"{HALL} and Fernley.{LONG}")
+    false_matches.confirm(con, ED, "page", old, FERNLEY)
+    reads_pages_as(monkeypatch, f"{HALL} and Fernley, read better.{LONG}", "newer")
+    requested(con)
+    new = builders.current(con, page_id)
+    assert new != old and [r[0] for r in con.execute(
+        "SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id WHERE m.text_id = ?", (new,))] == [HALL]
+
+
+def test_a_version_set_by_hand_follows_to_a_text_that_has_a_mark_already(con, azure, monkeypatch):
+    better = f"{HALL}, read better.{LONG}"
+    page_id, other = page_with(con, better)
+    old = builders.version(con, page_id, f"{HALL}.{LONG}", final_url=NEWS, html_gz=gzip.compress(b"<html></html>"))
+    ask(con, "No brand here either.", NEWS)
+    con.execute("UPDATE page_texts SET html_gz = NULL WHERE id = ?", (other,))
+    assert llm(con) == 2
+    marks.pin(con, ED, "mood", "page", old, "v1")
+    reads_pages_as(monkeypatch, better, "newer")
+    requested(con)
+    assert builders.current(con, page_id) == other
+    assert [tuple(r) for r in con.execute("SELECT text_id, needed, pinned_version FROM marks ORDER BY text_id")] == [
+        (other, 1, "v1"), (old, 0, "v1")]
+
+
+@pytest.mark.parametrize("by", ["newer rules", "a fetch"])
+def test_going_back_to_an_earlier_text_of_a_page_makes_it_count_again(con, azure, monkeypatch, by):
+    first, second = f"{HALL}.{LONG}", f"{HALL}, read better.{LONG}"
+    page_id, old = page_with(con, first)
+    reads_pages_as(monkeypatch, second, "newer")
+    requested(con)
+    new = builders.current(con, page_id)
+    assert one(con, "SELECT replaced_by FROM page_texts WHERE id = ?", old) == new
+    if by == "a fetch":
+        fetch_page.store(con, con.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone(), {
+            "status": "ok", "final_url": NEWS, "extracted": extracted(first), "body": b"<html></html>",
+            "route": "direct", "http_status": 200, "location": None, "tried": ["direct"], "error": None})
+        con.commit()
+    else:
+        reads_pages_as(monkeypatch, first, "newest")
+        requested(con)
+    assert builders.current(con, page_id) == old
+    assert one(con, "SELECT replaced_by FROM page_texts WHERE id = ?", old) is None
+
+
+def test_a_replaced_reading_is_not_another_version_of_its_page(con, azure, monkeypatch, capsys):
+    page_id, _ = page_with(con, f"{HALL}.{LONG}")
+    reads_pages_as(monkeypatch, f"{HALL}, read better.{LONG}", "newer")
+    requested(con)
+    new = builders.current(con, page_id)
+    scraper.print_status(con)
+    scraper.print_versions(con, NEWS)
+    out = capsys.readouterr().out
+    assert "1 versions of 1 pages" in out and out.count("Version ") == 1 and f"Version {new} (current)" in out
+    f = m.Filters("oxylabs", builders.DATE)
+    assert [v["id"] for v in sources.page_context(con, f, new)["versions"]] == [new]
+    assert dict(configuration.brands(con).set_index("name")["pages"])[HALL] == 1
 
 
 # ---- 6. Yes, no, or neither ---------------------------------------------------------------------------------------------
