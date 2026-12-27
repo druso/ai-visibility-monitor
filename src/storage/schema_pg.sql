@@ -174,6 +174,7 @@ CREATE TABLE IF NOT EXISTS pages (
     route               text,
     http_status         integer,
     last_fetched        text,
+    checked_at          text,
     next_fetch          text,
     attempts            integer NOT NULL DEFAULT 0,
     last_error          text,

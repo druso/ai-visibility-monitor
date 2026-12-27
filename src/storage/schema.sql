@@ -175,7 +175,8 @@ CREATE TABLE IF NOT EXISTS pages (
     status              TEXT,                 -- NULL = never fetched | ok | alias | gone | blocked | failed | skipped:<reason>
     route               TEXT,                 -- of the last fetch: direct | oxylabs | oxylabs_js, or a site method's
     http_status         INTEGER,
-    last_fetched        TEXT,                 -- UTC ISO 8601
+    last_fetched        TEXT,                 -- the last try, UTC ISO 8601
+    checked_at          TEXT,                 -- the last fetch that gave a text, the same one too
     next_fetch          TEXT,                 -- due again (retry, put off, or refetch by hand); NULL = not scheduled
     attempts            INTEGER NOT NULL DEFAULT 0,   -- failed fetches in a row
     last_error          TEXT,
@@ -201,7 +202,7 @@ CREATE TABLE IF NOT EXISTS page_texts (
     text_md       TEXT,                  -- main content as Markdown (trafilatura, or a site method)
     links         TEXT,                  -- JSON list of {url, text}: outbound links, resolved against final_url
     meta_types    TEXT,                  -- JSON list: "og:<og:type>" and the JSON-LD @type values (Article, Product, …)
-    html_gz       BLOB,                  -- gzip of the HTML, or of a site method's JSON (by route); current text only
+    html_gz       BLOB,                  -- gzip of the HTML, or of a site method's JSON (by route); NULL: replaced_by has it
     route         TEXT NOT NULL,
     location      TEXT,                  -- Oxylabs routes: the country asked for (SCRAPER["location"]); NULL on the direct route
     extractor_version TEXT,              -- scraping/extract.py VERSION that read the text; another = stale
