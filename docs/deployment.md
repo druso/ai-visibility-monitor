@@ -281,14 +281,16 @@ and the logs.
 account (`storage/alerts.py`): "<provider> rejected its key" (HTTP 401/403: fix the key) or "<provider>: quota used up"
 (Oxylabs' HTTP 429 `QUOTA_EXCEEDED`, Bright Data's HTTP 402: the plan must renew or be raised;
 [providers.md](providers.md#retries)). The provider's work waits untouched, each tick sends one request to try again,
-and the first call that works clears the alert. Amber for Azure: "azure can't be reached", since when and when it was
-last met: one pass of an LLM task met lost connections, timeouts or HTTP 5xx and not one call that worked. It clears at
-the next call that works. Queued work is tried again by itself ([llm_analysis.md](llm_analysis.md#on-the-queue)); work
-whose tries ran out must be queued again under Failed work, and with nothing else queued the alert stays until then.
-Amber too: "azure takes no work", when it refuses a single request for the deployment's quota while no batch of ours is
-open. Whatever the reason, LLM work that has waited 7 days is given up once Azure has refused us for as long, and is
-then under Failed work ([llm_analysis.md](llm_analysis.md#on-the-queue), "Giving up"). The tick's summary line and the
-page's checks name them all.
+and the first call that works clears the alert; a page that has waited 7 days is given up once Oxylabs has refused us
+for as long ([development.md](development.md#page-scraper)). Amber for Azure: "azure can't be reached", since when and
+when it was last met: one pass of an LLM task met lost connections, timeouts or HTTP 5xx and not one call that worked.
+It clears at the next call that works. Queued work is tried again by itself
+([llm_analysis.md](llm_analysis.md#on-the-queue)); work whose tries ran out must be queued again under Failed work, and
+with nothing else queued the alert stays until then. Amber too: "azure takes no work", when it refuses a single request
+for the deployment's quota while no batch of ours is open. Whatever the reason, LLM work that has waited 7 days is given
+up once Azure has refused us for as long, and is then under Failed work
+([llm_analysis.md](llm_analysis.md#on-the-queue), "Giving up"). The tick's summary line and the page's checks name them
+all.
 
 **Source health.** An engine can keep answering while its answers stop carrying their sources, or can't be read any more
 (a provider changes the shape of its reply, a parser no longer finds them): every collection looks healthy, and only
@@ -346,15 +348,17 @@ deployment without a price in `llm_prices` has no known cost and escapes the lim
 Cached input tokens are counted in full, so the figure is slightly above the bill.
 
 `SCRAPER["max_oxylabs_per_run"]` caps the page requests of one tick: a guard against a runaway bug, not a budget.
+[Fetching again](configuration.md#fetching-again) (off by default) adds, per collection, up to one page fetch for each
+cited page whose text is old enough, and a page analysis for each of these whose text has changed.
 
 **Cost of a weekly collection**, for example 50 prompts × 4 engines, one sample, one analysis:
 
 | | Per collection | Per month |
 |---|---|---|
 | Oxylabs, answers (200 jobs) | ~$0.29 | ~$1.30 |
-| Oxylabs, page fetches (blocked or JavaScript pages only; the direct route is free) | up to ~$0.23 when every page is new, less after | ≤ $1 |
+| Oxylabs, page fetches (blocked or JavaScript pages only; the direct route is free) | up to ~$0.23 when every page is new or fetched again, less otherwise | ≤ $1 |
 | Azure, answer analyses (gpt-4.1-mini batch) | ~370K tokens, ~$0.10 | |
-| Azure, page analyses | up to ~1.7M tokens, ~$0.45, when every page is new | |
+| Azure, page analyses | up to ~1.7M tokens, ~$0.45, when every page is new or has changed | |
 
 Roughly $3–4 a month in all, plus the hosting. Bright Data, when used: 200 credits a collection.
 
