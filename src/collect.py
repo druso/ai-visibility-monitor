@@ -10,13 +10,14 @@ send (said first). All providers are sent first and then polled together.
     python src/collect.py --dry-run             # show how many questions and their cost, call nothing
     python src/collect.py --resume              # send and poll what is under way, without a new collection
 
-It polls for up to 4 h, or until the next scheduled collection of a running pipeline is due, and sends again what
-fails, up to config.MAX_ATTEMPTS times. What is left then, a later tick or --resume goes on with: the steps are the
-tick's (collection/replies.py).
+It polls for up to 4 h and sends again what fails, up to config.MAX_ATTEMPTS times, then looks up Google's redirects;
+while the pipeline runs, all of it ends when the next scheduled collection is due. What is left then, a later tick or
+--resume goes on with: the steps are the tick's (collection/replies.py).
 
 Only one at a time with the tick (storage/lock.py): while a tick runs, collect.py exits.
 """
 import argparse
+import time
 from datetime import datetime, timezone
 
 import config
@@ -59,8 +60,10 @@ def collect(con, args):
         con.commit()
         if not opened:
             return
-    replies.collect(con, [p for p in providers if replies.authorize(p)], _room(con))
-    redirects.resolve(con)
+    until = _deadline(con)
+    left = replies.POLL_TIMEOUT_S if until is None else max(0, until - time.time())
+    replies.collect(con, [p for p in providers if replies.authorize(p)], min(replies.POLL_TIMEOUT_S, left))
+    redirects.resolve(con, None if until is None else max(0, until - time.time()))
     replies.end(con)
     con.commit()
     if n := reading.not_read(con):
@@ -68,16 +71,15 @@ def collect(con, args):
                          "--resume, reads them again.")
 
 
-def _room(con):
-    """How many seconds to poll for: collect.py holds the ticks' lock, so it ends when a running pipeline's next
-    collection is due, and the tick that opens it goes on with what is left."""
-    if not config_tables.scheduler_enabled(con):
-        return replies.POLL_TIMEOUT_S
+def _deadline(con):
+    """When to stop polling and looking up redirects, as a time.time(): collect.py holds the ticks' lock, so it ends when
+    a running pipeline's next collection is due, and the tick that opens it goes on with what is left. None when no tick
+    would open one: the pipeline is paused, or no provider has a key."""
     now = datetime.now(timezone.utc)
     turns = schedule.turns(con, [p for p in config.PROVIDERS if replies.authorize(p)], now)
-    if not turns or any(t.due for t in turns.values()):
-        return 0
-    return min(replies.POLL_TIMEOUT_S, max(0, (schedule.ends_wait(turns) - now).total_seconds()))
+    if not turns or not config_tables.scheduler_enabled(con):
+        return None
+    return (now if any(t.due for t in turns.values()) else schedule.ends_wait(turns)).timestamp()
 
 
 def _numbers(prompts):

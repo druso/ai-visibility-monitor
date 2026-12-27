@@ -62,8 +62,8 @@ def open_due(con, now, dry_run):
     rhythm = schedule.rhythm(con)
     turns = schedule.turns(con, config.PROVIDERS, now, rhythm)
     keyed = {p: t for p, t in turns.items() if replies.authorize(p)}
-    if keyed and not any(t.due for t in keyed.values()):
-        print(f"Next collection: {schedule.next_collection(keyed)}.")
+    if not any(t.due for t in (keyed or turns).values()):   # without any key, the slot of any provider
+        print(f"Next collection: {schedule.next_collection(keyed or turns)}.")
         return None, keyed
     print(f"{now:%Y-%m-%d %H:%M} UTC: a collection is due.")
     opened = {}
