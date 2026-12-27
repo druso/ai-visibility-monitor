@@ -93,9 +93,8 @@ itself for a moment, so on Postgres:
   `SELECT pid, state, xact_start, left(query, 80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
 - **A release that changes a table starts from an empty database:** nothing migrates one. A process that finds a
   database an earlier release made stops before it writes anything and says the way out: export it with the release that
-  made it (`export.py export`), then load that into an empty database with `python scripts/load_export.py <zip>` from a
-  checkout, which brings the prompts, the collections and the raw replies
-  ([development.md](development.md#loading-an-older-export)). The release's notes say so.
+  made it, then load that into an empty database ([Loading the data of the former
+  tables](#loading-the-data-of-the-former-tables)). The release's notes say so.
 - **Going back to an earlier release:** its code leaves a database with a newer schema as it is and says so in its
   output; whether it can work with that schema, the release's notes say. When it can't, going back is starting the old
   release on the database it had: so keep that one, or a backup of it ([Logs and backups](#logs-and-backups)), until the
@@ -103,6 +102,29 @@ itself for a moment, so on Postgres:
 - **Applying it again:** a database with the current version isn't checked, so a view or an index dropped or replaced
   by other code stays so. `DELETE FROM schema_version;` makes the next process that starts apply the whole schema, on
   SQLite and on Postgres; tables that are already in the current shape keep their rows.
+
+### Loading the data of the former tables
+
+Release 0.11 is the last one with the former tables. An instance goes on from it on a new database, with everything it
+collected, its LLM results included. What is loaded and how: [development.md](development.md#loading-an-older-export).
+
+1. Wait until the last collection has ended (no reply queued or pending) and the LLM batches are in, then pause the
+   pipeline and let the running tick end. A paused 0.11 asks for no reply any more: one still pending, though paid for,
+   is loaded as failed. An analysis still under way isn't in the export, and waits for an OK afterwards.
+2. From a checkout of 0.11: `DATABASE_URL=<old url> python src/export.py export <zip>`.
+3. Make a new, empty Postgres. Start nothing on it: a service fills its configuration tables, and the load then refuses
+   it.
+4. From a checkout of the new release, with the instance's configuration:
+   `GEO_CONFIG_DIR=<instance>/config DATABASE_URL=<new url> python scripts/load_export.py <zip>`. It takes a few minutes,
+   prints what the export holds beside what the database holds, and ends with `Loaded into …`. With `NOT LOADED`, or cut
+   short, the database is left empty: run it again once the reason is gone. A load that is killed leaves its unpacked
+   files (`geo.db`, `new.db`) in a `tmp…` folder of the system's temporary folder: delete that by hand.
+5. Create the MCP roles ([mcp.md](mcp.md#the-database-roles)), point `DATABASE_URL` of every service at the new database
+   and deploy the new release.
+6. On the Pipeline page, look at the requests that wait for an OK and what they cost, then start the pipeline. The next
+   collection keeps the rhythm.
+7. Keep the old database until the new one has proved itself, and the export for good: it holds the logs, the batches and
+   the jobs that were not loaded.
 
 ## Services
 
@@ -415,8 +437,8 @@ texts, the LLM results, the configuration and its change log.
    recreate the MCP roles ([mcp.md](mcp.md#the-database-roles)), redeploy, and check the Pipeline page.
 
 `export.py restore <zip>` overwrites a local SQLite database instead (the current one archived to `data/archive/`) and
-needs an export with today's schema. `scripts/load_export.py` loads one an earlier release made into an empty database
-([development.md](development.md#loading-an-older-export)).
+needs an export with today's schema. One of the former tables goes through `scripts/load_export.py`
+([Loading the data of the former tables](#loading-the-data-of-the-former-tables)).
 
 ## Known limits
 
