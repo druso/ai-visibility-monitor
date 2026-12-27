@@ -284,8 +284,11 @@ SOURCE_HEALTH = {
 # in answers of collections on or after `since`, minus aliases and skipped hosts (less what a site method reads).
 SCRAPER = {
     "since": "1970-01-01",                # ISO date: only answers collected on or after it (default: all)
-    # No scheduled refetch: a fetched page is done; refetch by hand (scraper.py --refetch-page,
-    # --versions to compare). A scheduled refetch of a dynamic page would make a new version and a new LLM analysis.
+    # A page that a new collection cites is fetched again once its last successful fetch is this many days old (UTC
+    # dates); None or "never": only by hand. refetch_domains overrules it per domain, subdomains included, the most
+    # specific entry first: {"news.example": 7, "archive.example": "never"} (docs/configuration.md, "Fetching again").
+    "refetch_days": None,
+    "refetch_domains": {},
     "retry_after_days": [1, 3, 7],        # failed / blocked pages; then given up
     "workers": 5,
     "per_host_delay_s": 1.5,              # between direct requests to one host
@@ -384,6 +387,7 @@ class SettingsError(ValueError):
     """settings.yaml names a setting that doesn't exist, or holds a value the setting can't take."""
 
 
+NEVER = "never"   # scraper.refetch_days, scraper.refetch_domains: no fetching again
 PROXY = ("never", "fallback", "first")
 ROUTES = ("direct", "oxylabs", "oxylabs_js")   # how a page is fetched (scraping/fetch.py)
 SITE_METHODS = {"youtube": ("oxylabs",), "reddit": ("oxylabs",)}   # the providers that can read each site
@@ -464,10 +468,34 @@ def _check_routes(where, value):
     return []
 
 
+def refetch_after(value):
+    """The days after which a page may be fetched again, or None for never. Raises ValueError."""
+    if value in (None, NEVER):
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    raise ValueError(f"must be a whole number of days from 1, or {NEVER}")
+
+
+def _check_refetch_domains(where, value):
+    if not isinstance(value, dict):
+        return [f"{where} must map each domain to a number of days, or {NEVER}"]
+    out = []
+    for domain, days in value.items():
+        if not isinstance(domain, str) or not re.fullmatch(r"(?!www\.)[^\s/:A-Z]+\.[^\s/:A-Z]+", domain):
+            out.append(f"{where}: {domain!r} is not a domain in small letters, without www.: news.example")
+        elif days is None:
+            out.append(f"{where}.{domain} must be a whole number of days from 1, or {NEVER}")
+        else:
+            out += _check_with(refetch_after)(f"{where}.{domain}", days)
+    return out
+
+
 # A typo here must not switch robots.txt off or spend money. By the setting's name, wherever it is.
 RULES = {"proxy": _one_of(PROXY), "mode": _one_of(("sync", "batch")), "since": _check_since,
          "every": _check_with(interval), "start": _check_with(moment, optional=True),
-         "site_methods": _check_site_methods, "domain_routes": _check_routes}
+         "site_methods": _check_site_methods, "domain_routes": _check_routes,
+         "refetch_days": _check_with(refetch_after), "refetch_domains": _check_refetch_domains}
 
 
 def _check_value(where, name, value, core):

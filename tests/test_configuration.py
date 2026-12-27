@@ -75,6 +75,14 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("scraper:\n  site_methods: {redit: oxylabs}\n", "unknown scraper.site_methods entry 'redit'"),
     ("scraper:\n  site_methods: {reddit: on}\n", "scraper.site_methods.reddit must be one of oxylabs, off"),
     ("scraper:\n  domain_routes: {hard.example: js}\n", "scraper.domain_routes must map each domain to one of direct"),
+    *[(f"scraper:\n  refetch_days: {v}\n", "scraper.refetch_days must be a whole number of days from 1, or never")
+      for v in (0, -7, 2.5, "monthly", "yes", "'30'", "30 days")],
+    *[(f"scraper:\n  refetch_domains: {{news.example: {v}}}\n",
+       "scraper.refetch_domains.news.example must be a whole number of days from 1, or never")
+      for v in (0, 2.5, "weekly", "null")],
+    ("scraper:\n  refetch_domains: 7\n", "scraper.refetch_domains must map each domain"),
+    *[(f"scraper:\n  refetch_domains: {{{d}: 7}}\n", "is not a domain in small letters, without www.") for d in
+      ("www.news.example", "News.example", "'https://news.example/'", "news")],
     ("domain_types: [dealer]\n", "domain_types must be a mapping"),
     ("domain_types:\n  dealer: commerce\n", "domain_types.dealer must be a mapping of group"),
     ("domain_types:\n  dealer: {groups: commerce}\n", "domain_types.dealer must be a mapping of group"),
@@ -123,6 +131,18 @@ def test_a_bad_setting_is_named_and_keeps_the_cores_value(tmp_path, text, messag
     found = problems(tmp_path, text, target)
     assert len(found) == 1 and message in found[0], found
     assert target == settings()
+
+
+def test_when_pages_are_fetched_again(tmp_path):
+    target = settings()
+    assert (target["SCRAPER"]["refetch_days"], target["SCRAPER"]["refetch_domains"]) == (None, {})   # never
+    assert not problems(tmp_path, "scraper:\n  refetch_days: 30\n  refetch_domains: {news.example: 7, "
+                                  "archive.example: never}\n", target)
+    assert target["SCRAPER"]["refetch_days"] == 30
+    assert target["SCRAPER"]["refetch_domains"] == {"news.example": 7, "archive.example": "never"}
+    for never in ("", "never", "null"):
+        assert not problems(tmp_path, f"scraper:\n  refetch_days: {never}\n", target)
+        assert config.refetch_after(target["SCRAPER"]["refetch_days"]) is None
 
 
 def test_fractions_of_a_second(tmp_path):
