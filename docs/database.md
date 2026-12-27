@@ -510,7 +510,7 @@ page_texts ─► pages (and the pages that are its aliases) ─► sources ─�
   text of the page changes nothing for the earlier citations. `quote_checks` says whether each page quote is on it.
 
 `page_context(con, f, text_id)` in `dashboard/queries/sources.py` assembles this per page text: the page, its
-versions, brands found, links to our sites (from the perspective of the filters `f`), and every source of it or of its
+versions (its own, and any of another address that one of its citations was read with), brands found, links to our sites (from the perspective of the filters `f`), and every source of it or of its
 aliases with the answer, prompt, engine, date, first URL as given, its answer quotes, and its page quotes with
 `found_at_answer` (whether each is on the text the citation was read with).
 

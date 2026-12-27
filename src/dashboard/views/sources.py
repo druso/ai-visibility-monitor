@@ -75,20 +75,21 @@ def page_detail(f, page_id):
         if len(backs):
             st.dataframe(backs, hide_index=True, width="stretch")
         dates = {v["id"]: v["fetched_at"][:10] for v in ctx["versions"]}
-        srcs["read with the text of"] = [dates.get(t, "waits for a fetch") for t in srcs["text_id"]]
+        srcs["read with the text of"] = [dates[s["text_id"]] if s["text_id"] else "waits for a fetch"
+                                         for s in ctx["sources"]]
         st.dataframe(srcs[["collected_on", "provider", "engine", "prompt_number", "prompt", "role", "linked", "rank",
                            "read with the text of"]], hide_index=True, width="stretch")
-    st.markdown("Texts this page has had" if len(ctx["versions"]) > 1 else "The page's text")
+    st.markdown("The page's texts" if len(ctx["versions"]) > 1 else "The page's text")
     st.dataframe(page_texts(ctx), hide_index=True, width="stretch")
     with st.expander("Page text"):
         st.markdown(ctx["version"]["text_md"] or "_no text extracted_")
 
 
 def page_texts(ctx):
-    """The page's texts, the latest first: when each was first fetched, its words, how many citations were read with it,
-    and which one is the current one."""
+    """The page's texts, and those of other addresses that its citations were read with, the latest first: the address,
+    when each was first fetched, its words, how many citations were read with it, and which one is the current one."""
     read = pd.Series([s["text_id"] for s in ctx["sources"] if s["role"] == "cited"], dtype=object).value_counts()
-    return pd.DataFrame([{"first fetched": v["fetched_at"][:10], "words": v["word_count"],
+    return pd.DataFrame([{"address": v["url"], "first fetched": v["fetched_at"][:10], "words": v["word_count"],
                           "citations read with it": int(read.get(v["id"], 0)),
                           "current": v["id"] == ctx["page"]["current_text_id"]} for v in reversed(ctx["versions"])])
 
