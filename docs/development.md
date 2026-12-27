@@ -594,12 +594,31 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 
 ## Loading an older export
 
-`python scripts/load_export.py <zip>` loads an export made by a release with an earlier schema (its replies in `replies`
-or in `runs` and `responses`) into an empty database: its prompts, collections, raw replies and resolved redirects, with
-their ids, read with today's parsers. Pages' texts and LLM results stay behind. It is the way on from a database whose
-schema is too old, and to test new code on old data. Use a scratch folder (`DATABASE_URL= GEO_DATA_DIR=<scratch dir>
-python scripts/load_export.py <zip>`) or an empty Postgres. An export with today's schema goes through `export.py
-restore`; that, `export` and `to-postgres`: [deployment.md](deployment.md#logs-and-backups).
+`python scripts/load_export.py <zip>` loads an export of release 0.11, the last one with the former tables (`runs`,
+`responses`, `analysis_results`), into the app's empty database; one of an earlier release is brought up to 0.11 by
+starting that release on its database. It fetches nothing and calls no provider and no LLM. For production:
+[deployment.md](deployment.md#loading-the-data-of-the-former-tables). To test new code on old data: a scratch folder
+(`DATABASE_URL= GEO_DATA_DIR=<scratch dir> python scripts/load_export.py <zip>`) or an empty Postgres.
+
+- **Kept, with its ids:** the configuration and its change log, collections, raw replies, redirects, pages with their
+  texts and the scraper's state, confirmed false matches, LLM results with their jobs, and the LLM jobs that failed for a
+  record without a result. **Made again** by today's code: answers, sources, the light analysis. **Only in the export:**
+  batches, logs, alerts and every other job, so the spending shown starts lower.
+- **Collections:** `scheduled` when they lie a whole number of intervals from the last slot, else `manual`. The setting
+  `schedule` counts from that slot, so the next collection falls where it would have.
+- **A citation's text** is the first one of its page fetched after the answer, else the last before it.
+- **LLM results** want the version they have, so none is due. Their light version is `before the run model`, and their
+  `input_hash` is of what the export says they were made from: where today's code reads something else, they are out of
+  step. A result on a page text no answer cites, or on a record that no longer names the brands it is about, is kept with a
+  mark that isn't needed, in no figure.
+- **Records that need an analysis and have none** wait for an OK, one request per analysis (editor `load_export`). The
+  pipeline is loaded paused.
+- **All or nothing:** the database is put together in a temporary SQLite file, written in one transaction, and committed
+  only when what it holds, read back, agrees with the export (each row, and each stored reply and page by its hash) and
+  nothing in it is due that wasn't. Else it ends with an error and the database is empty. One with rows is refused.
+
+An export with today's schema goes through `export.py restore`; that, `export` and `to-postgres`:
+[deployment.md](deployment.md#logs-and-backups).
 
 ## Documentation
 
