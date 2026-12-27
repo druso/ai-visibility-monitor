@@ -99,6 +99,29 @@ CREATE TABLE IF NOT EXISTS replies (
 CREATE INDEX IF NOT EXISTS ix_replies_status ON replies(status);
 CREATE INDEX IF NOT EXISTS ix_replies_answer ON replies(answer_id);
 
+-- What was asked to be made again of the past (storage/redo_requests.py): which records, by whom, how far it is, and
+-- whether the LLM work it brings (marks.waits) was approved or declined. docs/database.md, "Request".
+CREATE TABLE IF NOT EXISTS redo_requests (
+    id           INTEGER PRIMARY KEY,
+    kind         TEXT NOT NULL CHECK (kind IN ('extraction', 'light', 'llm')),
+    date_from    TEXT,                 -- answers collected on this day or later; NULL = all
+    date_to      TEXT,                 -- on this day or earlier; NULL = all
+    prompts      TEXT,                 -- JSON list of prompts.id; NULL = all (llm: those the analysis is switched on for)
+    analysis     TEXT,                 -- llm: analyses.name
+    version      TEXT,                 -- llm: the version wanted
+    editor       TEXT NOT NULL,        -- who asked
+    requested_at TEXT NOT NULL,        -- UTC ISO 8601, like the other three
+    approved_at  TEXT,                 -- the last yes to its LLM work; llm: from the start
+    declined_at  TEXT,                 -- no: what waits for it is not analysed, and its own work stops
+    done_at      TEXT,                 -- nothing left to do and nothing waiting
+    step         TEXT CHECK (step IN ('replies', 'pages', 'redirects', 'answers', 'marks')),   -- its own work: what
+                                       -- it is at (src/past.py); NULL = done
+    last_id      INTEGER NOT NULL DEFAULT 0,   -- the last record done in this step
+    counts       TEXT,                 -- JSON: what it did so far
+    agreed       INTEGER,              -- how many LLM analyses the last yes was for
+    est_cost     REAL                  -- USD, estimated for them; NULL = unknown
+);
+
 -- Google's redirects (google.com/goto) among a reply's sources, and the page each leads to: extraction adds them,
 -- collection/redirects.py looks them up. The raw reply holds only the redirect.
 CREATE TABLE IF NOT EXISTS reply_redirects (
@@ -112,6 +135,7 @@ CREATE TABLE IF NOT EXISTS reply_redirects (
     error        TEXT,                   -- of the last attempt
     cost         REAL NOT NULL DEFAULT 0,          -- USD, Oxylabs lookups
     checked_at   TEXT,
+    request_id   INTEGER REFERENCES redo_requests(id),   -- what had it looked up for a reply read before
     UNIQUE (reply_id, url)
 );
 
@@ -126,6 +150,7 @@ CREATE TABLE IF NOT EXISTS answers (
     answer_md      TEXT,
     model          TEXT,
     not_told       TEXT,                 -- JSON list of what the reply doesn't tell (extraction.model.OBJECTS)
+    request_id     INTEGER REFERENCES redo_requests(id),   -- what had the reply read again; NULL = read as it came in
     CHECK (has_answer IN (0, 1))
 );
 CREATE INDEX IF NOT EXISTS ix_answers_reply ON answers(reply_id);
@@ -140,7 +165,7 @@ CREATE TABLE IF NOT EXISTS scheduler_state (
 -- Durable (only added to by extraction and the scraper, never deleted) ------------
 
 -- One row per page cited or listed by an AI answer (organic results don't create pages). The scraper's
--- state and content hang off it, so a rebuild of sources keeps it.
+-- state and content hang off it, so a reply read again keeps it.
 CREATE TABLE IF NOT EXISTS pages (
     id          INTEGER PRIMARY KEY,
     url_key     TEXT NOT NULL UNIQUE,
@@ -179,7 +204,8 @@ CREATE TABLE IF NOT EXISTS page_texts (
     html_gz       BLOB,                  -- gzip of the HTML, or of a site method's JSON (by route); current text only
     route         TEXT NOT NULL,
     location      TEXT,                  -- Oxylabs routes: the country asked for (SCRAPER["location"]); NULL on the direct route
-    extractor_version TEXT,              -- scraping/extract.py VERSION that read the text; another = read again
+    extractor_version TEXT,              -- scraping/extract.py VERSION that read the text; another = stale
+    replaced_by   INTEGER,               -- page_texts.id of the same page read by newer rules, with another text
     UNIQUE (page_id, content_hash)
 );
 
@@ -490,7 +516,7 @@ CREATE INDEX IF NOT EXISTS ix_jobs_task_status ON jobs(task, status);
 -- export carries the logs wherever the code ran (on Railway, stdout is not kept with the data).
 CREATE TABLE IF NOT EXISTS logs (
     id           INTEGER PRIMARY KEY,
-    source       TEXT NOT NULL,         -- tick | collect | scraper | llm_analysis | rebuild
+    source       TEXT NOT NULL,         -- tick | collect | scraper | llm_analysis | redo
     started_at   TEXT NOT NULL,         -- UTC ISO 8601
     finished_at  TEXT,                  -- NULL while running, or if the process was killed
     status       TEXT NOT NULL,         -- running | ok | error
@@ -517,7 +543,7 @@ CREATE TABLE IF NOT EXISTS llm_batches (
 
 -- LLM analysis (tasks/analyse.py; definitions in analyses/<name>/, docs/llm_analysis.md) ----------
 
--- Every version of every analysis definition, loaded from analyses/<name>/ (rebuild.py analyses) or saved by the app.
+-- Every version of every analysis definition, loaded from analyses/<name>/ or saved by the app.
 -- The one made current last is the current one (current_analyses): new records want it, and its outputs count first.
 CREATE TABLE IF NOT EXISTS analyses (
     name          TEXT NOT NULL,
@@ -538,24 +564,6 @@ CREATE TABLE IF NOT EXISTS prompt_analyses (
     PRIMARY KEY (prompt_id, analysis)
 );
 
--- What was asked again for past records: which of them, by whom, what it was estimated to cost, and whether it was
--- approved. Refused: done_at without approved_at.
-CREATE TABLE IF NOT EXISTS redo_requests (
-    id           INTEGER PRIMARY KEY,
-    kind         TEXT NOT NULL CHECK (kind IN ('extraction', 'light', 'llm')),
-    date_from    TEXT,                 -- collections on or after it; NULL = all
-    date_to      TEXT,                 -- on or before it; NULL = all
-    analysis     TEXT,                 -- llm: analyses.name
-    version      TEXT,                 -- llm: the version wanted
-    scope        TEXT,                 -- which records of these collections
-    editor       TEXT NOT NULL,
-    requested_at TEXT NOT NULL,        -- UTC ISO 8601, like the two below
-    approved_at  TEXT,
-    done_at      TEXT,
-    counts       TEXT,                 -- JSON
-    est_cost     REAL                  -- USD
-);
-
 -- Which record needs which analysis, and in which version (storage/marks.py): one per analysis x answer or page text.
 -- A record no longer needed keeps its mark and its outputs, out of every figure.
 CREATE TABLE IF NOT EXISTS marks (
@@ -567,13 +575,16 @@ CREATE TABLE IF NOT EXISTS marks (
     wanted_version TEXT NOT NULL,      -- analyses.version the queue makes
     pinned_version TEXT,               -- set by hand: the version whose output counts
     request_id     INTEGER REFERENCES redo_requests(id),   -- of a past record: what asked for it
+    waits          INTEGER NOT NULL DEFAULT 0,   -- 1: nobody has said yes to it yet, on that request
     collection_id  INTEGER NOT NULL,   -- the latest collection (its id) that asked for it: only a later one asks again
     UNIQUE (analysis, answer_id),
     UNIQUE (analysis, text_id),
-    CHECK ((answer_id IS NULL) <> (text_id IS NULL))
+    CHECK ((answer_id IS NULL) <> (text_id IS NULL)),
+    CHECK (waits = 0 OR request_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS ix_marks_answer ON marks(answer_id);
 CREATE INDEX IF NOT EXISTS ix_marks_text ON marks(text_id);
+CREATE INDEX IF NOT EXISTS ix_marks_request ON marks(request_id);
 
 -- One validated reply per mark x version; the same version made again replaces it.
 CREATE TABLE IF NOT EXISTS outputs (
@@ -679,11 +690,11 @@ SELECT m.id AS mark_id, m.analysis, m.answer_id, m.text_id, m.needed, m.wanted_v
             WHEN j.status IN ('queued', 'running', 'waiting') THEN 'under way'
             WHEN j.status = 'failed' THEN 'failed'
             WHEN w.id IS NOT NULL THEN 'done'
-            WHEN r.id IS NOT NULL AND r.approved_at IS NULL AND r.done_at IS NULL THEN 'waiting for OK'
-            WHEN r.id IS NOT NULL AND r.approved_at IS NULL THEN 'declined'
+            WHEN m.waits = 1 AND r.declined_at IS NULL THEN 'waiting for OK'
+            WHEN m.waits = 1 THEN 'declined'
             ELSE 'due' END AS state,
        j.id AS job_id, j.status AS job_status, j.last_error AS reason, c.id AS output_id, c.version, c.out_of_step,
-       CASE WHEN c.version <> m.wanted_version THEN 1 ELSE 0 END AS other_version
+       CASE WHEN c.version <> m.wanted_version THEN 1 ELSE 0 END AS other_version, r.declined_at
 FROM marks m
 LEFT JOIN jobs j ON j.task = CASE WHEN m.answer_id IS NULL THEN 'analyse_page' ELSE 'analyse_answer' END
                 AND j.item_key = CAST(m.id AS TEXT) AND j.version = m.wanted_version

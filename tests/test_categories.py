@@ -63,7 +63,7 @@ def cited(con, answers=2):
         for r in ids:
             builders.source(con, r, page)
     con.commit()
-    light.rebuild(con)
+    builders.light_again(con)
     return ids
 
 
@@ -154,7 +154,7 @@ def test_a_changed_declaration_is_a_new_version_and_a_redo_applies_it(con, monke
             .replace("[bikes, frame-sets]", "[bikes, x]"))
     db.seed(con)                          # every start
     assert light.version(con) != before
-    light.rebuild(con)
+    builders.light_again(con)
     got = {r["domain"]: (r["type_group"], r["page_type"]) for r in con.execute("SELECT * FROM source_details")}
     assert got["wheels.example"] == ("shops", "social_post") and got["spokes.example"] == ("press", "product")
 
@@ -168,7 +168,7 @@ def test_stored_labels_of_an_undeclared_type_stay_and_are_named(con, monkeypatch
     capsys.readouterr()
     db.seed(con)
     assert "doesn't declare" in (out := capsys.readouterr().out) and "dealer (1)" in out
-    light.rebuild(con)
+    builders.light_again(con)
     assert ct.labels(con) == before and ct.undeclared_types(con) == {"dealer": 1}
     assert con.execute("SELECT DISTINCT domain_type, type_group, domain_role, owner FROM source_details "
                        "WHERE domain = 'wheels.example'").fetchone()[:] == ("dealer", "other", None, "third_party")

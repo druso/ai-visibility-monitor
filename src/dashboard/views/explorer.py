@@ -11,7 +11,7 @@ def render(f):
     st.title("Analysis explorer")
     all_ = c.q(qa.analyses)
     if all_.empty:
-        st.info("No analysis loaded yet (`python src/rebuild.py analyses`).")
+        st.info("No analysis loaded yet (`python src/llm_analysis.py --list`).")
         return
     cols = st.columns(3)
     name = c.analysis_select(cols[0], all_["name"].unique().tolist(), "ex_analysis")

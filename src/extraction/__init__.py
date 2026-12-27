@@ -3,7 +3,7 @@
 Parser versions are bumped by hand, next to the code they version: an engine's number in its provider's parser module
 when that parser changes (or google.py or chatgpt.py, which it uses), parsers/common.py's VERSION when shared code does
 (source(), usable(), text_fragment(), the quote rules, model.py, store.by_page()). Nothing already read changes by it:
-new replies are read with the new parser, and `python src/rebuild.py extract` reads the stored ones again. A change to
+new replies are read with the new parser, and `python src/redo.py extraction` reads the stored ones again. A change to
 url_key()'s rules bumps common/urls.py's VERSION: store.remap_pages() then brings pages.url_key to them
 (collection/reading.py, remap())."""
 from extraction import parsers

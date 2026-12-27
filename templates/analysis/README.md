@@ -119,8 +119,8 @@ after that the switches live in the database (`prompt_analyses`).
 
 ## Changing it
 
-Any change to the YAML (other than comments), the prompt or the schema is a new version, loaded on the next `rebuild.py
-analyses`, tick or `llm_analysis.py` run (or saved from the app's Configuration › Analyses). It is used for what is
+Any change to the YAML (other than comments), the prompt or the schema is a new version, loaded by the next tick or
+`llm_analysis.py` run (or saved from the app's Configuration › Analyses). It is used for what is
 collected from then on; what was analysed before keeps its outputs, so a change costs nothing by itself
 ([llm_analysis.md](../../docs/llm_analysis.md#what-runs-on-what)). A view change (`views.sql`) is not a new version.
 

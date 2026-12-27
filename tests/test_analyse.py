@@ -693,7 +693,7 @@ def item_answers(con, n, analyses=("orchard_hall",)):
 @pytest.fixture
 def sync_fake(monkeypatch):
     holder = FakeSync()
-    for name in analyse.ITEM_TASKS.values():
+    for name in marks.TASKS.values():
         monkeypatch.setitem(jobqueue.TASKS[name], "setup", lambda: holder)
     monkeypatch.setitem(config.LLM_SYNC, "rate_waits", [0])
     return holder

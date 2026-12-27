@@ -1,6 +1,7 @@
 """The page scraper without the network: SSRF guard, routes and escalation, robots.txt, extraction, what is
 stored. Run with:  .venv/bin/pytest"""
 import socket
+from collections import Counter
 from pathlib import Path
 
 import builders
@@ -756,45 +757,57 @@ def stored_with_old_reading(con):
     old = "We came for the roses and stayed for the cakes at Rosewood Gardens."
     con.execute("UPDATE page_texts SET text_md = ?, word_count = ?, content_hash = ?, extractor_version = NULL "
                 "WHERE id = ?", (old, len(old.split()), extract.content_hash(old), p["current_text_id"]))
-    light.text_changed(con, p["current_text_id"], light.load(con))
+    light.texts(con, [p["current_text_id"]], light.load(con))
+    quotes.check_quotes(con, text_ids=[p["current_text_id"]])
     con.commit()
     return p["current_text_id"]
 
 
-def version_state(con, vid):
-    v = con.execute("SELECT word_count, extractor_version FROM page_texts WHERE id = ?", (vid,)).fetchone()
-    brands = sorted(r[0] for r in con.execute("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id "
-                                              "WHERE m.text_id = ?", (vid,)))
-    found = con.execute("SELECT found FROM quote_checks WHERE text_id = ?", (vid,)).fetchone()[0]
-    words = con.execute("SELECT words FROM text_light WHERE text_id = ?", (vid,)).fetchone()[0]
-    return v["word_count"], v["extractor_version"], brands, found, words
+def read_again(con):
+    """Every stored page that other rules read, read again for a request."""
+    asker, setup = builders.request(con), light.load(con)
+    return dict(sum((fetch_page.read_again(con, i, setup, asker) for i in fetch_page.stale(con)), Counter()))
 
 
-def test_stored_pages_are_read_again_in_place(scon):
-    vid = stored_with_old_reading(scon)
-    before = version_state(scon, vid)
-    assert before[0] < 20 and before[1] is None and before[2] == ["Rosewood Gardens"] and before[3] == 0
-    assert fetch_page.reextract(scon, dry_run=True) == {"read": 1, "changed": 1, "no longer thin": 1}
-    assert version_state(scon, vid) == before   # a dry run writes nothing
-    counts = fetch_page.reextract(scon)
-    assert counts == {"read": 1, "changed": 1, "no longer thin": 1}
-    words, version, brands, found, fact_words = version_state(scon, vid)
-    assert words > 300 and version == extract.VERSION and brands == ["Orchard Hall"] and found == 1
-    assert fact_words == words
-    assert scon.execute("SELECT COUNT(*) FROM page_texts").fetchone()[0] == 1   # the same version, read again
-    assert fetch_page.reextract(scon) == {}
-    assert fetch_page.reextract(scon, everything=True) == {"read": 1}   # read again: nothing changes
+def test_a_stored_page_read_as_another_text_keeps_both(scon):
+    """The new text beside the old one, which points to it; what counts moves over: the page, its citation, the quote
+    check, and the stored page, for the next rules."""
+    old = stored_with_old_reading(scon)
+    before = dict(scon.execute("SELECT * FROM page_texts WHERE id = ?", (old,)).fetchone())
+    assert read_again(scon) == {"pages read": 1, "page texts changed": 1, "pages no longer thin": 1}
+    was, now = scon.execute("SELECT * FROM page_texts ORDER BY id").fetchall()
+    assert dict(was) == {**before, "replaced_by": now["id"], "html_gz": None}
+    assert now["word_count"] > 300 and now["extractor_version"] == extract.VERSION and now["html_gz"]
+    assert (now["fetched_at"], now["route"], now["final_url"]) == (was["fetched_at"], was["route"], was["final_url"])
+    assert scon.execute("SELECT current_text_id FROM pages WHERE status = 'ok'").fetchone()[0] == now["id"]
+    assert {r[0] for r in scon.execute("SELECT text_id FROM source_light")} == {now["id"]}
+    assert [r[0] for r in scon.execute("SELECT b.name FROM page_mentions m JOIN brands b ON b.id = m.brand_id "
+                                       "WHERE m.text_id = ?", (now["id"],))] == ["Orchard Hall"]
+    assert scon.execute("SELECT found FROM quote_checks WHERE text_id = ?", (now["id"],)).fetchone()[0] == 1
+    assert read_again(scon) == {}
 
 
-def test_a_new_reading_equal_to_an_older_version_keeps_the_text(scon):
-    vid = stored_with_old_reading(scon)
-    page_id = scon.execute("SELECT page_id FROM page_texts WHERE id = ?", (vid,)).fetchone()[0]
+def test_the_same_text_only_gets_the_newer_rules_number(scon):
+    old = stored_with_old_reading(scon)
+    read_again(scon)
+    scon.execute("UPDATE page_texts SET extractor_version = 'before' WHERE id <> ?", (old,))
+    before = builders.everything(scon, "page_texts")
+    assert read_again(scon) == {"pages read": 1}
+    assert builders.everything(scon, "page_texts") == [
+        {**r, "extractor_version": extract.VERSION} if r["id"] != old else r for r in before]
+
+
+def test_a_new_reading_equal_to_another_text_of_the_page_is_that_one(scon):
+    old = stored_with_old_reading(scon)
+    page_id = scon.execute("SELECT page_id FROM page_texts WHERE id = ?", (old,)).fetchone()[0]
     new_hash = extract.extract(SHOP, SHOP_URL)["content_hash"]
-    builders.version(scon, page_id, "The same.", fetched_at="2026-11-01", content_hash=new_hash)
-    scon.execute("UPDATE pages SET current_text_id = ? WHERE id = ?", (vid, page_id))
-    scon.commit()
-    assert fetch_page.reextract(scon) == {"read": 1, "kept (text of an older version)": 1}
-    assert version_state(scon, vid)[:2] == (13, extract.VERSION)
+    other = builders.version(scon, page_id, "The same.", fetched_at="2026-11-01", content_hash=new_hash,
+                             extractor_version=extract.VERSION)
+    scon.execute("UPDATE pages SET current_text_id = ? WHERE id = ?", (old, page_id))
+    assert read_again(scon)["page texts changed"] == 1
+    assert [tuple(r) for r in scon.execute("SELECT id, replaced_by FROM page_texts ORDER BY id")] == [
+        (old, other), (other, None)]
+    assert scon.execute("SELECT current_text_id FROM pages WHERE id = ?", (page_id,)).fetchone()[0] == other
 
 
 def test_thin_pages_are_listed_for_the_pipeline_page(scon):
@@ -802,5 +815,5 @@ def test_thin_pages_are_listed_for_the_pipeline_page(scon):
     stored_with_old_reading(scon)
     thin = ops.thin_pages(scon)
     assert list(thin["url"]) == [SHOP_URL] and thin["words"][0] == 13 and thin["answers"][0] == 1
-    fetch_page.reextract(scon)
+    read_again(scon)
     assert ops.thin_pages(scon).empty

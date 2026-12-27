@@ -7,8 +7,6 @@ from datetime import datetime, timezone
 import config
 from storage import config_tables, schedule
 
-ITEM_TASKS = {"answer": "analyse_answer", "page": "analyse_page"}   # the LLM tasks, by the item they analyse
-
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")

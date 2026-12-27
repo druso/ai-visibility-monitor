@@ -12,7 +12,7 @@ import requests
 
 import collect
 import config
-import rebuild
+import redo
 import tick
 from analysis import light
 from collection import reading, replies
@@ -260,7 +260,7 @@ def test_a_reply_the_parser_crashes_on_is_kept_and_read_once_it_is_fixed(con, ox
     work(con)
     assert oxy.sent.count("chatgpt") == 1                          # never bought again
     monkeypatch.setattr(parsers, "parse", real)
-    assert reading.read_again(con) == {"read": 1}
+    assert builders.read_again(con, everything=False) == {"read": 1}
     assert state(con, collection_id, "chatgpt") == ("read", None)
 
 
@@ -446,11 +446,11 @@ def stored(con, *engines, day=2, **more):
 def light_fails():
     real = light.answers
 
-    def broken(con, answer_ids, setup, new=False):
+    def broken(con, answer_ids, setup, **more):
         if one(con, "SELECT r.engine FROM answers a JOIN replies r ON r.id = a.reply_id WHERE a.id = ?",
                answer_ids[0]) == "gemini":
             raise RuntimeError("deadlock detected")
-        real(con, answer_ids, setup, new)
+        real(con, answer_ids, setup, **more)
     with pytest.MonkeyPatch.context() as m:
         m.setattr(light, "answers", broken)
         yield m
@@ -508,7 +508,7 @@ def test_the_next_collection_is_the_last_try(con, oxy, light_fails, fixed):
     assert ended(con, collection_id) and state(con, collection_id, "gemini") == (
         ("read", None) if fixed else ("unreadable", "RuntimeError: deadlock detected"))
     light_fails.undo()
-    assert reading.read_again(con) == ({} if fixed else {"read": 1})
+    assert builders.read_again(con, everything=False) == ({} if fixed else {"read": 1})
 
 
 def test_reading_again_with_an_error_leaves_the_earlier_answer(con, light_fails):
@@ -521,7 +521,7 @@ def test_reading_again_with_an_error_leaves_the_earlier_answer(con, light_fails)
     with pytest.MonkeyPatch.context() as m:
         m.setattr(light, "answers", lambda *a: 1 / 0)
         m.setattr(reading, "parser_version", lambda *a: "newer")
-        assert reading.read_again(con) == {"not read": 1, "unreadable": 1}
+        assert builders.read_again(con, everything=False) == {"not read": 1, "unreadable": 1}
     assert [tuple(r) for r in con.execute("SELECT id, status, answer_id, error FROM replies ORDER BY id")] == before
     assert counts(con) == rows
 
@@ -610,20 +610,23 @@ def test_resume_goes_on_with_what_is_under_way(con, oxy, monkeypatch, capsys):
 
 
 def test_by_hand_a_reply_not_read_is_an_error_too(con, oxy, light_fails, monkeypatch, capsys):
-    """For collect.py, and for rebuild.py extract, which leaves the answer it had."""
+    """For collect.py, and for redo.py extraction, which leaves the answer it had."""
     stored(con, "gemini")
     with pytest.raises(SystemExit, match="1 stored replies met an error"):
         run_cli(con, monkeypatch, "--resume")
     light_fails.undo()
     run_cli(con, monkeypatch, "--resume")
     assert ended(con, 1)
+    con.execute("UPDATE answers SET parser_version = 'before'")
     con.commit()
-    monkeypatch.setattr(sys, "argv", ["rebuild.py", "extract", "--all"])
-    rebuild.main()
-    monkeypatch.setattr(light, "answers", lambda *a: 1 / 0)
+    monkeypatch.setattr(sys, "argv", ["redo.py", "extraction"])
+    redo.main()
+    monkeypatch.setattr(light, "answers", lambda *a, **k: 1 / 0)
+    con.execute("UPDATE answers SET parser_version = 'before'")
+    con.commit()
     with pytest.raises(SystemExit, match="keep the answer they had"):
-        rebuild.main()
-    assert "Stored replies: not read 1" in capsys.readouterr().out
+        redo.main()
+    assert "not read 1" in capsys.readouterr().out
     assert one(con, "SELECT COUNT(*) FROM answers") == 2
     assert one(con, "SELECT answer_id FROM replies") == one(con, "SELECT MAX(id) FROM answers")
 

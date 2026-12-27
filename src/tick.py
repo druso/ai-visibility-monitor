@@ -3,8 +3,8 @@
 On Railway it runs as its own cron service, every 15 minutes (`python src/tick.py`); Railway skips a scheduled run while the
 previous one is still going, so a tick must exit. Every tick first records a heartbeat (scheduler_state
 `tick_heartbeat`: time, core version, commit, database, which keys it sees), which the dashboard's Pipeline page shows;
-while the pipeline is paused (setting `scheduler`, started and paused on that page) it then only loads the analyses'
-definitions. A running tick:
+while the pipeline is paused (setting `scheduler`, started and paused on that page) it then loads the analyses'
+definitions and does what steps 6 and 7 do without spending. A running tick:
 1. loads the analyses' definitions, so what it reads is marked for their versions (storage/marks.py);
 2. reads the replies stored and not read yet (a tick killed in between: collection/reading.py);
 3. opens a collection (collection/replies.py) for every provider with a key whose slot is due (storage/schedule.py): the
@@ -18,10 +18,13 @@ definitions. A running tick:
 6. brings the pages' keys to url_key()'s rules when a deploy changed them (collection/reading.remap(); while the
    pipeline is paused too: it calls nothing outside the database). A changed brand, label or rule touches no past
    record: it reads what arrives from then on (analysis/light.py);
-7. queues each task's new items and works the queue until TICK["time_budget_s"] is up (jobqueue.py); the LLM
+7. works on what someone asked again of the past (src/past.py) for up to TICK["requests_s"], never into the next
+   collection's time; the next tick goes on where it stopped. Extraction and light analysis run while the pipeline is
+   paused too. The LLM analyses they bring wait for a yes (storage/redo_requests.py);
+8. queues each task's new items and works the queue until TICK["time_budget_s"] is up (jobqueue.py); the LLM
    tasks come first, and their sync work (a pool of parallel calls) gets at most TICK["llm_sync_s"] each, so
    fetch_page keeps its share of the time;
-8. while LLM batches are out on Azure or sync LLM jobs are queued, stays to keep them moving (drain_llm()): each
+9. while LLM batches are out on Azure or sync LLM jobs are queued, stays to keep them moving (drain_llm()): each
    round runs the sync jobs until the next batch check is due (TICK["llm_poll_s"]), then collects the finished
    batches and submits the next queued jobs, until nothing is waiting or can run, TICK["llm_drain_s"] is up or the
    next collection is due. Azure's enqueued-token limit lets only ~200K tokens be in batches at once, and a batch takes
@@ -47,9 +50,10 @@ import config
 import connectors
 from collection import reading, redirects, replies
 from extraction.store import write_coverage
-from storage import alerts, config_tables, db, health, logs, schedule, spend
+from storage import alerts, config_tables, db, health, logs, marks, redo_requests, schedule, spend
 from storage.lock import tick_lock
 import jobqueue
+import past
 import tasks  # noqa: F401  (registers the queue tasks)
 from tasks import analyse
 
@@ -128,6 +132,9 @@ def tick(con, dry_run):
         if counts := reading.remap(con):
             summary.append("pages' keys (" + ", ".join(f"{k} {v}" for k, v in counts.items()) + ")")
         con.commit()
+    if not dry_run:
+        until, room = time.time() + config.TICK["requests_s"], schedule.ends_wait(turns)
+        summary += work_past(con, min(until, room.timestamp()) if room else until, redo_requests.KINDS)
     for name in jobqueue.TASKS:
         # A task that crashes (a bug, a value the database refuses) must not stop the tasks after it: its work is
         # rolled back, the traceback printed, and the tick goes on; main() then ends the run as an error.
@@ -137,7 +144,7 @@ def tick(con, dry_run):
             if dry_run:
                 continue
             counts = jobqueue.work(con, name, deadline=deadline,
-                                   sync_s=config.TICK["llm_sync_s"] if name in analyse.ITEM_TASKS.values() else None)
+                                   sync_s=config.TICK["llm_sync_s"] if name in marks.TASKS.values() else None)
         except Exception as e:
             con.rollback()
             traceback.print_exc()
@@ -154,10 +161,22 @@ def tick(con, dry_run):
         drained = drain_llm(con, until)
         if drained:
             summary.append(drained)
+        redo_requests.close(con)
         if rejected := alerts.rejected_keys(con):   # last: the queue work above meets Azure's
             summary.append(", ".join(f"{p} {v.get('reason', 'key rejected')} (since {v['since'][:16]})"
                                      for p, v in rejected.items()))
     return "; ".join(summary) or "nothing to do"
+
+
+def work_past(con, until, kinds):
+    """Step 7: the work of the requests about the past, of these kinds, until then. Returns summary lines."""
+    try:
+        return past.work(con, until, kinds)
+    except Exception as e:   # like a queue task: the tick goes on, ends as an error, and the next one tries again
+        con.rollback()
+        traceback.print_exc()
+        FAILED.append("requests")
+        return [f"requests: ERROR {type(e).__name__}: {str(e)[:200]}"]
 
 
 def waiting_batches(con, tasks):
@@ -190,12 +209,12 @@ def add_counts(totals, counts):
 
 
 def drain_llm(con, until, sleep=time.sleep):
-    """Step 8: while LLM batches are out or sync LLM jobs are queued, work the LLM tasks in rounds, up to `until` (a
+    """Step 9: while LLM batches are out or sync LLM jobs are queued, work the LLM tasks in rounds, up to `until` (a
     time.time()). A round with sync work runs it until the next batch check is due (TICK["llm_poll_s"] from the round's
     start), then polls and submits; a round with only batches out waits TICK["llm_poll_s"] first. After a round that
     moved no job on (WORKED) the next one waits too, or, with no batch out, the drain ends. Skips a task that failed
     earlier in this tick. Returns a summary line, or ''."""
-    tasks = [t for t in analyse.ITEM_TASKS.values() if t in jobqueue.TASKS and t not in FAILED]
+    tasks = [t for t in marks.TASKS.values() if t in jobqueue.TASKS and t not in FAILED]
 
     def left():
         return (waiting_batches(con, tasks), queued_sync(con, tasks)) if tasks else (0, 0)
@@ -256,6 +275,23 @@ def heartbeat(con, enabled):
     con.commit()
 
 
+def while_paused(con):
+    """What a paused tick still does, since it spends nothing: the costs of a new price, the pages' keys after a deploy
+    changed their rules, and what was asked again of the past, but for LLM analyses. Returns the summary."""
+    FAILED.clear()
+    print(f"Costs added to {spend.fill(con)} rows.")
+    if reading.remap_due(con):
+        counts = reading.remap(con)
+        con.commit()
+        print("Pages' keys: " + (", ".join(f"{k} {v}" for k, v in counts.items()) or "none moved") + ".")
+    lines = work_past(con, time.time() + config.TICK["requests_s"], past.FREE)
+    summary = "; ".join(["paused", *lines])
+    print(f"Paused: {'; '.join(lines) or 'nothing asked of the past'}.")
+    if FAILED:
+        raise SystemExit(summary)
+    return summary
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--force", action="store_true", help="run even while the pipeline is paused")
@@ -278,17 +314,11 @@ def main():
         if paused:
             print("Paused (start the pipeline on the dashboard's Pipeline page): no collection or queue work.")
             analyse.load_definitions(con)
-        if paused and not (reading.remap_due(con) or spend.due(con)):
-            con.close()
-            return
-        if paused:   # a deploy changed a rule or a price: past data brought up to date, which spends nothing
-            with logs.capture("rebuild"):
-                print("Paused: bringing past data up to date after a code change.")
-                print(f"Costs added to {spend.fill(con)} rows.")
-                if reading.remap_due(con):
-                    counts = reading.remap(con)
-                    con.commit()
-                    print("Pages' keys: " + (", ".join(f"{k} {v}" for k, v in counts.items()) or "none moved") + ".")
+        if paused:
+            if reading.remap_due(con) or spend.due(con) or redo_requests.next_one(con, past.FREE):
+                con.commit()
+                with logs.capture("tick") as log:
+                    log.summary = while_paused(con)
             con.close()
             return
         if args.dry_run:

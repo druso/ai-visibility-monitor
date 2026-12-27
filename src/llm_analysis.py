@@ -49,7 +49,7 @@ from connectors import azure_openai
 from llm import definitions
 from tasks import analyse, evaluate, llm
 
-TASKS = list(analyse.ITEM_TASKS.values())
+TASKS = list(marks.TASKS.values())
 
 
 def print_status(con):
@@ -89,21 +89,6 @@ def print_list(con):
     for name, n in con.execute("SELECT analysis, COUNT(*) FROM prompt_analyses GROUP BY 1"):
         if name not in known:
             print(f"Warning: {n} prompts have `{name}` switched on, but there is no such analysis.")
-
-
-def prompt_ids(con, spec):
-    """Prompt ids from `all` or numbers and ranges (`1-25,48`), by prompts.number; active prompts only."""
-    rows = con.execute("SELECT id, number FROM prompts WHERE active = 1").fetchall()
-    if spec == "all":
-        return [r["id"] for r in rows]
-    wanted = set()
-    for part in spec.split(","):
-        a, _, b = part.strip().partition("-")
-        wanted |= set(range(int(a), int(b or a) + 1))
-    by_number = {r["number"]: r["id"] for r in rows}
-    if missing := sorted(wanted - set(by_number)):
-        raise SystemExit(f"No active prompts numbered {missing}.")
-    return [by_number[n] for n in sorted(wanted)]
 
 
 def retry(con, d, keys, editor, dry_run):
@@ -249,8 +234,11 @@ def main():
     if args.switch:
         if not args.prompts:
             sys.exit("--switch needs --prompts (`all` or numbers, e.g. 1-25,48).")
-        n = config_tables.switch_analysis(con, args.editor, d["name"], prompt_ids(con, args.prompts),
-                                          args.switch == "on")
+        try:
+            prompts = config_tables.prompt_ids(con, args.prompts)
+        except config_tables.ConfigError as e:
+            sys.exit(f"Nothing switched: {e}.")
+        n = config_tables.switch_analysis(con, args.editor, d["name"], prompts, args.switch == "on")
         return print(f"{d['name']} switched {args.switch} for {n} prompts, for what is collected from now on.")
 
     if not args.dry_run:

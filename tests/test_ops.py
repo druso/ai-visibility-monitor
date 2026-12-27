@@ -52,7 +52,7 @@ def test_capture_keeps_the_output_and_the_outcome(con, capsys):
             print("before")
             raise RuntimeError("boom")
     with pytest.raises(SystemExit):
-        with logs.capture("rebuild"):
+        with logs.capture("redo"):
             sys.exit("Bad analysis")
     ok, err, exited = rows(con)
     assert (ok["status"], ok["summary"], ok["finished_at"] is not None) == ("ok", "1 run", True)
@@ -72,14 +72,14 @@ def test_a_paused_tick_records_its_heartbeat_and_does_nothing(con, monkeypatch, 
     monkeypatch.setattr(sys, "argv", ["tick.py"])
     monkeypatch.setenv("oxylab_key", "x")
     monkeypatch.setattr(tick, "tick", lambda *a: pytest.fail("a paused tick must not run"))
-    tick.main()   # a fresh database: the code version was never recorded, so it re-derives (spends nothing)
+    tick.main()   # a fresh database: the code version was never recorded, so it loads the definitions
     assert "Paused" in capsys.readouterr().out
     beat = config_tables.heartbeat(con)
     assert beat["database"] == db.location() and beat["keys"]["oxylabs"] and beat["enabled"] is False
-    assert [r["source"] for r in rows(con)] == ["rebuild"]
+    assert [r["source"] for r in rows(con)] == ["tick"]
     tick.main()
     assert "Paused" in capsys.readouterr().out
-    assert [r["source"] for r in rows(con)] == ["rebuild"]   # nothing else logged while paused
+    assert [r["source"] for r in rows(con)] == ["tick"]   # nothing else logged while paused
 
 
 def test_a_paused_tick_loads_the_definitions_and_queues_nothing(con, monkeypatch, capsys, tmp_path):

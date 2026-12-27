@@ -23,7 +23,7 @@ from storage import db, export
 
 def restore(zip_path):
     """Restore an export locally (storage.export.restore_file). Its answers and their light analysis stay as they are
-    (`rebuild.py extract` reads the replies again, `rebuild.py light` makes the light analysis again)."""
+    (`redo.py extraction` reads the replies again, `redo.py light` makes the light analysis again)."""
     n_logs = export.restore_file(zip_path)
     con = db.connect()
     db.seed(con)

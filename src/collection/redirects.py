@@ -3,7 +3,9 @@
 Oxylabs returns AI Mode's sources as these redirects. The token holds no readable URL, so each one takes a request;
 extraction stays offline: store.extract() records a reply's redirects in `reply_redirects` as `pending` and the reply
 waits; resolve() looks them up, then has the reply read (collection/reading.py), once. The tick calls it after
-collection; the redirects that a new parser finds in stored replies are looked up the same way.
+collection; the redirects that a new parser finds in stored replies are looked up the same way, and so are those tried
+again by hand (storage/retries.py). A reply that has an answer keeps it meanwhile, and is read for the request that had
+them looked up (reply_redirects.request_id).
 
 Two routes: a direct GET that reads only the Location header (the page itself is the scraper's job), and Oxylabs' page
 endpoint, at most SCRAPER["max_oxylabs_per_run"] per call of resolve(). Oxylabs loads the target page, so it fails
@@ -27,7 +29,7 @@ from analysis import light
 from collection import reading
 from common.urls import domain
 from connectors import oxylabs, retry, web
-from extraction import store
+from extraction import parser_version, store
 from storage import alerts
 from storage.health import FORBIDDEN
 
@@ -104,7 +106,7 @@ def resolve(con, seconds=None, direct=None):
     """Look up the pending redirects, newest replies first, for up to `seconds` (None: all of them; 0: none), and
     read each reply as soon as its own are done. Commits per reply. Returns counts."""
     rows = con.execute(
-        "SELECT x.id, x.reply_id, x.url, x.attempts, r.engine, r.collection_id, c.provider, "
+        "SELECT x.id, x.reply_id, x.url, x.attempts, x.request_id, r.engine, r.collection_id, c.provider, "
         "CASE WHEN c.ended_at IS NULL AND c.id NOT IN (SELECT MAX(id) FROM collections GROUP BY provider) "
         "THEN 1 ELSE 0 END AS late FROM reply_redirects x "
         "JOIN replies r ON r.id = x.reply_id JOIN collections c ON c.id = r.collection_id "
@@ -142,7 +144,7 @@ def resolve(con, seconds=None, direct=None):
             counts["to retry" if status == "pending" else status] += 1
             left += status == "pending"
         if not left and len(looked_up) == len(group):
-            counts["not read"] += reading.read(con, {**group[0], "id": reply_id}, setup) == "not read"
+            counts["not read"] += _read(con, {**group[0], "id": reply_id}, setup, _request(group)) == "not read"
         con.commit()
     if refused and (late := sorted({r["collection_id"] for r in rows if r["late"]})):
         give_up(con, "not looked up: no route could be used, and the next collection has started", late)
@@ -154,6 +156,30 @@ def resolve(con, seconds=None, direct=None):
     return counts
 
 
+def _request(redirects):
+    """The request a reply's redirects are looked up for, if any: the latest."""
+    return max((r["request_id"] for r in redirects if r["request_id"]), default=None)
+
+
+def _read(con, reply, setup, request, last=False):
+    """Read a reply whose redirects are done. One that today's parser has read already is read again only if a redirect
+    looked up for the request found its page: nothing else can differ. After an error the redirects are `failed`, so
+    that they can be tried again."""
+    if request is None:
+        return reading.read(con, reply, setup, last)
+    had = con.execute("SELECT a.parser_version FROM replies r JOIN answers a ON a.id = r.answer_id WHERE r.id = ?",
+                      (reply["id"],)).fetchone()
+    if had and had[0] == parser_version(reply["provider"], reply["engine"]) and not con.execute(
+            "SELECT 1 FROM reply_redirects WHERE reply_id = ? AND request_id = ? AND status = 'resolved'",
+            (reply["id"], request)).fetchone():
+        return "nothing new"
+    if (state := reading.read(con, reply, setup, last, request)) == "not read":
+        con.execute("UPDATE reply_redirects SET status = 'failed', target = NULL, error = ? "
+                    "WHERE reply_id = ? AND request_id = ? AND status = 'resolved'",
+                    ("found, but its reply met an error when it was read again", reply["id"], request))
+    return state
+
+
 def give_up(con, why, collection_ids=None, last=False):
     """Stop waiting for the pending redirects (of these collections; None: all) and read their replies without them
     (last: reading.read()'s). The caller commits."""
@@ -161,12 +187,13 @@ def give_up(con, why, collection_ids=None, last=False):
     if collection_ids is not None:
         where += f" AND r.collection_id IN ({','.join('?' * len(collection_ids))})"
         args = list(collection_ids)
-    replies = con.execute("SELECT DISTINCT r.id, r.engine, c.provider FROM reply_redirects x "
+    replies = con.execute("SELECT r.id, r.engine, c.provider, MAX(x.request_id) AS request_id FROM reply_redirects x "
                           "JOIN replies r ON r.id = x.reply_id JOIN collections c ON c.id = r.collection_id "
-                          f"WHERE {where} ORDER BY r.id", args).fetchall() if collection_ids != [] else []
+                          f"WHERE {where} GROUP BY r.id, r.engine, c.provider ORDER BY r.id", args).fetchall() \
+        if collection_ids != [] else []
     setup = light.load(con) if replies else None
     for r in replies:
         con.execute("UPDATE reply_redirects SET status = 'given_up', error = ?, checked_at = ? "
                     "WHERE reply_id = ? AND status = 'pending'", (why, _now(), r["id"]))
-        reading.read(con, r, setup, last)
+        _read(con, r, setup, r["request_id"], last)
     return len(replies)

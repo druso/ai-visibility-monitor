@@ -15,7 +15,6 @@ import json
 
 from llm import checks, definitions, flatten, templates
 from storage import config_tables, db, false_matches, marks
-from storage.retries import ITEM_TASKS
 from tasks import llm
 
 LIGHT = {"answer": "answer_light WHERE answer_id", "page": "text_light WHERE text_id"}
@@ -125,7 +124,7 @@ def store(con, job, data, req, model):
 # ---- Registration ------------------------------------------------------------------------------------------------
 
 def _register(item_type):
-    name, column = ITEM_TASKS[item_type], marks.COLUMN[item_type]
+    name, column = marks.TASKS[item_type], marks.COLUMN[item_type]
 
     def versions(con):
         return [r[0] for r in con.execute("SELECT DISTINCT version FROM jobs WHERE task = ? AND status = 'queued' "
@@ -160,5 +159,5 @@ def _register(item_type):
                         "AND m.wanted_version = jobs.version), 0) = 1")
 
 
-for _t in ITEM_TASKS:
+for _t in marks.TASKS:
     _register(_t)

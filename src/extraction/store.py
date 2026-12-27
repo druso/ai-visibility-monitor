@@ -90,15 +90,16 @@ def is_page(url):
     return bool(url) and not google.is_redirect(url) and bool(common.usable([common.source(url, common.UNKNOWN)]))
 
 
-def _follow_redirects(con, reply_id, answer):
+def _follow_redirects(con, reply_id, answer, request):
     """The answer with Google's redirects swapped for the pages they lead to; None while one is still to be looked up
-    (collection/redirects.py). New ones are recorded as pending. One that found no page leaves its source out; when
+    (collection/redirects.py). New ones are recorded as pending, for the request if there is one. One that found no
+    page leaves its source out; when
     every page the reply cites is such a redirect, the reply doesn't tell which pages it cites."""
     redirects = dict.fromkeys(x.url for x in answer.sources if google.is_redirect(x.url))
     if not redirects:
         return answer
-    con.executemany("INSERT INTO reply_redirects (reply_id, url) VALUES (?,?) ON CONFLICT (reply_id, url) DO NOTHING",
-                    [(reply_id, u) for u in redirects])
+    con.executemany("INSERT INTO reply_redirects (reply_id, url, request_id) VALUES (?,?,?) "
+                    "ON CONFLICT (reply_id, url) DO NOTHING", [(reply_id, u, request) for u in redirects])
     found = {r["url"]: r for r in con.execute("SELECT url, target, status FROM reply_redirects WHERE reply_id = ?",
                                               (reply_id,)) if r["url"] in redirects}
     if any(r["status"] == "pending" for r in found.values()):
@@ -109,21 +110,22 @@ def _follow_redirects(con, reply_id, answer):
                    not_told=[*answer.not_told, CITED] if lost and CITED not in answer.not_told else answer.not_told)
 
 
-def extract(con, reply_id, engine, provider, raw):
+def extract(con, reply_id, engine, provider, raw, request=None):
     """Read one stored reply and write what it holds as a new answer, the one that counts from now on: text, sources
     (one per page) and their quotes, organic results, products and offers, ads, places, search queries, what the reply
     doesn't tell, and any new page. An answer read from it before stays as it is. Returns the new answer's id, or None
     while redirects are still to be looked up: nothing is then written but those redirects. Raises Unreadable when the
-    reply can't be read (extraction.read()). The caller commits."""
-    answer = _follow_redirects(con, reply_id, read(provider, engine, raw))
+    reply can't be read (extraction.read()). request: the one the reply is read again for (redo_requests.id). The caller
+    commits."""
+    answer = _follow_redirects(con, reply_id, read(provider, engine, raw), request)
     if answer is None:
         return None
     ext, used = asdict(answer), by_page(answer.sources)
     answer_id = con.execute(
-        "INSERT INTO answers (reply_id, parser_version, extracted_at, has_answer, answer_md, model, not_told) "
-        "VALUES (?,?,?,?,?,?,?) RETURNING id",
+        "INSERT INTO answers (reply_id, parser_version, extracted_at, has_answer, answer_md, model, not_told, request_id) "
+        "VALUES (?,?,?,?,?,?,?,?) RETURNING id",
         (reply_id, parser_version(provider, engine), datetime.now(timezone.utc).isoformat(timespec="seconds"),
-         int(answer.has_answer), ext["answer_md"], ext["model"], json.dumps(ext["not_told"]))).fetchone()[0]
+         int(answer.has_answer), ext["answer_md"], ext["model"], json.dumps(ext["not_told"]), request)).fetchone()[0]
     con.execute("UPDATE replies SET status = 'read', error = NULL, answer_id = ? WHERE id = ?", (answer_id, reply_id))
     if ext["answer_md"] and not isinstance(con, db.PgConnection):   # Postgres's search index follows answers.answer_md
         con.execute("INSERT INTO answers_fts (answer_md, answer_id) VALUES (?,?)", (ext["answer_md"], answer_id))

@@ -443,7 +443,7 @@ def test_the_wait_for_batches_ends_in_time_for_the_next_slot(world, monkeypatch)
     """Batches out for ever: each slot is still opened by the tick of its hour, also after a tick that came late."""
     monkeypatch.setattr(tick, "waiting_batches", lambda con, tasks: 1)
     monkeypatch.setattr(tick, "queued_sync", lambda con, tasks: 0)
-    monkeypatch.setattr(tick.jobqueue, "TASKS", {name: {} for name in tick.analyse.ITEM_TASKS.values()})
+    monkeypatch.setattr(tick.jobqueue, "TASKS", {name: {} for name in tick.marks.TASKS.values()})
     monkeypatch.setattr(tick.jobqueue, "sweep", lambda con, name, **kw: 0)
     monkeypatch.setattr(tick.jobqueue, "work", lambda con, name, **kw: {})
     world.rhythm("1 hour")
