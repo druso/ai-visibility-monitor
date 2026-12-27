@@ -54,7 +54,7 @@ from storage import alerts, config_tables, db, health, logs, marks, redo_request
 from storage.lock import tick_lock
 import jobqueue
 import past
-import tasks  # noqa: F401  (registers the queue tasks)
+import tasks  # (registers the queue tasks)
 from tasks import analyse
 
 FAILED = []           # queue tasks that crashed in this tick (tick() carries on with the others)
@@ -151,9 +151,10 @@ def tick(con, dry_run):
             FAILED.append(name)
             summary.append(f"{name}: ERROR {type(e).__name__}: {str(e)[:200]}")
             continue
+        again = tasks.fetch_page.fetched_again(counts)
         line = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
         print(f"[{name}] {line or 'nothing to do'}")
-        summary.append(f"{name}: {n} queued" + (f", {line}" if line else ""))
+        summary.append(f"{name}: {n} queued" + (f", {line}" if line else "") + (f"; {again}" if again else ""))
     if not dry_run:
         until = time.time() + config.TICK["llm_drain_s"]
         if room := schedule.ends_wait(turns):

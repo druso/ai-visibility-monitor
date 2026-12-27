@@ -3,9 +3,9 @@
 Queue task `fetch_page` (jobqueue.py, worked by tick.py): one job per page and due date. The scrape list is the
 `pages` cited (not only listed) by answers collected on or after SCRAPER["since"],
 minus aliases; a page is due when new, when made due by hand (--refetch, --refetch-page, --retry-skipped), when a
-failed or blocked fetch's retry is due, or when an earlier run had no Oxylabs requests left for it (there is no
-scheduled refetch). Each claimed group is fetched in parallel
-(SCRAPER["workers"]), then stored.
+failed or blocked fetch's retry is due, when an earlier run had no Oxylabs requests left for it, or when a new
+collection cites it and its text is as old as SCRAPER["refetch_days"] and ["refetch_domains"] say (by default never).
+Each claimed group is fetched in parallel (SCRAPER["workers"]), then stored.
 
 A video or thread its site's method reads (scraping/sites.py) goes to that method, once whatever the number of its
 addresses. Any other page: skip rules (social hosts, PDFs and other files) -> robots.txt (SCRAPER["obey_robots"]) ->
@@ -27,8 +27,8 @@ on the page and retried by the sweep (SCRAPER["retry_after_days"]); they never r
     python src/scraper.py --retry-skipped       # make them due now and fetch
     python src/scraper.py --versions 740        # a page's versions and how each differs from the one before
 
-A fetched page is done: nothing refetches it on a schedule. Refetch by hand, then compare with --versions; a new
-version becomes the page's current one and is analysed by the LLM analyses like any new version.
+A new version becomes the page's current one and is analysed by the LLM analyses like any new version; --versions
+compares them.
     python src/scraper.py --status
 """
 import argparse
@@ -44,7 +44,7 @@ from scraping.fetch import Context, cfg, fetch_page
 from common import urls
 from common.brands import brand_mentions, load_brands
 from scraping import diff, sites
-from tasks.fetch_page import TASK, oxylabs_allowance, refetch, register, retry_skipped, scrape_list
+from tasks.fetch_page import TASK, fetched_again, oxylabs_allowance, refetch, register, retry_skipped, scrape_list
 
 
 # ---- CLI ---------------------------------------------------------------------------------------------------------
@@ -192,7 +192,10 @@ def main():
         print(f"[{TASK}] {n} new pages{' would be' if args.dry_run else ''} queued; {waiting} jobs queued.")
         if not args.dry_run:
             counts = jobqueue.work(con, TASK, limit=args.limit)
+            again = fetched_again(counts)
             print(f"[{TASK}] " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "nothing to do"))
+            if again:
+                print(f"[{TASK}] {again}")
             print_status(con)
 
 

@@ -42,11 +42,13 @@ def mix(con, f, roles=("cited",)):
 
 
 def fetched(con, f):
-    """{'pages': pages cited in the window, each under its main address, 'fetched': of them with a fetched version}."""
+    """{'pages': pages cited in the window, each under its main address, 'fetched': of them with a text that a citation
+    of the window was read with}."""
     sql, params = m.base_sql(f, 0)
     row = con.execute(
-        "SELECT COUNT(DISTINCT t.id), COUNT(DISTINCT CASE WHEN t.current_text_id IS NOT NULL THEN t.id END) "
-        "FROM sources s JOIN pages p ON p.id = s.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
+        "SELECT COUNT(DISTINCT t.id), COUNT(DISTINCT CASE WHEN l.text_id IS NOT NULL THEN t.id END) "
+        "FROM sources s JOIN source_light l ON l.source_id = s.id "
+        "JOIN pages p ON p.id = s.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
         f"WHERE s.role = 'cited' AND s.answer_id IN (SELECT answer_id FROM ({sql}) b)",
         params).fetchone()
     return {"pages": row[0], "fetched": row[1]}

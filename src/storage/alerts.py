@@ -14,8 +14,8 @@ TASK = "key_rejected"
 NOT_REACHABLE = "not reachable"
 NO_ROOM = "no room"
 LINKS = "links_refused"
-# Refused for this long, the work as old as that is given up: Azure's (tasks/llm.py), and the redirects looked up for a
-# request (collection/redirects.py).
+# Refused for this long, the work as old as that is given up: Azure's (tasks/llm.py), the pages that need Oxylabs
+# (tasks/fetch_page.py), and the redirects looked up for a request (collection/redirects.py).
 GIVE_UP_AFTER = timedelta(days=7)
 
 
