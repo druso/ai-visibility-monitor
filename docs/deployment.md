@@ -108,15 +108,17 @@ itself for a moment, so on Postgres:
 Release 0.11 is the last one with the former tables. An instance goes on from it on a new database, with everything it
 collected, its LLM results included. What is loaded and how: [development.md](development.md#loading-an-older-export).
 
-1. Pause the pipeline and let the running tick end, with the LLM batches it waits for: an analysis still under way isn't
-   in the export, and waits for an OK afterwards.
+1. Wait until the last collection has ended (no reply queued or pending) and the LLM batches are in, then pause the
+   pipeline and let the running tick end. A paused 0.11 asks for no reply any more: one still pending, though paid for,
+   is loaded as failed. An analysis still under way isn't in the export, and waits for an OK afterwards.
 2. From a checkout of 0.11: `DATABASE_URL=<old url> python src/export.py export <zip>`.
 3. Make a new, empty Postgres. Start nothing on it: a service fills its configuration tables, and the load then refuses
    it.
 4. From a checkout of the new release, with the instance's configuration:
    `GEO_CONFIG_DIR=<instance>/config DATABASE_URL=<new url> python scripts/load_export.py <zip>`. It takes a few minutes,
    prints what the export holds beside what the database holds, and ends with `Loaded into …`. With `NOT LOADED`, or cut
-   short, the database is left empty: run it again once the reason is gone.
+   short, the database is left empty: run it again once the reason is gone. A load that is killed leaves its unpacked
+   files (`geo.db`, `new.db`) in a `tmp…` folder of the system's temporary folder: delete that by hand.
 5. Create the MCP roles ([mcp.md](mcp.md#the-database-roles)), point `DATABASE_URL` of every service at the new database
    and deploy the new release.
 6. On the Pipeline page, look at the requests that wait for an OK and what they cost, then start the pipeline. The next
