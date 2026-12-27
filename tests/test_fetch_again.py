@@ -815,3 +815,24 @@ def test_a_page_that_moved_shows_the_texts_of_its_earlier_address(con, web):
     assert read_with == [day(40), day()]
     assert [(t["address"], t["first fetched"], t["citations read with it"], t["current"]) for t in texts] == [
         (GUIDE, day(), 1, True), (NEWS, day(40), 1, False)]
+
+
+def test_the_page_says_that_its_last_fetch_gave_no_text_only_when_it_did(con, web):
+    page_id = read_page(con, web)
+    fetch_page.refetch(con, [page_id])
+    con.commit()
+    web.pages[NEWS] = {"status": "deferred", "error": "waits for a run"}
+    fetches(con)
+    assert page(con, page_id)["last_error"] == "waits for a run" and "gave no text" not in detail(page_id)[2]
+    con.execute("UPDATE pages SET next_fetch = ?", (at(2),))
+    con.commit()
+    web.pages[NEWS] = "failed"
+    fetches(con)
+    said = detail(page_id)[2]
+    assert f"The last fetch, on {day()}, gave no text" in said and "HTTP failed" in said
+    aged(con, page_id, 1)
+    web.pages[NEWS] = OLD
+    con.execute("UPDATE pages SET next_fetch = ?", (at(1),))
+    con.commit()
+    fetches(con)
+    assert "gave no text" not in detail(page_id)[2]

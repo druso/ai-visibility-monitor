@@ -54,9 +54,9 @@ def page_detail(f, page_id):
     if not ctx:
         st.caption("Not fetched: no text, brands or analysis yet.")
         return
-    if p["last_error"]:
-        st.caption(f"The last fetch, on {p['last_fetched'][:10]}, gave no text ({p['last_error']}): the page keeps the "
-                   "one it had.")
+    if p["last_error"] and p["last_fetched"] > (p["checked_at"] or ""):   # not when it was only put off
+        st.caption(f"The last fetch, on {p['last_fetched'][:10]}, gave no text: the page keeps the one it had. "
+                   f"Latest reason noted: {p['last_error']}.")
     st.markdown("Brands on the page: " + (" → ".join(b["name"] for b in ctx["brands"]) or "_none_"))
     for r in d["results"]:
         with st.expander(f"LLM analysis `{r['analysis']}` ({r['model']}{c.output_note(r)})"):
