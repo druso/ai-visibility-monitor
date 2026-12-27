@@ -100,7 +100,7 @@ CREATE INDEX IF NOT EXISTS ix_replies_status ON replies(status);
 CREATE INDEX IF NOT EXISTS ix_replies_answer ON replies(answer_id);
 
 -- What was asked to be made again of the past (storage/redo_requests.py): which records, by whom, how far it is, and
--- whether the LLM work it brings (marks.waits) was approved or declined. docs/database.md, "Request".
+-- whether the LLM work it brings (marks.waits) was approved or declined. docs/database.md, "Requests".
 CREATE TABLE IF NOT EXISTS redo_requests (
     id           INTEGER PRIMARY KEY,
     kind         TEXT NOT NULL CHECK (kind IN ('extraction', 'light', 'llm')),

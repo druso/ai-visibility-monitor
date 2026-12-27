@@ -21,9 +21,6 @@ last), sync-only analyses (`models` with only `sync`) through a pool of parallel
     python src/llm_analysis.py --analysis my_analysis --pin 3087 --version 1a2b3c4d5e   # this version's output counts
     python src/llm_analysis.py --analysis my_analysis --unpin p1120   # ... again that of the version made current last
 
-    python src/llm_analysis.py --retry [--analysis my_analysis] [--dry-run]   # queue the failed jobs again
-    python src/llm_analysis.py --retry 5127 [...]                             # the jobs of these marks, failed or done
-
     python src/llm_analysis.py --eval my_analysis               # the eval cases (config/analyses/my_analysis/eval/), 3 runs
     python src/llm_analysis.py --eval my_analysis --variant config/analyses/my_analysis --variant <draft folder> \
                                [--runs 3] [--cases p2-,p7-] [--model gpt-4.1-mini-global-standard]
@@ -43,7 +40,7 @@ import sys
 
 import config
 import jobqueue
-from storage import config_tables, db, logs, marks, retries, spend
+from storage import config_tables, db, logs, marks, spend
 import tasks  # noqa: F401  (registers the queue tasks)
 from connectors import azure_openai
 from llm import definitions
@@ -89,21 +86,6 @@ def print_list(con):
     for name, n in con.execute("SELECT analysis, COUNT(*) FROM prompt_analyses GROUP BY 1"):
         if name not in known:
             print(f"Warning: {n} prompts have `{name}` switched on, but there is no such analysis.")
-
-
-def retry(con, d, keys, editor, dry_run):
-    """Queue failed jobs again (of analysis `d`, or all); with `keys`, those of these marks, failed or done. Only
-    queues."""
-    jobs = retries.llm_jobs(con, ("failed", "done") if keys else ("failed",))
-    jobs = [j for j in jobs if (not keys or j["key"] in keys) and (not d or j["analysis"] == d["name"])]
-    for j in jobs:
-        print(f"[{j['task']}] {j['key']} ({j['status']}): {(j['reason'] or '')[:200]}")
-    for key in sorted(set(keys) - {j["key"] for j in jobs}):
-        print(f"Not queued: {key} (no mark still needed whose job, in the version it wants, failed or is done).")
-    if dry_run:
-        return print(f"{len(jobs)} jobs would be queued again.")
-    n = retries.retry_jobs(con, editor, [j["id"] for j in jobs])
-    print(f"{n} jobs queued again: the next tick works them (or `python src/llm_analysis.py`).")
 
 
 def parse_item(item):
@@ -186,9 +168,6 @@ def main():
                                                   "--item), whatever version is current")
     ap.add_argument("--unpin", metavar="ITEM", help="let the version made current last count again for this item")
     ap.add_argument("--version", help="the version for --pin (--list shows them)")
-    ap.add_argument("--retry", nargs="*", metavar="JOB_KEY",
-                    help="queue failed jobs again (--analysis: its own); with job keys (mark ids), those, failed or "
-                         "done")
     ap.add_argument("--prompts", help="`all` or prompt numbers and ranges, e.g. 1-25,48")
     ap.add_argument("--eval", metavar="ANALYSIS", help="run the analysis's eval cases (no database)")
     ap.add_argument("--variant", action="append", help="eval: a prompt folder to score (repeat to compare; "
@@ -200,7 +179,7 @@ def main():
                                                         "the analysis's evaluation in the database (the dashboard's "
                                                         "pass rates); runs nothing")
     ap.add_argument("--editor", default=os.environ.get("USER") or "cli",
-                    help="publish, switch, pin, retry: name for the change log")
+                    help="publish, switch, pin: name for the change log")
     args = ap.parse_args()
     if args.eval:
         return run_eval(args)
@@ -225,8 +204,6 @@ def main():
             sys.exit(f"No analysis {args.analysis}: --list shows them.")
     elif args.item or args.switch or args.pin or args.unpin:
         sys.exit("--item, --switch, --pin and --unpin need --analysis.")
-    if args.retry is not None:
-        return retry(con, d, args.retry, args.editor, args.dry_run)
     if args.item:
         return one_item(con, d, args.item)
     if args.pin or args.unpin:

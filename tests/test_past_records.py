@@ -111,7 +111,7 @@ def test_an_edit_changes_no_past_record_and_the_next_answer_has_its_version(con,
     before, v1 = everything(con), version_of(con, old)
     assert v1 == light.version(con) and all(before[t] for t in before if t != "question_brands")
     EDITS[edit](con, monkeypatch)
-    assert everything(con) == before and qc.earlier_settings(con) == int(not edit.startswith("a rule"))
+    assert everything(con) == before and qc.earlier_settings(con)["answers"] == 1
     new = ask(con, builders.collection(con, "2026-11-04"), cites=())
     after = everything(con)
     assert all(set(before[t]) <= set(after[t]) for t in before)
@@ -120,7 +120,7 @@ def test_an_edit_changes_no_past_record_and_the_next_answer_has_its_version(con,
     assert kept[light.version(con)] == today(con) and set(kept) == {v1, light.version(con)}
     assert m.light_versions(con, F) == 2 and builders.current(con, page)
     builders.light_again(con)   # on request
-    assert m.light_versions(con, F) == 1 and qc.earlier_settings(con) == 0
+    assert m.light_versions(con, F) == 1 and qc.earlier_settings(con)["answers"] == 0
 
 
 def test_a_text_cited_again_is_read_again_and_one_only_listed_is_not(con):

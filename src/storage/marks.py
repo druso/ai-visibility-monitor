@@ -300,15 +300,15 @@ def want(con, request, analysis, version, due):
     requeue(con, [d["job_id"] for d in due if d["job_id"] and d["reason"]])
 
 
-def requeue(con, job_ids):
-    """Queue failed, done or skipped jobs again, their attempts and their age (tasks/llm.py, give_up()) starting over; one keeps
-    its last error, so the reason a reply was rejected for reaches the next attempt. The caller commits. Returns the ids
-    queued (a job in any other status is left alone)."""
+def requeue(con, job_ids, statuses=("failed", "done", "skipped")):
+    """Queue the jobs in one of these statuses again, their attempts and their age (tasks/llm.py, give_up()) starting
+    over; one keeps its last error, so the reason a reply was rejected for reaches the next attempt. The caller commits.
+    Returns the ids queued (a job in any other status is left alone)."""
     at = config_tables.now()
     return [int(i) for i in job_ids if con.execute(
         "UPDATE jobs SET status = 'queued', attempts = 0, run_after = NULL, locked_until = NULL, created_at = ?, "
-        "updated_at = ? WHERE id = ? AND status IN ('failed', 'done', 'skipped')",
-        (at[:19].replace("T", " "), at, int(i))).rowcount]
+        f"updated_at = ? WHERE id = ? AND status IN ({_in(statuses)})",
+        (at[:19].replace("T", " "), at, int(i), *statuses)).rowcount]
 
 
 # ---- Set by hand -----------------------------------------------------------------------------------------------------

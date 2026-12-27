@@ -10,9 +10,9 @@ import yaml
 
 import config
 from common import brands as cb
-from common import urls
+from common import light_rules, urls
 from dashboard.queries import frame
-from storage import config_tables
+from storage import config_tables, redo_requests
 
 
 def brands(con):
@@ -110,13 +110,17 @@ def candidates(con, limit=40):
     return out.sort_values(["n", "name"], ascending=[False, True]).drop(columns="n").head(limit).reset_index(drop=True)
 
 
-def earlier_settings(con):
-    """How many past answers were read with other brands, labels, site types or page words than today's: an edit
-    applies to new answers."""
-    today = config_tables.light_settings(*config_tables.light_tables(con))
-    return con.execute("SELECT COUNT(*) FROM current_answers a JOIN answer_light l ON l.answer_id = a.answer_id "
-                       "JOIN light_versions v ON v.version = l.light_version WHERE a.has_answer = 1 "
-                       "AND (v.config IS NULL OR v.config <> ?)", (today,)).fetchone()[0]
+def earlier_settings(con, date_from=None):
+    """The past answers, from a day on, that were read with other brands, labels, site types, page words or rules than
+    today's, since an edit applies to new answers: redo_requests.light_preview()."""
+    today = light_rules.version(config_tables.light_settings(*config_tables.light_tables(con)))
+    return redo_requests.light_preview(con, redo_requests.scope(date_from), today)
+
+
+def versions(con, name):
+    """The versions of an analysis, the one made current last first: [(version, the day it became current)]."""
+    return [(r[0], r[1][:10]) for r in con.execute("SELECT version, current_since FROM analyses WHERE name = ? "
+                                                   "ORDER BY current_since DESC, version", (name,))]
 
 
 def suggest_pattern(name):

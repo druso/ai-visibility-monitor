@@ -530,7 +530,7 @@ def test_a_failed_lookup_is_tried_again_and_then_listed(scon, monkeypatch):
         assert (p["status"], p["attempts"], p["next_fetch"] is None) == ("failed", attempt, attempt == 4)
         scon.execute("UPDATE pages SET next_fetch = ? WHERE next_fetch IS NOT NULL", (f"2026-11-1{attempt}",))
         scon.commit()
-    assert [x["id"] for x in retries.exhausted_pages(scon)] == [page["id"]]
+    assert [(x["what"], x["id"]) for x in retries.failed(scon)] == [("page", page["id"])]
 
 
 @pytest.mark.parametrize("route", ["oxylabs", "direct"], ids=["before any route", "after a refused direct one"])
@@ -545,7 +545,7 @@ def test_a_page_put_off_is_due_at_the_next_run_once(scon, monkeypatch, route):
     assert [r["key"] for r in fetch_page.scrape_list(scon)] == [f"{page['id']}:2026-11-13T00:00:00+00:00"]
     assert jobqueue.sweep(scon, "fetch_page") == 1 and jobqueue.sweep(scon, "fetch_page") == 0
     scon.execute("UPDATE jobs SET status = 'failed' WHERE status = 'queued'")   # had it crashed: listed by that key
-    assert [j["item"] for j in retries.failed_jobs(scon)] == [page["url"]]
+    assert [(j["what"], j["item"]) for j in retries.failed(scon)] == [("fetch", page["url"])]
     scon.rollback()
     work(scon, monkeypatch, ctx(FakeDirect()))
     p = state(scon, page)

@@ -357,31 +357,32 @@ def test_a_failed_reply_tried_again_by_hand_counts_once_read(con, oxy):
     collection_id = open_one(con)
     replies.collect(con, ["oxylabs"], timeout_s=600)
     ended_at = one(con, "SELECT ended_at FROM collections")
-    (failed,) = retries.failed_replies(con)
-    assert (failed["engine"], failed["attempts"], failed["reason"]) == ("gemini", config.MAX_ATTEMPTS,
-                                                                        "RuntimeError: job faulted")
+    (failed,) = retries.failed(con)
+    assert (failed["what"], failed["attempts"], failed["reason"]) == ("reply", config.MAX_ATTEMPTS,
+                                                                      "RuntimeError: job faulted")
+    assert ", gemini: " in failed["item"] and failed["price"] == "$0.0015"
     f = metrics.Filters("oxylabs", "2026-11-02", 1)
     read = lambda: len(metrics.answers(con, f, branded=None))   # noqa: E731
     before = read()
 
     oxy.answers["gemini"] = gemini(BASE)
-    assert retries.retry_replies(con, "Sam", [failed["id"]]) == 1
+    assert retries.again(con, "Sam", [("reply", failed["id"])]) == {"reply": 1}
     assert state(con, collection_id, "gemini") == ("queued", "RuntimeError: job faulted")   # the reason stays
     assert ended(con, collection_id) and read() == before
     assert one(con, "SELECT editor FROM config_changes WHERE table_name = 'replies'") == "Sam"
     work(con)
     assert state(con, collection_id, "gemini") == ("read", None) and read() == before + 1
     assert one(con, "SELECT ended_at FROM collections") == ended_at
-    assert retries.retry_replies(con, "Sam", [failed["id"]]) == 0   # nothing failed any more
+    assert retries.again(con, "Sam", [("reply", failed["id"])]) == {}   # nothing failed any more
 
 
 def test_a_failed_reply_of_an_older_collection_is_refused(con, oxy):
     first = open_one(con)
     open_one(con, 9)
     ids = [r[0] for r in con.execute("SELECT id FROM replies WHERE collection_id = ?", (first,))]
-    assert retries.failed_replies(con) == []
+    assert retries.failed(con) == []
     with pytest.raises(config_tables.ConfigError, match="oxylabs collection of 2026-11-02.*a later one has started"):
-        retries.retry_replies(con, "Sam", ids)
+        retries.again(con, "Sam", [("reply", i) for i in ids])
     assert {s for s, _ in state(con, first).values()} == {"failed"}
 
 
@@ -399,7 +400,7 @@ def test_only_replies_still_failed_are_queued_again_and_logged(con, oxy, monkeyp
         logged.append(key)
         real(c, editor, table, key, *more)
     monkeypatch.setattr(config_tables, "log", log)
-    assert retries.retry_replies(con, "Sam", [a, b]) == 1 and logged == [a]
+    assert retries.again(con, "Sam", [("reply", a), ("reply", b)]) == {"reply": 1} and logged == [a]
     assert tuple(con.execute("SELECT status, attempts FROM replies WHERE id = ?", (b,)).fetchone()) == ("pending", 1)
     assert one(con, "SELECT COUNT(*) FROM config_changes WHERE table_name = 'replies'") == 1 and ended(con, first) is False
 

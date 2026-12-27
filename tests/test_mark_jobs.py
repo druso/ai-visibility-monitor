@@ -301,7 +301,7 @@ def test_work_as_old_as_the_refusals_is_given_up_after_seven_days(running, fake,
     old, young = con.execute("SELECT * FROM jobs ORDER BY id").fetchall()
     assert (old["status"], young["status"]) == ("failed", "queued")
     assert old["last_error"].startswith("Azure has refused us since") and reason in old["last_error"]
-    assert retries.retry_jobs(con, ED, [old["id"]]) == 1                       # by hand it gets seven days more
+    assert retries.again(con, ED, [("analysis", old["id"])]) == {"analysis": 1}                       # by hand it gets seven days more
     refused_run(con, fake, reason)
     assert statuses(con) == [("queued", 0)] * 2
 
@@ -501,8 +501,9 @@ def test_the_queue_the_captions_and_the_figures_count_the_same_marks(con, item_t
     assert sorted(r[0] for r in con.execute(f"SELECT {column} FROM current_outputs WHERE {column} IS NOT NULL")) == \
         items["done"]
     # The retries and the queue.
-    ids = {r[0]: r[1] for r in con.execute(f"SELECT CAST(id AS TEXT), {column} FROM marks")}
-    assert sorted(ids[j["key"]] for j in retries.llm_jobs(con)) == items["failed"]
+    ids = {r[0]: r[1] for r in con.execute(f"SELECT j.id, m.{column} FROM marks m JOIN jobs j ON j.item_key = "
+                                           "CAST(m.id AS TEXT)")}
+    assert sorted(ids[j["id"]] for j in retries.failed(con)) == items["failed"]
     assert jobqueue.sweep(con, marks.TASKS[item_type], dry_run=True) == needed["due"]
     assert swept(con, marks.TASKS[item_type]) == sorted(items["due"] + items["under way"])
 

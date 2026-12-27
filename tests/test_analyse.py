@@ -244,7 +244,7 @@ def test_good_reply_is_stored_and_flattened(con, fake):
     assert body["response_format"]["json_schema"]["strict"] is True
     assert body["messages"][1]["content"].endswith("List in `missed_brands` any other brands the content names.\n")
     # Analysed again: the row is replaced, not added.
-    assert retries.requeue(con, [job["id"]])
+    assert marks.requeue(con, [job["id"]])
     assert jobqueue.work(con, "analyse_answer", mode="sync")["done"] == 1
     assert con.execute("SELECT COUNT(*) FROM outputs").fetchone()[0] == 1
     assert con.execute("SELECT COUNT(DISTINCT output_id) FROM analysis_fields").fetchone()[0] == 1
@@ -1099,7 +1099,7 @@ def test_a_retry_by_hand_clears_the_wait(con, sync_fake, luna, monkeypatch):
         drain(con, monkeypatch)
         due(con) if statuses(con)[0][0] == "queued" else None
     assert statuses(con) == [("failed", 3)]
-    retries.retry_jobs(con, "editor", [r[0] for r in con.execute("SELECT id FROM jobs")])
+    retries.again(con, "editor", [("analysis", r[0]) for r in con.execute("SELECT id FROM jobs")])
     assert statuses(con) == [("queued", 0)] and waits(con) == [None]
 
 

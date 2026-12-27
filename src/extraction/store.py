@@ -93,8 +93,8 @@ def is_page(url):
 def _follow_redirects(con, reply_id, answer, request):
     """The answer with Google's redirects swapped for the pages they lead to; None while one is still to be looked up
     (collection/redirects.py). New ones are recorded as pending, for the request if there is one. One that found no
-    page leaves its source out; when
-    every page the reply cites is such a redirect, the reply doesn't tell which pages it cites."""
+    page leaves its source out; when every page the reply cites is such a redirect, the reply doesn't tell which pages it
+    cites."""
     redirects = dict.fromkeys(x.url for x in answer.sources if google.is_redirect(x.url))
     if not redirects:
         return answer

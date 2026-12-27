@@ -472,7 +472,7 @@ def test_a_job_made_again_that_fails_is_failed_and_its_output_counts(con, item_t
     output(con, item_type, item)
     con.execute("UPDATE jobs SET status = 'failed', last_error = 'why'")
     assert tuple(con.execute("SELECT state, reason, version FROM mark_states").fetchone()) == ("failed", "why", "v1")
-    assert len(retries.llm_jobs(con)) == 1 and counts(con, item_type, item) == ("v1", 0)
+    assert len(retries.failed(con)) == 1 and counts(con, item_type, item) == ("v1", 0)
     assert jobqueue.sweep(con, marks.TASKS[item_type], dry_run=True) == 0
 
 

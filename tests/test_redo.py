@@ -1,9 +1,11 @@
 """The past made again on request (storage/redo_requests.py, src/past.py, src/redo.py): what a request reads and marks,
 what it takes over, and what waits for a yes. On SQLite and Postgres, without a provider or Azure.
 docs/llm_analysis.md, "Asking for the past again"."""
+import contextlib
 import gzip
 import json
 import sys
+from datetime import datetime, timezone
 
 import builders
 import pytest
@@ -11,6 +13,7 @@ from conftest import DATABASES, database
 
 import config
 import connectors
+import export
 import jobqueue
 import past
 import redo
@@ -22,7 +25,8 @@ from dashboard.queries import metrics as m
 from extraction import parsers
 from scraping import extract
 from storage import config_tables as ct
-from storage import db, false_matches, marks, redo_requests
+from storage import export as export_files
+from storage import db, false_matches, marks, redo_requests, retries
 from tasks import analyse
 
 ED, ENGINE = "tester", "google_ai_mode"
@@ -360,6 +364,28 @@ def test_a_request_killed_halfway_goes_on_where_it_was(con, azure, monkeypatch, 
         con, "SELECT COUNT(*) FROM (SELECT DISTINCT analysis, answer_id, text_id FROM marks) x")
 
 
+def test_a_request_goes_on_after_the_last_record_it_tried_also_one_it_cannot_read(con, azure, monkeypatch):
+    """An unreadable reply stays as it was, so only the last id kept says that it was tried."""
+    ids = [ask(con, f"The glasshouse, {i}.") for i in range(3)]
+    newer(monkeypatch)
+    con.execute("UPDATE replies SET raw_json = ? WHERE id = ?", (gzip.compress(b"{}"), ids[0]))
+    asked, tried, read = redo_requests.ask(con, ED, "extraction", ALL), [], reading.read
+    con.commit()
+    monkeypatch.setattr(past, "BATCH", dict.fromkeys(past.BATCH, 1))
+
+    def killed(con, r, *args, **more):
+        tried.append(r["id"])
+        if len(tried) == 2:
+            raise Killed
+        return read(con, r, *args, **more)
+    monkeypatch.setattr(reading, "read", killed)
+    with pytest.raises(Killed):
+        past.work(con)
+    con.rollback()
+    past.work(con)
+    assert tried == [ids[0], ids[1], ids[1], ids[2]] and redo_requests.get(con, asked)["done_at"]
+
+
 @pytest.mark.parametrize("kind", ["extraction", "light", "llm"])
 def test_asking_twice_does_nothing_twice(con, azure, monkeypatch, kind):
     stale_past(con, monkeypatch)
@@ -468,18 +494,22 @@ def test_what_becomes_readable_waits_for_a_yes_and_what_no_longer_is_keeps_its_a
 # ---- 5. Pages of an answer read again ---------------------------------------------------------------------------------
 
 def test_a_page_only_an_answer_read_again_cites_waits_for_the_same_yes(con, azure, monkeypatch):
-    """One that a new collection cites too doesn't."""
+    """One that a new collection cites too doesn't; nor, from then on, one that another answer of the same collection
+    cites."""
+    LATE = "https://late.example/z"
     reply_id = ask(con, "No brand here.", key="body")
-    raw_reply = raw("No brand here.", NEWS, GUIDE, key="body")
+    raw_reply = raw("No brand here.", NEWS, GUIDE, LATE, key="body")
     con.execute("UPDATE replies SET raw_json = ? WHERE id = ?", (gzip.compress(json.dumps(raw_reply).encode()), reply_id))
     newer(monkeypatch)
     asked = requested(con)
     assert redo_requests.get(con, asked)["done_at"]                   # nothing waits yet
     ask(con, "No brand here either.", GUIDE)
-    texts = {url: builders.version(con, page_of(con, url), f"{HALL}, {url}.{LONG}") for url in (NEWS, GUIDE)}
+    texts = {url: builders.version(con, page_of(con, url), f"{HALL}, {url}.{LONG}") for url in (NEWS, GUIDE, LATE)}
     con.commit()
     states = dict(con.execute("SELECT text_id, state FROM mark_states").fetchall())
-    assert states == {texts[NEWS]: "waiting for OK", texts[GUIDE]: "due"}
+    assert states == {texts[NEWS]: "waiting for OK", texts[GUIDE]: "due", texts[LATE]: "waiting for OK"}
+    assert llm(con) == 1
+    ask(con, "No brand here at all.", LATE, collection=one(con, "SELECT collection_id FROM replies WHERE id = ?", reply_id))
     assert llm(con) == 1
     (shown,) = redo_requests.open_requests(con)                       # it is back on the list
     assert (shown["id"], shown["state"], shown["waits"]) == (asked, "waiting for OK", 1)
@@ -657,6 +687,128 @@ def test_the_light_preview_counts_the_answers_their_texts_and_the_settings(con, 
     assert dict(counts) == {"answers read": 1, "page texts read": 1}
 
 
+# ---- 9. What failed ----------------------------------------------------------------------------------------------------
+
+def test_every_kind_of_failure_is_listed_with_its_reason_and_cost_and_tried_again(con, azure, monkeypatch):
+    older, latest = builders.collection(con, "2026-11-01"), builders.collection(con)
+    refused = builders.reply(con, older, status="failed", error="boom", attempts=3)
+    lost = builders.reply(con, latest, engine="gemini", status="failed", error="boom", attempts=3,
+                          submitted_at=ct.now())
+    linked = ask(con, "No brand here.", GOTO, collection=older)
+    con.execute("UPDATE reply_redirects SET status = 'given_up', attempts = 3, error = 'no page', checked_at = ?",
+                (ct.now(),))
+    con.commit()
+    reading.read_received(con)
+    read_once = ask(con, f"{HALL}.", NEWS, collection=latest)
+    con.execute("UPDATE pages SET status = 'blocked', attempts = 4, last_error = 'HTTP 403', last_fetched = ?",
+                (ct.now(),))
+    crashed = builders.page(con, "crashed.example/a")
+    fetch = builders.job(con, "fetch_page", f"{crashed}:new", "1", "failed", last_error="fetch: KeyError", attempts=2)
+    azure.reply = lambda body: {"word": 3}
+    for _ in range(5):
+        llm(con)
+        con.execute("UPDATE jobs SET run_after = NULL WHERE task <> 'fetch_page'")
+    con.commit()
+    analysis = one(con, "SELECT id FROM jobs WHERE task = 'analyse_answer'")
+    rows = {(r["what"], r["id"]): r for r in retries.failed(con)}
+    assert set(rows) == {("reply", lost), ("links", linked), ("page", page_of(con, NEWS)), ("fetch", fetch),
+                         ("analysis", analysis)}
+    assert all(r["reason"] and r["at"] and r["attempts"] for r in rows.values())
+    assert [rows[k]["price"] for k in sorted(rows)] == ["unknown", "up to $0.0020", "up to $0.0010", "up to $0.0020",
+                                                        "$0.0015"]
+    with pytest.raises(ct.ConfigError, match="a later one has started"):          # and nothing else is queued
+        retries.again(con, ED, [("reply", refused), *rows])
+    assert {(r["what"], r["id"]) for r in retries.failed(con)} == set(rows)
+    assert retries.again(con, ED, rows) == {"reply": 1, "links": 1, "page": 1, "fetch": 1, "analysis": 1}
+    assert retries.failed(con) == [] and retries.again(con, ED, rows) == {}
+    assert one(con, "SELECT status FROM replies WHERE id = ?", refused) == "failed"
+    assert tuple(con.execute("SELECT status, attempts FROM replies WHERE id = ?", (lost,)).fetchone()) == ("queued", 0)
+    assert one(con, "SELECT next_fetch FROM pages WHERE url = ?", NEWS)
+    assert {tuple(r) for r in con.execute("SELECT status, attempts FROM jobs")} == {("queued", 0)}
+    azure.reply = lambda body: {"word": "calm"}
+    assert llm(con) == 1 and state(con, read_once) == ("done", "v1")
+
+
+def test_links_found_later_give_the_reply_its_page_by_the_same_parser_and_its_llm_work_waits(con, azure, monkeypatch):
+    """Of any collection; a link that finds nothing again leaves the answer as it was."""
+    first = ask(con, f"{HALL}.", GOTO, REAL := "https://real.example/a")
+    second = ask(con, "No brand here.", GOTO + "2")
+    con.execute("UPDATE reply_redirects SET status = 'failed', error = 'no page'")
+    con.commit()
+    reading.read_received(con)
+    builders.collection(con, "2026-12-01")
+    assert llm(con) == 1
+    before = {r: the_answer(con, r) for r in (first, second)}
+    retries.again(con, ED, [("links", first), ("links", second)])
+    (shown,) = redo_requests.open_requests(con)
+    assert (shown["about"], shown["state"]) == ("Links looked up again", "waiting for links to be looked up")
+
+    class Direct:
+        def hop(self, url):
+            return {"status": 302, "location": GUIDE if url == GOTO else None, "error": None}
+    for _ in range(config.MAX_ATTEMPTS):
+        redirects.resolve(con, direct=Direct())
+    past.work(con)
+    assert the_answer(con, second) == before[second] and the_answer(con, first) != before[first]
+    assert [r[0] for r in con.execute("SELECT url FROM sources WHERE answer_id = ? ORDER BY rank",
+                                      (the_answer(con, first),))] == [GUIDE, REAL]
+    assert state(con, first) == ("done", "v1") and llm(con) == 0                  # the same text: nothing to pay
+    builders.version(con, page_of(con, GUIDE), f"{HALL} by a guide.{LONG}")
+    con.commit()
+    assert llm(con) == 0 and waits(con, shown["id"]) == 1
+    redo_requests.approve(con, ED, shown["id"], 1)
+    assert llm(con) == 1
+
+
+def test_the_command_lists_tries_again_and_answers(con, azure, monkeypatch, capsys):
+    def run(*args):
+        con.commit()
+        monkeypatch.setattr(sys, "argv", ["redo.py", *args])
+        redo.main()
+        return capsys.readouterr().out
+    reply_id = ask(con, f"{HALL}.")
+    llm(con)
+    con.execute("UPDATE jobs SET status = 'failed', last_error = 'why'")
+    job = one(con, "SELECT id FROM jobs")
+    assert f"analysis:{job} mood: answer" in run("failed", "--dry-run") and one(con, "SELECT status FROM jobs") == "failed"
+    con.commit()
+    with pytest.raises(SystemExit, match="nothing that failed is called page:9"):
+        run("failed", "page:9")
+    assert "Queued: analysis 1" in run("failed", "--yes", f"analysis:{job}")
+    assert llm(con) == 1
+    version(con, "mood", "v2")
+    out = run("llm", "--analysis", "mood", "--dry-run")
+    assert "1 past record to analyse (earlier version 1); estimated cost about $" in out and "no monthly limit" in out
+    held = redo.tick_lock
+
+    def says_no(question):
+        with held() as got:
+            assert got      # a tick can run while a person thinks
+        return "n"
+    monkeypatch.setattr("builtins.input", says_no)
+    assert "Nothing was changed" in run("llm", "--analysis", "mood") and not one(con, "SELECT COUNT(*) FROM redo_requests")
+    assert "being analysed" in run("llm", "--analysis", "mood", "--yes", "--prompts", "1", "--from", "2026-11-01")
+    con.commit()
+    assert llm(con) == 1 and state(con, reply_id) == ("done", "v2")
+    newer(monkeypatch, lambda text: text + " And more.")
+    before = everything(con)
+    out = run("extraction", "--dry-run")
+    assert "read 1" in out and "it would bring 1 LLM analysis" in out and everything(con) == before
+    assert "waiting for a yes" in run("extraction")
+    con.commit()
+    asked = one(con, "SELECT MAX(id) FROM redo_requests")
+    assert f"approve {asked}" in run("list") and "1 LLM analysis won't run" in run("decline", str(asked))
+    con.commit()
+    with pytest.raises(SystemExit, match="Refused: request .* was declined"):
+        run("approve", str(asked))
+    with pytest.raises(SystemExit, match="is not a day"):
+        run("light", "--from", "January")
+    with monkeypatch.context() as mp:
+        mp.setattr(redo, "tick_lock", lambda: contextlib.nullcontext(False))
+        with pytest.raises(SystemExit, match="Nothing was changed"):
+            run("light")
+
+
 # ---- 10. While paused --------------------------------------------------------------------------------------------------
 
 def test_while_paused_the_free_requests_run_and_an_llm_one_does_not(con, azure, monkeypatch):
@@ -688,9 +840,102 @@ def test_a_tick_gives_the_requests_a_bounded_time_and_the_next_collection_goes_f
     monkeypatch.setattr(tick.schedule, "ends_wait", lambda turns: None)
     monkeypatch.setattr(replies, "authorize", lambda provider: False)
     tick.tick(con, False)
-    room = tick.datetime.fromtimestamp(1_000_050, tick.timezone.utc) if hasattr(tick, "datetime") else None
     assert given == [(1_000_000 + config.TICK["requests_s"], redo_requests.KINDS)]
-    if room:
-        monkeypatch.setattr(tick.schedule, "ends_wait", lambda turns: room)
-        tick.tick(con, False)
-        assert given[1][0] == 1_000_050
+    monkeypatch.setattr(tick.schedule, "ends_wait", lambda turns: datetime.fromtimestamp(1_000_050, timezone.utc))
+    tick.tick(con, False)
+    assert given[1][0] == 1_000_050
+
+
+def test_an_export_keeps_the_requests_and_what_waits_for_them(con, azure, monkeypatch, tmp_path):
+    waiting, _ = brings_work(con, monkeypatch)
+    redo_requests.decline(con, ED, waiting)
+    con.execute("UPDATE answers SET request_id = ?", (waiting,))
+    con.commit()
+    (tmp_path / "e.zip").write_bytes(export_files.build_export())
+
+    def kept(con):
+        return [sorted(repr(tuple(r)) for r in con.execute(f"SELECT {columns} FROM {table}")) for columns, table in (
+            ("*", "redo_requests"), ("*", "marks"), ("*", "mark_states"), ("id, request_id", "answers"))]
+    expected = kept(con)
+    with monkeypatch.context() as mp:   # over before the fixture puts its own database back
+        mp.setattr(config, "DATABASE_URL", None)
+        mp.setattr(config, "DATA_DIR", tmp_path / "data")
+        mp.setattr(config, "DB_PATH", tmp_path / "restored.db")
+        export.restore(tmp_path / "e.zip")
+        out = db.connect()
+        assert kept(out) == expected and redo_requests.get(out, waiting)["declined_at"]
+        out.close()
+
+
+# ---- The app -----------------------------------------------------------------------------------------------------------
+
+def press(at, label):
+    """Click the button whose label starts so; the page has no error after."""
+    next(b for b in at.button if b.label.startswith(label)).click().run()
+    assert not at.exception and not at.error, [e.value for e in [*at.exception, *at.error]]
+    return at
+
+
+def shown(at):
+    return " ".join(x.value for x in [*at.caption, *at.markdown, *at.success])
+
+
+def test_the_app_asks_about_the_past_and_answers(con, azure, monkeypatch):
+    """Configuration asks for a light request and an `llm` one, the Pipeline page says yes and no; only once unlocked."""
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("admin_password", "secret")
+    first = ask(con, f"{HALL}, and Mossbank.")
+    ask(con, "Mossbank only.", collection=builders.collection(con, "2026-12-01"))
+    llm(con)
+    version(con, "mood", "v2")
+    brand(con, MOSS, "competitor", ["mossbank"])
+    con.commit()
+    st.cache_data.clear()
+
+    def configuration():
+        from dashboard.views import configuration
+        configuration.render()
+
+    def pipeline():
+        from dashboard.views import pipeline
+        pipeline.render()
+    at = AppTest.from_function(configuration, default_timeout=60).run()
+    assert not at.exception and not any(b.label == "Apply to the past" for b in at.button)
+    at.session_state["editor"] = "Sam"
+    at.run()
+    assert "2 past answers were read with earlier settings" in shown(at) and "brand Mossbank" in shown(at)
+    press(at, "Apply to the past")
+    assert "They have been asked to be read again" in shown(at)
+    at.session_state["cfg_section"] = "Analyses"
+    at.run()
+    assert "**1 LLM analysis** (1 earlier version)" in shown(at)
+    press(at, "Run 1 LLM analysis")
+    con.commit()
+    light, paid = [r["id"] for r in redo_requests.open_requests(con)]
+    assert redo_requests.get(con, paid)["agreed"] == 1 and state(con, first) == ("done", "v1")
+    past.work(con, kinds=redo_requests.KINDS)
+    assert named(con, MOSS) == (2, 2) and redo_requests.get(con, light)["done_at"]
+    assert llm(con) == 1 and state(con, first) == ("done", "v2")
+
+    newer(monkeypatch, lambda text: text + f" And {HALL} more.")
+    asked = requested(con)
+    con.commit()
+    at = AppTest.from_function(pipeline, default_timeout=60).run()
+    assert not at.exception and "**2 LLM analyses** wait for an OK" in shown(at)
+    assert all(b.disabled for b in at.button if b.label.startswith(("Approve", "Decline")))
+    at.session_state["editor"] = "Sam"
+    at.run()
+    press(at, "Decline")
+    con.commit()
+    assert redo_requests.get(con, asked)["declined_at"] and "2 LLM analyses declined" in shown(at) and llm(con) == 0
+    redo_requests.ask(con, ED, "llm", ALL, "mood", agreed=2)
+    past.work(con, kinds=redo_requests.KINDS)
+    assert llm(con) == 2
+
+    newer(monkeypatch, lambda text: text + f" And {HALL} again.")
+    requested(con)
+    con.commit()
+    press(at.run(), "Approve 2")
+    con.commit()
+    assert "2 LLM analyses approved" in shown(at) and llm(con) == 2

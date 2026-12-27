@@ -210,15 +210,21 @@ def _average(con, analysis, version, item_type):
     price = config.LLM_PRICES.get(definitions.models(definition, item_type, sync=mode == "sync")[0]) or {}
     if not any(price.values()):
         return None, False
+    # Each job's mark by its id: joined, Postgres without statistics (after a load) goes through all marks per job.
     ran = {r["version"]: r["cost"] / r["n"] for r in con.execute(
-        "SELECT j.version, SUM(j.cost) AS cost, COUNT(*) AS n FROM jobs j JOIN marks m "
-        "ON j.item_key = CAST(m.id AS TEXT) WHERE j.task = ? AND j.status = 'done' AND j.cost > 0 AND m.analysis = ? "
-        "GROUP BY j.version", (marks.TASKS[item_type], analysis))}
+        "SELECT j.version, SUM(j.cost) AS cost, COUNT(*) AS n FROM jobs j WHERE j.task = ? AND j.status = 'done' "
+        "AND j.cost > 0 AND (SELECT m.analysis FROM marks m WHERE m.id = CAST(j.item_key AS INTEGER)) = ? "
+        "GROUP BY j.version",
+        (marks.TASKS[item_type], analysis))}
     if version in ran:
         return ran[version], False
     before = [r[0] for r in con.execute("SELECT version FROM analyses WHERE name = ? AND current_since < ? "
                                         "ORDER BY current_since DESC", (analysis, d["current_since"]))]
     return next((ran[v] for v in before if v in ran), None), True
+
+
+def analyses(n):
+    return f"{n:,} LLM analys{'i' if n == 1 else 'e'}s"
 
 
 def money(cost, roughly=False):
@@ -408,7 +414,7 @@ def about_text(con, r):
 def status(con, r):
     """How far a request is: {id, about, editor, requested_at, state, waits: the LLM analyses that wait for a yes, cost
     and roughly (of them, estimate()), answerable, done: what it did, one line}. state: 'to do', 'at work', 'waiting for
-    OK', 'being analysed', 'done' or 'declined on …'."""
+    OK', 'being analysed', 'done' or 'declined on …'. declinable: decline() has something to stop."""
     numbers, states = waiting(con, r["id"]), Counter({x[0]: x[1] for x in con.execute(
         "SELECT state, COUNT(*) FROM mark_states WHERE request_id = ? GROUP BY state", (r["id"],))})
     grew = r["kind"] == "llm" and r["step"] and not r["approved_at"]
@@ -426,7 +432,7 @@ def status(con, r):
     did = {**r["counts"], **{f"LLM analyses {s}": states[s] for s in ("done", "failed") if states[s]}}
     return {"id": r["id"], "about": about_text(con, r), "editor": r["editor"], "requested_at": r["requested_at"],
             "state": state, "waits": waits, "cost": cost, "roughly": roughly,
-            "answerable": state == WAITS, "did": ", ".join(f"{n} {what}" for what, n in did.items())}
+            "answerable": state == WAITS, "declinable": bool((waits or r["step"]) and not r["declined_at"]), "did": ", ".join(f"{n} {what}" for what, n in did.items())}
 
 
 def open_requests(con):

@@ -9,15 +9,19 @@ is collected from then on; past records follow only when someone asks, here or i
         --from 2026-11-01 --to 2026-11-30 --prompts 1-25,48   # which answers; default all (llm: the prompts the
                                                               # analysis is switched on for)
         --dry-run                   # what it would do and cost, nothing else
-        --yes                       # llm: don't ask
+        --yes                       # llm, failed: don't ask
+
+    python src/redo.py failed       # try again what failed for good: replies of the latest collection, links, pages,
+                                    # LLM analyses; --dry-run lists them, with their reasons and what each costs
+    python src/redo.py failed analysis page:311   # ... only these kinds or lines
 
     python src/redo.py list         # the open requests and the last ones done
     python src/redo.py approve 4    # yes to the LLM analyses that request 4 brings
     python src/redo.py decline 4    # no
 
 extraction and light call no API and spend nothing. The LLM analyses they bring wait until someone says yes; the next
-ticks then run them, after what new collections need, within the monthly limit. A command
-takes the ticks' lock: while a tick runs, it changes nothing and says so.
+ticks then run them, after what new collections need, within the monthly limit. A command takes the ticks' lock, except
+while it waits for your answer: while a tick runs, it changes nothing and says so.
 """
 import argparse
 import os
@@ -26,18 +30,15 @@ import sys
 import past
 from analysis import light
 from extraction.store import write_coverage
-from storage import config_tables, db, logs, redo_requests
+from storage import config_tables, db, logs, redo_requests, retries
 from storage.config_tables import ConfigError
 from storage.lock import tick_lock
+from storage.redo_requests import analyses
 from tasks import analyse
 
 
 def counted(n, one, many):
     return f"{n:,} {one if n == 1 else many}"
-
-
-def analyses(n):
-    return counted(n, "LLM analysis", "LLM analyses")
 
 
 def print_status(s):
@@ -83,6 +84,7 @@ def light_analysis(con, args, about):
 
 
 def llm(con, args, about):
+    """Its preview; the question and what a yes does, if there is anything to analyse."""
     d = analyse.definition(con, args.analysis, args.version)
     if d is None:
         raise ConfigError(f"no analysis {args.analysis}" + (f" of version {args.version}" if args.version else ""))
@@ -91,12 +93,33 @@ def llm(con, args, about):
           + (f" ({', '.join(f'{r} {n}' for r, n in p['reasons'].items())})" if p["reasons"] else "")
           + f"; estimated cost {redo_requests.money(p['cost'], p['about'])}, "
           + ("no monthly limit" if p["left"] is None else f"${p['left']:.2f} left of this month's limit") + ".")
-    con.commit()   # no transaction while a person reads this
     if args.dry_run or not p["records"]:
-        return
-    if not args.yes and input("Analyse them? [y/N] ").strip().lower() not in ("y", "yes"):
-        return print("Nothing asked.")
-    work(con, redo_requests.ask(con, args.editor, "llm", about, d["name"], d["version"], p["records"]), "llm")
+        return None
+    return "Analyse them?", lambda con: work(con, redo_requests.ask(
+        con, args.editor, "llm", about, d["name"], d["version"], p["records"]), "llm")
+
+
+def failed(con, args):
+    """The list; the question and what a yes does, if there is anything to try again."""
+    rows = retries.failed(con)
+    if args.lines:
+        names = {name for r in rows for name in (r["what"], f"{r['what']}:{r['id']}")} | retries.KINDS.keys()
+        if unknown := [x for x in args.lines if x not in names]:
+            raise ConfigError(f"nothing that failed is called {', '.join(unknown)}: --dry-run lists them")
+        rows = [r for r in rows if {r["what"], f"{r['what']}:{r['id']}"} & set(args.lines)]
+    for r in rows:
+        print(f"{r['what']}:{r['id']} {r['item'][:150]}\n    {(r['reason'] or 'no reason kept')[:200]} "
+              f"({(r['at'] or 'no date')[:16]}, {counted(r['attempts'], 'attempt', 'attempts')}); again: {r['price']}")
+    print(f"{counted(len(rows), 'thing', 'things')} failed for good"
+          + (f"; trying again costs {retries.total(rows)}." if rows else "."))
+    if args.dry_run or not rows:
+        return None
+    return "Try them again?", lambda con: try_again(con, args.editor, [(r["what"], r["id"]) for r in rows])
+
+
+def try_again(con, editor, picked):
+    done = retries.again(con, editor, picked)
+    print(f"Queued: {', '.join(f'{what} {n}' for what, n in done.items()) or 'nothing'}. The next ticks do the work.")
 
 
 def list_requests(con):
@@ -121,18 +144,33 @@ def main():
             p.add_argument("--analysis", required=True)
             p.add_argument("--version", help="default: the current one")
             p.add_argument("--yes", action="store_true", help="don't ask")
+    p = sub.add_parser("failed", help="try again what failed for good")
+    p.add_argument("lines", nargs="*", metavar="KIND[:ID]", help=f"only these ({', '.join(retries.KINDS)}; default: all)")
+    p.add_argument("--dry-run", action="store_true", help="list them")
+    p.add_argument("--yes", action="store_true", help="don't ask")
     sub.add_parser("list", help="the open requests and the last ones done")
     for name in ("approve", "decline"):
         sub.add_parser(name).add_argument("id", type=int)
     for p in sub.choices.values():
         p.add_argument("--editor", default=os.environ.get("USER") or "cli", help="name for the change log")
     args = ap.parse_args()
+    if not (asks := locked(lambda con: run(con, args))):
+        return
+    question, act = asks
+    if args.yes or input(f"{question} [y/N] ").strip().lower() in ("y", "yes"):   # no lock while a person thinks
+        locked(act)
+    else:
+        print("Nothing was changed.")
+
+
+def locked(act):
+    """act(con) with the ticks' lock."""
     with tick_lock() as got:
         if not got:
             sys.exit("A tick is running: try again when it has finished. Nothing was changed.")
         con = db.connect()
         try:
-            run(con, args)
+            return act(con)
         except ConfigError as e:
             raise SystemExit(f"Refused: {e}.") from None
         finally:
@@ -144,6 +182,8 @@ def run(con, args):
     write_coverage(con)
     if args.cmd == "list":
         return list_requests(con)
+    if args.cmd == "failed":
+        return failed(con, args)
     if args.cmd == "approve":
         n = redo_requests.approve(con, args.editor, args.id)
         return print(f"Request {args.id}: {analyses(n)} approved. The next ticks run them.")
@@ -153,7 +193,7 @@ def run(con, args):
     analyse.load_definitions(con)
     about = redo_requests.scope(args.date_from, args.date_to, args.prompts and config_tables.prompt_ids(
         con, args.prompts, active=False))
-    {"extraction": extraction, "light": light_analysis, "llm": llm}[args.cmd](con, args, about)
+    return {"extraction": extraction, "light": light_analysis, "llm": llm}[args.cmd](con, args, about)
 
 
 if __name__ == "__main__":

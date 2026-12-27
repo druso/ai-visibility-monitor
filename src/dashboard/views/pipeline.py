@@ -6,7 +6,7 @@ import streamlit as st
 import config
 from dashboard.queries import ops, quality
 from dashboard.views import common as c
-from storage import alerts, config_tables, db, export, health, retries, schedule
+from storage import alerts, config_tables, db, export, health, redo_requests, retries, schedule
 
 
 def _fresh(fn, *args):
@@ -18,50 +18,82 @@ def _fresh(fn, *args):
         con.close()
 
 
-def _retry_table(rows, columns, key, editor, action, what):
-    """Rows to pick from and a button that queues them (all of them when none is picked), as the editor. A ConfigError
-    of the action (a later collection has started since) is shown."""
-    event = st.dataframe(pd.DataFrame(rows)[columns], hide_index=True, width="stretch", on_select="rerun",
-                         selection_mode="multi-row", key=key,
-                         column_config={"reason": st.column_config.TextColumn(width="large")})
-    picked = [rows[i]["id"] for i in (event.selection.rows if event and event.selection else []) if i < len(rows)]
-    label = f"Retry the selected {what} ({len(picked)})" if picked else f"Retry all {what} ({len(rows)})"
-    if st.button(label, disabled=not editor, key=f"{key}_retry", icon=":material/replay:"):
-        con = db.connect()
-        try:
-            n = action(con, editor, picked or [r["id"] for r in rows])
-        except config_tables.ConfigError as e:
-            st.error(str(e))
-            return
-        finally:
-            con.close()
-        st.session_state["retried"] = f"{n} {what} queued: the next tick of a running pipeline does the work."
-        st.rerun()
+def _do(action, *args):
+    """What an editor asked for: action(con, *args). Its ConfigError is shown (something changed since the page was
+    drawn); returns None then."""
+    con = db.connect()
+    try:
+        return action(con, *args)
+    except config_tables.ConfigError as e:
+        st.error(f"{e}.")
+    finally:
+        con.close()
+
+
+def _said(key):
+    if done := st.session_state.pop(key, None):
+        st.success(done)
+
+
+def _past(editor):
+    """The requests about the past: those that wait for an OK or are at work, then the last ones over."""
+    st.subheader("The past made again")
+    _said("answered")
+    rows, over = _fresh(redo_requests.open_requests), _fresh(redo_requests.last_done)
+    st.caption("Past records change only when someone asks: from Configuration, below under Failed work, or with "
+               "`python src/redo.py`. The LLM analyses that this brings wait here until someone says yes or no.")
+    for r in rows:
+        with st.container(border=True):
+            st.markdown(f"**{r['about']}** · {r['state']}")
+            st.caption(f"Request {r['id']}, by {r['editor']}, {r['requested_at'][:16]} UTC."
+                       + (f" {r['did']}." if r["did"] else ""))
+            cost = redo_requests.money(r["cost"], r["roughly"])
+            if r["waits"]:
+                st.markdown(f"**{redo_requests.analyses(r['waits'])}** wait{'s' * (r['waits'] == 1)} for an OK, estimated cost **{cost}**.")
+            yes, no = st.columns(2)
+            if r["answerable"] and yes.button(f"Approve {r['waits']:,} ({cost})", key=f"past_yes_{r['id']}",
+                                              type="primary", disabled=not editor, icon=":material/check:"):
+                if n := _do(redo_requests.approve, editor, r["id"], r["waits"]):
+                    st.session_state["answered"] = f"{redo_requests.analyses(n)} approved: the next ticks of a running pipeline run what was approved."
+                    st.rerun()
+            if r["declinable"] and no.button("Decline" if r["answerable"] else "Stop", key=f"past_no_{r['id']}",
+                                             disabled=not editor, icon=":material/close:"):
+                if (n := _do(redo_requests.decline, editor, r["id"])) is not None:
+                    st.session_state["answered"] = f"Request {r['id']} is over: {redo_requests.analyses(n)} declined."
+                    st.rerun()
+    if not rows:
+        st.caption("Nothing is waiting or at work.")
+    if over:
+        with st.expander(f"The last ones over ({len(over)})"):
+            st.dataframe(pd.DataFrame(over)[["id", "about", "state", "did", "editor", "requested_at"]],
+                         hide_index=True, width="stretch", column_config={
+                             "did": st.column_config.TextColumn("what it did", width="large")})
 
 
 def _failed(editor):
     st.subheader("Failed work")
-    if done := st.session_state.pop("retried", None):
-        st.success(done)
-    replies, jobs, pages = _fresh(retries.failed_replies), _fresh(retries.failed_jobs), _fresh(retries.exhausted_pages)
-    if not replies and not jobs and not pages:
-        st.caption("Nothing to retry.")
-    if replies:
-        st.caption("Questions of the latest collection that got no usable reply in any attempt, or were never sent. A "
-                   "retry starts their attempts over and costs like a new request; the answer joins the collection's "
-                   "figures. An older collection buys nothing more.")
-        _retry_table(replies, ["provider", "collection", "engine", "prompt", "attempts", "reason", "at"],
-                     "failed_replies", editor, retries.retry_replies, "replies")
-    if jobs:
-        st.caption("Jobs that used up their attempts, were refused by the content filter, or were given up while Azure "
-                   "refused us. Nothing tries them again by itself. A retry starts their attempts over and tells the "
-                   "model why a reply was rejected.")
-        _retry_table(jobs, ["task", "analysis", "item", "reason", "at", "key"], "failed_jobs", editor,
-                     retries.retry_jobs, "jobs")
-    if pages:
-        st.caption("Failed or blocked pages whose automatic retries are used up. A retry fetches each once more.")
-        _retry_table(pages, ["url", "status", "attempts", "reason", "at"], "failed_pages", editor,
-                     retries.retry_pages, "pages")
+    _said("retried")
+    rows = _fresh(retries.failed)
+    if not rows:
+        return st.caption("Nothing to try again.")
+    st.caption("What failed for good, and nothing tries again by itself: replies of the latest collection (an older one "
+               "buys nothing more), links that led to no page, pages whose automatic retries are used up, crashed page "
+               "fetches and LLM analyses. Trying again starts the attempts over; a page gets one more fetch. LLM "
+               "analyses that a link's reply brings wait for an OK above.")
+    event = st.dataframe(pd.DataFrame(rows)[["what", "item", "reason", "at", "attempts", "price"]], hide_index=True,
+                         width="stretch", on_select="rerun", selection_mode="multi-row", key="failed_work",
+                         column_config={"item": st.column_config.TextColumn(width="large"),
+                                        "reason": st.column_config.TextColumn(width="large"),
+                                        "price": st.column_config.TextColumn("trying again costs")})
+    picked = [rows[i] for i in (event.selection.rows if event and event.selection else []) if i < len(rows)]
+    label = f"Try the {len(picked)} selected again" if picked else f"Try all {len(rows)} again"
+    if st.button(f"{label} ({retries.total(picked or rows)})", disabled=not editor, key="failed_again",
+                 icon=":material/replay:"):
+        done = _do(retries.again, editor, [(r["what"], r["id"]) for r in picked or rows])
+        if done is not None:
+            st.session_state["retried"] = (", ".join(f"{what} {n}" for what, n in done.items()) or "Nothing") + \
+                " queued: the next ticks of a running pipeline do the work."
+            st.rerun()
 
 
 def render(f=None):
@@ -76,8 +108,8 @@ def render(f=None):
         st.success(f"**Running.** Each tick (every 15 min) collects when due ({rhythm}), "
                    "retries failures and works the queue (page fetches, LLM analyses).", icon=":material/play_circle:")
     else:
-        st.warning("**Paused.** Ticks only record their heartbeat and load the analyses' definitions: no collection, "
-                   "no queue work, no spend.",
+        st.warning("**Paused.** Ticks only record their heartbeat, load the analyses' definitions and read past "
+                   "records again when asked to: no collection, no queue work, no spend.",
                    icon=":material/pause_circle:")
     given_up = (f"LLM work that has waited {alerts.GIVE_UP_AFTER.days} days is given up once Azure has refused us for "
                 "as long, until it is queued again under Failed work, below.")
@@ -227,6 +259,7 @@ def render(f=None):
                        "tries again.")
             st.dataframe(thin, hide_index=True, width="stretch")
 
+    _past(editor)
     _failed(editor)
 
     st.subheader("Azure OpenAI batches")
