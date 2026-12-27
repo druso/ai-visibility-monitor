@@ -68,9 +68,12 @@ def refused_for(con, provider):
     return datetime.now(timezone.utc) - datetime.fromisoformat(entry["first"]) if entry else None
 
 
-def start_again(con):
-    """Every refusal counts from now: the pipeline was paused, so nobody was asking."""
-    keys = {provider: {**entry, "first": _now()} for provider, entry in rejected_keys(con).items()}
+def start_again(con, provider=None):
+    """The refusals of the provider (of every one without it) count from now: nobody was asking, since the pipeline was
+    paused, or the work was held on our side."""
+    keys = rejected_keys(con)
+    for p in keys if provider is None else keys.keys() & {provider}:
+        keys[p]["first"] = _now()
     if keys:
         _save(con, keys)
 

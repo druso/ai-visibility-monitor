@@ -36,9 +36,9 @@ the pipeline collects and the dashboard shows the text-search figures, and the P
 |---|---|
 | a new answer (its reply read for the first time), its prompt switched on, the trigger selects it | needed, in the current version |
 | a page text cited for the first time by an answer of such a prompt (at least `SCRAPER["min_words"]` words; a citation of an alias counts for its page's text) | the same |
-| the text is cited again by a newer collection | wants the current version from then on, and waits for no request any more |
+| the text is cited again, by a later collection than any that asked for it (`marks.collection_id`) | wants the current version from then on, and waits for no request any more |
 | the light analysis is made again, a false match is confirmed or withdrawn | only `needed` is worked out again, by the trigger of the version wanted; a record without a mark gets none |
-| a reply read again by a newer parser | the earlier answer is no longer needed; the new one gets no mark |
+| a reply read again by a newer parser | the earlier answer is no longer needed; the new one gets no mark, nor does the text of a page that only the new one cites |
 | a new version, an earlier version made current again, a switch, a brand or label edit | nothing |
 
 So nothing that was collected before is ever paid for by a change of the set-up: it is asked for by what comes in, or on
@@ -122,7 +122,9 @@ back to `queued` without using an attempt; the tick stays while batches are out 
 minutes on Azure, so about six go through an hour: a week's ~250 pages (3.5k tokens on average, up to 12k) are about
 eight batches, an hour and a half. A refusal anyway (the estimate low, another user of the deployment) halves the
 batch and sends it again at once, down to one job, and deletes the refused file on Azure; what is still refused, and
-a batch that ends `failed` with that code, waits the same way. Each refusal is in the tick's log.
+a batch that ends `failed` with that code, waits the same way. When nothing else of ours was open there, such a batch
+gets the status `no room` and the deployment's next one has half its jobs, down to one, until one goes through. Each
+refusal is in the tick's log.
 `llm_analysis.py --status` shows the tokens open per deployment. A single job refused with nothing open logs that
 `config.LLM_BATCH` is above the quota set on Azure. More throughput means raising the quota on Azure first, then the
 ceiling.
@@ -161,9 +163,9 @@ sync jobs first tried at its start: queue them again from the Pipeline page, or 
 days old themselves fail, with the reason, until someone queues them again; younger ones wait on. A refusal is a
 rejected key, Azure out of reach, or *no room*: a single request refused for the deployment's quota while no batch of
 ours is open. The days run from the first refusal since a call last worked, also when the reason changes; one call that
-works starts them again. The monthly limit, a pause (starting the pipeline again starts the days again), a missing key
-and our own batches in line never fail a job, and a job already at Azure isn't given up. A batch that is only taken in
-doesn't say that there is room: Azure may still refuse it.
+works starts them again. So does whatever holds the work on our side: the monthly limit, a missing key, a pause (when
+the pipeline is started again). None of these fails a job, nor do our own batches in line, and a job already at Azure
+isn't given up. A batch that is only taken in doesn't say that there is room: Azure may still refuse it.
 
 Attempt *n* goes to
 the *n*-th of the analysis's models (the last one for every attempt after), so with one model a
@@ -189,7 +191,8 @@ the version each wants; `--analysis` keeps to one. With job keys (`--retry <mark
 and in `--retry --dry-run`) it also runs DONE items again, and the new reply replaces that version's output. A retry
 keeps the job's row: its attempts and its age start over and its `last_error` stays, so if the last reply was rejected,
 the next request says what was refused, as every retry of a rejected reply does. A request never tried before is the
-plain one. A done item's request is the plain one too, so a model at temperature 0 may well reply the same. Each job
+plain one. A done item's request is the plain one too, so a model at temperature 0 may well reply the same; if it fails,
+the item is `failed` and listed as such, and the output it had still counts. Each job
 retried is logged in the change log.
 
 **A version set by hand** (`llm_analysis.py --analysis <name> --pin <item> --version <v>`, `--unpin <item>`): the output
@@ -205,8 +208,8 @@ the failed replies of each provider's latest collection, which it sends again ([
 - `outputs`: one row per mark and version, the validated JSON in `output`, the model, and what it was made from. Read
   them through `current_outputs`, which has the one that counts per record. `mark_states` says how far each mark is:
   `not needed`, `waiting for OK` or `declined` (a request for past records), `due`, `under way`, `failed` (with the
-  reason) or `done`, always of the version wanted, and whether the output that counts is of another version or out of
-  step.
+  reason; also a done one made again by hand that failed) or `done`, always of the version wanted, and whether the
+  output that counts is of another version or out of step.
 - **False matches.** The analysis's `false_match_field` is only an alert (the model also flags passing mentions, such
   as "a quieter alternative to the famous <your brand>"): the [main analysis](#analyses-side-by-side)'s flags are
   listed on Data quality, where a person confirms the real ones or withdraws a confirmation

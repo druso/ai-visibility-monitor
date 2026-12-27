@@ -28,7 +28,8 @@ single request while no batch of ours is open.
 Batches respect Azure's enqueued-token limit per deployment (config.LLM_BATCH): a submission takes only the jobs
 that fit next to the deployment's batches still open (any task), and the rest wait, without using an attempt, for a
 later tick (jobqueue.Defer). A `token_limit_exceeded` refusal halves the batch and tries again at once (down to one
-job); what is still refused, and a batch that fails on that code, is deferred the same way.
+job); what is still refused, and a batch that fails on that code, is deferred the same way. After one that failed so
+with nothing else of ours open, the deployment's next batch has half its jobs (most_after_refusal()).
 """
 import gzip
 import json
@@ -45,8 +46,10 @@ from llm import checks
 from storage import alerts, config_tables, db, spend
 
 REJECTED_MAX = 8192
-ENDED = ("completed", "failed", "expired", "cancelled", "gone")   # batch statuses that free the enqueued tokens;
-                                                                  # gone: Azure answered 404 (ours, not Azure's)
+# The batch statuses that free the enqueued tokens. Two are ours, not Azure's: gone (it answered 404) and NO_ROOM
+# (failed for the deployment's quota while no batch of ours was open there).
+NO_ROOM = alerts.NO_ROOM
+ENDED = ("completed", "failed", "expired", "cancelled", "gone", NO_ROOM)
 
 
 REJECTED = "reply rejected: "   # starts a Rejected's message, so a stored last_error tells a reply from a request error
@@ -158,15 +161,19 @@ def hear(task, e=None, worked="worked"):
 
 
 def hear_no_room(con, task, model, n_jobs, error):
-    """Azure refused these jobs for its quota: noted when it was a single one and no batch of ours is open there."""
-    if n_jobs == 1 and not enqueued(con, model):
+    """Azure refused these jobs for its quota. Returns whether no batch of ours is open there; it is then noted when it
+    was a single one."""
+    alone = not enqueued(con, model)
+    if alone and n_jobs == 1:
         task["said"]["no room"] = f"{model}: {error}"
+    return alone
 
 
 def record_access(con, task):
     """The end of a run (main thread): the alert for what its calls said, and after a refusal give_up(). A rejected key
     wins over calls that worked before it; one call that worked is enough for Azure to be reachable; a batch that was
-    only taken in doesn't tell that there is room."""
+    only taken in doesn't tell that there is room. Without a key, or with the monthly limit reached, the days that Azure
+    has refused us start again."""
     said = dict(task["said"])
     task["said"].clear()
     refused = True
@@ -187,6 +194,8 @@ def record_access(con, task):
         refused = False
     if refused:
         give_up(con, task)
+    if "held" in said or monthly_limit(con):   # on our side: these days are no refusal of Azure's
+        alerts.start_again(con, "azure")
     con.commit()   # reading the alerts opened a transaction
 
 
@@ -251,10 +260,11 @@ def keep_sent(con, job_id, req):
 
 def as_sent(req, job, line):
     """The request of a job as its batch sent it. req: as it would be built now; line: the one sent."""
+    req = {**req, "light_version": job["light_version"]}
     if req["input_hash"] == job["input_hash"]:
         return req
     body = line["body"]
-    return {**req, "light_version": job["light_version"], "input_hash": job["input_hash"],
+    return {**req, "input_hash": job["input_hash"],
             "schema": body["response_format"]["json_schema"]["schema"],
             "context": {**req["context"], "content": body["messages"][1]["content"]}}
 
@@ -320,6 +330,14 @@ def enqueued(con, model):
     return sum(azure_openai.tokens(gzip.decompress(bytes(r[0])).decode()) for r in rows if r[0])
 
 
+def most_after_refusal(con, model):
+    """How many jobs the deployment's next batch may have when it took the last one in and then refused it for its quota
+    with nothing else of ours open there: half as many, down to one. None: no such refusal."""
+    last = con.execute("SELECT status, n_jobs FROM llm_batches WHERE model = ? "
+                       "ORDER BY submitted_at DESC, n_jobs LIMIT 1", (model,)).fetchone()
+    return max(1, last["n_jobs"] // 2) if last and last["status"] == NO_ROOM else None
+
+
 def pack(lines, room, limit):
     """How many lines, from the first, fit in `room` estimated tokens. A single line larger than the whole limit
     goes alone when nothing is open (room == limit): Azure decides."""
@@ -352,7 +370,7 @@ def submit_batches(con, cl, task, jobs):
                              "url": "/v1/chat/completions", "body": request_body(req, model, j["last_error"])},
                             ensure_ascii=False) for j, req in group]
         limit = azure_openai.enqueued_limit(model)
-        n = pack(lines, limit - enqueued(con, model), limit)
+        n = min(pack(lines, limit - enqueued(con, model), limit), most_after_refusal(con, model) or len(lines))
         con.commit()   # no transaction during the upload
         b = None
         while n:
@@ -476,7 +494,8 @@ def poll_batch(con, cl, task, batch_id, jobs):
         print(f"[{task['name']}] Batch {batch_id} collected: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     elif azure_openai.quota_full(b):
         counts["deferred"] += jobqueue.release(con, [j["id"] for j in jobqueue.still_waiting(con, jobs)])
-        hear_no_room(con, task, jobs[0]["model"], len(jobs), "the batch was refused by the enqueued-token limit")
+        if hear_no_room(con, task, jobs[0]["model"], len(jobs), "the batch was refused by the enqueued-token limit"):
+            con.execute("UPDATE llm_batches SET status = ? WHERE batch_id = ?", (NO_ROOM, batch_id))
         con.commit()   # no transaction while the files are deleted
         azure_openai.delete_files(cl, b)
         print(f"[{task['name']}] Batch {batch_id} refused by the enqueued-token limit; its {len(jobs)} jobs wait "
@@ -507,7 +526,10 @@ def register(name, *, versions, sweep, wanted, later, request, check, store, mod
 
     def setup():
         task["said"].clear()   # of a run that crashed
-        return azure_openai.client()
+        cl = azure_openai.client()
+        if cl is None:
+            task["said"]["held"] = True
+        return cl
 
     jobqueue.register(
         name,

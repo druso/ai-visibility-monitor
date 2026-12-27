@@ -3,6 +3,7 @@ is stored when the record changed while its request was out; when work is given 
 marks (docs/llm_analysis.md, "On the queue"). On SQLite and Postgres."""
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import builders
 import openai
@@ -14,6 +15,7 @@ from test_marks import STATES
 import config
 import jobqueue
 from analysis import light
+from connectors import azure_openai
 from dashboard.queries import analyses as qa
 from dashboard.queries import metrics as m
 from dashboard.queries import quality
@@ -88,11 +90,14 @@ def test_a_light_analysis_that_changes_during_a_sync_call(con, fake, monkeypatch
 
 
 def test_an_output_that_changes_nothing_is_in_step(con, fake):
+    """And it says which light analysis it was made from, not the one of today."""
     ask(con)
     sent(con, fake)
+    before = light.version(con)
     config_tables.save_brand(con, ED, "Zeta Arboretum", "competitor", ["named nowhere"])
     light.rebuild(con)
     assert collect(con)["done"] == 1 and the_output(con)["out_of_step"] == 0
+    assert the_output(con)["light_version"] == before != light.version(con)
 
 
 def test_a_reply_is_checked_against_the_text_that_was_sent(con, fake):
@@ -167,7 +172,6 @@ def test_a_run_killed_while_it_collects_a_batch_keeps_what_it_stored(con, fake, 
 
 @pytest.mark.parametrize("ended", ["completed", "expired", "refused", "gone"])
 def test_two_processes_that_collect_one_batch_count_it_once(con, fake, ended):
-    from types import SimpleNamespace
     ask(con, 2)
     sent(con, fake, 2)
     task = llm.TASKS[ANSWER]
@@ -338,9 +342,37 @@ def test_work_that_nobody_refused_is_never_given_up(running, fake, monkeypatch, 
         config_tables.set_scheduler(con, ED, True)
         refused_run(con, fake, "key rejected")                   # the days nobody asked don't count
     else:
-        monkeypatch.setitem(jobqueue.TASKS[ANSWER], "setup", lambda: None)
+        monkeypatch.setattr(azure_openai, "client", lambda: None)
         jobqueue.work(con, ANSWER, mode="batch")
     assert statuses(con) == [("queued", 0)]
+
+
+@pytest.mark.parametrize("why", ["monthly limit", "missing key"])
+def test_the_days_work_is_held_on_our_side_are_not_counted(running, fake, monkeypatch, why):
+    """One refusal, 20 days held, and another refusal: that is one day of refusals, not twenty."""
+    con = running
+    ask(con)
+    refused_run(con, fake, "key rejected")
+    aged(con, 30)
+    refused_since(con, 20)
+    with monkeypatch.context() as patch:
+        if why == "monthly limit":
+            patch.setattr(config, "LLM_MONTHLY_LIMIT_USD", 0.0)
+        else:
+            patch.setattr(azure_openai, "client", lambda: None)
+        jobqueue.work(con, ANSWER, mode="batch")
+    refused_run(con, fake, "key rejected")
+    assert statuses(con) == [("queued", 0)] and alerts.refused_for(con, "azure") < timedelta(days=1)
+
+
+def test_a_provider_held_on_our_side_starts_only_its_own_days_again(running, fake):
+    alerts.key_rejected(running, "oxylabs", "HTTP 401")
+    ask(running)
+    refused_run(running, fake, "key rejected")
+    keys = {p: {**v, "first": ago(9).isoformat(timespec="seconds")} for p, v in alerts.rejected_keys(running).items()}
+    alerts._save(running, keys)
+    alerts.start_again(running, "azure")
+    assert alerts.refused_for(running, "oxylabs").days == 9 and alerts.refused_for(running, "azure").days == 0
 
 
 def test_our_own_batches_in_line_are_no_refusal(running, fake):
@@ -355,9 +387,60 @@ def test_our_own_batches_in_line_are_no_refusal(running, fake):
     assert alerts.rejected_keys(con) == {} and statuses(con) == [("queued", 0), ("waiting", 1)]
 
 
+def test_a_batch_of_the_other_task_in_line_is_no_refusal(running, fake):
+    """The deployment's room is shared: what the other task has there is ours too."""
+    con = running
+    add_page(con, "https://a.eu/1", LONG, ask(con)[0])
+    swept(con, PAGE)
+    sent(con, fake, task=PAGE)
+    fake.create_error = REFUSALS["no room"]()
+    assert jobqueue.work(con, ANSWER, mode="batch")["deferred"] == 1
+    assert alerts.rejected_keys(con) == {}
+
+
+def test_a_batch_refused_after_it_was_taken_is_halved_down_to_one_job(running, fake):
+    """Azure takes each batch in and then has no room for it, with nothing else of ours there: it can't go round for
+    ever. Once a small one goes through, the next is as large as ever."""
+    con = running
+    ask(con, 7)
+    fake.status = "failed"
+    fake.batch_errors = SimpleNamespace(data=[SimpleNamespace(code="token_limit_exceeded", message="x")])
+    sizes = lambda: [r[0] for r in con.execute("SELECT n_jobs FROM llm_batches ORDER BY batch_id")]   # noqa: E731
+
+    def run():
+        """A run an hour after the one before."""
+        con.execute("UPDATE llm_batches SET submitted_at = '2026-01-01T0' || substr(batch_id, 7) || ':00:00+00:00'")
+        jobqueue.work(con, ANSWER, mode="batch")
+    for expected in ([7], [7, 3], [7, 3, 1]):
+        assert alerts.rejected_keys(con) == {}
+        run()
+        assert sizes() == expected
+    run()
+    assert alerts.rejected_keys(con)["azure"]["reason"] == alerts.NO_ROOM and sizes() == [7, 3, 1, 1]
+    assert {a for _, a in statuses(con)} <= {0, 1}                                          # no attempt used
+    fake.status, fake.batch_errors = "completed", None
+    run()
+    assert sizes() == [7, 3, 1, 1, 6] and alerts.rejected_keys(con) == {}
+
+
+def test_a_batch_refused_while_another_of_ours_is_open_is_not_halved(running, fake):
+    con = running
+    ask(con, 4)
+    fake.status = "in_progress"
+    jobqueue.work(con, ANSWER, mode="batch", limit=2)
+    jobs = con.execute("SELECT * FROM jobs WHERE status = 'waiting'").fetchall()
+    jobqueue.work(con, ANSWER, mode="batch")                                                # a second one, of the rest
+    fake.status = "failed"
+    fake.batch_errors = SimpleNamespace(data=[SimpleNamespace(code="token_limit_exceeded", message="x")])
+    con.commit()
+    refused = jobs[0]["external_id"]
+    llm.poll_batch(con, fake, llm.TASKS[ANSWER], refused, jobs)
+    assert con.execute("SELECT status FROM llm_batches WHERE batch_id = ?", (refused,)).fetchone()[0] == "failed"
+    assert llm.most_after_refusal(con, jobs[0]["model"]) is None
+
+
 def test_a_batch_that_was_taken_does_not_say_there_is_room(running, fake):
     """Azure takes a batch in and refuses it for its quota later, again and again."""
-    from types import SimpleNamespace
     con = running
     ask(con)
     fake.status = "failed"

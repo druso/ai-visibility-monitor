@@ -113,8 +113,7 @@ def due(con):
 @pytest.fixture
 def fake(monkeypatch):
     holder = FakeAzure(lambda body: REPLY)
-    for name in analyse.ITEM_TASKS.values():
-        monkeypatch.setitem(jobqueue.TASKS[name], "setup", lambda: holder)
+    monkeypatch.setattr(azure_openai, "client", lambda: holder)
     return holder
 
 
@@ -377,7 +376,6 @@ MODEL = "gpt-4.1-mini-global-batch"
 @pytest.fixture
 def small_limit(monkeypatch):
     """Each request line counts 100 tokens; the deployment takes 250 (two lines)."""
-    from connectors import azure_openai
     monkeypatch.setattr(azure_openai, "tokens", lambda text: 100 * max(text.count('"custom_id"'), 1))
     monkeypatch.setitem(config.LLM_BATCH, "enqueued_tokens", {MODEL: 250})
 
@@ -461,9 +459,9 @@ def test_batch_failed_on_the_token_limit_waits_without_an_attempt(con, fake):
     fake.status = "failed"
     fake.batch_errors = SimpleNamespace(data=[SimpleNamespace(code="token_limit_exceeded", message="limit 250K")])
     counts = jobqueue.work(con, "analyse_answer", mode="batch")
-    assert counts["deferred"] == 2 and not counts["failed"]
-    # released, then submitted again in the same run (the failed batch frees its room)
-    assert {a for _, a in statuses(con)} == {1}
+    # Both released, then half of them submitted again in the same run (the failed batch frees its room).
+    assert counts["submitted"] == 1 and not counts["failed"]
+    assert statuses(con) == [("queued", 0), ("waiting", 1)]
 
 
 def test_refused_batch_is_halved_and_sent_again_at_once(con, fake):
@@ -592,7 +590,6 @@ def test_one_item_that_cannot_be_built_or_stored_fails_alone(con, fake, monkeypa
 def test_one_item_prints_the_reply(con, monkeypatch, capsys):
     """llm_analysis.py --item: one sync request, the reply printed and nothing stored."""
     import llm_analysis
-    from connectors import azure_openai
 
     def reply(body):
         external("azure call")
@@ -612,6 +609,7 @@ import time
 
 import openai
 
+from connectors import azure_openai
 from llm import definitions
 
 LUNA = "gpt-6-luna-global-standard"
