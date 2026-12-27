@@ -332,6 +332,56 @@ def test_an_answer_read_again_makes_no_page_due(con, web, monkeypatch):
     assert NEWS not in web.asked
 
 
+def test_a_page_that_only_requests_found_stays_the_requests(con, web, azure, monkeypatch):
+    """Read again twice before the page is fetched: what an earlier request found is owed nothing either."""
+    reply_id = ask(con, "Go.", "https://other.example/", collection=collected(con))
+    con.execute("UPDATE replies SET raw_json = ? WHERE id = ?", (
+        gzip.compress(json.dumps(raw("Go.", NEWS)).encode()), reply_id))
+    con.commit()
+    for word in (" Now.", " Then."):
+        newer(monkeypatch, lambda text, word=word: text + word)
+        requested(con)
+    web.pages |= {"https://other.example/": "gone", NEWS: NEW}
+    fetches(con)
+    assert one(con, "SELECT waits FROM marks m JOIN page_texts v ON v.id = m.text_id WHERE v.text_md = ?", NEW) == 1
+
+
+def test_an_answer_read_again_that_cites_another_address_of_the_page_makes_it_not_due(con, web, monkeypatch):
+    """Read with a text through one address: the same citation, whichever address the new reading finds."""
+    page_id = read_page(con, web, n=29)
+    alias_of(con, page_id)
+    reply_id = ask(con, "Go.", "https://old.example/y", collection=collected(con, 2))
+    aged(con, page_id, 31)
+    con.execute("UPDATE replies SET raw_json = ? WHERE id = ?", (
+        gzip.compress(json.dumps(raw("Go.", NEWS)).encode()), reply_id))
+    con.commit()
+    web.pages[NEWS] = NEW
+    fetch_page.refetch(con, [page_id])
+    con.commit()
+    fetches(con)
+    aged(con, page_id, 31)
+    web.asked.clear()
+    newer(monkeypatch, lambda text: text + " Now.")
+    requested(con)
+    assert texts_read(con, page_id) == [OLD, OLD, OLD, OLD]
+    assert fetches(con) is None and not web.asked
+    con.execute("DELETE FROM source_light WHERE source_id = (SELECT MAX(id) FROM sources)")   # as while it is made
+    assert light.awaited(con, [page_id]) == set()
+
+
+def test_an_answer_read_again_keeps_the_text_of_each_address(con, web, monkeypatch):
+    """It cites the page through two addresses, one of which was a page with a text of its own."""
+    page_id, other = read_page(con, web), read_page(con, web, GUIDE, "The guide's own text.")
+    ask(con, "Go.", GUIDE, NEWS, collection=collected(con, 40))
+    con.execute("UPDATE pages SET status = 'alias', alias_of = ? WHERE id = ?", (page_id, other))
+    con.commit()
+    newer(monkeypatch, lambda text: text + " Now.")
+    requested(con)
+    read = con.execute("SELECT s.page_id, v.text_md FROM sources s JOIN source_light l ON l.source_id = s.id "
+                       "JOIN page_texts v ON v.id = l.text_id WHERE s.answer_id = (SELECT MAX(id) FROM answers)")
+    assert {tuple(r) for r in read} == {(page_id, OLD), (other, "The guide's own text.")}
+
+
 # ---- Addresses -------------------------------------------------------------------------------------------------------
 
 def alias_of(con, page_id, url="https://old.example/y"):

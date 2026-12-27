@@ -118,18 +118,35 @@ def _days(collected_on, published):
     return d if d >= 0 else None     # a page dated after the answer tells nothing about its age then
 
 
-# The text a citation is read with: the one it has; else the one the reply's earlier answer read that page with (a
-# reply read again is no new citation); else the page's current one, unless it waits for the page to be fetched again
-# (awaited()).
-EARLIER = ("(SELECT l.text_id FROM answers n JOIN answers e ON e.reply_id = n.reply_id AND e.id < n.id "
-           "JOIN sources o ON o.answer_id = e.id AND o.page_id = s.page_id JOIN source_light l ON l.source_id = o.id "
-           "WHERE n.id = s.answer_id AND l.text_id IS NOT NULL ORDER BY e.id DESC LIMIT 1)")
-# Of a citation s of answer a, whose page's main address is t: its reply was read before; and that reading, made as the
-# reply came in, cited the page too.
+# Of an answer a: its reply was read before.
 READ_AGAIN = "EXISTS (SELECT 1 FROM answers e WHERE e.reply_id = a.reply_id AND e.id < a.id)"
-CITED_BEFORE = ("EXISTS (SELECT 1 FROM answers e JOIN sources o ON o.answer_id = e.id AND o.role = 'cited' "
-                "JOIN pages q ON q.id = o.page_id WHERE e.reply_id = a.reply_id AND e.id < a.id "
-                "AND e.request_id IS NULL AND COALESCE(q.alias_of, q.id) = t.id)")
+
+
+def _before(con, citations):
+    """What the earlier readings of their replies made of these citations' pages, through whichever of a page's
+    addresses: ({citation: the text the latest one that has one read the page with, through its own address first}, {the
+    citations whose page a reading made as the reply came in cited}). In small steps: Postgres without statistics takes
+    seconds for one query over them."""
+    texts_before, cited_before = {}, set()
+    for ids in _batches(citations):
+        rows = con.execute("SELECT s.id, s.page_id, s.answer_id, a.reply_id, COALESCE(p.alias_of, p.id) AS main "
+                           "FROM sources s JOIN answers a ON a.id = s.answer_id JOIN pages p ON p.id = s.page_id "
+                           f"WHERE s.id IN ({_in(ids)})", ids).fetchall()
+        replies = {r["reply_id"] for r in rows}
+        earlier = defaultdict(list)
+        for e in con.execute(
+                "SELECT e.id, e.reply_id, e.request_id, o.page_id, o.role, COALESCE(q.alias_of, q.id) AS main, "
+                "(SELECT l.text_id FROM source_light l WHERE l.source_id = o.id) AS text_id FROM answers e "
+                "JOIN sources o ON o.answer_id = e.id JOIN pages q ON q.id = o.page_id "
+                f"WHERE e.reply_id IN ({_in(replies)}) ORDER BY e.id DESC, o.id", list(replies)):
+            earlier[e["reply_id"], e["main"]].append(e)
+        for r in rows:
+            of_page = [e for e in earlier[r["reply_id"], r["main"]] if e["id"] < r["answer_id"]]
+            if read := [e for e in of_page if e["text_id"]]:
+                texts_before[r["id"]] = min(read, key=lambda e: (-e["id"], e["page_id"] != r["page_id"]))["text_id"]
+            if any(e["role"] == "cited" and e["request_id"] is None for e in of_page):
+                cited_before.add(r["id"])
+    return texts_before, cited_before
 
 
 def refetch_after(domain):
@@ -145,27 +162,26 @@ def awaited(con, page_ids):
     yet and whose collection started after the page was last tried. Such a citation waits for the fetch; whatever comes
     of it, the page has been tried, so the citations take the text there is (page()). One that only a request about the
     past brought doesn't count."""
-    own, out = config.SCRAPER["refetch_domains"], set()
+    own = config.SCRAPER["refetch_domains"]
     if not any(config.refetch_after(v) for v in (config.SCRAPER["refetch_days"], *own.values())):
-        return out
-    today = datetime.now(timezone.utc).date()
+        return set()
+    today, tried, main, without = datetime.now(timezone.utc).date(), {}, {}, []
     for ids in _batches(page_ids):
-        tried = {r["id"]: r["last_fetched"] for r in con.execute(
+        due = {r["id"]: r["last_fetched"] for r in con.execute(
             "SELECT id, domain, checked_at, last_fetched FROM pages WHERE current_text_id IS NOT NULL "
             "AND alias_of IS NULL AND checked_at IS NOT NULL AND last_fetched IS NOT NULL "
             f"AND (next_fetch IS NULL OR status = 'ok') AND id IN ({_in(ids)})", ids)   # else its retry is planned
             if (days := refetch_after(r["domain"]))
             and date.fromisoformat(r["checked_at"][:10]) <= today - timedelta(days=days)}
-        if not tried:
-            continue
-        main = {r["id"]: r["alias_of"] or r["id"] for r in con.execute(
-            f"SELECT id, alias_of FROM pages WHERE id IN ({_in(tried)}) OR alias_of IN ({_in(tried)})", [*tried] * 2)}
-        without = [r for some in _batches(main) for r in con.execute(
+        addresses = {r["id"]: r["alias_of"] or r["id"] for r in due and con.execute(
+            f"SELECT id, alias_of FROM pages WHERE id IN ({_in(due)}) OR alias_of IN ({_in(due)})", [*due] * 2)}
+        tried |= due
+        main |= addresses
+        without += [r for some in _batches(addresses) for r in con.execute(
             f"SELECT s.id, s.page_id, s.answer_id FROM sources s WHERE s.page_id IN ({_in(some)}) AND s.role = 'cited' "
             "AND (SELECT l.text_id FROM source_light l WHERE l.source_id = s.id) IS NULL", some)]
-        started = _started(con, without)
-        out |= {main[r["page_id"]] for r in without if started.get(r["id"], "") > tried[main[r["page_id"]]]}
-    return out
+    started = _started(con, without)
+    return {main[r["page_id"]] for r in without if started.get(r["id"], "") > tried[main[r["page_id"]]]}
 
 
 def _started(con, citations):
@@ -183,11 +199,8 @@ def _started(con, citations):
                 [*ids, config.SCRAPER["since"]]):
             out |= dict.fromkeys(of[a["id"]], a["started_at"])
             again += of[a["id"]] if a["again"] else []
-    owed = {r[0] for ids in _batches(again) for r in con.execute(
-        "SELECT s.id FROM sources s JOIN answers a ON a.id = s.answer_id JOIN pages p ON p.id = s.page_id "
-        f"JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.id IN ({_in(ids)}) AND {CITED_BEFORE} "
-        f"AND {EARLIER} IS NULL", ids)}
-    for i in set(again) - owed:
+    read_before, cited_before = _before(con, again)
+    for i in set(again) - (cited_before - read_before.keys()):   # that reading is still owed its text
         del out[i]
     return out
 
@@ -219,24 +232,27 @@ def _citations(con, column, ids, setup, new=False, request=None, wait=True):
     ("l.text_id"), or of these ("s.id"), each with its text, in its newest reading. The page is its main address: that
     of the page it is an alias of. A page text newly cited (not only listed) is analysed again if its version isn't
     today's, and with a request every text. A citation that waits for its page to be fetched again (awaited()) gets no
-    text, as if the page had never been read; wait=False: none of these waits.
+    text, as if the page had never been read; wait=False: none of these waits. The text is the one the citation has;
+    else the one an earlier reading of the reply read that page with (a reply read again is no new citation); else the
+    page's current one.
 
     new: a citation that takes a text here is a new one of it (marks.mark()). One that only a later reading of its reply
     found is that reading's request's, and so is that of a reply no one could read before: an earlier reading that cited
     the page as it came in is still owed its text. request: all of them are made again for it. The caller commits."""
     rows = con.execute(
         "SELECT s.id, s.role, substr(c.due_at, 1, 10) AS collected_on, t.id AS page_id, t.url, t.domain, "
-        f"t.current_text_id, l.text_id AS had, {EARLIER} AS earlier, a.request_id, "
-        f"{READ_AGAIN} AS read_again, {CITED_BEFORE} AS cited_before FROM sources s "
+        f"t.current_text_id, l.text_id AS had, a.request_id, {READ_AGAIN} AS read_again FROM sources s "
         "JOIN answers a ON a.id = s.answer_id JOIN replies r ON r.id = a.reply_id "
         "JOIN collections c ON c.id = r.collection_id "
         "JOIN pages p ON p.id = s.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
         f"LEFT JOIN source_light l ON l.source_id = s.id WHERE {column} IN ({_in(ids)})", list(ids)).fetchall()
+    read_before, cited_before = _before(con, [r["id"] for r in rows if r["read_again"]])
+    new_ones = {r["id"] for r in rows if r["id"] in cited_before or not (r["read_again"] or r["request_id"])}
     may_wait = {r["id"]: r["page_id"] for r in rows if wait and r["role"] == "cited" and r["current_text_id"]
-                and not (r["had"] or r["earlier"]) and (r["cited_before"] or not (r["read_again"] or r["request_id"]))}
+                and not (r["had"] or r["id"] in read_before) and r["id"] in new_ones}
     pages_awaited = awaited(con, set(may_wait.values()))
     read_with = {r["id"]: None if may_wait.get(r["id"]) in pages_awaited
-                 else r["had"] or r["earlier"] or r["current_text_id"] for r in rows}
+                 else r["had"] or read_before.get(r["id"]) or r["current_text_id"] for r in rows}
     newest = _newest(con, set(read_with.values()))
     read_with = {i: newest.get(t, t) for i, t in read_with.items()}
     cited = {read_with[r["id"]] for r in rows if r["role"] == "cited" and not (r["had"] or r["read_again"])}
@@ -261,7 +277,7 @@ def _citations(con, column, ids, setup, new=False, request=None, wait=True):
         if request is not None and r["id"] not in may_wait:
             took[request][r["id"]] = text_id
         elif (new or request is not None) and not r["had"]:   # with a request: one that waited till now, still new
-            if r["cited_before"] or not (r["read_again"] or r["request_id"]):
+            if r["id"] in new_ones:
                 took[None][r["id"]] = text_id
             elif r["request_id"]:
                 took[r["request_id"]][r["id"]] = text_id
