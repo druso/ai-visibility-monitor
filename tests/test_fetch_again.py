@@ -438,6 +438,10 @@ def test_an_alias_with_a_text_of_its_own_let_go(con, web):
     assert texts_read(con, other) == ["The guide's own text.", None]
     web.pages[GUIDE] = "failed"
     fetches(con)
+    assert page(con, other)["next_fetch"] and texts_read(con, other) == ["The guide's own text.", None]   # its retry
+    con.execute("UPDATE pages SET next_fetch = ?, last_fetched = ?, attempts = 3 WHERE id = ?", (at(1), at(2), other))
+    con.commit()
+    fetches(con)
     assert texts_read(con, other) == ["The guide's own text."] * 2
 
 
@@ -724,6 +728,44 @@ def test_a_page_that_cannot_be_given_up_stops_no_other(con, web, monkeypatch):
     monkeypatch.setattr(light, "page", real)
     fetches(con)
     assert texts_read(con, bad) == [OLD, OLD]
+
+
+def test_a_planned_retry_of_a_refetch_by_hand_is_waited_for(con, web):
+    page_id = read_page(con, web)
+    fetch_page.refetch(con, [page_id])
+    con.commit()
+    web.pages[NEWS] = "failed"
+    fetches(con)
+    ask(con, "Go.", NEWS, collection=collected(con))
+    for retry in (1, 2, 3):                                              # after 1, 3 and 7 days
+        assert page(con, page_id)["next_fetch"] and texts_read(con, page_id) == [OLD, None]
+        assert fetches(con) is None and len(web.asked) == retry          # not before
+        con.execute("UPDATE pages SET next_fetch = ?, last_fetched = ?", (at(retry), at(retry + 1)))
+        con.commit()
+        fetches(con)
+    p = page(con, page_id)
+    assert (p["status"], p["next_fetch"], p["attempts"]) == ("failed", None, 4) and len(web.asked) == 4
+    assert texts_read(con, page_id) == [OLD, OLD] and not light.without_text(con)
+
+
+@pytest.mark.parametrize("said, read", [(NEW, NEW), (ValueError("a page the fetcher can't handle"), OLD)])
+def test_what_a_planned_retry_gives(con, web, said, read):
+    page_id = read_page(con, web)
+    fetch_page.refetch(con, [page_id])
+    con.commit()
+    web.pages[NEWS] = "failed"
+    fetches(con)
+    ask(con, "Go.", NEWS, collection=collected(con))
+    fetches(con)
+    con.execute("UPDATE pages SET next_fetch = ?, last_fetched = ?", (at(1), at(2)))
+    con.commit()
+    web.pages[NEWS] = said
+    for _ in range(config.TASK_DEFAULTS["max_attempts"] + 1):
+        assert texts_read(con, page_id)[0] == OLD
+        fetches(con)
+        con.execute("UPDATE jobs SET run_after = NULL WHERE status = 'queued'")
+        con.commit()
+    assert texts_read(con, page_id) == [OLD, read] and not light.without_text(con)
 
 
 # ---- Off -------------------------------------------------------------------------------------------------------------

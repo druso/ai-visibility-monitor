@@ -357,7 +357,8 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
 - **Fetched again for a new citation** ([configuration.md](configuration.md#fetching-again)): `light.awaited()` says
   which pages are due, and nothing is stored about it. The page has a text, its `checked_at` is old enough, and an
   answer that counts, of a collection started after the page was last tried, cites it with a citation that has no text
-  yet. So a changed setting, or an answer that no longer counts, ends it by itself.
+  yet. When the fetch is one made due by hand, its retries are waited for too. So a changed setting, or an answer that
+  no longer counts, ends it by itself.
   - **The citation waits:** `light._citations()`, which every pass goes through, gives it no text while its page is
     awaited, so no LLM is asked about the old one for it. Not the citations that only a request about the past brought:
     they take the text there is, and make no page due.
@@ -365,6 +366,8 @@ Task `fetch_page` (`tasks/fetch_page.py`), fetching and extraction in `scraping/
     page had with it before; `gone` changes the status; anything else (failed, blocked, skipped) only leaves its reason
     in `last_error`, isn't retried and isn't under Failed work. Whatever it was, the page has been tried
     (`last_fetched`), so its citations take the text there is, as new ones of it.
+  - **An answer read again** isn't a new citation: it keeps the text an earlier reading of the reply read that page with,
+    whichever of the page's addresses each of them found (`light._before()`).
   - **Every wait ends:** `settle()`, at each sweep, gives the text to the citations without one whose page isn't awaited
     (any more), and takes a job that crashed out of its attempts for a try. A page that raises there is left for the
     next sweep and the others go on; while one is left (`unsettled()`), each tick ends as an error naming `fetch_page`.

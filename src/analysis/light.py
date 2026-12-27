@@ -159,18 +159,18 @@ def refetch_after(domain):
 def awaited(con, page_ids):
     """Of these pages, those that a new citation has fetched again: they have a text, their last fetch that gave one is
     as old as refetch_after() says, and an answer that counts cites them, itself or through an alias, that has no text
-    yet and whose collection started after the page was last tried. Such a citation waits for the fetch; whatever comes
-    of it, the page has been tried, so the citations take the text there is (page()). One that only a request about the
-    past brought doesn't count."""
+    yet and whose collection started after the page was last tried, or that has a fetch planned (made due by hand, and
+    its retries). Such a citation waits for the fetch; whatever comes of it, the page has been tried, so without a retry
+    to come the citations take the text there is (page()). One that only a request about the past brought doesn't
+    count."""
     own = config.SCRAPER["refetch_domains"]
     if not any(config.refetch_after(v) for v in (config.SCRAPER["refetch_days"], *own.values())):
         return set()
-    today, tried, main, without = datetime.now(timezone.utc).date(), {}, {}, []
+    today, tried, main, without = datetime.now(timezone.utc).date(), {}, {}, []   # tried: the last time; "": still to
     for ids in _batches(page_ids):
-        due = {r["id"]: r["last_fetched"] for r in con.execute(
-            "SELECT id, domain, checked_at, last_fetched FROM pages WHERE current_text_id IS NOT NULL "
-            "AND alias_of IS NULL AND checked_at IS NOT NULL AND last_fetched IS NOT NULL "
-            f"AND (next_fetch IS NULL OR status = 'ok') AND id IN ({_in(ids)})", ids)   # else its retry is planned
+        due = {r["id"]: "" if (r["next_fetch"] or "") > r["last_fetched"] else r["last_fetched"] for r in con.execute(
+            "SELECT id, domain, checked_at, last_fetched, next_fetch FROM pages WHERE current_text_id IS NOT NULL "
+            f"AND alias_of IS NULL AND checked_at IS NOT NULL AND last_fetched IS NOT NULL AND id IN ({_in(ids)})", ids)
             if (days := refetch_after(r["domain"]))
             and date.fromisoformat(r["checked_at"][:10]) <= today - timedelta(days=days)}
         addresses = {r["id"]: r["alias_of"] or r["id"] for r in due and con.execute(

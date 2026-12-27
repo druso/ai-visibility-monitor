@@ -287,8 +287,9 @@ scraper:
 - **A whole number of days** from 1, or `never`; anything else stops the start. With collections every 7 days, `7`
   fetches a page at every collection that cites it, unless the fetch before it slipped past midnight UTC: `6` has room.
 - **The new citation waits for the fetch,** usually the same tick, and until then its page counts as not read yet. Then
-  it takes the text there is, the new one or, when the fetch gave none, the one the page had. Earlier citations keep the
-  text they were read with.
+  it takes the text there is, the new one or, when the fetch gave none, the one the page had. While a failed fetch by
+  hand still has retries to come (by default after 1, 3 and 7 days), it waits for those. Earlier citations keep the text
+  they were read with.
 - **Every change is a new text,** a changed date on the page too, and the LLM analyses of pages read each new text once:
   a page that says the same costs its fetch only.
 - **By hand,** whatever the setting: `python src/scraper.py --refetch-page <id or URL>`.
