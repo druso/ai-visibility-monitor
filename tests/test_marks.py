@@ -2,16 +2,19 @@
 light analysis; which output counts, and whether it is in step with its record (docs/llm_analysis.md, "What runs on
 what"). On SQLite and Postgres."""
 import json
+import re
 
 import builders
 import pytest
 from conftest import DATABASES, database
 
 import config
+import jobqueue
+import tasks  # noqa: F401  (registers the queue tasks)
 from analysis import light
 from collection import reading
 from storage import config_tables as ct
-from storage import db, false_matches, marks
+from storage import db, false_matches, marks, retries
 
 ED = "tester"
 HALL, ROSE = "Orchard Hall", "Rosewood Gardens"
@@ -170,6 +173,23 @@ def test_a_new_version_is_for_the_next_collection_and_the_texts_it_cites_again(c
     assert counts(con, "page", text_id) == ("v1", 0)                   # what there is counts meanwhile
 
 
+def test_a_switch_during_a_collection_pays_no_text_again(con):
+    """The mark keeps which collection asked last, whatever the switches of its prompts are since."""
+    page, text_id = text(con)
+    earlier, running = builders.collection(con), builders.collection(con)
+    cite(con, page, collection=running)
+    output(con, "page", text_id)
+    ct.switch_analysis(con, ED, "tone", [1], False)
+    new_version(con, "v2")
+    cite(con, page, prompt=2, collection=running)
+    cite(con, page, prompt=2, collection=earlier)               # a reply of an earlier one that comes in late
+    assert the(con, "page", text_id)[1] == "v1"
+    later = builders.collection(con)
+    cite(con, page, prompt=2, collection=later)
+    assert the(con, "page", text_id)[1] == "v2"
+    assert con.execute("SELECT collection_id FROM marks").fetchone()[0] == later
+
+
 def test_a_new_collection_is_told_by_its_id_not_its_date(con):
     """Two collections of one day, and one entered later with an earlier date."""
     page, text_id = text(con)
@@ -251,6 +271,49 @@ def test_a_reply_read_again_gives_no_work(con):
     reply_id = con.execute("SELECT id FROM replies").fetchone()[0]
     again = builders.read(con, reply_id, f"{HALL}, read again.")
     assert the(con, "answer", a)[0] == 0 and the(con, "answer", again) is None
+
+
+def read_again(con, reply_id, *pages):
+    """The reply's next reading, citing these pages."""
+    a = con.execute("INSERT INTO answers (reply_id, parser_version, has_answer, extracted_at, answer_md) "
+                    "VALUES (?, 'w', 1, 'now', 'No brand here.') RETURNING id", (reply_id,)).fetchone()[0]
+    con.execute("UPDATE replies SET answer_id = ? WHERE id = ?", (a, reply_id))
+    for rank, page in enumerate(pages, 1):
+        con.execute("INSERT INTO sources (answer_id, page_id, url, role, rank) SELECT ?, id, url, 'cited', ? "
+                    "FROM pages WHERE id = ?", (a, rank, page))
+    light.answers(con, [a], light.load(con))
+
+
+def test_a_page_that_only_a_later_reading_cites_is_no_new_citation(con):
+    """It is fetched, but nothing is paid for a reply that was read before."""
+    known, seen, unseen = (builders.page(con, f"{name}.example") for name in ("known", "seen", "unseen"))
+    cite(con, known)
+    read_again(con, con.execute("SELECT id FROM replies").fetchone()[0], known, seen, unseen)
+    texts = {page: builders.version(con, page, HALL + LONG) for page in (known, seen, unseen)}
+    assert the(con, "page", texts[known]) == (1, "v1", None, None)     # the first reading is still owed it
+    assert the(con, "page", texts[seen]) is None and the(con, "page", texts[unseen]) is None
+    cite(con, seen)
+    assert the(con, "page", texts[seen]) == (1, "v1", None, None)
+
+
+def test_a_page_first_cited_by_another_address_is_still_owed(con):
+    page, main = builders.page(con, "old.example"), builders.page(con, "main.example")
+    cite(con, page)
+    con.execute("UPDATE pages SET alias_of = ?, status = 'alias' WHERE id = ?", (main, page))
+    read_again(con, con.execute("SELECT id FROM replies").fetchone()[0], main)
+    assert the(con, "page", builders.version(con, main, HALL + LONG)) == (1, "v1", None, None)
+
+
+def test_a_new_citation_holds_its_text_before_it_is_marked(con, monkeypatch):
+    page, text_id = text(con)
+    did, lock, mark = [], false_matches.lock, marks.mark
+    monkeypatch.setattr(false_matches, "lock", lambda c, t, keys: (did.append(("hold", t, set(keys))),
+                                                                   lock(c, t, keys))[1])
+    monkeypatch.setattr(marks, "mark", lambda c, t, ids, new=(): (did.append(("mark", t, bool(new))),
+                                                                  mark(c, t, ids, new))[1])
+    cite(con, page)
+    at = did.index(("mark", "page", True))
+    assert ("hold", "page", {text_id}) in did[:at]
 
 
 def test_only_a_reply_read_for_the_first_time_is_new(con):
@@ -348,6 +411,67 @@ def test_a_mark_has_one_state(con, item_type, state):
     STATES[state](con, (item_type, item), mark_id)
     row = con.execute("SELECT state, reason, other_version FROM mark_states").fetchone()
     assert tuple(row) == (state, "why" if state == "failed" else None, 0)
+
+
+@ITEMS
+def test_a_mark_tells_the_output_that_counts_as_the_figures_do(con, item_type):
+    """mark_states finds it by itself, not through current_outputs."""
+    item = record(con, item_type)
+
+    def same():
+        states, figures = ([tuple(r) for r in con.execute(
+            f"SELECT mark_id, output_id, version, out_of_step FROM {view} WHERE output_id IS NOT NULL")]
+            for view in ("mark_states", "current_outputs"))
+        return states == figures
+
+    def seen():
+        return tuple(con.execute("SELECT version, other_version FROM mark_states").fetchone())
+    output(con, item_type, item)
+    new_version(con, "v2")
+    assert same() and seen() == ("v1", 0)
+    output(con, item_type, item, version="v2")
+    assert same() and seen() == ("v2", 0)
+    marks.pin(con, ED, "tone", item_type, item, "v1")
+    assert same() and seen() == ("v1", 1)
+    con.execute("UPDATE marks SET needed = 0")
+    assert same() and seen() == (None, 0)
+
+
+def test_the_marks_are_read_once_for_their_states(con):
+    """However many there are and whatever the database knows of them: joined with themselves, a plan made without
+    statistics compares each with each."""
+    if db.is_postgres():
+        plan = [r[0] for r in con.execute("EXPLAIN SELECT * FROM mark_states")]
+        assert sum(bool(re.search(r"Scan.* on marks", line)) for line in plan) == 1, plan
+    else:
+        plan = [r[3] for r in con.execute("EXPLAIN QUERY PLAN SELECT * FROM mark_states")]
+        assert sum(bool(re.match(r"(SCAN|SEARCH) (TABLE )?(m|marks)\b", line)) for line in plan) == 1, plan
+
+
+@ITEMS
+def test_a_queued_job_finds_its_mark_by_its_id(con, item_type):
+    """Not by a join with every mark, which a plan made without statistics may walk through for every job."""
+    record(con, item_type)
+    wanted = f"SELECT id FROM jobs WHERE {jobqueue.TASKS[retries.ITEM_TASKS[item_type]]['wanted']}"
+    if db.is_postgres():
+        con.execute("SET LOCAL enable_seqscan = off")   # so few marks are quicker read whole: can the index be used?
+        plan = [r[0] for r in con.execute(f"EXPLAIN {wanted}")]
+        assert any("using marks_pkey on marks" in line for line in plan), plan
+        assert not any(re.search("Join|Loop", line) for line in plan), plan
+    else:
+        plan = [r[3] for r in con.execute(f"EXPLAIN QUERY PLAN {wanted}")]
+        assert any(line.startswith("SEARCH m USING INTEGER PRIMARY KEY") for line in plan), plan
+
+
+@ITEMS
+def test_a_job_made_again_that_fails_is_failed_and_its_output_counts(con, item_type):
+    """On every page, and under Failed work."""
+    item = record(con, item_type)
+    output(con, item_type, item)
+    con.execute("UPDATE jobs SET status = 'failed', last_error = 'why'")
+    assert tuple(con.execute("SELECT state, reason, version FROM mark_states").fetchone()) == ("failed", "why", "v1")
+    assert len(retries.llm_jobs(con)) == 1 and counts(con, item_type, item) == ("v1", 0)
+    assert jobqueue.sweep(con, retries.ITEM_TASKS[item_type], dry_run=True) == 0
 
 
 @ITEMS

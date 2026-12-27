@@ -155,8 +155,9 @@ def _register(item_type):
     llm.register(name, versions=versions, modes=modes, sweep=sweep, request=request, check=check, store=store,
                  sync_models=sync_models,
                  later="item_key IN (SELECT CAST(id AS TEXT) FROM marks WHERE request_id IS NOT NULL)",
-                 wanted=f"SELECT j.id FROM marks m JOIN jobs j ON j.task = '{name}' AND j.item_key = CAST(m.id AS TEXT) "
-                        "AND j.version = m.wanted_version WHERE m.needed = 1")
+                 # The mark by its id, job by job: in a join on the key, Postgres may compare each job with each mark.
+                 wanted="COALESCE((SELECT m.needed FROM marks m WHERE m.id = CAST(jobs.item_key AS INTEGER) "
+                        "AND m.wanted_version = jobs.version), 0) = 1")
 
 
 for _t in ITEM_TASKS:

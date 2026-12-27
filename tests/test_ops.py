@@ -135,6 +135,20 @@ def test_a_views_file_the_database_refuses_does_not_end_the_tick(con, monkeypatc
     assert con.execute("SELECT status FROM logs ORDER BY id DESC").fetchone()[0] == "ok"   # past data, or the tick
 
 
+def test_the_definitions_load_before_stored_replies_are_read(con, monkeypatch):
+    """A reply kept from a tick that was killed is marked for the versions of this deploy."""
+    for k in SECRETS:                                              # no key: nothing to collect with
+        monkeypatch.delenv(k, raising=False)
+    con.execute("DELETE FROM analyses")
+    raw = {"results": [{"json": {"markdown_text": "Orchard Hall is lovely.", "response_text": "Orchard Hall is lovely.",
+                                 "citations": []}}]}
+    builders.received(con, builders.collection(con), raw, engine="gemini")
+    con.commit()
+    tick.tick(con, False)
+    assert con.execute("SELECT COUNT(*) FROM marks JOIN current_analyses v ON v.name = marks.analysis "
+                       "AND v.version = marks.wanted_version").fetchone()[0]
+
+
 @pytest.fixture
 def bad_folder(monkeypatch, tmp_path):
     """A brand with two problems, for a fresh database."""

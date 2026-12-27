@@ -111,29 +111,20 @@ def _selected(con, item_type, cfg, ids):
 
 # ---- Marking ---------------------------------------------------------------------------------------------------------
 
-CITED = ("SELECT l.text_id, pa.analysis, MAX(a.collection_id) AS collection_id FROM source_light l "
-         "JOIN sources s ON s.id = l.source_id JOIN current_answers a ON a.answer_id = s.answer_id "
-         "JOIN prompt_analyses pa ON pa.prompt_id = a.prompt_id WHERE s.role = 'cited' AND ")
-
-
 def _asked_answers(con, ids):
-    """{(analysis, answer id)} of the analyses switched on for these answers' prompts."""
-    return {(r["analysis"], r["answer_id"]) for r in con.execute(
-        "SELECT a.answer_id, pa.analysis FROM current_answers a JOIN prompt_analyses pa ON pa.prompt_id = a.prompt_id "
-        f"WHERE a.answer_id IN ({_in(ids)})", ids)}
+    """{(analysis, answer id): its collection} of the analyses switched on for these answers' prompts."""
+    return {(r["analysis"], r["answer_id"]): r["collection_id"] for r in con.execute(
+        "SELECT a.answer_id, a.collection_id, pa.analysis FROM current_answers a "
+        f"JOIN prompt_analyses pa ON pa.prompt_id = a.prompt_id WHERE a.answer_id IN ({_in(ids)})", ids)}
 
 
 def _asked_texts(con, sources):
-    """({(analysis, text id)} of the analyses switched on for the prompts of these citations, and of them those whose
-    collection is newer than any that cited the text so before: a collection cites a text many times, and an earlier one
-    may still be under way)."""
-    now = {(r["analysis"], r["text_id"]): r["collection_id"] for r in con.execute(
-        f"{CITED} s.id IN ({_in(sources)}) GROUP BY l.text_id, pa.analysis", sources)}
-    texts = sorted({text for _, text in now})
-    before = {(r["analysis"], r["text_id"]): r["collection_id"] for r in con.execute(
-        f"{CITED} l.text_id IN ({_in(texts)}) AND s.id NOT IN ({_in(sources) if sources else '0'}) "
-        "GROUP BY l.text_id, pa.analysis", [*texts, *sources])}
-    return set(now), {k for k, collection in now.items() if collection > before.get(k, 0)}
+    """{(analysis, text id): the latest collection} of the analyses switched on for the prompts of these citations."""
+    return {(r["analysis"], r["text_id"]): r["collection_id"] for r in con.execute(
+        "SELECT l.text_id, pa.analysis, MAX(a.collection_id) AS collection_id FROM source_light l "
+        "JOIN sources s ON s.id = l.source_id JOIN current_answers a ON a.answer_id = s.answer_id "
+        "JOIN prompt_analyses pa ON pa.prompt_id = a.prompt_id "
+        f"WHERE s.role = 'cited' AND s.id IN ({_in(sources)}) GROUP BY l.text_id, pa.analysis", sources)}
 
 
 def mark(con, item_type, ids, new=()):
@@ -142,48 +133,47 @@ def mark(con, item_type, ids, new=()):
 
     new: what makes them new records: of answers, the ids read for the first time; of page texts, the ids of the
     citations (sources) that have just taken one of them. A new record is marked, in the current version, by every
-    analysis switched on for its prompt whose trigger selects it; a text cited again, in a newer collection, wants the
-    current version too and no longer waits for a request. Any other record keeps its marks and the versions wanted and
-    set by hand: only whether it is needed is worked out again, by the trigger of the version it wants.
+    analysis switched on for its prompt whose trigger selects it; a text cited again, by a later collection than any
+    that asked for it, wants the current version too and no longer waits for a request. Any other record keeps its marks
+    and the versions wanted and set by hand: only whether it is needed is worked out again, by the trigger of the
+    version it wants.
 
     The caller holds the records (storage/false_matches.lock()) and commits."""
     ids, new = sorted(set(ids)), sorted(set(new))
     for i in range(0, len(ids), BATCH):
-        if item_type == "answer":
-            some = ids[i:i + BATCH]
-            _mark(con, item_type, some, *(2 * [_asked_answers(con, sorted(set(some) & set(new)))]))
-        else:
-            _mark(con, item_type, ids[i:i + BATCH], set(), set())
+        some = ids[i:i + BATCH]
+        _mark(con, item_type, some,
+              _asked_answers(con, sorted(set(some) & set(new))) if item_type == "answer" else {})
     if item_type == "page":
         for i in range(0, len(new), BATCH):
-            asked, newer = _asked_texts(con, new[i:i + BATCH])
-            _mark(con, item_type, sorted({text for _, text in asked}), asked, newer)
+            asked = _asked_texts(con, new[i:i + BATCH])
+            _mark(con, item_type, sorted({text for _, text in asked}), asked)
 
 
-def _mark(con, item_type, ids, asked, newer):
-    """mark() for a batch. asked: {(analysis, id)} that a new record asks for; newer: those of them that want the current
-    version whatever they wanted before."""
+def _mark(con, item_type, ids, asked):
+    """mark() for a batch. asked: {(analysis, id): the collection of the new record that asks for it}."""
     column = COLUMN[item_type]
     if item_type == "answer":   # the reply's earlier answers, which no longer count
         ids = sorted({*ids, *(r[0] for r in con.execute(
             "SELECT e.id FROM answers n JOIN answers e ON e.reply_id = n.reply_id JOIN marks m ON m.answer_id = e.id "
             f"WHERE n.id IN ({_in(ids)})", ids))})
     marks = {(m["analysis"], m["item"]): m for m in con.execute(
-        f"SELECT id, analysis, {column} AS item, needed, wanted_version FROM marks WHERE {column} IN ({_in(ids)})", ids)}
+        f"SELECT id, analysis, {column} AS item, needed, wanted_version, collection_id FROM marks "
+        f"WHERE {column} IN ({_in(ids)})", ids)}
     if not (marks or asked):
         return
     current = {r["name"]: r["version"] for r in con.execute("SELECT name, version FROM current_analyses")}
-    wanted = {k: m["wanted_version"] for k, m in marks.items()}
-    wanted |= {k: current[k[0]] for k in asked if k[0] in current and (k in newer or k not in marks)}
+    asked = {k: c for k, c in asked.items() if k[0] in current and (k not in marks or c > marks[k]["collection_id"])}
+    wanted = {k: m["wanted_version"] for k, m in marks.items()} | {k: current[k[0]] for k in asked}
     definitions = _versions(con, {(analysis, version) for (analysis, _), version in wanted.items()})
     needed = set()
     for key in definitions:
         items = [item for (analysis, item), version in wanted.items() if (analysis, version) == key]
         needed |= {(key[0], item) for item in _selected(con, item_type, definitions[key]["config"], items)}
-    con.executemany(f"INSERT INTO marks (analysis, {column}, needed, wanted_version) VALUES (?,?,1,?)",
-                    [(*k, wanted[k]) for k in sorted(needed - marks.keys())])
-    con.executemany("UPDATE marks SET wanted_version = ?, request_id = NULL WHERE id = ?",
-                    [(wanted[k], marks[k]["id"]) for k in sorted(newer & marks.keys() & wanted.keys())])
+    con.executemany(f"INSERT INTO marks (analysis, {column}, needed, wanted_version, collection_id) VALUES (?,?,1,?,?)",
+                    [(*k, wanted[k], asked[k]) for k in sorted(needed - marks.keys())])
+    con.executemany("UPDATE marks SET wanted_version = ?, collection_id = ?, request_id = NULL WHERE id = ?",
+                    [(wanted[k], asked[k], marks[k]["id"]) for k in sorted(asked.keys() & marks.keys())])
     con.executemany("UPDATE marks SET needed = ? WHERE id = ?",
                     [(int(k in needed), m["id"]) for k, m in marks.items() if m["needed"] != (k in needed)])
     _step(con, item_type, [m["id"] for m in marks.values()])

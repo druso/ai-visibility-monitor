@@ -67,18 +67,17 @@ class Busy(Exception):
 def register(name, *, version, sweep, wanted=None, later=None, errors=(), setup=None, modes=None, workers=None,
              prepare=None, call=None, finish=None, submit=None, poll=None, hold=None, ended=None):
     """Add a task. version(con) -> the version it works, or a list of them; sweep(con) -> the (item key, version) pairs
-    that are due; wanted: a SELECT of the ids of the jobs it still wants (default: those of its version); later: an SQL
-    condition on a job, those that meet it are worked after the rest; setup() -> a context passed to the others (e.g. an
-    API client), or None when the task isn't configured (jobs then stay queued).
-    modes(con) -> {version: "sync" | "batch"} for versions that don't use the task's mode.
-    Sync mode (work_pool()) needs prepare(con, ctx, job) -> what the call needs (main thread, may touch the
-    database); call(ctx, prepared, deadline, note) -> the result (a worker thread: no database; note(key) counts an
-    event, e.g. a rate-limit wait; raises Busy); finish(con, ctx, job, prepared, result) -> output (stored as JSON in
-    jobs.output) or None (main thread); workers(con, versions) -> the pool's size (default 1). Batch mode needs
+    that are due; wanted, later: SQL conditions on a row of jobs: it still wants the job (default: it is of its
+    version), the job is worked after the rest; setup() -> a context passed to the others (e.g. an API client), or None
+    when the task isn't configured (jobs then stay queued). modes(con) -> {version: "sync" | "batch"} for versions that
+    don't use the task's mode. Sync mode (work_pool()) needs prepare(con, ctx, job) -> what the call needs (main thread,
+    may touch the database); call(ctx, prepared, deadline, note) -> the result (a worker thread: no database; note(key)
+    counts an event, e.g. a rate-limit wait; raises Busy); finish(con, ctx, job, prepared, result) -> output (stored as
+    JSON in jobs.output) or None (main thread); workers(con, versions) -> the pool's size (default 1). Batch mode needs
     submit(con, ctx, jobs), which calls wait(), and poll(con, ctx, external_id, jobs) -> Counter of outcomes, which
     calls complete() or fail() for each finished job. hold(con) -> why no more jobs may be claimed now, or None (batches
-    already sent are still polled). ended(con) is called on the main thread at the end of each work(), after a Stop too.
-    `errors`: the exception types worth a retry."""
+    already sent are still polled). ended(con) is called on the main thread at the end of each work(), after a Stop or
+    without a configuration too. `errors`: the exception types worth a retry."""
     TASKS[name] = {"version": version, "sweep": sweep, "wanted": wanted, "later": later or "1 = 0",
                    "errors": tuple(errors), "setup": setup or (lambda: True), "modes": modes, "workers": workers,
                    "prepare": prepare, "call": call, "finish": finish, "submit": submit, "poll": poll, "hold": hold,
@@ -116,7 +115,7 @@ def claim(con, name, version, n):
     vs = [version] if isinstance(version, str) else list(version)
     if not vs:
         return []
-    wanted = f"AND id IN ({TASKS[name]['wanted']}) " if TASKS[name]["wanted"] else ""
+    wanted = f"AND {TASKS[name]['wanted']} " if TASKS[name]["wanted"] else ""
     skip_locked = " FOR UPDATE SKIP LOCKED" if db.is_postgres() else ""
     rows = con.execute(
         "UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_until = ?, updated_at = ? "
@@ -200,10 +199,9 @@ def waiting_retries(con, name):
 def sweep(con, name, dry_run=False):
     """Skip the queued jobs the task no longer wants, and queue its items that are due. Returns how many."""
     t = TASKS[name]
-    keep, params = (t["wanted"], []) if t["wanted"] else ("SELECT id FROM jobs WHERE task = ? AND version = ?",
-                                                          [name, t["version"](con)])
+    wanted, params = (t["wanted"], []) if t["wanted"] else ("version = ?", [t["version"](con)])
     con.execute("UPDATE jobs SET status = 'skipped', updated_at = ? WHERE task = ? AND status = 'queued' "
-                f"AND id NOT IN ({keep})", (now(), name, *params))
+                f"AND NOT ({wanted})", (now(), name, *params))
     items = t["sweep"](con)
     if dry_run:
         con.rollback()
@@ -227,6 +225,8 @@ def work(con, name, deadline=None, mode=None, limit=None, workers=None, sync_s=N
     ctx = t["setup"]()
     if ctx is None:
         print(f"[{name}] Not configured; jobs stay queued.")
+        if t["ended"]:
+            t["ended"](con)
         return counts
     claimed = []
     try:

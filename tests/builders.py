@@ -137,7 +137,11 @@ def mark(con, analysis, answer_id=None, text_id=None, version=None, **more):
     row = con.execute(f"SELECT id FROM marks WHERE analysis = ? AND {column} = ?", (analysis, item)).fetchone()
     version = version or con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()[0]
     if not row:
-        return _insert(con, "marks", {"analysis": analysis, column: item, "needed": 1, "wanted_version": version, **more})
+        cited = con.execute("SELECT MAX(r.collection_id) FROM replies r JOIN answers a ON a.reply_id = r.id LEFT JOIN "
+                            "sources s ON s.answer_id = a.id LEFT JOIN source_light l ON l.source_id = s.id "
+                            f"WHERE {'a.id' if answer_id else 'l.text_id'} = ?", (item,)).fetchone()[0]
+        return _insert(con, "marks", {"analysis": analysis, column: item, "needed": 1, "wanted_version": version,
+                                      "collection_id": cited or 0, **more})
     more = {"wanted_version": version, **more}
     con.execute(f"UPDATE marks SET {', '.join(f'{k} = ?' for k in more)} WHERE id = ?", (*more.values(), row[0]))
     return row[0]

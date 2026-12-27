@@ -129,11 +129,15 @@ def _citations(con, column, ids, setup, new=False):
     """(Re)make the light analysis of the citations of these answers ("s.answer_id") or read with these texts
     ("l.text_id"), or of these ("s.id"), each with its text. The page is its main address: that of the page it is an
     alias of. A page text newly cited (not only listed) is analysed again if its version isn't today's. new: a citation
-    that takes a text here is a new one of it (marks.mark()). The caller commits."""
+    that takes a text here is a new one of it (marks.mark()), but one that only a later reading of its reply found: an
+    earlier reading that cited the page too is still owed its text. The caller commits."""
     rows = con.execute(
         "SELECT s.id, s.role, substr(c.due_at, 1, 10) AS collected_on, t.url, t.domain, t.current_text_id, "
         f"l.text_id AS had, {EARLIER} AS earlier, "
-        "EXISTS (SELECT 1 FROM answers e WHERE e.reply_id = a.reply_id AND e.id < a.id) AS read_again FROM sources s "
+        "EXISTS (SELECT 1 FROM answers e WHERE e.reply_id = a.reply_id AND e.id < a.id) AS read_again, "
+        "EXISTS (SELECT 1 FROM answers e JOIN sources o ON o.answer_id = e.id AND o.role = 'cited' "
+        "JOIN pages q ON q.id = o.page_id WHERE e.reply_id = a.reply_id AND e.id < a.id "
+        "AND COALESCE(q.alias_of, q.id) = t.id) AS cited_before FROM sources s "
         "JOIN answers a ON a.id = s.answer_id JOIN replies r ON r.id = a.reply_id "
         "JOIN collections c ON c.id = r.collection_id "
         "JOIN pages p ON p.id = s.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
@@ -153,7 +157,8 @@ def _citations(con, column, ids, setup, new=False):
                     _days(r["collected_on"], content and content["published"])))
     _upsert(con, "source_light", "source_id", ("light_version", "text_id", "page_type", "age_days"), out)
     if new and (took := {r["id"]: read_with[r["id"]] for r in rows
-                         if r["role"] == "cited" and not r["had"] and read_with[r["id"]]}):
+                         if r["role"] == "cited" and not r["had"] and read_with[r["id"]]
+                         and (r["cited_before"] or not r["read_again"])}):
         false_matches.lock(con, "page", took.values())
         marks.mark(con, "page", [], new=took)
 

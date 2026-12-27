@@ -310,11 +310,11 @@ erDiagram
 
 Soft links (not enforced): `replies.answer_id` (its answer that counts), `pages.current_text_id`, `pages.alias_of`, the
 `url_key` of `organic_results`, `offers`, `ads` and `places` ↔ `pages.url_key`, `answer_sites.domain` and
-`domains.domain` ↔ the `domain` of `pages` and of those four, `jobs.item_key` ↔ its item, `prompt_analyses.analysis`,
-`marks.analysis` (with `wanted_version`, `pinned_version` and `outputs.version`) ↔ `analyses`. SQLite also has
-`answers_fts` (search index, keyed by `answer_id`). Foreign keys to `collections`, `pages`, `jobs`, `redo_requests`,
-`brands` and `light_versions`, `replies.prompt_id` and `source_light.text_id` don't cascade; every other foreign key
-(`prompt_analyses.prompt_id` included) cascades on delete.
+`domains.domain` ↔ the `domain` of `pages` and of those four, `jobs.item_key` ↔ its item, `marks.collection_id` ↔
+`collections`, `prompt_analyses.analysis`, `marks.analysis` (with `wanted_version`, `pinned_version` and
+`outputs.version`) ↔ `analyses`. SQLite also has `answers_fts` (search index, keyed by `answer_id`). Foreign keys to
+`collections`, `pages`, `jobs`, `redo_requests`, `brands` and `light_versions`, `replies.prompt_id` and
+`source_light.text_id` don't cascade; every other foreign key (`prompt_analyses.prompt_id` included) cascades on delete.
 
 The views:
 - **`current_answers`**: the answers that count, one per reply that has been read, with the collection each belongs to:
@@ -330,7 +330,8 @@ The views:
 - **`mark_outputs`**: the same with `needed`, also of the marks no longer needed (a confirmed false match).
 - **`mark_states`**: how far each mark is: `state` (`not needed`, `waiting for OK`, `declined`, `due`, `under way`,
   `failed`, `done`) of the version wanted, its job (`job_id`, `job_status`, `reason`: why it failed last), and of the
-  output that counts `output_id`, `version`, `out_of_step` and `other_version` (1: not the version wanted).
+  output that counts, also when making it again failed, `output_id`, `version`, `out_of_step` and `other_version` (1:
+  not the version wanted).
 
 Two kinds of derived data:
 - **Extracted** (`extraction.store.extract()`): what a raw reply contains: answer text, sources, quotes, organic
@@ -624,7 +625,7 @@ from the full markdown. An answer without images is stored as it is.
 |---|---|---|
 | `jobs` | task × item × version | `task` (`analyse_answer`, `analyse_page`, `fetch_page`), `item_key` (text: LLM tasks the mark's id, `fetch_page` `<page id>:<due>`), `version` (the task's version; LLM tasks: the analysis's), `status` (`queued`, `running`, `waiting` = in an external batch, `done`, `failed`, `skipped` = dropped from the queue: no longer wanted; queued again if it is), `run_after` (retry backoff), `attempts`, `last_error` (below), `rejected` (LLM tasks: the last reply a check rejected, cut at 8 KB), `locked_until`, `external_id` (Azure batch id), `model`, `light_version` and `input_hash` (LLM tasks: what the request last sent was made from), `output` (JSON, of `fetch_page`), `input_tokens`, `output_tokens`, `cost` (USD, over all attempts), `created_at` (queued first, or again by hand: its age), `updated_at` (last change; the monthly Azure limit sums the `cost` of the LLM jobs updated this month) |
 | `logs` | run of the tick or a CLI script | `source` (`tick`, `collect`, `scraper`, `llm_analysis`, `rebuild`), `started_at`, `finished_at` (NULL = running or killed), `status` (`running`, `ok`, `error`), `summary`, `text` (all its output; `storage/logs.py`) |
-| `llm_batches` | Azure OpenAI batch | `batch_id`, `task`, `model`, `n_jobs`, `submitted_at`, `status` (Azure's, as last polled; `gone` = Azure answered 404, its jobs queued again), `polled_at`, `finished_at`, `request_counts` (JSON), `errors`, `input_gz` / `output_gz` (the request and result lines, gzip) |
+| `llm_batches` | Azure OpenAI batch | `batch_id`, `task`, `model`, `n_jobs`, `submitted_at`, `status` (Azure's, as last polled; `gone` = Azure answered 404, its jobs queued again; `no room` = failed for the deployment's quota with nothing else of ours open there), `polled_at`, `finished_at`, `request_counts` (JSON), `errors`, `input_gz` / `output_gz` (the request and result lines, gzip) |
 
 `jobs.last_error` says what failed: `fetch: …` / `store: …` (a page fetch or its storage; `store: …` also an LLM
 reply that couldn't be stored), `request: …` (an LLM request that couldn't be built), `reply rejected: …` (a reply
@@ -645,7 +646,7 @@ light analysis (`storage/marks.py`), outputs by the queue tasks `analyse_answer`
 |---|---|---|
 | `analyses` | analysis × version | `name`, `version` (hash of config, prompt and schema), `current_since` (when it was last made current, UTC with microseconds; the latest is the current one), `config` (`analysis.yaml` as JSON), `prompt`, `schema` (JSON, with its placeholders), `created_at` |
 | `prompt_analyses` | prompt × analysis switched on | `prompt_id`, `analysis`; when: in `config_changes` |
-| `marks` | analysis × answer or page text that needed it at some time | `id`, `analysis`, `answer_id` or `text_id`, `needed` (1: the record counts and the trigger of the version wanted selects it), `wanted_version` (what the queue makes), `pinned_version` (set by hand: the version whose output counts), `request_id` (of a past record: the request that asked for it) |
+| `marks` | analysis × answer or page text that needed it at some time | `id`, `analysis`, `answer_id` or `text_id`, `needed` (1: the record counts and the trigger of the version wanted selects it), `wanted_version` (what the queue makes), `pinned_version` (set by hand: the version whose output counts), `request_id` (of a past record: the request that asked for it), `collection_id` (the latest collection that asked for it: only a later one makes a text want the current version) |
 | `outputs` | mark × version | `id`, `mark_id`, `version`, `light_version` and `input_hash` (what it was made from), `out_of_step` (1: the record gives something else now), `job_id`, `model`, `output` (the validated JSON), `created_at` |
 | `analysis_fields` | value in an output | `output_id`, `record` (top-level list or object; `''` for a top-level scalar), `position` (1… in a list of objects, else 0), `field` (path inside, dots between levels), `n` (1… in a list of scalars, else 0), `value` (text; booleans `true` / `false`) |
 | `redo_requests` | request to make something of the past again | `kind` (`extraction`, `light`, `llm`), `date_from`, `date_to`, `analysis`, `version`, `scope`, `editor`, `requested_at`, `approved_at` (NULL: waits for an OK), `done_at` (without `approved_at`: declined), `counts` (JSON), `est_cost` (USD). Nothing writes it |

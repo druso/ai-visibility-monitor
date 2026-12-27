@@ -546,6 +546,7 @@ CREATE TABLE IF NOT EXISTS marks (
     wanted_version text NOT NULL,
     pinned_version text,
     request_id     integer REFERENCES redo_requests(id),
+    collection_id  integer NOT NULL,
     UNIQUE (analysis, answer_id),
     UNIQUE (analysis, text_id),
     CHECK ((answer_id IS NULL) <> (text_id IS NULL))
@@ -646,23 +647,28 @@ FROM mark_outputs
 WHERE needed = 1;
 
 -- How far each mark is, for the queue, the captions, Data quality, the Pipeline page and the retries. state: of the
--- version wanted. version, out_of_step, other_version (1: not the one wanted): of the output that counts, if any.
+-- version wanted; one made again by hand that failed is failed, and its earlier output still counts. output_id, version
+-- out_of_step and other_version (1: not the one wanted): of the output that counts, if any. It is found as mark_outputs
+-- finds it, not through that view: Postgres may join the two row by row when it has no statistics (after a load).
 CREATE VIEW mark_states AS
 SELECT m.id AS mark_id, m.analysis, m.answer_id, m.text_id, m.needed, m.wanted_version, m.pinned_version, m.request_id,
        CASE WHEN m.needed = 0 THEN 'not needed'
             WHEN j.status IN ('queued', 'running', 'waiting') THEN 'under way'
-            WHEN w.id IS NOT NULL THEN 'done'
             WHEN j.status = 'failed' THEN 'failed'
+            WHEN w.id IS NOT NULL THEN 'done'
             WHEN r.id IS NOT NULL AND r.approved_at IS NULL AND r.done_at IS NULL THEN 'waiting for OK'
             WHEN r.id IS NOT NULL AND r.approved_at IS NULL THEN 'declined'
             ELSE 'due' END AS state,
-       j.id AS job_id, j.status AS job_status, j.last_error AS reason, c.output_id, c.version, c.out_of_step,
+       j.id AS job_id, j.status AS job_status, j.last_error AS reason, c.id AS output_id, c.version, c.out_of_step,
        CASE WHEN c.version <> m.wanted_version THEN 1 ELSE 0 END AS other_version
 FROM marks m
 LEFT JOIN jobs j ON j.task = CASE WHEN m.answer_id IS NULL THEN 'analyse_page' ELSE 'analyse_answer' END
                 AND j.item_key = CAST(m.id AS TEXT) AND j.version = m.wanted_version
 LEFT JOIN outputs w ON w.mark_id = m.id AND w.version = m.wanted_version
-LEFT JOIN current_outputs c ON c.mark_id = m.id
+LEFT JOIN outputs c ON m.needed = 1 AND c.id = COALESCE(
+    (SELECT x.id FROM outputs x WHERE x.mark_id = m.id AND x.version = m.pinned_version),
+    (SELECT x.id FROM outputs x JOIN analyses v ON v.name = m.analysis AND v.version = x.version
+     WHERE x.mark_id = m.id ORDER BY v.current_since DESC LIMIT 1))
 LEFT JOIN redo_requests r ON r.id = m.request_id;
 
 -- Dropping a view drops its grants: give the MCP server's read-only group its SELECT back.
