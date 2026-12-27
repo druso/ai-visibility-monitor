@@ -16,7 +16,7 @@ ALLOWED = {
     "config": set(),
     "common": {"config"},
     "connectors": {"common", "config"},
-    "storage": {"connectors", "config"},          # spend.py reads the connectors' prices
+    "storage": {"connectors", "llm", "config"},   # spend.py: the connectors' prices; marks.py: the triggers
     "jobqueue": {"storage", "config"},
     "extraction.model": set(),
     "extraction.parsers": {"extraction.model", "common"},
@@ -100,6 +100,7 @@ READ = {"dashboard/queries/ops.py": "the Pipeline page's collections and costs",
         "dashboard/queries/answers.py": "any answer by its id, a replaced one too",
         "analysis/light.py": "the light analysis of an answer as it is stored",
         "storage/false_matches.py": "a confirmation belongs to the reply",
+        "storage/marks.py": "what an output was made from, whichever answer counts now",
         "storage/health.py": "what failed or can't be read, and the questions asked whatever came back",
         "storage/spend.py": "money hangs off replies", "storage/retries.py": "failed replies tried again",
         "storage/export.py": "the search index of a whole copy"}

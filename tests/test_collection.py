@@ -446,11 +446,11 @@ def stored(con, *engines, day=2, **more):
 def light_fails():
     real = light.answers
 
-    def broken(con, answer_ids, setup):
+    def broken(con, answer_ids, setup, new=False):
         if one(con, "SELECT r.engine FROM answers a JOIN replies r ON r.id = a.reply_id WHERE a.id = ?",
                answer_ids[0]) == "gemini":
             raise RuntimeError("deadlock detected")
-        real(con, answer_ids, setup)
+        real(con, answer_ids, setup, new)
     with pytest.MonkeyPatch.context() as m:
         m.setattr(light, "answers", broken)
         yield m

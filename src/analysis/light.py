@@ -2,7 +2,8 @@
 each names, what its sites were, page types, ages and counts. Made when a record arrives (answers(): after extraction;
 page(): after a fetch) and kept with it, with the version of the rules and the configuration it was made with
 (`light_versions`): a later edit of a brand, a label or a rule reads new records only. By hand, `python src/rebuild.py
-light` makes every record's again with today's (rebuild()). docs/database.md, "Light analysis", "Domain types"."""
+light` makes every record's again with today's (rebuild()). Each pass ends with the marks of its records: which LLM
+analyses they need (storage/marks.py). docs/database.md, "Light analysis", "Domain types"."""
 import hashlib
 import json
 from collections import Counter
@@ -12,7 +13,7 @@ from datetime import date
 import config
 from analysis import domains, mentions, pages, quotes, text
 from common.brands import brand_mentions, compiled
-from storage import config_tables, false_matches
+from storage import config_tables, false_matches, marks
 
 VERSION = 4   # bump when a rule changes (here, in pages.py, text.py or domains.py): version() then changes
 
@@ -94,6 +95,7 @@ def texts(con, text_ids, setup):
                 [(r["id"], setup.version, *(facts[r["id"]][f] for f in text.FIELDS), setup.site(r["domain"])[0])
                  for r in rows])
         false_matches.restatus(con, "page", ids)
+        marks.mark(con, "page", ids)
 
 
 def _load_contents(con, text_ids, setup):
@@ -124,11 +126,11 @@ EARLIER = ("(SELECT l.text_id FROM answers n JOIN answers e ON e.reply_id = n.re
            "WHERE n.id = s.answer_id AND l.text_id IS NOT NULL ORDER BY e.id DESC LIMIT 1)")
 
 
-def _citations(con, column, ids, setup):
+def _citations(con, column, ids, setup, new=False):
     """(Re)make the light analysis of the citations of these answers ("s.answer_id") or read with these texts
     ("l.text_id"), or of these ("s.id"), each with its text. The page is its main address: that of the page it is an
-    alias of. A page text newly cited (not only listed) is analysed again if its version isn't today's. The caller
-    commits."""
+    alias of. A page text newly cited (not only listed) is analysed again if its version isn't today's. new: a citation
+    that takes a text here is a new one of it (marks.mark()). The caller commits."""
     rows = con.execute(
         "SELECT s.id, s.role, substr(c.due_at, 1, 10) AS collected_on, t.url, t.domain, t.current_text_id, "
         f"l.text_id AS had, {EARLIER} AS earlier, "
@@ -151,6 +153,10 @@ def _citations(con, column, ids, setup):
                     pages.page_type(r["url"], setup.site(r["domain"])[0], content)[0],
                     _days(r["collected_on"], content and content["published"])))
     _upsert(con, "source_light", "source_id", ("light_version", "text_id", "page_type", "age_days"), out)
+    if new and (took := {r["id"]: read_with[r["id"]] for r in rows
+                         if r["role"] == "cited" and not r["had"] and read_with[r["id"]]}):
+        false_matches.lock(con, "page", took.values())
+        marks.mark(con, "page", [], new=took)
 
 
 # ---- Answers -------------------------------------------------------------------------------------------------------
@@ -172,10 +178,11 @@ def _sites(con, rows, setup):
                     [(a, d, *setup.site(d)) for a, d in rows])
 
 
-def answers(con, answer_ids, setup):
+def answers(con, answer_ids, setup, new=False):
     """(Re)make the light analysis of these answers, with a text or without: the brands they and their questions,
     products, ads and places name, their sites, their citations and counts. A citation keeps the page text it was read
-    with; one without takes the page's current one. The caller commits."""
+    with; one without takes the page's current one. new: these answers are their replies' first (marks.mark()). The
+    caller commits."""
     _use(con, setup)
     for ids in _batches(answer_ids):
         rows = con.execute(
@@ -188,11 +195,12 @@ def answers(con, answer_ids, setup):
         mentions.question_brands(con, [(r["id"], r["question"]) for r in rows], setup)
         con.execute(f"DELETE FROM answer_sites WHERE answer_id IN ({_in(ids)})", ids)
         _sites(con, [tuple(r) for r in con.execute(SITES.format(ids=_in(ids)), ids * 6) if r["domain"]], setup)
-        _citations(con, "s.answer_id", ids, setup)
+        _citations(con, "s.answer_id", ids, setup, new)
         quotes.check_quotes(con, answer_ids=ids)
         _upsert(con, "answer_light", "answer_id", ("light_version", "words", "n_cited"),
                 [(r["id"], setup.version, text.words(r["answer_md"]), r["n_cited"]) for r in rows])
         false_matches.restatus(con, "answer", ids)
+        marks.mark(con, "answer", ids, new=ids if new else ())
 
 
 # ---- Pages ---------------------------------------------------------------------------------------------------------
@@ -202,9 +210,10 @@ def _addresses(con, page_id):
     return [page_id] + [r[0] for r in con.execute("SELECT id FROM pages WHERE alias_of = ?", (page_id,))]
 
 
-def page(con, page_id, setup):
+def page(con, page_id, setup, new=False):
     """After a fetch gave a page its text, or a page became an alias of it: the text is analysed, and the citations of
-    the page and its aliases that had none take it; the others keep theirs. The caller commits."""
+    the page and its aliases that had none take it; the others keep theirs. new: after a fetch, so those citations are new
+    ones of the text (marks.mark()). The caller commits."""
     ids = _addresses(con, page_id)
     _use(con, setup)
     main, text_id = con.execute("SELECT domain, current_text_id FROM pages WHERE id = ?", (page_id,)).fetchone()
@@ -218,7 +227,7 @@ def page(con, page_id, setup):
     if text_id:
         for waiting in _batches(r[0] for r in con.execute(f"SELECT s.id {of_page} AND l.text_id IS NULL "
                                                           "ORDER BY s.id", ids).fetchall()):
-            _citations(con, "s.id", waiting, setup)
+            _citations(con, "s.id", waiting, setup, new)
         quotes.check_quotes(con, text_ids=[text_id])
 
 

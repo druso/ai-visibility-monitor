@@ -25,7 +25,7 @@ export](#loading-an-older-export)).
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`), configuration tables, when the next collection opens (`schedule.py`), failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), export / restore. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables, when the next collection opens (`schedule.py`), failed work queued again by hand (`retries.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
 | `common/` | URL normalisation (`url_key`), brand matching, helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
@@ -42,7 +42,7 @@ export](#loading-an-older-export)).
   | `config` | nothing |
   | `common` | `config` |
   | `connectors` | `common`, `config` |
-  | `storage` | `connectors` (each provider's unit, for costs), `config` |
+  | `storage` | `connectors` (each provider's unit, for costs), `llm` (an analysis's trigger and templates: `marks.py`), `config` |
   | `jobqueue` | `storage`, `config` |
   | `extraction.model` | nothing |
   | `extraction.parsers` | `extraction.model`, `common` (pure) |
@@ -92,7 +92,7 @@ export](#loading-an-older-export)).
   `analyses/<name>/report.yaml` only seed empty tables: editing a file changes nothing in a database that has rows.
   The rules of each file are there too, one function each (`…_problems()`, `read_…_file()`), used by the seed, the
   app's saves and [`check_config.py`](configuration.md#checking-the-folder): a new rule goes in that function, once. The
-  seed and a reader of a stored setting can't see an analysis's schema (`storage` doesn't import `llm`): the callers
+  seed and a reader of a stored setting can't see an analysis's schema (`config_tables.py` doesn't import `llm`): the callers
   that can pass its fields in.
   The app downloads the tables in those formats, to commit as the seed. A reworded prompt is a new row, never an edit.
   The Docker image holds no configuration folder ([configuration.md](configuration.md)): an instance builds `FROM`

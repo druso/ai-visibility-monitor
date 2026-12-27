@@ -15,7 +15,7 @@ from conftest import external
 
 from analysis import light
 from common import urls
-from storage import config_tables
+from storage import config_tables, marks
 
 DATE = "2026-11-02"      # a Monday: the collection's day, when a test names none
 FETCHED = "2026-11-03"
@@ -63,7 +63,8 @@ def read(con, reply_id, text=None, **more):
     answer_id = _insert(con, "answers", {"reply_id": reply_id, "parser_version": "v", "has_answer": 1,
                                          "extracted_at": f"{DATE}T00:30:00+00:00", "answer_md": text, **more})
     con.execute("UPDATE replies SET status = 'read', answer_id = ? WHERE id = ?", (answer_id, reply_id))
-    light.answers(con, [answer_id], light.load(con))
+    first = not con.execute("SELECT 1 FROM answers WHERE reply_id = ? AND id <> ?", (reply_id, answer_id)).fetchone()
+    light.answers(con, [answer_id], light.load(con), new=first)
     return answer_id
 
 
@@ -85,7 +86,7 @@ def version(con, page_id, text, links=(), **more):
         "word_count": len(text.split()), "text_md": text, "links": json.dumps([{"url": u, "text": ""} for u in links]),
         "route": "direct", **more})
     con.execute("UPDATE pages SET current_text_id = ? WHERE id = ?", (text_id, page_id))
-    light.page(con, page_id, light.load(con))
+    light.page(con, page_id, light.load(con), new=True)
     return text_id
 
 
@@ -102,7 +103,7 @@ def source(con, answer_id, page_id, role="cited", url=None, **more):
     url = url or con.execute("SELECT url FROM pages WHERE id = ?", (page_id,)).fetchone()[0]
     source_id = _insert(con, "sources", {"answer_id": answer_id, "page_id": page_id, "url": url, "role": role,
                                          "rank": rank, **more})
-    light.answers(con, [answer_id], light.load(con))
+    light.answers(con, [answer_id], light.load(con), new=True)
     return source_id
 
 
@@ -127,6 +128,36 @@ def job(con, task="analyse_answer", key=None, version="v", status="queued", **mo
     """A job of the queue, with a key of its own when the test names none."""
     key = key or f"job {con.execute('SELECT COUNT(*) + 1 FROM jobs').fetchone()[0]}"
     return _insert(con, "jobs", {"task": task, "item_key": key, "version": version, "status": status, **more})
+
+
+def mark(con, analysis, answer_id=None, text_id=None, version=None, **more):
+    """The mark of an analysis on an answer or a page text: the one it has (marks.mark()), else one made by hand, still
+    needed. version: the one it wants; the analysis's current one when the test names none."""
+    column, item = ("answer_id", answer_id) if answer_id else ("text_id", text_id)
+    row = con.execute(f"SELECT id FROM marks WHERE analysis = ? AND {column} = ?", (analysis, item)).fetchone()
+    version = version or con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()[0]
+    if not row:
+        return _insert(con, "marks", {"analysis": analysis, column: item, "needed": 1, "wanted_version": version, **more})
+    more = {"wanted_version": version, **more}
+    con.execute(f"UPDATE marks SET {', '.join(f'{k} = ?' for k in more)} WHERE id = ?", (*more.values(), row[0]))
+    return row[0]
+
+
+def output(con, analysis, fields=(), answer_id=None, text_id=None, reply=None, version=None, **more):
+    """An analysis's output about an answer or a page text, in step with it, with its done job and its mark. fields: what
+    the dashboard reads of it, as (record, position, field, n, value)."""
+    item_type, item = ("answer", answer_id) if answer_id else ("page", text_id)
+    mark_id = mark(con, analysis, answer_id, text_id, version)
+    version = con.execute("SELECT wanted_version FROM marks WHERE id = ?", (mark_id,)).fetchone()[0]
+    row = con.execute("SELECT config, prompt, schema FROM analyses WHERE name = ? AND version = ?",
+                      (analysis, version)).fetchone()
+    parts = {"config": json.loads(row["config"]), "prompt": row["prompt"], "schema": json.loads(row["schema"])}
+    made = {"light_version": light.version(con),
+            "input_hash": marks.input_hash(parts, item_type, marks.contexts(con, item_type, [item])[item])}
+    job_id = job(con, f"analyse_{item_type}", str(mark_id), version, "done", model="m", **made)
+    output_id = _insert(con, "outputs", {"mark_id": mark_id, "version": version, **made, "job_id": job_id, "model": "m",
+                                         "output": json.dumps(reply or {}), **more})
+    return output_id
 
 
 def result(con, analysis, job_id, fields=(), answer_id=None, text_id=None, output=None, **more):

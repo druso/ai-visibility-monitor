@@ -16,11 +16,11 @@ from storage import db
 WAITING = "EXISTS (SELECT 1 FROM reply_redirects x WHERE x.reply_id = r.id AND x.status = 'pending')"
 
 
-def read(con, reply, setup, last=False):
+def read(con, reply, setup, last=False, new=True):
     """Read one stored reply ({id, engine, provider}; setup: light.load()). Returns "read", "waiting" (for its
     redirects), "unreadable", or "not read" after an error that isn't the reply's: it is read again later, or, when
-    this is the `last` try, is unreadable too. One that had been read before keeps its earlier answer. The caller
-    commits. Raises db.TransactionLost, with nothing marked."""
+    this is the `last` try, is unreadable too. One that had been read before keeps its earlier answer. new: it is read
+    for the first time, so the LLM analyses may read the answer (storage/marks.py). The caller commits. Raises db.TransactionLost, with nothing marked."""
     reply_id = reply["id"]
     try:
         with db.savepoint(con):
@@ -28,7 +28,7 @@ def read(con, reply, setup, last=False):
             if answer_id is None:
                 con.execute("UPDATE replies SET error = NULL WHERE id = ? AND status = 'received'", (reply_id,))
                 return "waiting"
-            light.answers(con, [answer_id], setup)
+            light.answers(con, [answer_id], setup, new)
         return "read"
     except db.TransactionLost:
         raise
@@ -89,7 +89,7 @@ def _content(con, answer_id):
 def read_again(con, everything=False, dry_run=False):
     """Read the stored replies again: those another parser version read, and the unreadable ones; every one with
     `everything`. Each gives a new answer beside the earlier one, which stays and no longer counts. By hand only
-    (rebuild.py extract): the LLM analyses then read the new answers. dry_run rolls everything back. Returns the
+    (rebuild.py extract); no LLM analysis reads the new answers. dry_run rolls everything back. Returns the
     counts, with what differs from the earlier answers."""
     rows = con.execute(
         "SELECT r.id, r.engine, r.answer_id, c.provider, a.parser_version FROM replies r "
@@ -98,7 +98,7 @@ def read_again(con, everything=False, dry_run=False):
     todo = [r for r in rows if everything or r["parser_version"] != parser_version(r["provider"], r["engine"])]
     counts, setup = Counter(), light.load(con)
     for i, r in enumerate(todo, 1):
-        state = read(con, r, setup)
+        state = read(con, r, setup, new=False)
         counts[state] += 1
         if state == "read" and r["answer_id"]:
             now_counts = con.execute("SELECT answer_id FROM replies WHERE id = ?", (r["id"],)).fetchone()[0]

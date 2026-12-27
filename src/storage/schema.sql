@@ -686,9 +686,10 @@ CREATE VIEW mark_outputs AS
 SELECT o.id AS output_id, o.mark_id, m.analysis, m.answer_id, m.text_id, m.needed, m.wanted_version, m.pinned_version,
        o.version, o.light_version, o.out_of_step, o.job_id, o.model, o.output, o.created_at
 FROM marks m
-JOIN outputs o ON o.id = (
-    SELECT x.id FROM outputs x JOIN analyses v ON v.name = m.analysis AND v.version = x.version WHERE x.mark_id = m.id
-    ORDER BY CASE WHEN x.version = m.pinned_version THEN 0 ELSE 1 END, v.current_since DESC LIMIT 1);
+JOIN outputs o ON o.id = COALESCE(
+    (SELECT x.id FROM outputs x WHERE x.mark_id = m.id AND x.version = m.pinned_version),
+    (SELECT x.id FROM outputs x JOIN analyses v ON v.name = m.analysis AND v.version = x.version
+     WHERE x.mark_id = m.id ORDER BY v.current_since DESC LIMIT 1));
 
 -- The outputs that count, one per mark still needed: what the figures read.
 CREATE VIEW current_outputs AS

@@ -5,7 +5,7 @@ text, so it holds when the reply is read again and when the light analysis is ma
 result none of whose trigger brands is left in the record has the status `false_match`: it is in no figure."""
 import json
 
-from storage import config_tables, db
+from storage import config_tables, db, marks
 from storage.config_tables import ConfigError
 
 # item type: (its column in false_matches, the table of its mentions, the item's column there and in analysis_results)
@@ -97,6 +97,7 @@ def confirm(con, editor, item_type, item_id, brand, confirmed_=True):
         false = {b: m for b, m in false.items() if b != brand_id}
     write(con, item_type, item_id, leave_out(con, item_type, key, _numbered(found), false))
     restatus(con, item_type, [item_id])
+    marks.mark(con, item_type, [item_id])
     con.commit()
     return True
 
