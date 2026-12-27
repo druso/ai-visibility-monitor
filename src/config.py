@@ -268,6 +268,7 @@ REDIRECTS = {
     "proxy": "fallback",
     "obey_robots": True,
 }
+REDIRECT_ATTEMPTS = 3   # per redirect, one a tick; a core constant, not a setting
 
 # Source health per engine (src/storage/health.py): a collection whose answers lose their sources against the engine's
 # own earlier ones, or whose replies can't be read. Core constants, not settings.

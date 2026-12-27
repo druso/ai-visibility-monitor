@@ -392,6 +392,7 @@ The `scheduler_state` rows:
 |---|---|
 | `tick_heartbeat` | the last tick's time, core version, commit (hosted: the instance repository's), database and the keys it sees (never their values), as JSON in `version` |
 | `key_rejected` | the providers whose key was rejected, whose quota is used up or that can't be reached (Azure), and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected`, `quota used up` or `not reachable` (`storage/alerts.py`) |
+| `links_refused` | `last_started`: since when no route could be used for Google's redirects; no row while one can (`storage/alerts.py`) |
 | `urls` | `version`: the `common.urls.VERSION` the pages' keys were last made with; when the code's differs, the tick makes them again (below, after the `pages` table) |
 
 ### Reply
@@ -725,7 +726,8 @@ for](llm_analysis.md#asking-for-the-past-again)). Its own work runs step by step
   written beside the earlier one, with `answers.request_id`, and counts; one that can't be read leaves the earlier
   answer in place. Then the stored **pages** of the texts these answers cite (of every page, when no day or prompt is
   given). Then it waits for the **redirects** that the new parser found (`reply_redirects.request_id`), whose replies
-  are read as the tick looks them up.
+  are read as the tick looks them up. If no route can be used for 7 days, and the request is as old as that, they are
+  given up and their replies read without them; `redo.py failed` and the Pipeline page can try them again.
 - `light`: the **answers** whose light version isn't today's, their citations, and every text these were read with.
 - `llm`: the **marks**, in one transaction: the version wanted, and what has to run in the queue.
 

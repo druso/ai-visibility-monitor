@@ -326,6 +326,24 @@ def close(con):
     con.commit()
 
 
+def links(con, request_id):
+    """The redirects that a request still has to be looked up: (how many, the most that can cost: links_cost()). (0, 0)
+    while the settings forbid it (REDIRECTS["obey_robots"]): they are then given up."""
+    n = 0 if config.REDIRECTS["obey_robots"] else con.execute(
+        "SELECT COUNT(*) FROM reply_redirects WHERE request_id = ? AND status = 'pending'", (request_id,)).fetchone()[0]
+    return n, links_cost(n)
+
+
+def links_cost(n):
+    """The most that looking up so many redirects can cost, in USD: every attempt through Oxylabs, if it may be used."""
+    return 0 if config.REDIRECTS["proxy"] == "never" else \
+        n * config.REDIRECT_ATTEMPTS * config.PROVIDER_PRICES["oxylabs"]["page"]
+
+
+def links_text(n, cost):
+    return f"{n:,} link{'' if n == 1 else 's'} to look up, for up to {money(cost)}"
+
+
 # ---- Yes and no ------------------------------------------------------------------------------------------------------
 
 def waiting(con, request_id):
@@ -413,8 +431,9 @@ def about_text(con, r):
 
 def status(con, r):
     """How far a request is: {id, about, editor, requested_at, state, waits: the LLM analyses that wait for a yes, cost
-    and roughly (of them, estimate()), answerable, done: what it did, one line}. state: 'to do', 'at work', 'waiting for
-    OK', 'being analysed', 'done' or 'declined on …'. declinable: decline() has something to stop."""
+    and roughly (of them, estimate()), answerable, declinable: decline() has something to stop, links: those to look up
+    (links()), did: what it did, one line}. state: 'to do', 'at work', 'waiting for OK', 'being analysed', 'done' or
+    'declined on …'."""
     numbers, states = waiting(con, r["id"]), Counter({x[0]: x[1] for x in con.execute(
         "SELECT state, COUNT(*) FROM mark_states WHERE request_id = ? GROUP BY state", (r["id"],))})
     grew = r["kind"] == "llm" and r["step"] and not r["approved_at"]
@@ -432,7 +451,8 @@ def status(con, r):
     did = {**r["counts"], **{f"LLM analyses {s}": states[s] for s in ("done", "failed") if states[s]}}
     return {"id": r["id"], "about": about_text(con, r), "editor": r["editor"], "requested_at": r["requested_at"],
             "state": state, "waits": waits, "cost": cost, "roughly": roughly,
-            "answerable": state == WAITS, "declinable": bool((waits or r["step"]) and not r["declined_at"]), "did": ", ".join(f"{n} {what}" for what, n in did.items())}
+            "answerable": state == WAITS, "declinable": bool((waits or r["step"]) and not r["declined_at"]),
+            "links": links(con, r["id"]), "did": ", ".join(f"{n} {what}" for what, n in did.items())}
 
 
 def open_requests(con):

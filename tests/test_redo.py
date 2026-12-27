@@ -880,7 +880,7 @@ def test_every_kind_of_failure_is_listed_with_its_reason_and_cost_and_tried_agai
     assert set(rows) == {("reply", lost), ("links", linked), ("page", page_of(con, NEWS)), ("fetch", fetch),
                          ("analysis", analysis)}
     assert all(r["reason"] and r["at"] and r["attempts"] for r in rows.values())
-    assert [rows[k]["price"] for k in sorted(rows)] == ["unknown", "up to $0.0020", "up to $0.0010", "up to $0.0020",
+    assert [rows[k]["price"] for k in sorted(rows)] == ["unknown", "up to $0.0020", "up to $0.0030", "up to $0.0020",
                                                         "$0.0015"]
     with pytest.raises(ct.ConfigError, match="a later one has started"):          # and nothing else is queued
         retries.again(con, ED, [("reply", refused), *rows])
@@ -924,6 +924,141 @@ def test_links_found_later_give_the_reply_its_page_by_the_same_parser_and_its_ll
     assert llm(con) == 0 and waits(con, shown["id"]) == 1
     redo_requests.approve(con, ED, shown["id"], 1)
     assert llm(con) == 1
+
+
+class Refuses:
+    """Google, as it refuses direct requests."""
+    def hop(self, url):
+        return {"status": 429, "location": None, "error": None}
+
+
+def hidden_links(monkeypatch):
+    """The parser's next version finds a redirect behind HIDDEN."""
+    parse, numbers = parsers.oxylabs.parse, parsers.oxylabs.VERSION
+    monkeypatch.setitem(numbers, ENGINE, numbers[ENGINE] + 1)
+    monkeypatch.setattr(parsers.oxylabs, "parse", lambda engine, reply: parse(
+        engine, json.loads(json.dumps(reply).replace(HIDDEN, GOTO))))
+
+
+HIDDEN = "https://hidden.example/z"
+
+
+def test_links_that_no_route_can_look_up_are_given_up_and_the_rest_can_be_answered(con, azure, monkeypatch):
+    """Once refused for GIVE_UP_AFTER, and asked as long ago: then the request goes on, and they are listed."""
+    monkeypatch.setattr(connectors.PROVIDERS["oxylabs"], "authorize", lambda: False)
+    reply_id, days = ask(con, f"{HALL}.", HIDDEN), redirects.alerts.GIVE_UP_AFTER
+    before = the_answer(con, reply_id)
+    hidden_links(monkeypatch)
+    id_ = requested(con)
+
+    def ago(table, column, days):
+        con.execute(f"UPDATE {table} SET {column} = ?" + (" WHERE task = 'links_refused'" if table != "redo_requests"
+                                                          else ""),
+                    ((datetime.now(timezone.utc) - days).isoformat(timespec="seconds"),))
+        con.commit()
+
+    def status():
+        redirects.resolve(con, direct=Refuses())
+        past.work(con)
+        return one(con, "SELECT status FROM reply_redirects")
+    ago("redo_requests", "requested_at", days)
+    assert status() == "pending"                                       # refused for the first time
+    ago("scheduler_state", "last_started", days)
+    ct.set_scheduler(con, ED, True)
+    assert status() == "pending"                                       # nobody was asking while it was paused
+    ago("scheduler_state", "last_started", days)
+    ago("redo_requests", "requested_at", days / 2)
+    assert status() == "pending"                                       # asked too lately
+    ago("redo_requests", "requested_at", days)
+    assert status() == "given_up"
+    assert redo_requests.get(con, id_)["step"] is None and the_answer(con, reply_id) != before
+    (row,) = retries.failed(con)
+    assert row["what"] == "links" and "no route could be used for 7 days" in row["reason"]
+
+
+def test_a_lookup_that_works_starts_the_wait_for_a_route_over(con, azure, monkeypatch):
+    monkeypatch.setattr(connectors.PROVIDERS["oxylabs"], "authorize", lambda: False)
+    ask(con, f"{HALL}.", HIDDEN)
+    hidden_links(monkeypatch)
+    requested(con)
+    redirects.resolve(con, direct=Refuses())
+    assert one(con, "SELECT COUNT(*) FROM scheduler_state WHERE task = 'links_refused'") == 1
+
+    class Works:
+        def hop(self, url):
+            return {"status": 500, "location": None, "error": None}
+    redirects.resolve(con, direct=Works())
+    assert one(con, "SELECT COUNT(*) FROM scheduler_state WHERE task = 'links_refused'") == 0
+
+
+def test_the_links_a_newer_parser_finds_are_named_with_their_price(con, azure, monkeypatch, capsys):
+    """They are looked up without a yes: by the preview, the command and the app."""
+    ask(con, f"{HALL}.", HIDDEN)
+    hidden_links(monkeypatch)
+    con.commit()
+    for args in (["--dry-run"], []):
+        monkeypatch.setattr(sys, "argv", ["redo.py", "extraction", *args])
+        redo.main()
+        assert "1 link to look up, for up to $0.0030" in capsys.readouterr().out
+    con.commit()
+    (r,) = redo_requests.open_requests(con)
+    assert r["links"] == (1, pytest.approx(0.003))
+    monkeypatch.setitem(config.REDIRECTS, "proxy", "never")
+    assert redo_requests.links(con, r["id"]) == (1, 0)
+    monkeypatch.setitem(config.REDIRECTS, "obey_robots", True)
+    assert redo_requests.links(con, r["id"]) == (0, 0)
+
+
+def lost_link(con):
+    """A reply read without its redirect, which is tried again: (reply id, the request)."""
+    reply_id = ask(con, f"{HALL}.", GOTO)
+    con.execute("UPDATE reply_redirects SET status = 'failed', attempts = 3, error = 'no page', checked_at = ?",
+                (ct.now(),))
+    con.commit()
+    reading.read_received(con)
+    retries.again(con, ED, [("links", reply_id)])
+    return reply_id, one(con, "SELECT MAX(id) FROM redo_requests")
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_a_no_ends_the_lookups_and_the_reply_stays_as_it_was(con, azure, monkeypatch, when):
+    reply_id, id_ = lost_link(con)
+    before = the_answer(con, reply_id)
+    if when == "before":
+        redo_requests.decline(con, ED, id_)
+
+    class Found:
+        def hop(self, url):
+            with contextlib.closing(db.connect()) as other:
+                redo_requests.decline(other, ED, id_)
+            return {"status": 302, "location": GUIDE, "error": None}
+    redirects.resolve(con, direct=Found())
+    assert tuple(con.execute("SELECT status, target FROM reply_redirects").fetchone()) == ("given_up", None)
+    assert the_answer(con, reply_id) == before
+
+
+def test_a_link_found_whose_reply_cannot_be_read_then_is_failed(con, azure, monkeypatch):
+    reply_id, _ = lost_link(con)
+    before = the_answer(con, reply_id)
+
+    class Found:
+        def hop(self, url):
+            return {"status": 302, "location": GUIDE, "error": None}
+    with monkeypatch.context() as mp:
+        mp.setattr(reading.light, "answers", lambda *a, **k: 1 / 0)
+        redirects.resolve(con, direct=Found())
+    assert one(con, "SELECT status FROM reply_redirects") == "failed" and the_answer(con, reply_id) == before
+    assert [r["what"] for r in retries.failed(con)] == ["links"]
+
+
+def test_links_that_the_settings_forbid_are_not_listed(con, azure, monkeypatch):
+    ask(con, f"{HALL}.", GOTO)
+    con.execute("UPDATE reply_redirects SET status = 'given_up', error = 'robots', checked_at = ?", (ct.now(),))
+    con.commit()
+    reading.read_received(con)
+    assert [r["what"] for r in retries.failed(con)] == ["links"]
+    monkeypatch.setitem(config.REDIRECTS, "obey_robots", True)
+    assert retries.failed(con) == []
 
 
 def test_the_command_lists_tries_again_and_answers(con, azure, monkeypatch, capsys):

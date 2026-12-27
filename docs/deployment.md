@@ -218,7 +218,9 @@ seeds empty configuration tables, but it calls no API and writes nothing else.
    `TICK["collect_poll_s"]`, and stores and reads those that are ready; later ticks get the rest.
 5. **Looks up Google's source redirects** for up to `TICK["redirects_s"]` (180 s), and reads each reply once its own are
    done ([development.md](development.md#extraction)); later ticks do the rest. Off by default: `redirects.obey_robots`
-   ([configuration.md](configuration.md#proxy-and-robotstxt)). Then every collection with nothing left to wait for ends,
+   ([configuration.md](configuration.md#proxy-and-robotstxt)). When no route can be used they wait: those of a
+   collection until the next one opens, those of a request about the past for 7 days
+   ([requests](database.md#requests)). Then every collection with nothing left to wait for ends,
    and only then is it in the figures. The summary names each engine whose latest ended collection lost its sources or
    can't be read (source health, under Alerts).
 6. **Makes the pages' keys again** when a deploy changed their rules (`urls.VERSION`, in `scheduler_state` row `urls`;

@@ -193,7 +193,7 @@ What was collected before changes only when a person asks, with one kind of requ
 
 | Kind | What it does | In the app |
 |---|---|---|
-| `extraction` | reads the stored replies that another parser version read, or that couldn't be read, and the stored pages that other extraction rules read. A new answer or page text joins the old one and counts from then on. Free | |
+| `extraction` | reads the stored replies that another parser version read, or that couldn't be read, and the stored pages that other extraction rules read. A new answer or page text joins the old one and counts from then on. Free, but for the Google redirects that a newer parser finds (below) | |
 | `light` | today's light analysis (rules, brands, labels) of the answers that another version read, their citations and the page texts these read. Free | Configuration › Brands, Domain labels: "Apply to the past" |
 | `llm` | wants one version of one analysis for past records, and runs what is missing: never analysed, analysed by an earlier version, failed, out of step. Paid | Configuration › Analyses, "Past answers and pages" |
 
@@ -206,6 +206,9 @@ switched on for), and about the page texts these cite. What each reads again is 
   and which LLM analyses would follow.
 - **Free work starts without a confirmation:** by command at once, from the app at the next tick, also while the
   pipeline is paused.
+- **Redirects are looked up without a yes,** though Oxylabs may charge for them: those that a newer parser finds in a
+  stored reply (none while `redirects.obey_robots` is on). The `--dry-run` of `extraction`, its output and the Pipeline
+  page name how many and the most they can cost.
 - **Nothing is paid without a yes.** An `llm` request is confirmed with its number and cost, and runs that number: if it
   has grown by the time the tick takes it up, it asks again. The LLM analyses that a free request brings wait, with their
   number and cost, on the Pipeline page and in `redo.py list`, until someone approves or declines them; without an
@@ -232,7 +235,7 @@ each line with its reason, its date and what trying it again costs. Nothing on i
 | What | Trying it again |
 |---|---|
 | `reply`: a failed reply of its provider's latest collection. An older collection buys nothing more: an answer bought now would be dated then | sends the question again; the answer is a new record |
-| `links`: a reply of any collection read without some of Google's redirects, `failed` or `given_up` | looks them up again, then reads the reply again, also with the same parser; the LLM analyses this brings wait for an OK |
+| `links`: a reply of any collection read without some of Google's redirects, `failed` or `given_up` | looks them up again, then reads the reply again, also with the same parser; the LLM analyses this brings wait for an OK. Not listed while `redirects.obey_robots` is on: nothing can look them up |
 | `page`: a failed or blocked page whose automatic retries are used up ([development.md](development.md#page-scraper)) | one more fetch |
 | `fetch`: a page fetch that crashed out of its attempts | one more fetch |
 | `analysis`: a failed LLM job of a mark still needed, in the version it wants | the attempts start over |

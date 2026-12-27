@@ -164,11 +164,11 @@ def test_an_answer_arriving_after_the_next_collection_opened_waits_for_no_route(
 
 
 def test_a_late_answers_failing_lookups_keep_their_attempts(con):
-    """One per tick: its collection ends after MAX_ATTEMPTS ticks at most, and no source is lost sooner."""
+    """One per tick: its collection ends after REDIRECT_ATTEMPTS ticks at most, and no source is lost sooner."""
     next_opened(con)
     con.execute("DELETE FROM reply_redirects WHERE reply_id = 3")
     direct = Direct({A: to(PAGE_A), B: {"status": 200}})
-    for attempt in range(1, redirects.MAX_ATTEMPTS + 1):
+    for attempt in range(1, config.REDIRECT_ATTEMPTS + 1):
         assert replies.end(con) == []
         redirects.resolve(con, direct=direct)
         assert states(con, 4)[1][2] == attempt

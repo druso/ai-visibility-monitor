@@ -46,11 +46,12 @@ def _replies(con):
 
 
 def _links(con):
-    """The replies of any collection that were read without some of their redirects. The most it can cost: each through
-    Oxylabs."""
-    page = config.PROVIDER_PRICES["oxylabs"]["page"]
+    """The replies of any collection that were read without some of their redirects; none while the settings forbid
+    looking them up."""
+    if config.REDIRECTS["obey_robots"]:
+        return []
     return [_row("links", r, f"{r['n']} link{'' if r['n'] == 1 else 's'} of {r['engine']}'s reply {r['id']} of "
-                 f"{r['due_at'][:10]}: {r['text']}", r["n"] * page, words="up to ")
+                 f"{r['due_at'][:10]}: {r['text']}", redo_requests.links_cost(r["n"]), words="up to ")
             for r in con.execute(
                 "SELECT r.id, r.engine, c.due_at, p.text, COUNT(*) AS n, MAX(x.attempts) AS attempts, "
                 "MAX(x.error) AS reason, MAX(x.checked_at) AS at FROM reply_redirects x JOIN replies r ON r.id = x.reply_id "

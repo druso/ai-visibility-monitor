@@ -1,6 +1,7 @@
-"""The past made again, for a request (storage/redo_requests.py): the request's own work, which calls nothing outside the
-database and spends nothing. Stored replies and pages are read again by today's parsers (`extraction`), answers get
-today's light analysis (`light`), and an approved `llm` request puts its marks in the queue.
+"""The past made again, for a request (storage/redo_requests.py): the request's own work, which calls nothing outside
+the database. Stored replies and pages are read again by today's parsers (`extraction`), answers get
+today's light analysis (`light`), and an approved `llm` request puts its marks in the queue. The redirects that a newer
+parser finds are looked up by the tick afterwards (collection/redirects.py), some of them for money.
 
 A request goes through its records in order of id and keeps the last one done, in the transaction that wrote them: one
 that is stopped or killed goes on from there. The versions kept with the records say what is left, so asking twice does
@@ -118,12 +119,13 @@ def run(con, r, until, commit):
 
 def try_extraction(con, about):
     """What reading the past again would change (redo.py extraction --dry-run): it is read, and everything rolled back.
-    Returns (the counts, the LLM analyses it would bring: redo_requests.waiting(), their estimated cost)."""
+    Returns (the counts, the LLM analyses it would bring: redo_requests.waiting(), their estimated cost, the redirects it
+    would have looked up: redo_requests.links())."""
     try:
         id_ = requests.ask(con, "dry run", "extraction", about, commit=False)
         r = requests.get(con, id_)
         run(con, r, None, lambda: None)
         numbers = requests.waiting(con, id_)
-        return r["counts"], numbers, requests.estimate(con, numbers)
+        return r["counts"], numbers, requests.estimate(con, numbers), requests.links(con, id_)
     finally:
         con.rollback()

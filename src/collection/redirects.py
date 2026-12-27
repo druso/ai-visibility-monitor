@@ -12,10 +12,12 @@ endpoint, at most SCRAPER["max_oxylabs_per_run"] per call of resolve(). Oxylabs 
 when that page does.
 config.REDIRECTS says which are used, in which order ("proxy"), and whether Google's robots.txt is obeyed
 ("obey_robots", the default): it disallows these links, so they are then `given_up` at once. One attempt per call of
-resolve(), MAX_ATTEMPTS in all; then the redirect is `failed` and its source stays out. When no route can be used
-(Google refuses us, Oxylabs isn't available), resolve() stops without using an attempt, and they wait: until the
+resolve(), config.REDIRECT_ATTEMPTS in all; then the redirect is `failed` and its source stays out. When no route can
+be used (Google refuses us, Oxylabs isn't available), resolve() stops without using an attempt, and they wait: until the
 provider's next collection opens (replies.close_older()), which gives them up. Those of a reply that arrived after that
-have nothing to wait for: they are given up when resolve() stops, so that their collection can end."""
+have nothing to wait for: they are given up when resolve() stops, so that their collection can end. Those of a request
+about the past are given up once no route could be used for alerts.GIVE_UP_AFTER and the request is as old as that; they
+can be tried again by hand."""
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -33,7 +35,6 @@ from extraction import parser_version, store
 from storage import alerts
 from storage.health import FORBIDDEN
 
-MAX_ATTEMPTS = 3
 OXYLABS_TIMEOUT_S = 60
 
 
@@ -113,6 +114,8 @@ def resolve(con, seconds=None, direct=None):
         "WHERE x.status = 'pending' ORDER BY x.reply_id DESC, x.id").fetchall()
     counts = Counter()
     if not rows:
+        alerts.links_ok(con)
+        con.commit()
         return counts
     con.commit()   # no transaction while robots.txt is read
     direct = direct or web.Direct()
@@ -124,7 +127,7 @@ def resolve(con, seconds=None, direct=None):
     resolver, setup = Resolver(con, direct), light.load(con)
     con.commit()   # nor while a redirect is looked up
     until = time.monotonic() + seconds if seconds is not None else None
-    refused = False
+    refused, lookups = False, 0
     for reply_id, group in groupby(rows, key=lambda r: r["reply_id"]):
         if refused or (until is not None and time.monotonic() >= until):
             break
@@ -136,19 +139,31 @@ def resolve(con, seconds=None, direct=None):
                 print(f"[redirects] Stopped: {e}. The next tick tries again.")
                 refused = True
                 break
+        still = len(looked_up) == len(group)
         for row, target, error, cost in looked_up:
             attempts = row["attempts"] + 1
-            status = "resolved" if target else "failed" if attempts >= MAX_ATTEMPTS else "pending"
-            con.execute("UPDATE reply_redirects SET target = ?, status = ?, attempts = ?, error = ?, cost = cost + ?, "
-                        "checked_at = ? WHERE id = ?", (target, status, attempts, error, cost, _now(), row["id"]))
+            status = "resolved" if target else "failed" if attempts >= config.REDIRECT_ATTEMPTS else "pending"
+            if not con.execute("UPDATE reply_redirects SET target = ?, status = ?, attempts = ?, error = ?, "
+                               "checked_at = ? WHERE id = ? AND status = 'pending'",
+                               (target, status, attempts, error, _now(), row["id"])).rowcount:
+                status, still = "given up meanwhile", False   # its request was declined: the reply stays as it is
+            con.execute("UPDATE reply_redirects SET cost = cost + ? WHERE id = ?", (cost, row["id"]))
             counts["to retry" if status == "pending" else status] += 1
             left += status == "pending"
-        if not left and len(looked_up) == len(group):
+        lookups += len(looked_up)
+        if still and not left:
             counts["not read"] += _read(con, {**group[0], "id": reply_id}, setup, _request(group)) == "not read"
         con.commit()
     if refused and (late := sorted({r["collection_id"] for r in rows if r["late"]})):
         give_up(con, "not looked up: no route could be used, and the next collection has started", late)
         con.commit()
+    if lookups:
+        alerts.links_ok(con)
+        con.commit()
+    elif refused and alerts.links_refused(con) >= alerts.GIVE_UP_AFTER:
+        before = (datetime.now(timezone.utc) - alerts.GIVE_UP_AFTER).isoformat(timespec="seconds")
+        give_up(con, f"not looked up: no route could be used for {alerts.GIVE_UP_AFTER.days} days", asked_before=before)
+    con.commit()
     counts["left"] = con.execute("SELECT COUNT(*) FROM reply_redirects WHERE status = 'pending'").fetchone()[0]
     con.commit()
     counts = Counter({k: v for k, v in counts.items() if v or k == "left"})
@@ -180,13 +195,16 @@ def _read(con, reply, setup, request, last=False):
     return state
 
 
-def give_up(con, why, collection_ids=None, last=False):
-    """Stop waiting for the pending redirects (of these collections; None: all) and read their replies without them
-    (last: reading.read()'s). The caller commits."""
+def give_up(con, why, collection_ids=None, last=False, asked_before=None):
+    """Stop waiting for the pending redirects (of these collections, or of the requests asked until then; neither: all)
+    and read their replies without them (last: reading.read()'s). The caller commits."""
     where, args = "x.status = 'pending'", []
     if collection_ids is not None:
         where += f" AND r.collection_id IN ({','.join('?' * len(collection_ids))})"
         args = list(collection_ids)
+    if asked_before is not None:
+        where += " AND x.request_id IN (SELECT id FROM redo_requests WHERE requested_at <= ?)"
+        args.append(asked_before)
     replies = con.execute("SELECT r.id, r.engine, c.provider, MAX(x.request_id) AS request_id FROM reply_redirects x "
                           "JOIN replies r ON r.id = x.reply_id JOIN collections c ON c.id = r.collection_id "
                           f"WHERE {where} GROUP BY r.id, r.engine, c.provider ORDER BY r.id", args).fetchall() \

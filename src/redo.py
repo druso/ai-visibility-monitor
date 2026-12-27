@@ -19,8 +19,10 @@ is collected from then on; past records follow only when someone asks, here or i
     python src/redo.py approve 4    # yes to the LLM analyses that request 4 brings
     python src/redo.py decline 4    # no
 
-extraction and light call no API and spend nothing. The LLM analyses they bring wait until someone says yes; the next
-ticks then run them, after what new collections need, within the monthly limit. A command takes the ticks' lock, except
+extraction and light call no API. The Google redirects that a newer parser finds in a stored reply are looked up by the
+next ticks without another yes, for up to the cost that extraction and its --dry-run print; nothing else is spent. The
+LLM analyses they bring wait until someone says yes; the next ticks then run them, after what new collections need,
+within the monthly limit. A command takes the ticks' lock, except
 while it waits for your answer: while a tick runs, it changes nothing and says so.
 """
 import argparse
@@ -44,6 +46,8 @@ def counted(n, one, many):
 def print_status(s):
     print(f"[{s['id']}] {s['about']}: {s['state']}. Asked by {s['editor']}, {s['requested_at'][:16]} UTC."
           + (f" {s['did']}." if s["did"] else ""))
+    if s["links"][0]:
+        print(f"    {redo_requests.links_text(*s['links'])}: the next ticks do it.")
     if s["answerable"]:
         print(f"    {analyses(s['waits'])} waiting for a yes, estimated "
               f"cost {redo_requests.money(s['cost'], s['roughly'])}: `python src/redo.py approve {s['id']}` or "
@@ -63,10 +67,11 @@ def work(con, request_id, kind):
 
 def extraction(con, args, about):
     if args.dry_run:
-        counts, numbers, cost = past.try_extraction(con, about)
+        counts, numbers, cost, links = past.try_extraction(con, about)
         print("Would be: " + (", ".join(f"{k} {v}" for k, v in counts.items()) or "nothing to do")
               + (f"; it would bring {analyses(numbers.total())}, to wait for a yes (estimated cost "
                  f"{redo_requests.money(*cost)})" if numbers else "")
+              + (f"; {redo_requests.links_text(*links)}, without another yes" if links[0] else "")
               + ". New answers are read with today's brands and labels.")
         return
     work(con, redo_requests.ask(con, args.editor, "extraction", about), "extraction")
