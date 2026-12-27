@@ -26,7 +26,7 @@ from dashboard.queries import frame
 from dashboard.queries import metrics as m
 from dashboard.queries import seo
 from llm import flatten
-from storage import config_tables
+from storage import config_tables, schedule
 
 BROKEN = ("gone", "failed", "blocked")
 TYPES = ("earned", "refresh", "publish", "competitor_copy")
@@ -465,9 +465,10 @@ def evidence(con, answer_ids, page_id=None, domain=None):
     ids = [int(r) for r in answer_ids]
     page_id = None if page_id is None or pd.isna(page_id) else int(page_id)
     domain = None if domain is None or pd.isna(domain) else domain
-    df = frame(con, "SELECT a.answer_id, a.collected_on, a.engine, p.number, p.text AS prompt "
+    df = frame(con, "SELECT a.answer_id, a.due_at AS collected_on, a.engine, p.number, p.text AS prompt "
                     "FROM current_answers a JOIN prompts p ON p.id = a.prompt_id "
-                    f"WHERE a.answer_id IN ({_in(ids)}) ORDER BY a.collected_on DESC, a.engine, p.number", ids)
+                    f"WHERE a.answer_id IN ({_in(ids)}) ORDER BY a.due_at DESC, a.engine, p.number", ids)
+    df["collected_on"] = df["collected_on"].map(schedule.shown(con))
     named = frame(con, "SELECT m.answer_id, b.name FROM mentions m JOIN brands b ON b.id = m.brand_id "
                        f"WHERE m.answer_id IN ({_in(ids)}) ORDER BY m.answer_id, m.first_pos", ids)
     order = named.groupby("answer_id")["name"].agg(", ".join) if len(named) else pd.Series(dtype=str)

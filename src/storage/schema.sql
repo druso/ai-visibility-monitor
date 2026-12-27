@@ -142,11 +142,11 @@ CREATE TABLE IF NOT EXISTS answers (
 );
 CREATE INDEX IF NOT EXISTS ix_answers_reply ON answers(reply_id);
 
--- When the scheduler last started each recurring task ('collect'), so a restart doesn't move the schedule
+-- What the ticks keep between them, a row each: the last heartbeat, the rejected keys, the version of the pages' keys
 CREATE TABLE IF NOT EXISTS scheduler_state (
     task          TEXT PRIMARY KEY,
-    last_started  TEXT NOT NULL,         -- UTC, ISO 8601
-    version       TEXT                   -- urls: common.urls.VERSION the pages' keys were last made with
+    last_started  TEXT NOT NULL,         -- when the row was last written: UTC, ISO 8601
+    version       TEXT                   -- the row's content (docs/database.md), e.g. common.urls.VERSION for urls
 );
 
 -- Durable (only added to by extraction and the scraper, never deleted) ------------

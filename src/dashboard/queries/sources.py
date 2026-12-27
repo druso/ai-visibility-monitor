@@ -9,7 +9,7 @@ import pandas as pd
 from common import urls
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
-from storage import config_tables
+from storage import config_tables, schedule
 
 OWNED = {"official": "untracked brand site", "reseller": "reseller"}   # a role's group in mix(), whatever its type's
 
@@ -20,9 +20,9 @@ def _sources(con, f, roles=("cited",)):
     sql, params = m.base_sql(f, 0)
     s = frame(con, "SELECT d.answer_id, d.engine, d.domain, d.domain_role, d.domain_brand, d.type_group, d.owner, "
                    "d.age_days, COALESCE(p.alias_of, p.id) AS main_id FROM source_details d "
-                   f"JOIN pages p ON p.id = d.page_id WHERE d.role IN ({','.join('?' * len(roles))}) "
-                   f"AND d.answer_id IN (SELECT answer_id FROM ({sql}) b) ORDER BY d.collected_on DESC, d.answer_id DESC, "
-                   "d.source_id", [*roles, *params])
+                   f"JOIN ({sql}) b ON b.answer_id = d.answer_id JOIN pages p ON p.id = d.page_id "
+                   f"WHERE d.role IN ({','.join('?' * len(roles))}) "
+                   "ORDER BY b.due_at DESC, d.answer_id DESC, d.source_id", [*params, *roles])
     return s.assign(owner=m.site_owner(f, s["owner"], s["domain_brand"]))
 
 
@@ -155,13 +155,13 @@ def page_context(con, f, text_id):
                            "ORDER BY fetched_at", (page["id"],)).fetchall()
     ids = [page["id"]] + [r["id"] for r in con.execute("SELECT id FROM pages WHERE alias_of = ?", (page["id"],))]
     rows = con.execute(
-        "SELECT s.id, s.answer_id, s.role, s.linked, s.rank, s.url, l.text_id, t.fetched_at, a.engine, a.collected_on, "
-        "a.provider, "
+        "SELECT s.id, s.answer_id, s.role, s.linked, s.rank, s.url, l.text_id, t.fetched_at, a.engine, a.due_at, "
+        "a.collected_on, a.provider, "
         f"p.number AS prompt_number, p.text AS prompt, {names_us} AS branded "
         "FROM sources s JOIN current_answers a ON a.answer_id = s.answer_id "
         "JOIN source_light l ON l.source_id = s.id LEFT JOIN page_texts t ON t.id = l.text_id "
         f"JOIN prompts p ON p.id = a.prompt_id WHERE s.page_id IN ({','.join('?' * len(ids))}) "
-        "ORDER BY a.collected_on, a.engine", [*us, *ids]).fetchall()
+        "ORDER BY a.due_at, a.engine", [*us, *ids]).fetchall()
     quotes = defaultdict(list)
     if rows:
         sids = [c["id"] for c in rows]
@@ -171,9 +171,10 @@ def page_context(con, f, text_id):
     checks = {(r["quote_id"], r["text_id"]): bool(r["found"]) for r in con.execute(
         "SELECT k.quote_id, k.text_id, k.found FROM quote_checks k JOIN quotes q ON q.id = k.quote_id "
         f"JOIN sources s ON s.id = q.source_id WHERE s.page_id IN ({','.join('?' * len(ids))})", ids)}
+    shown = schedule.shown(con)
     sources = [{
-        **{k: c[k] for k in ("id", "answer_id", "role", "linked", "rank", "engine", "collected_on", "provider",
-                             "prompt_number", "prompt", "branded", "url", "text_id")},
+        **{k: c[k] for k in ("id", "answer_id", "role", "linked", "rank", "engine", "provider", "prompt_number",
+                             "prompt", "branded", "url", "text_id")}, "collected_on": shown(c["due_at"]),
         "fetched_after_answer": bool(c["text_id"]) and c["fetched_at"][:10] > c["collected_on"],
         "page_quotes": [{"id": q["id"], "quote": q["text"], "found_at_answer": checks.get((q["id"], c["text_id"]))}
                         for q in quotes[c["id"]] if q["kind"] == "page"],

@@ -17,12 +17,15 @@ import pandas as pd
 from dashboard.queries import analyses as qa
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
+from storage import schedule
 
 ANSWER_COLS = ["answer_id", "collected_on", "week", "engine", "number", "prompt"]
 
 
 def _answers(con, f, branded=0):
+    """The base set's answers with their prompt; `collected_on` as lists show it (schedule.shown())."""
     ans = m.answers(con, f, branded=branded)
+    ans["collected_on"] = ans["due_at"].map(schedule.shown(con))
     prompts = frame(con, "SELECT id AS prompt_id, text AS prompt FROM prompts")
     return ans.merge(prompts, on="prompt_id")
 

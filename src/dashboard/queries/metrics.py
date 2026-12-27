@@ -118,13 +118,13 @@ def branded_sql(f, answer="a.answer_id"):
 
 
 def base_sql(f, branded=None, answered=True, start=None):
-    """(sql, params) selecting the base set's answers: answer_id, collection_id, collected_on, engine, has_answer,
-    prompt columns (branded: its question names us, branded_sql()). branded: 0, 1 or None (both); answered False: also
-    the searches Google showed no AI Overview for; start overrides the window's start (trends read earlier weeks)."""
+    """(sql, params) selecting the base set's answers: answer_id, collection_id, due_at, collected_on, engine,
+    has_answer, prompt columns (branded: its question names us, branded_sql()). branded: 0, 1 or None (both); answered
+    False: also the searches Google showed no AI Overview for; start overrides the window's start (trends read earlier weeks)."""
     names_us, us_ = branded_sql(f)
     sql, params = _window_sql(
-        f, "current_answers", "a.answer_id, a.collection_id, a.collected_on, a.engine, a.has_answer, a.prompt_id, "
-                              f"{names_us} AS branded", start)
+        f, "current_answers", "a.answer_id, a.collection_id, a.due_at, a.collected_on, a.engine, a.has_answer, "
+                              f"a.prompt_id, {names_us} AS branded", start)
     sql += " AND a.ended_at IS NOT NULL" + (" AND a.has_answer = 1" if answered else "")
     if branded is not None:
         sql += f" AND {names_us} = ?"
@@ -285,7 +285,7 @@ def page_sites(con, f, roles=("cited",)):
                     "JOIN sources s ON s.answer_id = a.answer_id JOIN pages p ON p.id = s.page_id "
                     "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) JOIN source_light l ON l.source_id = s.id "
                     f"LEFT JOIN answer_sites w ON w.answer_id = s.answer_id AND w.domain = t.domain {SITE_NAMES} "
-                    f"WHERE s.role IN ({_in(roles)}) ORDER BY t.id, a.collected_on DESC, a.answer_id DESC, s.id",
+                    f"WHERE s.role IN ({_in(roles)}) ORDER BY t.id, a.due_at DESC, a.answer_id DESC, s.id",
                [*params, *roles])
     read = df[df["text_id"].notna()].drop_duplicates("page_id").set_index("page_id")
     df = with_owner(f, df.drop_duplicates("page_id").reset_index(drop=True))

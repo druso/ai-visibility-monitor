@@ -29,13 +29,13 @@ TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_test .venv/bin/p
   own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
   `test_current_answers.py`, `test_load_export.py`, `test_metrics.py`, `test_redirects.py`, `test_spend.py`,
-  `test_health.py`, `test_objects.py`, `test_sites.py`, `test_perspective.py`, `test_own_sites.py`,
+  `test_schedule.py`, `test_health.py`, `test_objects.py`, `test_sites.py`, `test_perspective.py`, `test_own_sites.py`,
   `test_setup_changes.py`: collection end to end, the LLM queue and its batches, every dashboard metric and search, the
-  recorded costs and the Azure limit, source health per engine, products, ads and places, videos and threads, the
-  figures under one brand's perspective, what changed in our own set-up), plus `test_schema.py` (what a start does at
-  each schema version), `test_transactions.py` (a whole tick, below) and `test_postgres.py` (the schema applied twice,
-  next to a held table and by four processes at once, claims that skip locked rows, the advisory lock, SQLite → Postgres
-  → SQLite copies with every table and row).
+  recorded costs and the Azure limit, the rhythm of the collections, source health per engine, products, ads and
+  places, videos and threads, the figures under one brand's perspective, what changed in our own set-up), plus
+  `test_schema.py` (what a start does at each schema version), `test_transactions.py` (a whole tick, below) and
+  `test_postgres.py` (the schema applied twice, next to a held table and by four processes at once, claims that skip
+  locked rows, the advisory lock, SQLite → Postgres → SQLite copies with every table and row).
 - To run another test module on both databases, give its database fixture `params=DATABASES` and open the connection
   with `conftest.database(request.param, path)`.
 
@@ -149,6 +149,8 @@ Some tests read files rather than run code, or hold every module of a kind to on
 - `tests/test_schema.py`: `schema.sql` (SQLite) and `schema_pg.sql` (Postgres) define the same tables, columns (order,
   type, `NOT NULL`, default), keys, checks, indexes and views, but for the search index; neither changes without a new
   `db.SCHEMA_VERSION`; the schema can be applied again, and a database of an earlier release is refused.
+- `tests/test_schedule.py`: no code assumes a day or a week between collections. The tests of the rhythm run whole days
+  of ticks on a clock of their own (`Clock`), so no result depends on when they run.
 - `tests/test_categories.py`: no list of site types and no word of one industry in the code, the schemas and the
   analysis template; the core works with nothing declared, and with a second made-up industry's types and words.
 - `tests/test_contract.py`: what every parser guarantees, over a reply per provider and engine; a new one adds its

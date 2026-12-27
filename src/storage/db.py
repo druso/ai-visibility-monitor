@@ -128,6 +128,15 @@ def lock_rows(con, table, ids):
         con.execute("BEGIN IMMEDIATE")
 
 
+def lock_table(con, table):
+    """Be the only writer of this table until the transaction ends, also for the rows it doesn't have yet; readers don't
+    wait. For what is read, checked and then written."""
+    if isinstance(con, PgConnection):
+        con.execute(f"LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE")
+    elif not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
+
+
 def md5(text):
     """Postgres's md5(text): the hex MD5 of the text's UTF-8 bytes (NULL stays NULL)."""
     return None if text is None else hashlib.md5(text.encode()).hexdigest()

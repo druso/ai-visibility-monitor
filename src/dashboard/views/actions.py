@@ -89,7 +89,7 @@ def render(f):
     rules_off(f)
     if df.empty:
         st.info("No action fires in this window. Rules need at least a few answers citing a page: widen the window "
-                "or wait for more weekly collections.")
+                "or wait for more collections.")
         return
     cols = st.columns([2, 3, 1])
     types = cols[0].multiselect("Type", sorted(df["type"].unique()), key="act_types",

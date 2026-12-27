@@ -123,7 +123,7 @@ def test_one_answer_with_unknown_roles_flags_the_run(con):
     assert states(con, "gemini")[2:] == ["too few answers", "roles unknown"]
     alert = next(a for a in health.alerts(con) if a["engine"] == "chatgpt")
     assert health.describe(alert).startswith(
-        f"chatgpt: roles unknown in collection {runs[3]} ({DATES[3]}, oxylabs): 1 of 20 answers")
+        f"chatgpt: roles unknown in collection {runs[3]} ({DATES[3]} 00:00, oxylabs): 1 of 20 answers")
     add_run(con, DATES[4], {"chatgpt": (20, 18, 3)})
     last = [r for r in health.history(con) if r["engine"] == "chatgpt"][-1]
     assert last["state"] == "ok" and last["base_runs"] == 3
@@ -183,7 +183,7 @@ def test_the_pipeline_page_the_window_notes_and_the_tick(con, monkeypatch):
     (a,) = ops.source_health_alerts(con)
     assert a["state"] == "no sources" and "redirects" not in a["line"]
     table = ops.source_health(con, last=2)
-    assert len(table) == 4 and table.iloc[0]["collected_on"] == DATES[3]
+    assert len(table) == 4 and table.iloc[0]["due_at"] == f"{DATES[3]} 00:00"
     assert [r["engine"] for r in health.flagged(con, "oxylabs", DATES[2], DATES[3])] == ["google_ai_mode"]
     assert health.flagged(con, "oxylabs", DATES[2], DATES[3], engines=("chatgpt",)) == []
     assert health.flagged(con, "oxylabs", DATES[0], DATES[2]) == []
@@ -282,7 +282,7 @@ def overview(con):
 
 
 def brief(rows):
-    return [(r["provider"], r["engine"], r["collected_on"], r["state"]) for r in rows]
+    return [(r["provider"], r["engine"], r["due_at"][:10], r["state"]) for r in rows]
 
 
 def test_the_overview_tool_gives_each_engines_state_and_the_flagged_runs_of_the_window(con):
@@ -298,8 +298,10 @@ def test_the_overview_tool_gives_each_engines_state_and_the_flagged_runs_of_the_
     assert brief(got["flagged"]) == [("oxylabs", "chatgpt", DATES[3], "no sources"),
                                      ("oxylabs", "google_ai_mode", DATES[6], "no sources")]
     assert got["flagged"][1] == {
-        "engine": "google_ai_mode", "provider": "oxylabs", "collection_id": runs[DATES[6]], "collected_on": DATES[6],
-        "state": "no sources", "detail": f"google_ai_mode: no sources in collection {runs[DATES[6]]} ({DATES[6]}, oxylabs): "
+        "engine": "google_ai_mode", "provider": "oxylabs", "collection_id": runs[DATES[6]],
+        "due_at": f"{DATES[6]}T00:00:00+00:00",
+        "state": "no sources", "detail": f"google_ai_mode: no sources in collection {runs[DATES[6]]} ({DATES[6]} 00:00, "
+                                         "oxylabs): "
                                          "0 of 20 answers cite a source (0%), 0.0 per answer; usually 90%, 1.8"}
 
 

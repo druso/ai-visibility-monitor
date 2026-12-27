@@ -12,7 +12,7 @@ def _metrics():
 
 INSTRUCTIONS = f"""Read-only access to this instance's AI visibility tracking data: AI answers
 ({definitions.ENGINES}) to a fixed set of prompts, asked as a user in {", ".join(config.LOCATIONS)}
-on a schedule (get_overview: `collect_every_days`), with the brands they name, the sources they cite and LLM analyses
+on a schedule (get_overview: `collect_every`), with the brands they name, the sources they cite and LLM analyses
 of them. The figures are the tracking dashboard's own, computed with its definitions.
 
 How to read the figures:
@@ -38,11 +38,13 @@ the answers behind a figure. Don't present a figure with a small n or a wide int
 TOOLS = {
     "get_overview": "What is tracked and collected: prompts, our brands and competitors, engines, providers with "
                     "their first and last ended collection, `under_way` (a collection the figures don't count yet: "
-                    "say so), the default window and perspective, the last and next collection, "
+                    "say so), the default window and perspective, how often it collects "
+                    "(`collect_every`), the last and next collection (`next_collection`: a time in UTC, or `at once` "
+                    "when one is due and opens as soon as the pipeline runs), "
                     "the version of the core this server runs (`core_version`), "
                     "source health (engines whose answers lost their sources or don't tell which they cite: say so "
                     "before giving citation figures for a `flagged` engine; `ok`, and only it, means that "
-                    "collection (`collected_on`) was checked and normal; a later one under way isn't judged). Call first.",
+                    "collection (`due_at`) was checked and normal; a later one under way isn't judged). Call first.",
     "list_prompts": "The tracked prompts: id, number, text, group, branded (names us), active, intent. "
                     "`us` says whose: `perspective` changes it.",
     "list_brands": "The tracked brands: name, kind (own, own_property = ours; competitor) and the text "

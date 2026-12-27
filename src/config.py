@@ -5,7 +5,7 @@ An instance overrides the settings below in its configuration folder's settings.
 import os
 import re
 import subprocess
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
@@ -190,13 +190,13 @@ def type_groups():
 # dashboard's Pipeline page. Off (the seed), a tick records its heartbeat and brings what a code change moved up to date
 # (page keys, costs), nothing else: no collection, no queue work, no API spend. `tick.py --force` ignores it.
 
-# A tick starts a collection when its slot is due: the last slot + collect_every_s, less tick.SLACK (at once if there
-# has been none; docs/deployment.md, "The tick"). What failed is sent again
-# by the next tick, up to MAX_ATTEMPTS.
+# When a tick opens a collection (storage/schedule.py; docs/deployment.md, "The tick"). The app's setting `schedule`
+# (Configuration › Schedule) wins over it. What failed is sent again by the next tick, up to MAX_ATTEMPTS.
 SCHEDULE = {
-    "collect_every_s": 7 * 24 * 3600,     # weekly: the default; the app's setting `schedule` (Configuration › Schedule)
+    "every": "7 days",   # "<n> hours" or "<n> days" (interval()), at least 1 hour
+    "start": None,       # the time the intervals count from (moment()); None: the first collection opens at once, and
+                         # its time is kept as the setting's
 }
-COLLECT_EVERY_DAYS = (1, 60)   # the interval's range, in whole days, here and in the app
 
 TICK = {
     "time_budget_s": 600,     # stop claiming queue jobs after this; the next tick carries on
@@ -396,7 +396,30 @@ ONE_OR_MORE = {"samples_per_prompt", "max_attempts", "batch_size", "limit", "wor
                "chars_per_token", "enqueued_tokens", "default_enqueued_tokens", "max_bytes"}
 ABOVE_ZERO = {"timeout_s", "oxylabs_timeout_s", "lease_s", "llm_poll_s"}   # seconds that can't be 0, but can be 0.5
 NOT_EMPTY = {"engines", "batch_models", "sync_models", "user_agents"}   # lists the code takes an entry from
-NOT_A_SETTING = {"budget": "use llm_monthly_limit_usd", "routes": "use scraper.proxy"}
+NOT_A_SETTING = {"budget": "use llm_monthly_limit_usd", "routes": "use scraper.proxy",
+                 "collect_every_s": "use schedule.every, a number of hours or days (every: 7 days)"}
+
+
+def interval(value):
+    """The timedelta of an interval between collections: "6 hours", "7 days". Raises ValueError."""
+    m = re.fullmatch(r"\s*([1-9]\d{0,4})\s+(hour|day)s?\s*", value) if isinstance(value, str) else None
+    if not m:
+        raise ValueError("must be a whole number of hours or days, at least 1 hour, with its unit: 6 hours, 7 days")
+    return timedelta(**{f"{m[2]}s": int(m[1])})
+
+
+def moment(value):
+    """The UTC datetime of a time: ISO 8601 as a text, or as YAML reads it; UTC when it names no zone. A date alone is
+    none. Raises ValueError."""
+    try:
+        if isinstance(value, str) and re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", value := value.strip()):
+            value = datetime.fromisoformat(value)
+        if isinstance(value, datetime):
+            value = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+            return value.astimezone(timezone.utc).replace(microsecond=0)
+    except (ValueError, OverflowError):   # no such day or hour; a year out of range once in UTC
+        pass
+    raise ValueError("must be a date and time, UTC unless it says otherwise: 2027-01-04T17:45:00+00:00")
 
 
 # The rules: each returns what is wrong with a value, as a list of messages; [] when the setting can take it.
@@ -413,11 +436,16 @@ def _check_since(where, value):
     return [] if ok else [f"{where} must be a date in quotes (\"2026-01-15\")"]
 
 
-def _check_interval(where, value):
-    low, high = COLLECT_EVERY_DAYS
-    if type(value) is not int or value % 86400 or not low <= value // 86400 <= high:
-        return [f"{where} must be whole days in seconds, {low} to {high} days ({low * 86400} to {high * 86400})"]
-    return []
+def _check_with(read, optional=False):
+    """The rule of a value that this function can read; optional: null will do too."""
+    def check(where, value):
+        try:
+            if not (optional and value is None):
+                read(value)
+        except ValueError as e:
+            return [f"{where} {e}"]
+        return []
+    return check
 
 
 def _check_site_methods(where, value):
@@ -440,7 +468,8 @@ def _check_routes(where, value):
 
 # A typo here must not switch robots.txt off or spend money. By the setting's name, wherever it is.
 RULES = {"proxy": _one_of(PROXY), "mode": _one_of(("sync", "batch")), "since": _check_since,
-         "collect_every_s": _check_interval, "site_methods": _check_site_methods, "domain_routes": _check_routes}
+         "every": _check_with(interval), "start": _check_with(moment, optional=True),
+         "site_methods": _check_site_methods, "domain_routes": _check_routes}
 
 
 def _check_value(where, name, value, core):

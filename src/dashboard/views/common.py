@@ -16,7 +16,7 @@ import streamlit as st
 import config
 from dashboard import definitions, stats
 from dashboard.queries import metrics as m
-from storage import config_tables, db, health
+from storage import config_tables, db, health, schedule
 
 TTL = 600
 ENGINE_COLORS = {"chatgpt": "#2a78d6", "gemini": "#eb6834", "google_ai_overview": "#1baf7a",
@@ -270,7 +270,8 @@ def source_health_note(f):
     rows = q(health.flagged, f.provider, f.window.start, f.window.end, f.engines)
     if rows:
         st.caption(":material/link_off: **Source health:** " + "; ".join(
-            f"{r['engine']}, collection of {r['collected_on']}: {r['state']}, {health.figures(r)}" for r in rows)
+            f"{r['engine']}, collection of {schedule.minute(r['due_at'])}: {r['state']}, {health.figures(r)}"
+            for r in rows)
             + ". That engine's citation figures in this window rest on fewer citations (Pipeline › Source health).")
 
 

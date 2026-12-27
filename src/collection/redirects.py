@@ -101,8 +101,8 @@ class Resolver:
 
 
 def resolve(con, seconds=None, direct=None):
-    """Look up the pending redirects, newest replies first, for up to `seconds` (None: all of them), and read each
-    reply as soon as its own are done. Commits per reply. Returns counts."""
+    """Look up the pending redirects, newest replies first, for up to `seconds` (None: all of them; 0: none), and
+    read each reply as soon as its own are done. Commits per reply. Returns counts."""
     rows = con.execute(
         "SELECT x.id, x.reply_id, x.url, x.attempts, r.engine, r.collection_id, c.provider, "
         "CASE WHEN c.ended_at IS NULL AND c.id NOT IN (SELECT MAX(id) FROM collections GROUP BY provider) "
@@ -124,7 +124,7 @@ def resolve(con, seconds=None, direct=None):
     until = time.monotonic() + seconds if seconds is not None else None
     refused = False
     for reply_id, group in groupby(rows, key=lambda r: r["reply_id"]):
-        if refused or (until and time.monotonic() > until):
+        if refused or (until is not None and time.monotonic() >= until):
             break
         looked_up, left = [], 0   # all of the reply's lookups first, then its writes in one transaction
         for row in (group := list(group)):

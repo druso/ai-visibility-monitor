@@ -9,13 +9,13 @@ from dashboard.queries import analyses as qa
 from dashboard.queries import metrics as m
 from dashboard.views import common as c
 from dashboard.views.actions import rules_off
-from storage import config_tables
+from storage import config_tables, schedule
 
 
 def render(f=None):
     st.title("Methodology")
     st.markdown(
-        f"**Approach.** Every {c.q(config_tables.collect_every_days)} days the same prompts are sent to the AI engines "
+        f"**Approach.** {c.q(schedule.phrase).capitalize()} the same prompts are sent to the AI engines "
         f"through a scraping provider, as a user in {', '.join(config.LOCATIONS)}, {definitions.SAMPLES} per prompt and "
         f"engine ({', '.join(config.ENGINES)}). The answers, their sources and "
         "the pages they cite are stored; tracked brands are found by text search (name patterns per brand), "

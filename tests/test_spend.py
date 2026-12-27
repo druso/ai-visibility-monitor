@@ -165,8 +165,9 @@ def test_costs_per_month_and_per_collection(con):
         "2026-11": {"azure USD": 0.25, "brightdata credits": 3, "oxylabs USD": 3},
         "2026-10": {"azure USD": 0.125, "brightdata credits": 0, "oxylabs USD": 0.5}}
     assert per_collection.to_dict("index") == {
-        "2026-11-04": {"azure USD": 0.25, "brightdata credits": 3, "oxylabs USD": 2},
-        "2026-10-28": {"azure USD": 0, "brightdata credits": 0, "oxylabs USD": 1.5},
+        "2026-11-04 00:00 (3)": {"azure USD": 0.25, "brightdata credits": 3, "oxylabs USD": 0},
+        "2026-11-04 00:00 (2)": {"azure USD": 0, "brightdata credits": 0, "oxylabs USD": 2},
+        "2026-10-28 00:00 (1)": {"azure USD": 0, "brightdata credits": 0, "oxylabs USD": 1.5},
         "before the first": {"azure USD": 0.125, "brightdata credits": 0, "oxylabs USD": 0}}
 
 

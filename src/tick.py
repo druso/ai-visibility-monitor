@@ -6,11 +6,9 @@ previous one is still going, so a tick must exit. Every tick first records a hea
 while the pipeline is paused (setting `scheduler`, started and paused on that page) it then only loads the analyses'
 definitions. A running tick:
 1. reads the replies stored and not read yet (a tick killed in between: collection/reading.py);
-2. opens a collection (collection/replies.py, for every provider with a key) when its slot is due: the interval
-   (setting `schedule`, Configuration › Schedule; default config.SCHEDULE) after the current slot, give or take
-   SLACK, or at once if there has been none. The slot is kept in scheduler_state and moves forward by whole
-   intervals (next_slot()), so late ticks and collections by hand don't shift the schedule; without a key none is
-   opened, and the slot stays due for the next tick;
+2. opens a collection (collection/replies.py) for every provider with a key whose slot is due (storage/schedule.py): the
+   latest whole interval of the rhythm (Configuration › Schedule; default config.SCHEDULE), whatever time the tick
+   starts. The collection itself marks its slot as used; a provider without a key opens none, and its slot stays due;
 3. sends what is queued, for the first time or again, polls every reply under way for up to TICK["collect_poll_s"],
    and stores and reads those that are ready; later ticks get the rest;
 4. looks up Google's redirects among the replies' sources for up to TICK["redirects_s"]; a reply is read once its own
@@ -24,9 +22,10 @@ definitions. A running tick:
    fetch_page keeps its share of the time;
 7. while LLM batches are out on Azure or sync LLM jobs are queued, stays to keep them moving (drain_llm()): each
    round runs the sync jobs until the next batch check is due (TICK["llm_poll_s"]), then collects the finished
-   batches and submits the next queued jobs, until nothing is waiting or can run or TICK["llm_drain_s"] is up. Azure's
-   enqueued-token limit lets only ~200K tokens be in batches at once, and a batch takes minutes, so without this a
-   run's batches went out one per tick; a week of sync work at ~500 prompts takes one or two ticks' drains.
+   batches and submits the next queued jobs, until nothing is waiting or can run, TICK["llm_drain_s"] is up or the
+   next collection is due. Azure's enqueued-token limit lets only ~200K tokens be in batches at once, and a batch takes
+   minutes, so without this a run's batches went out one per tick; a week of sync work at ~500 prompts takes one or two
+   ticks' drains.
 
     python src/tick.py            # one tick
     python src/tick.py --force    # even while the pipeline is paused (spends money)
@@ -41,13 +40,13 @@ import json
 import os
 import time
 import traceback
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import config
 import connectors
 from collection import reading, redirects, replies
 from extraction.store import write_coverage
-from storage import alerts, config_tables, db, health, logs, spend
+from storage import alerts, config_tables, db, health, logs, schedule, spend
 from storage.lock import tick_lock
 import jobqueue
 import tasks  # noqa: F401  (registers the queue tasks)
@@ -55,34 +54,28 @@ from llm import definitions
 from tasks import analyse
 
 FAILED = []           # queue tasks that crashed in this tick (tick() carries on with the others)
-SLACK = timedelta(minutes=10)   # a collection is due this much before its slot: ticks start a few seconds early or late
 
 
-def last_collection(con):
-    """The current collection slot (scheduler_state 'collect'), or None before the first scheduled collection."""
-    row = con.execute("SELECT last_started FROM scheduler_state WHERE task = 'collect'").fetchone()
-    return datetime.fromisoformat(row["last_started"]) if row else None
-
-
-def is_due(slot, every, now):
-    return slot is None or now >= slot + every - SLACK
-
-
-def next_slot(slot, every, now):
-    """The slot a collection opened at `now` stands for: the first one at once, then the original slot moved forward by
-    whole intervals (the latest not after now + SLACK). A late tick doesn't move the weekday or hour; slots missed
-    while paused are skipped, not caught up."""
-    if slot is None:
-        return now
-    return slot + max(1, (now + SLACK - slot) // every) * every
-
-
-def mark_collection(con, when):
-    """Commits, with the collections opened for the slot."""
-    con.execute("INSERT INTO scheduler_state (task, last_started) VALUES ('collect', ?) "
-                "ON CONFLICT(task) DO UPDATE SET last_started = excluded.last_started",
-                (when.isoformat(timespec="seconds"),))
+def open_due(con, now, dry_run):
+    """Step 2: open the collections whose slot is due, in one transaction with the start of the rhythm when it had none:
+    a tick killed in between leaves neither. Returns (a summary line or None, the Turns of the providers with a key)."""
+    rhythm = schedule.rhythm(con)
+    turns = schedule.turns(con, config.PROVIDERS, now, rhythm)
+    keyed = {p: t for p, t in turns.items() if replies.authorize(p)}
+    if not any(t.due for t in (keyed or turns).values()):   # without any key, the slot of any provider
+        print(f"Next collection: {schedule.next_collection(keyed or turns)}.")
+        return None, keyed
+    print(f"{now:%Y-%m-%d %H:%M} UTC: a collection is due.")
+    opened = {}
+    for provider, t in turns.items():   # one without a key too: it says so
+        if t.due:
+            opened |= replies.open_collections(con, [provider], "scheduled", schedule.iso(t.due), dry_run=dry_run)
+    if opened and rhythm.start is None:
+        schedule.keep_start(con, now)
     con.commit()
+    if not opened and not dry_run:   # no key, or no active prompt
+        print("No collection opened: it stays due; the next tick tries again.")
+    return f"collection opened ({', '.join(f'{p} {i}' for i, p in opened.items()) or 'none'})", keyed
 
 
 def load_definitions(con):
@@ -114,20 +107,9 @@ def tick(con, dry_run):
     if not dry_run and (read := reading.read_received(con)):
         summary.append("stored replies read (" + ", ".join(f"{k} {v}" for k, v in read.items()) + ")")
 
-    slot = last_collection(con)
-    every = timedelta(days=config_tables.collect_every_days(con))
-    if is_due(slot, every, now):
-        print(f"{now:%Y-%m-%d %H:%M} UTC: a collection is due.")
-        slot = next_slot(slot, every, now)
-        opened = replies.open_collections(con, config.PROVIDERS, "scheduled", slot.isoformat(timespec="seconds"),
-                                          dry_run=dry_run)
-        summary.append(f"collection opened ({', '.join(f'{p} {i}' for i, p in opened.items()) or 'none'})")
-        if opened:
-            mark_collection(con, slot)
-        elif not dry_run:   # no key: the slot is used only once a collection stands for it
-            print("No collection opened: it stays due; the next tick tries again.")
-    else:
-        print(f"Next collection: {slot + every:%Y-%m-%d %H:%M} UTC.")
+    line, turns = open_due(con, now, dry_run)
+    if line:
+        summary.append(line)
 
     if not dry_run:
         providers = [p for p in config.PROVIDERS if replies.authorize(p)]
@@ -186,7 +168,10 @@ def tick(con, dry_run):
         print(f"[{name}] {line or 'nothing to do'}")
         summary.append(f"{name}: {n} queued" + (f", {line}" if line else ""))
     if not dry_run:
-        drained = drain_llm(con, time.time() + config.TICK["llm_drain_s"])
+        until = time.time() + config.TICK["llm_drain_s"]
+        if room := schedule.ends_wait(turns):
+            until = min(until, room.timestamp())
+        drained = drain_llm(con, until)
         if drained:
             summary.append(drained)
         if rejected := alerts.rejected_keys(con):   # last: the queue work above meets Azure's

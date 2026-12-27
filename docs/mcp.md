@@ -73,6 +73,11 @@ do". The reason is read after the rule's name: "Lift us on a page is" "off: …"
 **A collection under way** is in no figure until it ends. `get_overview` says so in `under_way` (how many replies are
 in), null when there is none; `collections_by_provider` and the default window count only ended ones.
 
+**The rhythm.** `get_overview` gives `collect_every` ("7 days", "6 hours"), `last_collection` and `next_collection`, both
+UTC: a time, or `at once` when a collection is due and opens as soon as the pipeline runs
+([deployment.md](deployment.md#the-tick)). The answers a tool lists have the date of their collection
+(`collected_on`), with the time when the rhythm is under a day.
+
 **An answer read again.** A reply can be read again by a newer parser, which gives a new answer with another id; only
 that one is in the figures. `get_answer` still gives the earlier one, with `replaced_by`: the id of the answer that
 counts.
@@ -87,7 +92,8 @@ which prompts `list_prompts` calls branded, go by today's settings.
 citation figures:
 
 - `latest`: the state of the latest ended collection of each provider and engine. Only `ok` means that this collection
-  (`collected_on`) was checked and normal; `not looked up`, `not enough history` and `too few answers` mean not judged.
+  (`collection_id`, `due_at`) was checked and normal; `not looked up`, `not enough history` and `too few answers` mean
+  not judged.
 - `flagged`: the collections with `unreadable`, `no sources`, `sources fell` or `roles unknown` since the start of each
   provider's default window, which ends with that provider's latest collection (each lowers that window's citation
   figures, an unreadable one all of them), and a flagged latest collection however old, with its figures in `detail`.

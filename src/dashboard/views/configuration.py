@@ -17,6 +17,7 @@ from dashboard.views import common as c
 from llm import definitions as llm_definitions
 from llm import flatten
 from storage import config_tables, db
+from storage import schedule as rhythm
 
 SECTIONS = ["Brands", "Prompts", "Analyses", "Domain labels", "Actions", "Schedule", "Annotations", "Downloads",
             "Change log"]
@@ -178,7 +179,7 @@ def prompts(editor):
            "branded": st.column_config.CheckboxColumn(disabled=True, help="Names one of our brands"),
            "analyses": st.column_config.TextColumn(disabled=True, help="Switch them in Analyses"),
            "weight": st.column_config.NumberColumn(min_value=0.1, step=0.1, help="Importance in the actions' score"),
-           "active": st.column_config.CheckboxColumn(help="Collected each week"),
+           "active": st.column_config.CheckboxColumn(help="Asked in every collection"),
            "external_id": st.column_config.TextColumn("External id")}
     if not editor:
         st.dataframe(show, hide_index=True, width="stretch", column_config=cfg)
@@ -421,22 +422,43 @@ def actions(editor):
 # ---- Schedule -------------------------------------------------------------------------------------------------------
 
 def schedule(editor):
+    stored = _fresh(config_tables.setting, "schedule")   # before the state: a change in between is then seen as one
     state = _fresh(ops.status)
-    every = state["collect_every_days"]
-    last = (state["last_collection"] or "none yet")[:16]
-    nxt = (state["next_collection"] or "at the first running tick")[:16]
+    fields, drawn = {"cfg_every", "cfg_start"} <= st.session_state.keys(), st.session_state.get("cfg_schedule_from", "")
+    if changed := drawn != stored or not fields:   # the first time, after a save, or stored by a tick or another editor
+        st.session_state.update(cfg_schedule_from=stored, cfg_every=state["collect_every"],
+                                cfg_start=(state["start"] or "")[:19].replace("T", " "))
+        if fields and drawn != "":
+            st.warning(rhythm.CHANGED)
+    last, nxt = (rhythm.minute(state[k] or "none yet") for k in ("last_collection", "next_collection"))
     st.markdown(f"A collection (every active prompt on every engine, then the cited pages and the LLM analyses) "
-                f"starts every **{every} days**, on a fixed slot (the first scheduled collection's time): current "
-                f"slot {last}, next {nxt} (UTC). Late ticks and collections by hand don't move it. The ticks themselves run every 15 minutes (Railway "
-                "cron); start or pause the pipeline on the Pipeline page.")
+                f"starts **{_fresh(rhythm.phrase)}**, on a fixed slot: current slot {last}, next {nxt} (UTC). Late ticks "
+                "and collections by hand don't move it. The ticks themselves run every 15 minutes (Railway cron); start "
+                "or pause the pipeline on the Pipeline page.")
     st.caption("Each collection spends on the providers (one request per prompt and engine) and on Azure for the "
                "analyses: a shorter interval multiplies both. The LLM tasks pause at Azure's monthly limit, if one is "
                "set (settings.yaml); what was spent is on the Pipeline page.")
-    low, high = config.COLLECT_EVERY_DAYS
-    with st.form("cfg_schedule"):
-        days = st.number_input("Collect every (days)", low, high, int(every), 1)
-        if st.form_submit_button("Save", type="primary", disabled=not editor):
-            _write(config_tables.set_collect_every_days, int(days))
+    cols = st.columns(2)
+    every = cols[0].text_input("Collect every", key="cfg_every",
+                               help="A whole number of hours or days, at least 1 hour: 6 hours, 7 days")
+    start = cols[1].text_input("Counting from (UTC)", key="cfg_start",
+                               help="A date and time: 2027-01-04 17:45. Later than now, nothing opens before it. Not "
+                                    "later than a provider's last scheduled collection, it changes nothing: that one "
+                                    "is counted from. Empty: the next collection opens at once, and the following ones "
+                                    "count from it.")
+    try:
+        new = rhythm.parse(every, start)
+        st.markdown(f"With this, the next collection would open: **{rhythm.minute(_fresh(ops.next_collection, new))}**"
+                    + ("" if state["enabled"] else ", once the pipeline is started") + ".")
+    except config_tables.ConfigError as e:
+        new = None
+        st.error(str(e))
+    if st.button("Save", type="primary", disabled=not (editor and new), key="cfg_schedule_save") and not changed:
+        def save(con, by):
+            rhythm.save_over(con, by, stored, every, start)
+            st.session_state["cfg_schedule_from"] = ""   # what was saved is shown anew
+        if _write(save) is False:   # changed just now
+            st.rerun()
     if not editor:
         st.caption("Unlock editing above to change it.")
 

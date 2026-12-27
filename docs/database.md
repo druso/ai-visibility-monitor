@@ -338,7 +338,7 @@ The `settings` keys:
 | Key | Value |
 |---|---|
 | `scheduler` | `{"enabled": …}`: the pipeline's on/off switch (Pipeline page) |
-| `schedule` | `{"collect_every_days": n}`: days between scheduled collections (Configuration › Schedule; default `config.SCHEDULE`, weekly) |
+| `schedule` | `{"every": "7 days", "start": "2027-01-04T17:45:00+00:00"}`: the rhythm of the scheduled collections, either key over `config.SCHEDULE`'s ([configuration.md](configuration.md#schedule)). Set in Configuration › Schedule; the tick adds the `start` when the first collection opens without one |
 | `actions` | the action rules' thresholds and lever weights (0 turns a rule off) that differ from `config_tables.ACTION_DEFAULTS`; no row until one is changed in the app, and a key the code doesn't know is ignored |
 | `main_analysis` | the name of the main LLM analysis: what Overview, Sources, Actions and the MCP server report, and whose missed brands and false-match flags are read ([llm_analysis.md](llm_analysis.md#analyses-side-by-side)) |
 | `report.<analysis>` | which fields and values the core reads, for the Perception page, the action rules and the brand candidates: `headline` (`field`, `value`, `label`, `weak`, e.g. `prominence`, `key`, "Key rate", `[passing]`), `tone` (`field`), `risks` and `strengths` (each a list of objects: `field`, `enum`, `quote`), `stances` (`field`, `weak`), `missed_brands_field`; every section, `label`, `quote` and `weak` optional ([what each turns on](llm_analysis.md#what-the-core-reads-in-an-analysis)). Seeded from `analyses/<name>/report.yaml`; a change is not a new analysis version |
@@ -365,7 +365,6 @@ The `scheduler_state` rows:
 
 | `task` | What it records |
 |---|---|
-| `collect` | `last_started`: the current collection slot, the first scheduled collection's time moved forward by whole intervals, so late ticks and manual runs don't shift the schedule |
 | `tick_heartbeat` | the last tick's time, core version, commit (hosted: the instance repository's), database and the keys it sees (never their values), as JSON in `version` |
 | `key_rejected` | the providers whose key was rejected, whose quota is used up or that can't be reached (Azure), and not yet working again, as JSON `{provider: {since, last, error, reason}}` in `version`, reason `key rejected`, `quota used up` or `not reachable` (`storage/alerts.py`) |
 | `urls` | `version`: the `common.urls.VERSION` the pages' keys were last made with; when the code's differs, the tick makes them again (below, after the `pages` table) |

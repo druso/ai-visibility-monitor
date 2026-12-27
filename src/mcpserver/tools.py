@@ -206,7 +206,7 @@ def _source_health(con):
                and (row["collected_on"] >= since[row["provider"]] or row is latest[(row["provider"], row["engine"])])]
 
     def brief(row):
-        return {k: row[k] for k in ("engine", "provider", "collection_id", "collected_on", "state")}
+        return {k: row[k] for k in ("engine", "provider", "collection_id", "due_at", "state")}
     return {"latest": [brief(row) for row in latest.values()],
             "flagged": [{**brief(row), "detail": health.describe(row)} for row in flagged]}
 
@@ -221,7 +221,7 @@ def get_overview(con):
     out = {"project": project, "collections_by_provider": ended,
            "under_way": health.under_way_line(con), "engines": config.ENGINES,
            "last_collection": status["last_collection"], "next_collection": status["next_collection"],
-           "collect_every_days": status["collect_every_days"], "main_analysis": config_tables.main_analysis(con),
+           "collect_every": status["collect_every"], "main_analysis": config_tables.main_analysis(con),
            "default_perspective": _default_perspective(con), "core_version": config.core_version()}
     if ended:
         out["default_scope"] = scope(filters(con))

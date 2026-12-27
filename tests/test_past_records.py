@@ -192,7 +192,7 @@ def test_a_running_tick_makes_the_pages_keys_again_once_and_reads_nothing_again(
     ask(con, builders.collection(con))
     ct.save_brand(con, ED, "Foo Garden", "competitor", ["foo garden"])
     before, made = everything(con), []
-    monkeypatch.setattr(config, "PROVIDERS", [])
+    monkeypatch.setattr(tick.replies, "authorize", lambda provider: False)   # no key: nothing is collected
     monkeypatch.setattr(tick.jobqueue, "TASKS", {})
     monkeypatch.setattr(store, "remap_pages", lambda con: made.append(1) or Counter())
     for changed in (False, False, True):
