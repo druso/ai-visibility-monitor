@@ -171,7 +171,10 @@ def tick(con, dry_run):
 def work_past(con, until, kinds):
     """Step 7: the work of the requests about the past, of these kinds, until then. Returns summary lines."""
     try:
-        return past.work(con, until, kinds)
+        lines, errors = past.work(con, until, kinds)
+        if errors:
+            FAILED.append("requests")
+        return lines
     except Exception as e:   # like a queue task: the tick goes on, ends as an error, and the next one tries again
         con.rollback()
         traceback.print_exc()

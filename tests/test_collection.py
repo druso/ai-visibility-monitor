@@ -625,7 +625,7 @@ def test_by_hand_a_reply_not_read_is_an_error_too(con, oxy, light_fails, monkeyp
     monkeypatch.setattr(light, "answers", lambda *a, **k: 1 / 0)
     con.execute("UPDATE answers SET parser_version = 'before'")
     con.commit()
-    with pytest.raises(SystemExit, match="keep the answer they had"):
+    with pytest.raises(SystemExit, match="what met one stays as it was"):
         redo.main()
     assert "not read 1" in capsys.readouterr().out
     assert one(con, "SELECT COUNT(*) FROM answers") == 2

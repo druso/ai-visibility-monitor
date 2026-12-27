@@ -4,17 +4,21 @@ today's light analysis (`light`), and an approved `llm` request puts its marks i
 
 A request goes through its records in order of id and keeps the last one done, in the transaction that wrote them: one
 that is stopped or killed goes on from there. The versions kept with the records say what is left, so asking twice does
-nothing twice. The LLM analyses that a request brings wait until someone says yes (marks.waits). One request at a time,
+nothing twice. A record that raises stays as it was, is counted, and holds up neither the others nor the next request.
+The LLM analyses that a request brings wait until someone says yes (marks.waits). One request at a time,
 under the tick's lock (storage/lock.py): two passes over the same page texts could wait for each other."""
 import time
+import traceback
 from collections import Counter
 
 from analysis import light
 from collection import reading, replies
+from storage import db
 from storage import redo_requests as requests
 from tasks import fetch_page
 
 FREE = ("extraction", "light")          # these run while the pipeline is paused too
+ERRORS = ("met an error", "not read")   # of a request's counts: records that raised, and stay as they were
 BATCH = {"replies": 20, "pages": 10, "answers": 20}   # records per transaction
 
 
@@ -43,17 +47,46 @@ STEPS = {"replies": (lambda con, r, setup: {x["id"]: x for x in reading.stale(co
 
 def work(con, until=None, kinds=FREE, only=None):
     """Do the open requests' own work, oldest first, until `until` (a time.time(); None: to the end). kinds: of these.
-    only: this one. Commits as it goes. Returns a line per request it worked on."""
-    lines, last = [], (only or 1) - 1
+    only: this one. Commits as it goes. Returns (a line per request it worked on, how many errors it met): a request that
+    raises is left for the next time, and the others go on."""
+    lines, errors, last = [], 0, (only or 1) - 1
     while (until is None or time.time() < until) and (r := requests.next_one(con, kinds, last)) and \
             only in (None, r["id"]):
         last, before = r["id"], Counter(r["counts"])
-        run(con, r, until, con.commit)
+        try:
+            run(con, r, until, con.commit)
+        except db.TransactionLost:
+            raise
+        except Exception as e:
+            con.rollback()   # raises if the connection is lost: that is nobody's error here
+            con.execute("SELECT 1")
+            traceback.print_exc()
+            errors += 1
+            lines.append(f"request {r['id']}: ERROR {type(e).__name__}: {str(e)[:200]}")
+            continue
         counts = r["counts"] - before
+        errors += sum(counts[k] for k in ERRORS)
         lines.append(f"request {r['id']}: " + (", ".join(f"{k} {v}" for k, v in counts.items()) or "nothing to do")
                      + (", more at the next tick" if r["step"] not in (None, "redirects") else ""))
     requests.close(con)
-    return lines
+    return lines, errors
+
+
+def _do(con, do, records, r, setup):
+    """do() a batch; when it raises, each of its records by itself, and one that raises alone is left as it was."""
+    try:
+        with db.savepoint(con):
+            return do(con, records, r, setup)
+    except db.TransactionLost:
+        raise
+    except Exception:
+        if len(records) == 1:
+            traceback.print_exc()
+            one = records[0]
+            print(f"Request {r['id']}, {r['step']}: {one if isinstance(one, int) else one['id']} met an error and stays "
+                  "as it was.")
+            return Counter({"met an error": 1})
+    return sum((_do(con, do, [x], r, setup) for x in records), Counter())
 
 
 def run(con, r, until, commit):
@@ -74,7 +107,7 @@ def run(con, r, until, commit):
         for some in (ids[i:i + n] for i in range(0, len(ids), n)):
             if until is not None and time.time() >= until or not requests.is_open(con, r["id"]):
                 return
-            counts = do(con, [records[i] for i in some], r, setup)
+            counts = _do(con, do, [records[i] for i in some], r, setup)
             requests.advance(con, r, some[-1], counts)
             commit()
         requests.done(con, r, step=after)

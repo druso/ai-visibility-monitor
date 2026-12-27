@@ -419,6 +419,91 @@ def test_an_llm_request_killed_as_it_marks_leaves_nothing_and_is_done_by_the_nex
     assert state(con, reply_id)[0] == "due" and llm(con) == 1 and state(con, reply_id) == ("done", "v2")
 
 
+def test_the_time_of_a_tick_ends_a_request_between_two_batches(con, azure, monkeypatch):
+    stale_past(con, monkeypatch)
+    monkeypatch.setattr(past, "BATCH", dict.fromkeys(past.BATCH, 2))
+    id_ = redo_requests.ask(con, ED, "light", ALL)
+    clock = iter(range(100))
+    monkeypatch.setattr(past.time, "time", lambda: next(clock))   # work() looks once, then run() before each batch
+    past.work(con, until=2)
+    r = redo_requests.get(con, id_)
+    assert (r["step"], r["counts"]["answers read"]) == ("answers", 2)
+    past.work(con)
+    assert redo_requests.get(con, id_)["counts"]["answers read"] == 5
+
+
+def test_a_no_stops_a_request_at_work(con, azure, monkeypatch):
+    """What it made stays."""
+    stale_past(con, monkeypatch)
+    monkeypatch.setattr(past, "BATCH", dict.fromkeys(past.BATCH, 2))
+    id_ = redo_requests.ask(con, ED, "light", ALL)
+    advance = redo_requests.advance
+
+    def then_no(con, *args):
+        advance(con, *args)
+        con.commit()
+        redo_requests.decline(con, ED, id_)
+    monkeypatch.setattr(redo_requests, "advance", then_no)
+    past.work(con)
+    assert redo_requests.get(con, id_)["counts"]["answers read"] == 2 and named(con, MOSS)[0] == 2
+    assert redo_requests.last_done(con)[0]["state"].startswith("declined on")
+
+
+@pytest.mark.parametrize("kind", ["extraction", "light"])
+def test_a_record_that_raises_is_counted_and_holds_up_nobody(con, azure, monkeypatch, kind, capsys):
+    """Neither the others of its batch nor the next request; the tick ends as an error, once."""
+    replies_ = [ask(con, f"{HALL}, {i}.") for i in range(3)]
+    llm(con)
+    bad = replies_[1] if kind == "extraction" else the_answer(con, replies_[1])
+    version(con, "mood", "v2")
+    brand(con, MOSS, "competitor", ["hall"])
+    if kind == "extraction":
+        newer(monkeypatch)
+    module, name = (reading, "read_again") if kind == "extraction" else (past.light, "answers")
+    real = getattr(module, name)
+
+    def raises(con, records, *args, **more):
+        out = real(con, records, *args, **more)
+        if bad in [x if isinstance(x, int) else x["id"] for x in records]:
+            con.execute("INSERT INTO no_such_table VALUES (1)")
+        return out
+    monkeypatch.setattr(module, name, raises)
+    first, paid = redo_requests.ask(con, ED, kind, ALL), redo_requests.ask(con, ED, "llm", ALL, "mood")
+    had = the_answer(con, replies_[1])
+    monkeypatch.setattr(tick, "FAILED", [])
+    lines = tick.work_past(con, None, redo_requests.KINDS)
+    assert tick.FAILED == ["requests"] and "met an error 1" in lines[0] and "Traceback" in capsys.readouterr().err
+    r = redo_requests.get(con, first)
+    assert r["counts"]["met an error"] == 1 and r["counts"]["read" if kind == "extraction" else "answers read"] == 2
+    assert r["done_at"] and redo_requests.get(con, paid)["step"] is None
+    assert the_answer(con, replies_[1]) == had and named(con, MOSS) == (2, 3)
+    tick.FAILED.clear()
+    tick.work_past(con, None, redo_requests.KINDS)
+    assert tick.FAILED == []
+
+
+def test_a_request_that_raises_leaves_the_next_ones_their_turn_and_a_lost_connection_is_no_records_error(
+        con, azure, monkeypatch):
+    ask(con, f"{HALL}.")
+    brand(con, MOSS, "competitor", ["hall"])
+    broken, fine = redo_requests.ask(con, ED, "extraction", ALL), redo_requests.ask(con, ED, "light", ALL)
+    monkeypatch.setattr(reading, "stale", lambda *a: con.execute("SELECT no_such_column FROM replies"))
+    lines, errors = past.work(con)
+    assert errors == 1 and "ERROR" in lines[0]
+    assert redo_requests.get(con, broken)["step"] == "replies" and redo_requests.get(con, fine)["done_at"]
+    again = redo_requests.ask(con, ED, "light", ALL)
+    brand(con, MOSS, "competitor", ["hall|orchard"])
+
+    def lost(*args, **more):
+        raise db.TransactionLost("the connection dropped")
+    monkeypatch.setattr(past.light, "answers", lost)
+    with pytest.raises(db.TransactionLost):
+        past.work(con)
+    con.rollback()
+    r = redo_requests.get(con, again)
+    assert (r["step"], r["last_id"], dict(r["counts"])) == ("answers", 0, {})
+
+
 # ---- 3. A reply read again -----------------------------------------------------------------------------------------------
 
 def test_the_same_text_takes_over_every_output_and_another_one_waits(con, azure, monkeypatch):
@@ -903,6 +988,8 @@ def test_while_paused_the_free_requests_run_and_an_llm_one_does_not(con, azure, 
     again = redo_requests.ask(con, ED, "extraction", ALL)
     assert not ct.scheduler_enabled(con)
     con.commit()
+    monkeypatch.setattr(reading, "remap_due", lambda con: False)       # no other work than the requests
+    monkeypatch.setattr(tick.spend, "due", lambda con: False)
     monkeypatch.setattr(sys, "argv", ["tick.py"])
     tick.main()
     con.commit()
@@ -915,7 +1002,8 @@ def test_while_paused_the_free_requests_run_and_an_llm_one_does_not(con, azure, 
 def test_a_tick_gives_the_requests_a_bounded_time_and_the_next_collection_goes_first(con, azure, monkeypatch):
     """TICK["requests_s"], or less when a collection opens before."""
     given = []
-    monkeypatch.setattr(past, "work", lambda con, until=None, kinds=past.FREE, only=None: given.append((until, kinds)) or [])
+    monkeypatch.setattr(past, "work", lambda con, until=None, kinds=past.FREE, only=None: given.append(
+        (until, kinds)) or ([], 0))
     monkeypatch.setattr(jobqueue, "TASKS", {})
     monkeypatch.setattr(tick.time, "time", lambda: 1_000_000)
     monkeypatch.setattr(tick.schedule, "ends_wait", lambda turns: None)

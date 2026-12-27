@@ -225,7 +225,8 @@ seeds empty configuration tables, but it calls no API and writes nothing else.
    [database.md](database.md#tables)). Nothing else of the past is touched without a request.
 7. **Works on what was asked again of the past** ([requests](llm_analysis.md#asking-for-the-past-again)) for up to
    `TICK["requests_s"]` (180 s), and never into the 10 minutes before the next slot; the next tick goes on where it
-   stopped. One request at a time, oldest first.
+   stopped. One request at a time, oldest first; one that raises, or a record of it, holds up no other, and the tick ends
+   as an error.
 8. **Works the job queue** (`jobqueue.py`): each task queues its new items, then queued jobs are run or sent as batches
    until `TICK["time_budget_s"]`. The LLM tasks come first; their sync analyses (a pool of parallel requests) get at
    most `TICK["llm_sync_s"]` (180 s) each, so a sync backlog leaves `fetch_page` its share of the time. Each task runs

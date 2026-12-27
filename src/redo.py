@@ -52,9 +52,13 @@ def print_status(s):
 
 def work(con, request_id, kind):
     """The request's own work, at once."""
-    for line in past.work(con, kinds=(kind,), only=request_id):
+    lines, errors = past.work(con, kinds=(kind,), only=request_id)
+    for line in lines:
         print(f"{line[0].upper()}{line[1:]}.")
     print_status(redo_requests.status(con, redo_requests.get(con, request_id)))
+    if errors:
+        raise SystemExit(f"{counted(errors, 'error', 'errors')} (tracebacks above): what met one stays as it was. Ask "
+                         "again.")
 
 
 def extraction(con, args, about):
@@ -65,10 +69,7 @@ def extraction(con, args, about):
                  f"{redo_requests.money(*cost)})" if numbers else "")
               + ". New answers are read with today's brands and labels.")
         return
-    id_ = redo_requests.ask(con, args.editor, "extraction", about)
-    work(con, id_, "extraction")
-    if n := redo_requests.get(con, id_)["counts"]["not read"]:
-        raise SystemExit(f"{n} met an error (tracebacks above) and keep the answer they had: ask again.")
+    work(con, redo_requests.ask(con, args.editor, "extraction", about), "extraction")
 
 
 def light_analysis(con, args, about):
