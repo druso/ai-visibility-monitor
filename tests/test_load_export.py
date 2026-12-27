@@ -329,6 +329,64 @@ def test_the_schedule_in_its_new_form(tmp_path, target, change, every, start, ki
     assert [r[0] for r in target.execute("SELECT kind FROM collections ORDER BY id")] == kinds
 
 
+def runs(con, slot, *runs_, every=7):
+    """These runs instead: (id, provider, run_date, started_at), all ended; and the last slot."""
+    con.execute("DELETE FROM runs WHERE id > 3")
+    con.execute("UPDATE scheduler_state SET last_started = ?", (slot,))
+    con.execute("UPDATE settings SET value = ? WHERE key = 'schedule'", (json.dumps({"collect_every_days": every}),))
+    for id_, provider, day, at in runs_:
+        con.execute("DELETE FROM runs WHERE id = ?", (id_,))
+        put(con, "runs", id=id_, provider=provider, run_date=day, started_at=at, finished_at=at)
+
+
+SLOT, MIDNIGHT = "2026-11-09T17:45:00+00:00", "2026-11-09T00:05:00+00:00"
+
+
+@pytest.mark.parametrize("slot, every, those, expected", [
+    pytest.param(SLOT, 7, [(3, "oxylabs", "2026-11-09", "2026-11-09T17:42:00+00:00")], {3: SLOT}, id="early"),
+    pytest.param(SLOT, 7, [(3, "oxylabs", "2026-11-09", "2026-11-09T17:35:00+00:00")], {3: SLOT}, id="as early as can be"),
+    pytest.param(SLOT, 7, [(3, "oxylabs", "2026-11-09", "2026-11-09T17:58:00+00:00")], {3: SLOT}, id="late"),
+    pytest.param(SLOT, 7, [(3, "oxylabs", "2026-11-11", "2026-11-11T08:00:00+00:00")], {3: SLOT}, id="days late"),
+    # Started by hand that morning: the tick found it, started none, and the slot was used.
+    pytest.param(SLOT, 7, [(3, "oxylabs", "2026-11-09", "2026-11-09T09:00:00+00:00")], {3: SLOT}, id="by hand"),
+    pytest.param(SLOT, 7, [(3, "oxylabs", "2026-11-09", "2026-11-09T09:00:00+00:00"),
+                           (4, "oxylabs", "2026-11-11", "2026-11-11T10:00:00+00:00")], {3: SLOT, 4: None},
+                 id="by hand, and another by hand later"),
+    pytest.param(SLOT, 7, [(3, "oxylabs", "2026-11-09", "2026-11-09T17:42:00+00:00"),
+                           (4, "oxylabs", "2026-11-09", "2026-11-09T20:00:00+00:00")], {3: SLOT, 4: None},
+                 id="early, and another by hand that day"),
+    pytest.param(SLOT, 1, [(3, "oxylabs", "2026-11-09", "2026-11-09T17:42:00+00:00"),
+                           (4, "oxylabs", "2026-11-10", "2026-11-10T09:00:00+00:00")], {3: SLOT, 4: None},
+                 id="every day, and by hand the next"),
+    pytest.param(MIDNIGHT, 7, [(3, "oxylabs", "2026-11-08", "2026-11-08T23:56:00+00:00")], {3: MIDNIGHT}, id="midnight"),
+    pytest.param(MIDNIGHT, 7, [(3, "oxylabs", "2026-11-08", "2026-11-08T10:00:00+00:00")], {3: MIDNIGHT},
+                 id="midnight, by hand the day before"),
+    pytest.param(MIDNIGHT, 7, [(3, "oxylabs", "2026-11-08", "2026-11-08T10:00:00+00:00"),
+                               (4, "oxylabs", "2026-11-09", "2026-11-09T00:06:00+00:00")], {3: None, 4: MIDNIGHT},
+                 id="midnight, and by hand the day before"),
+    pytest.param(SLOT, 7, [(3, "oxylabs", "2026-11-09", "2026-11-09T09:00:00+00:00"),
+                           (4, "brightdata", "2026-11-09", "2026-11-09T17:42:00+00:00")], {3: SLOT, 4: SLOT},
+                 id="each provider its own")])
+def test_the_run_that_used_the_last_slot_stands_for_it(tmp_path, target, slot, every, those, expected):
+    load_export.load(write_export(tmp_path, lambda con: runs(con, slot, *those, every=every)))
+    now = {r["id"]: (r["kind"], r["due_at"]) for r in target.execute("SELECT * FROM collections WHERE id > 2")}
+    started = {id_: at for id_, _, _, at in those}
+    assert now == {i: ("scheduled", at) if at else ("manual", started[i]) for i, at in expected.items()}
+    last, following = schedule.datetime.fromisoformat(slot), schedule.datetime.fromisoformat(slot) + every * schedule.DAY
+    for provider in {p for _, p, _, _ in those}:
+        due = [schedule.turns(target, [provider], at)[provider].due for at in (
+            last + schedule.SLACK, following - 2 * schedule.SLACK, following)]
+        assert due == [None, None, following]
+
+
+def test_an_earlier_collection_just_before_midnight_is_of_the_next_day(tmp_path, target):
+    load_export.load(write_export(tmp_path, lambda con: runs(
+        con, MIDNIGHT, (1, "oxylabs", "2026-11-01", "2026-11-01T23:56:00+00:00"),
+        (3, "oxylabs", "2026-11-08", "2026-11-08T23:56:00+00:00"))))
+    assert rows(target, "SELECT id, kind, due_at FROM collections WHERE id < 3 ORDER BY id") == [
+        (1, "scheduled", "2026-11-01T23:56:00+00:00"), (2, "manual", "2026-11-05T09:00:00+00:00")]
+
+
 def test_the_replies_are_kept_and_read_again(loaded):
     states = {r["id"]: (r["status"], r["error"]) for r in loaded.execute("SELECT * FROM replies")}
     assert states == {**{i: ("read", None) for i in (11, 13, 14, 16, 17, 18, 19)}, 12: ("failed", "HTTP 500"),
@@ -436,7 +494,7 @@ def test_a_failed_job_without_a_result_marks_its_record_failed(old_export, targe
     assert (m["state"], m["reason"], m["wanted_version"], m["needed"], m["collection_id"], m["waits"]) == (
         "failed", "the reply was cut", "v2", 1, 3, 0)
     assert rows(target, "SELECT id, task, status, attempts, cost FROM jobs WHERE status = 'failed' ORDER BY id") == [
-        (181, "analyse_page", "failed", 3, 0.01), (185, "fetch_page", "failed", 3, 0)]
+        (181, "analyse_page", "failed", 3, 0.01), (185, "fetch_page", "failed", 3, 0.01)]
     out = capsys.readouterr().out
     assert "Failed LLM job 182 (hall v1, page 62) stays in the export: its record has a later one." in out
     assert "Failed LLM job 183 (hall v3, page 62) stays in the export: its record has a later one." in out
@@ -478,6 +536,21 @@ def test_new_rows_go_on_after_the_ones_loaded(loaded):
             assert loaded.execute(f"SELECT nextval(pg_get_serial_sequence('{table}', 'id'))").fetchone()[0] == last + 1
     assert loaded.execute("INSERT INTO collections (provider, due_at, kind, started_at) VALUES ('oxylabs', 'x', 'manual', "
                           "'x') RETURNING id").fetchone()[0] == (5 if db.is_postgres() else 4)
+
+
+def test_what_differs_and_what_is_left_out_is_told(old_export, target, capsys):
+    load_export.load(old_export)
+    out = capsys.readouterr().out
+    assert "answers with another text (replies): 2 ([14, 16])." in out
+    assert "answers with other sources (replies): " in out
+    assert "answers naming other brands (replies): " in out
+    assert "page texts naming other brands (texts): 0." in out
+    assert "Replies of collection 2 still queued or pending in the export, loaded as failed: 2." in out
+    assert "1 answers of hall (not cited any more, or without the brands it is about). The old release counted 1 of them " \
+           "in its figures (results [74])." in out
+    assert "1 page texts of hall (not cited any more, or without the brands it is about). The old release counted 0 of " \
+           "them in its figures." in out
+    assert "Collection 3 (oxylabs) stands for 2026-11-09T17:45:00+00:00; it started 2026-11-09T17:58:00+00:00." in out
 
 
 # ---- Refused, interrupted, or not what the export holds --------------------------------------------------------------
@@ -522,31 +595,68 @@ def with_the_real(take, build):
     ("UPDATE domain_labels SET brand_id = NULL", "domain labels"),
     ("DELETE FROM config_changes", "change log"),
     ("UPDATE analyses SET current_since = '2027' WHERE version = 'v3'", "versions of analyses"),
-    ("UPDATE collections SET due_at = '2026-11-03T00:00:00+00:00' WHERE id = 1", "collections"),
+    ("UPDATE collections SET started_at = '2026-11-03T00:00:00+00:00' WHERE id = 1", "collections, and when they started"),
+    ("UPDATE collections SET ended_at = '2026-11-03T00:00:00+00:00' WHERE id = 1", "collections that ended"),
+    ("UPDATE collections SET ended_at = NULL WHERE id = 3", "collections are under way"),
+    ("UPDATE collections SET due_at = started_at WHERE id = 3", "due for oxylabs: nothing, but 2026-11-16"),
+    ("UPDATE collections SET kind = 'manual' WHERE id = 3", "due for oxylabs: 2026-11-09.*, but nothing"),
+    ("UPDATE settings SET value = '{\"every\": \"6 days\", \"start\": \"2026-11-09T17:45:00+00:00\"}' "
+     "WHERE key = 'schedule'", "due for oxylabs: 2026-11-15.*, but nothing"),
+    ("UPDATE settings SET value = '{\"every\": \"8 days\", \"start\": \"2026-11-09T17:45:00+00:00\"}' "
+     "WHERE key = 'schedule'", "due for oxylabs: nothing, but 2026-11-16"),
     ("UPDATE replies SET cost = 1 WHERE id = 11", "replies"),
     ("UPDATE replies SET raw_json = (SELECT raw_json FROM replies WHERE id = 13) WHERE id = 11", "raw replies"),
+    ("UPDATE replies SET error = 'x' WHERE id = 12", "how each reply ended"),
+    ("UPDATE replies SET status = 'failed' WHERE id = 13", "how each reply ended"),
+    ("UPDATE replies SET received_at = NULL WHERE id = 11", "how each reply ended"),
     ("UPDATE replies SET answer_id = NULL WHERE id = 19", "replies read"),
     ("UPDATE reply_redirects SET target = NULL", "redirects"),
-    ("UPDATE pages SET next_fetch = NULL", "pages"),
+    ("UPDATE pages SET next_fetch = NULL", "pages, and when"),
+    ("UPDATE pages SET last_fetched = checked_at WHERE id = 43", "pages, and when"),
+    ("UPDATE pages SET checked_at = last_fetched WHERE id = 43", "pages, and when"),
     ("UPDATE page_texts SET text_md = 'x' WHERE id = 64", "page texts"),
     ("UPDATE page_texts SET html_gz = NULL WHERE id = 61", "stored pages"),
     ("DELETE FROM domains", "domains"),
     ("UPDATE outputs SET output = '{}' WHERE id = 71", "LLM results"),
     ("UPDATE analysis_fields SET value = 'x' WHERE output_id = 71 AND field = 'tone'", "fields of the LLM results"),
     ("UPDATE jobs SET status = 'done' WHERE id = 181", "LLM jobs that failed"),
+    ("UPDATE jobs SET last_error = 'x' WHERE id = 181", "failed jobs, with their errors"),
+    ("UPDATE jobs SET rejected = NULL WHERE id = 181", "failed jobs, with their errors"),
+    ("DELETE FROM jobs WHERE id = 185", "failed jobs, with their errors"),
     ("DELETE FROM false_matches", "confirmed false matches"),
     ("UPDATE settings SET value = '{\"enabled\": true}' WHERE key = 'scheduler'", "isn't paused"),
     ("UPDATE marks SET waits = 0", "LLM analyses are due"),
     ("UPDATE jobs SET status = 'queued' WHERE id = 185", "jobs are open"),
     ("UPDATE reply_redirects SET status = 'pending'", "still to be asked for"),
     ("UPDATE source_light SET text_id = NULL", "a text that one of their citations lacks"),
+    ("UPDATE source_light SET text_id = 61 WHERE text_id = 62", "2 citations have another text"),
+    ("UPDATE source_light SET text_id = 62 WHERE text_id = 61", "2 citations have another text"),
+    ("DELETE FROM source_light WHERE text_id IS NULL", "4 citations have another text"),
     ("UPDATE sources SET role = 'cited'", "weren't due in the old database"),   # page 43 was only listed
     ("UPDATE pages SET next_fetch = '2026-11-01' WHERE id = 45", "weren't due in the old database"),
 ])
 def test_what_the_loaded_database_holds_is_compared_with_the_export(old_export, target, monkeypatch, change, said):
+    build = load_export.build
+    monkeypatch.setattr(load_export, "build", lambda old, new, notes: (build(old, new, notes), new.execute(change)))
+    with pytest.raises(SystemExit, match=f"(?s)NOT LOADED.*{said}"):
+        load_export.load(old_export)
+    assert empty(target)
+
+
+@pytest.mark.parametrize("change, table", [
+    ("UPDATE collections SET kind = 'manual' WHERE id = 1", "collections"),
+    ("UPDATE marks SET needed = 1 WHERE needed = 0", "marks"),
+    ("UPDATE marks SET collection_id = 2 WHERE text_id = 61", "marks"),
+    ("DELETE FROM marks WHERE waits = 1 AND text_id = 64", "marks"),
+    ("UPDATE outputs SET out_of_step = 0", "outputs"),
+    ("UPDATE outputs SET input_hash = 'x' WHERE id = 71", "outputs"),
+    ("UPDATE answers SET answer_md = answer_md || ' ' WHERE reply_id = 11", "answers"),
+    ("UPDATE page_mentions SET snippet = NULL WHERE text_id = 61", "page_mentions"),
+    ("UPDATE jobs SET cost = 0.013 WHERE id = 171", "jobs")])
+def test_every_table_must_hold_what_was_written_to_it(old_export, target, monkeypatch, change, table):
     write = load_export.write
     monkeypatch.setattr(load_export, "write", lambda new, con: (write(new, con), con.execute(change)))
-    with pytest.raises(SystemExit, match=f"(?s)NOT LOADED.*{said}"):
+    with pytest.raises(SystemExit, match=f"(?s)NOT LOADED.*the table {table} doesn't hold what was written to it"):
         load_export.load(old_export)
     assert empty(target)
 

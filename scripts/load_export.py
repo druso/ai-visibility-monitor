@@ -24,7 +24,7 @@ import tempfile
 import zipfile
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -44,7 +44,18 @@ UNFINISHED = "unfinished in the export"
 # What only the exports this loads have: these tables, and this column of `sources`.
 SHAPE = {"runs", "responses", "source_redirects", "page_versions", "analysis_results", "confirmed_false_matches"}
 MARKER = "marked"
+ALL_ONES = 2 ** 128 - 1
 CAME = "raw_json IS NOT NULL AND (status IN ('done', 'no_answer') OR error LIKE 'parse:%')"   # a reply to read again
+OUTCOME = f"""CASE WHEN {CAME} THEN 'received' ELSE 'failed' END AS status,
+               CASE WHEN {CAME} THEN NULL WHEN status IN ('queued', 'pending') THEN '{UNFINISHED}'
+                    ELSE COALESCE(error, 'no reply in the export') END AS error,
+               CASE WHEN raw_json IS NOT NULL THEN completed_at END AS received_at"""
+PAGES = """
+        SELECT p.id, p.url_key, p.url, p.domain, p.status, p.route, p.http_status, p.next_fetch, p.attempts, p.last_error,
+               p.current_version_id AS current_text_id, p.alias_of, COALESCE(p.last_fetched, v.fetched_at) AS last_fetched,
+               CASE WHEN v.id IS NOT NULL AND p.status = 'ok' THEN COALESCE(p.last_fetched, v.fetched_at)
+                    ELSE v.fetched_at END AS checked_at
+        FROM pages p LEFT JOIN page_versions v ON v.id = p.current_version_id ORDER BY p.id"""
 FAILED = "task IN ('analyse_answer', 'analyse_page') AND status = 'failed' " \
          "AND id NOT IN (SELECT job_id FROM analysis_results WHERE job_id IS NOT NULL)"
 
@@ -89,6 +100,7 @@ def open_export(zip_path, folder):
     old = sqlite3.connect(Path(folder) / "geo.db")   # not db.connect(): it refuses the old tables
     old.row_factory = sqlite3.Row
     old.create_function("md5", 1, _md5, deterministic=True)
+    old.create_function("iso", 1, lambda at: schedule.iso(datetime.fromisoformat(at)), deterministic=True)
     has = {r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not has & SHAPE and not db.made_by_an_earlier_release(old):
         raise SystemExit(f"{zip_path} has today's tables: load it with `python src/export.py restore`.")
@@ -148,20 +160,43 @@ def _rhythm(old):
     return every, datetime.fromisoformat(row[0]).astimezone(timezone.utc) if row else None
 
 
+def _runs(old):
+    """{provider: its runs, in the order they started}."""
+    runs = defaultdict(list)
+    for r in old.execute("SELECT id, provider, run_date, started_at, finished_at FROM runs ORDER BY id"):
+        started = datetime.fromisoformat(r["started_at"]).astimezone(timezone.utc)
+        runs[r["provider"]].append({**dict(r), "started": started})
+    return {p: sorted(rs, key=lambda r: (r["started"], r["id"])) for p, rs in runs.items()}
+
+
+def _run_of_slot(runs, slot):
+    """The one of a provider's runs that used the last slot, or None. The old tick took a slot from SLACK before it. If
+    the provider had a run that day already, by hand, the tick started none and the slot was used all the same; else it
+    started one, late if it came late. SLACK before a slot just after midnight is the day before: then a run of either
+    day that started since counts first."""
+    opens = slot - schedule.SLACK
+    before = [r for r in runs if r["started"] < opens and r["run_date"] == opens.date().isoformat()]
+    since = [r for r in runs if r["started"] >= opens]
+    midnight = [r for r in since if opens.date() < slot.date() and r["run_date"] <= slot.date().isoformat()]
+    return next(iter(midnight[:1] + before[-1:] + since[:1]), None)
+
+
 def collections(old, new):
-    """The runs. One is `scheduled` when its day is a whole number of intervals from the last slot's, else it was
-    started by hand and moves no slot. Each stands for the time it started; that of the last slot stands for the slot,
-    from which the next one is counted."""
+    """The runs. The one that used the last slot stands for that slot, from which the next one is counted; the others for
+    the time they started. Of those, one from before the slot is `scheduled` when its day (SLACK later, for one just
+    before midnight) is a whole number of intervals from the slot's; the rest were started by hand and move no slot."""
     every, slot = _rhythm(old)
     rows = []
-    for r in old.execute("SELECT id, provider, run_date, started_at, finished_at FROM runs ORDER BY id"):
-        started = datetime.fromisoformat(r["started_at"])
-        off = slot and (date.fromisoformat(r["run_date"]) - slot.date()).days % max(every.days, 1)
-        of_slot = off == 0 and started >= slot and r["run_date"] == schedule.iso(slot)[:10]
-        rows.append({"id": r["id"], "provider": r["provider"], "due_at": schedule.iso(slot if of_slot else started),
-                     "kind": "scheduled" if off == 0 else "manual", "started_at": schedule.iso(started),
-                     "ended_at": r["finished_at"]})
-    _insert(new, "collections", rows)
+    for runs in _runs(old).values():
+        used = _run_of_slot(runs, slot) if slot else None
+        for r in runs:
+            in_rhythm = slot and r["started"] < slot - schedule.SLACK and \
+                ((r["started"] + schedule.SLACK).date() - slot.date()).days % max(every.days, 1) == 0
+            rows.append({"id": r["id"], "provider": r["provider"],
+                         "due_at": schedule.iso(slot if r is used else r["started"]),
+                         "kind": "scheduled" if r is used or in_rhythm else "manual",
+                         "started_at": schedule.iso(r["started"]), "ended_at": r["finished_at"]})
+    _insert(new, "collections", sorted(rows, key=lambda r: r["id"]))
 
 
 def collected(old, new):
@@ -170,30 +205,23 @@ def collected(old, new):
     collections(old, new)
     _take(old, new, "replies", f"""
         SELECT id, run_id AS collection_id, prompt_id, engine, location, sample_no, request_id, attempts, submitted_at,
-               raw_json, cost, cost_unit, CASE WHEN {CAME} THEN 'received' ELSE 'failed' END AS status,
-               CASE WHEN {CAME} THEN NULL WHEN status IN ('queued', 'pending') THEN '{UNFINISHED}'
-                    ELSE COALESCE(error, 'no reply in the export') END AS error,
-               CASE WHEN raw_json IS NOT NULL THEN completed_at END AS received_at
+               raw_json, cost, cost_unit, {OUTCOME}
         FROM responses ORDER BY id""")
     _take(old, new, "reply_redirects", f"""
         SELECT id, response_id AS reply_id, url, target, attempts, cost, checked_at,
                CASE status WHEN 'pending' THEN 'given_up' ELSE status END AS status,
                CASE status WHEN 'pending' THEN COALESCE(error, '{UNFINISHED}') ELSE error END AS error
         FROM source_redirects ORDER BY id""")
-    _take(old, new, "pages", """
-        SELECT p.id, p.url_key, p.url, p.domain, p.status, p.route, p.http_status, p.next_fetch, p.attempts, p.last_error,
-               p.current_version_id AS current_text_id, p.alias_of, COALESCE(p.last_fetched, v.fetched_at) AS last_fetched,
-               CASE WHEN v.id IS NOT NULL AND p.status = 'ok' THEN COALESCE(p.last_fetched, v.fetched_at)
-                    ELSE v.fetched_at END AS checked_at
-        FROM pages p LEFT JOIN page_versions v ON v.id = p.current_version_id ORDER BY p.id""")
+    _take(old, new, "pages", PAGES)
     _take(old, new, "page_texts", """
         SELECT id, page_id, fetched_at, content_hash, final_url, title, description, site_name, lang, published, modified,
                word_count, text_md, links, meta_types, html_gz, route, location, extractor_version
         FROM page_versions ORDER BY id""")
     _take(old, new, "domains", "SELECT domain, route, blocked_count FROM domains "
                                "WHERE route IS NOT NULL OR blocked_count > 0")
-    _take(old, new, "jobs", "SELECT id, task, item_key, version, status, attempts, last_error, created_at, updated_at "
-                            "FROM jobs WHERE task = 'fetch_page' AND status = 'failed' ORDER BY id")
+    _take(old, new, "jobs", "SELECT id, task, item_key, version, status, attempts, last_error, rejected, model, cost, "
+                            "input_tokens, output_tokens, created_at, updated_at FROM jobs WHERE task = 'fetch_page' "
+                            "AND status = 'failed' ORDER BY id")
     reading.remap(new)
 
 
@@ -468,17 +496,19 @@ SAME = [
      "SELECT a.name || ' ' || a.version, a.config, a.prompt, a.schema, a.created_at, CASE WHEN c.version IS NULL THEN 0 "
      "ELSE 1 END FROM analyses a LEFT JOIN current_analyses c ON c.name = a.name AND c.version = a.version"),
     ("analyses switched on for a prompt", *["SELECT prompt_id || ' ' || analysis FROM prompt_analyses"] * 2),
-    ("collections, each on its day", "SELECT id, provider, run_date FROM runs",
-     "SELECT id, provider, substr(due_at, 1, 10) FROM collections"),
+    ("collections, and when they started", "SELECT id, provider, iso(started_at) FROM runs",
+     "SELECT id, provider, started_at FROM collections"),
     ("replies", "SELECT id, run_id, prompt_id, engine, location, sample_no, attempts, request_id, submitted_at, cost, "
                 "cost_unit FROM responses", "SELECT id, collection_id, prompt_id, engine, location, sample_no, attempts, "
                                             "request_id, submitted_at, cost, cost_unit FROM replies"),
+    ("how each reply ended, and when it came", f"SELECT id, {OUTCOME} FROM responses",
+     "SELECT id, CASE WHEN status IN ('read', 'unreadable') THEN 'received' ELSE status END, "
+     "CASE WHEN status <> 'unreadable' THEN error END, received_at FROM replies"),
     ("raw replies, byte for byte", "SELECT id, md5(raw_json) FROM responses WHERE raw_json IS NOT NULL",
      "SELECT id, md5(raw_json) FROM replies WHERE raw_json IS NOT NULL"),
-    ("pages", "SELECT id, url_key, url, domain, status, route, http_status, next_fetch, attempts, last_error, "
-              "current_version_id, alias_of FROM pages",
+    ("pages, and when they were fetched", PAGES,
      "SELECT id, url_key, url, domain, status, route, http_status, next_fetch, attempts, last_error, current_text_id, "
-     "alias_of FROM pages"),
+     "alias_of, last_fetched, checked_at FROM pages"),
     ("page texts", *["SELECT id, page_id, fetched_at, content_hash, final_url, title, description, site_name, lang, "
                      "published, modified, word_count, md5(text_md), md5(links), meta_types, route, location, "
                      f"extractor_version FROM {t}" for t in ("page_versions", "page_texts")]),
@@ -504,12 +534,63 @@ OLD_LIST = """
     WHERE s.role = 'cited' AND u.run_date >= ? AND p.alias_of IS NULL AND (p.status IS NULL OR p.next_fetch IS NOT NULL)"""
 
 
+# The citations whose text isn't the one _texts_of_citations() describes.
+OTHER_TEXT = """
+    SELECT s.id FROM sources s JOIN pages p ON p.id = s.page_id JOIN answers a ON a.id = s.answer_id
+    JOIN replies r ON r.id = a.reply_id JOIN collections c ON c.id = r.collection_id
+    LEFT JOIN source_light l ON l.source_id = s.id
+    WHERE l.source_id IS NULL OR l.text_id IS DISTINCT FROM COALESCE(
+        (SELECT t.id FROM page_texts t WHERE t.page_id = COALESCE(p.alias_of, p.id)
+         AND t.fetched_at >= COALESCE(r.received_at, c.started_at) ORDER BY t.fetched_at, t.id LIMIT 1),
+        (SELECT t.id FROM page_texts t WHERE t.page_id = COALESCE(p.alias_of, p.id)
+         ORDER BY t.fetched_at DESC, t.id DESC LIMIT 1))
+    ORDER BY s.id"""
+
+
 def _rows(con, sql):
     return {r[0]: tuple(r)[1:] for r in con.execute(sql)}
 
 
-def check(old, con, notes):
-    """Compare the loaded database, as it reads, with the export: prints what each holds, and returns what is wrong."""
+def _content(con, table, columns):
+    """(the number of rows, a hash of them all in any order). Long texts and files are hashed where they are."""
+    n = total = 0
+    values = ", ".join(f"md5({c})" if kind == "BLOB" else f"CASE WHEN length({c}) > 32 THEN md5({c}) ELSE {c} END"
+                       if kind == "TEXT" else c for c, kind in columns)
+    for r in con.execute(f"SELECT {values} FROM {table}"):
+        n, total = n + 1, total + int(_md5(repr(tuple(r))), 16) & ALL_ONES
+    return n, total
+
+
+def not_as_written(new, con):
+    """The tables of the loaded database that don't hold, row by row, what was put together for them; and the number of
+    rows on each side."""
+    differ, written, loaded = [], 0, 0
+    for table in db.TABLES:
+        columns = [(c["name"], c["type"]) for c in new.execute(f"PRAGMA table_info({table})")]
+        was, is_ = _content(new, table, columns), _content(con, table, columns)
+        written, loaded = written + was[0], loaded + is_[0]
+        differ += [table] * (was != is_)
+    return differ, written, loaded
+
+
+def off_the_rhythm(old, con):
+    """What the schedule would open at another time than the old release: a provider with a collection has nothing due
+    from the last slot until SLACK before the next, which is then due."""
+    every, slot = _rhythm(old)
+    if not slot:
+        return []
+    second, following = timedelta(seconds=1), slot + every
+    at, wrong = lambda when: schedule.iso(when) if when else "nothing", []
+    for now, due in ((slot + second, None), (following - schedule.SLACK - second, None), (following, following)):
+        for provider, turn in schedule.turns(con, _runs(old), now).items():
+            if turn.due != due:
+                wrong.append(f"at {at(now)}, due for {provider}: {at(turn.due)}, but {at(due)} in the old release")
+    return wrong
+
+
+def check(old, new, con, notes):
+    """Compare the loaded database, as it reads, with the export, and with what was put together from it: prints what each
+    holds, and returns what is wrong."""
     wrong = []
     print(f"\n{'':52}{'in the export':>15}{'loaded':>10}")
 
@@ -542,7 +623,25 @@ def check(old, con, notes):
         n, loaded = old.execute(sql).fetchone()[0], con.execute(today).fetchone()[0]
         line(what + (f" ({left} left there)" if left else ""), n, loaded, n - left == loaded)
 
+    failed = "SELECT id, task, version, attempts, last_error, rejected, model, cost, input_tokens, output_tokens, " \
+             "created_at, updated_at FROM jobs WHERE status = 'failed'"
+    was, is_ = _rows(old, failed), _rows(con, failed)
+    compare("failed jobs, with their errors", {k: v for k, v in was.items() if k in is_ or v[0] == "fetch_page"}, is_)
+    compare("collections that ended, and when", _rows(old, "SELECT id, finished_at FROM runs WHERE finished_at IS NOT "
+                                                           "NULL"), _rows(con, "SELECT id, ended_at FROM collections"),
+            more=True)
+    differ, written, loaded = not_as_written(new, con)
+    print(f"{'rows of all tables, as they were put together':52}{written:15,}{loaded:10,}"
+          + (f"   <- differs: {', '.join(differ)}" if differ else ""))
+    wrong += [f"the table {t} doesn't hold what was written to it" for t in differ]
+    if cited := [r[0] for r in con.execute(OTHER_TEXT)]:
+        wrong.append(f"{len(cited)} citations have another text than the first after their answer, else the last before: "
+                     f"{cited[:20]}")
+
     # Nothing may start by itself.
+    wrong += off_the_rhythm(old, con)
+    if n := con.execute("SELECT COUNT(*) FROM collections WHERE ended_at IS NULL").fetchone()[0]:
+        wrong.append(f"{n} collections are under way")
     if config_tables.scheduler_enabled(con):
         wrong.append("the pipeline isn't paused")
     if n := con.execute("SELECT COUNT(*) FROM mark_states WHERE state IN ('due', 'under way')").fetchone()[0]:
@@ -562,19 +661,59 @@ def check(old, con, notes):
     return [f"{len(notes.lost)} LLM results are lost: " + " ".join(notes.lost)] * bool(notes.lost) + wrong
 
 
+# What today's code may read otherwise, by reply or page text: (what, the export's, the loaded database's).
+READ = [
+    ("answers with another text (replies)", "SELECT id, md5(answer_md) FROM responses WHERE status = 'done'",
+     "SELECT reply_id, md5(answer_md) FROM current_answers WHERE has_answer = 1"),
+    ("answers with other sources (replies)",
+     "SELECT s.response_id, s.page_id || ' ' || COALESCE(s.role, '') FROM sources s JOIN responses r ON r.id = s.response_id "
+     "WHERE r.status IN ('done', 'no_answer')",
+     "SELECT a.reply_id, s.page_id || ' ' || COALESCE(s.role, '') FROM sources s JOIN current_answers a "
+     "ON a.answer_id = s.answer_id"),
+    ("answers naming other brands (replies)",
+     "SELECT m.response_id, m.brand_id FROM mentions m JOIN responses r ON r.id = m.response_id WHERE r.status = 'done'",
+     "SELECT a.reply_id, m.brand_id FROM mentions m JOIN current_answers a ON a.answer_id = m.answer_id"),
+    ("page texts naming other brands (texts)", "SELECT version_id, brand_id FROM page_mentions",
+     "SELECT text_id, brand_id FROM page_mentions"),
+]
+# The LLM results in the old release's figures: of an answer, or of the current text of a page that an answer cites.
+COUNTED = """
+    SELECT a.id FROM analysis_results a JOIN responses r ON r.id = a.response_id WHERE a.status = 'ok' AND r.status = 'done'
+    UNION SELECT a.id FROM analysis_results a WHERE a.status = 'ok' AND a.version_id IN (
+        SELECT t.current_version_id FROM sources s JOIN responses r ON r.id = s.response_id JOIN pages p ON p.id = s.page_id
+        JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) WHERE s.role = 'cited' AND r.status = 'done')"""
+
+
+def _lists(con, sql):
+    """{key: the set of its values}."""
+    out = defaultdict(set)
+    for key, value in con.execute(sql):
+        out[key].add(value)
+    return out
+
+
 def tell(old, con, notes):
     """What to know about the loaded database, beside the counts."""
-    now = _rows(con, "SELECT a.reply_id, md5(a.answer_md) FROM current_answers a WHERE a.has_answer = 1")
-    differ = [i for i, was in _rows(old, "SELECT id, md5(answer_md) FROM responses WHERE status = 'done'").items()
-              if now.get(i) != was]
-    print(f"Answers whose text today's code reads otherwise: {len(differ)}{f' (replies {differ[:20]})' if differ else ''}.")
+    print("Read otherwise by today's code than by the old release:")
+    for what, sql, today in READ:
+        was, now = _lists(old, sql), _lists(con, today)
+        differ = sorted(i for i in was.keys() | now.keys() if was.get(i) != now.get(i))
+        print(f"  {what}: {len(differ)}{f' ({differ[:20]})' if differ else ''}.")
+    for r in con.execute("SELECT collection_id, COUNT(*) AS n FROM replies WHERE error = ? GROUP BY 1 ORDER BY 1",
+                         (UNFINISHED,)):
+        print(f"Replies of collection {r['collection_id']} still queued or pending in the export, loaded as failed: "
+              f"{r['n']}.")
     step = [r[0] for r in con.execute("SELECT id FROM outputs WHERE out_of_step = 1 ORDER BY id")]
     print(f"LLM results out of step with what today's code reads: {len(step)}{f' (results {step[:20]})' if step else ''}.")
+    counted, kept = {r[0] for r in old.execute(COUNTED)}, defaultdict(list)
     for r in con.execute("SELECT m.analysis, CASE WHEN m.answer_id IS NULL THEN 'page texts' ELSE 'answers' END AS what, "
-                         "COUNT(*) AS n FROM marks m JOIN outputs o ON o.mark_id = m.id WHERE m.needed = 0 GROUP BY 1, 2 "
-                         "ORDER BY 1, 2"):
-        print(f"Results kept, and in no figure: {r['n']} {r['what']} of {r['analysis']} (not cited any more, or without "
-              "the brands it is about).")
+                         "o.id FROM marks m JOIN outputs o ON o.mark_id = m.id WHERE m.needed = 0 ORDER BY 1, 2, 3"):
+        kept[r["analysis"], r["what"]].append(r["id"])
+    for (analysis, what), ids in kept.items():
+        gone = [i for i in ids if i in counted]
+        print(f"Results kept, and in no figure: {len(ids)} {what} of {analysis} (not cited any more, or without the brands "
+              f"it is about). The old release counted {len(gone)} of them in its figures"
+              f"{f' (results {gone[:20]})' if gone else ''}.")
     for r in redo_requests.open_requests(con):
         kinds = Counter()
         for (_, _, item_type), n in redo_requests.waiting(con, r["id"]).items():
@@ -584,6 +723,8 @@ def tell(old, con, notes):
     for text in notes.named:
         print(text)
     every, slot = schedule.rhythm(con)
+    for r in con.execute("SELECT * FROM collections WHERE due_at <> started_at ORDER BY id"):
+        print(f"Collection {r['id']} ({r['provider']}) stands for {r['due_at']}; it started {r['started_at']}.")
     print(f"The pipeline is paused. Collections: every {schedule.text(every)}, counted from "
           f"{slot and schedule.iso(slot)}.")
 
@@ -603,9 +744,9 @@ def load(zip_path):
             refuse_rows(con)
             print(f"Writing to {db.location()} …", flush=True)
             write(new, con)
-            if not db.is_postgres():
-                con.create_function("md5", 1, _md5, deterministic=True)
-            wrong = check(old, con, notes)
+            for c in (new, con) if not db.is_postgres() else (new,):
+                c.create_function("md5", 1, _md5, deterministic=True)
+            wrong = check(old, new, con, notes)
             tell(old, con, notes)
             if wrong:
                 raise SystemExit("NOT LOADED: the database is left empty.\n- " + "\n- ".join(wrong))
