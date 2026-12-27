@@ -569,6 +569,17 @@ def run_cli(con, monkeypatch, *args):
     collect.main()
 
 
+def test_by_hand_the_definitions_load_before_replies_are_read(con, oxy, monkeypatch):
+    """An answer is marked for the analyses as it is read, never later."""
+    assert not one(con, "SELECT COUNT(*) FROM analyses")
+    read = reading.read
+    monkeypatch.setattr(reading, "read", lambda c, *a: (seen.append(one(c, "SELECT COUNT(*) FROM analyses")),
+                                                        read(c, *a))[1])
+    seen = []
+    run_cli(con, monkeypatch, "--prompts", "1")
+    assert seen and all(seen)
+
+
 def test_by_hand_on_a_scheduled_day_both_are_made_and_count(con, oxy, monkeypatch, capsys):
     now = datetime.now(timezone.utc)
     (scheduled,) = replies.open_collections(con, ["oxylabs"], "scheduled", now.isoformat(timespec="seconds"), {1})

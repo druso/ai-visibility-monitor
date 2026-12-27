@@ -117,12 +117,12 @@ def test_a_stored_setting_of_an_older_core_does_no_harm(con, settings):
 def found(con, world):
     """found(rows): what the analysis says of blog.example/weak, as (record, position, field, n, value)."""
     con.commit()
-    rid = con.execute("SELECT ar.id FROM analysis_results ar JOIN pages p ON p.current_text_id = ar.text_id "
-                      "WHERE ar.analysis = ? AND p.url = 'https://blog.example/weak'", (world.analysis,)).fetchone()[0]
+    rid = con.execute("SELECT o.output_id FROM current_outputs o JOIN pages p ON p.current_text_id = o.text_id "
+                      "WHERE o.analysis = ? AND p.url = 'https://blog.example/weak'", (world.analysis,)).fetchone()[0]
 
     def store(rows):
-        con.execute("DELETE FROM analysis_fields WHERE result_id = ?", (rid,))
-        builders.result_fields(con, rid, rows)
+        con.execute("DELETE FROM analysis_fields WHERE output_id = ?", (rid,))
+        builders.fields(con, rid, rows)
     yield store
     con.rollback()
 
@@ -301,10 +301,10 @@ def test_patterns_are_tested_before_saving(con, world):
 def test_brand_candidates_come_from_the_declared_field(con, world, settings):
     """The first world's report names one, the second's doesn't; whatever a result holds under that name."""
     con.commit()
-    for item in ("page", "answer"):
-        rid = con.execute("SELECT MIN(id) FROM analysis_results WHERE item_type = ?", (item,)).fetchone()[0]
+    for column in ("text_id", "answer_id"):
+        rid = con.execute(f"SELECT MIN(output_id) FROM current_outputs WHERE {column} IS NOT NULL").fetchone()[0]
         for n, name in enumerate(("Bramble Hollow", world.rival, "Bramble Hollow "), 1):
-            builders.result_fields(con, rid, [("missed_brands", 0, "", n, name)])
+            builders.fields(con, rid, [("missed_brands", 0, "", n, name)])
     try:
         assert re.search(qc.suggest_pattern("Glass Dome"), "the glass  dome")
         declared = config_tables.setting(con, f"report.{world.analysis}")
@@ -339,4 +339,6 @@ def test_data_quality_reads(con, world):
     assert qq.false_match_flags(con, F).empty
     s = qq.scraping(con)
     assert world.our_site in set(s["domain"]) and "gone 1" in s.set_index("domain").loc[world.our_site, "statuses"]
-    assert qq.evaluation(con).empty and qq.llm_jobs(con)["jobs"].sum() == 1   # the fixture's one job
+    far = qq.llm_marks(con)
+    assert qq.evaluation(con).empty and dict(far.groupby("state")["records"].sum()) == {
+        "done": 1 + 3, "due": 3}

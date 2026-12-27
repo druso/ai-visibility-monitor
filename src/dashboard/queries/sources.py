@@ -9,6 +9,7 @@ import pandas as pd
 from common import urls
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
+from dashboard.queries.answers import outputs
 from storage import config_tables, schedule
 
 OWNED = {"official": "untracked brand site", "reseller": "reseller"}   # a role's group in mix(), whatever its type's
@@ -111,10 +112,10 @@ def top_pages(con, f, limit=50, roles=("cited",), analysis=None):
     head = (m.report(con, analysis) or {}).get("headline") if analysis else None
     if head and len(g):
         vids = [int(v) for v in g["text_id"].dropna()]
-        vals = frame(con, "SELECT ar.text_id, af.value AS headline FROM analysis_results ar "
-                          "JOIN analysis_fields af ON af.result_id = ar.id WHERE ar.analysis = ? AND ar.status = 'ok' "
-                          f"AND ar.item_type = 'page' AND af.record = '' AND af.field = ? "
-                          f"AND ar.text_id IN ({','.join('?' * len(vids)) or 'NULL'})",
+        vals = frame(con, "SELECT o.text_id, af.value AS headline FROM current_outputs o "
+                          "JOIN analysis_fields af ON af.output_id = o.output_id WHERE o.analysis = ? "
+                          "AND af.record = '' AND af.field = ? "
+                          f"AND o.text_id IN ({','.join('?' * len(vids)) or 'NULL'})",
                      [analysis, head["field"], *vids])
         g = g.merge(vals, on="text_id", how="left")
     g = g.reset_index(drop=True)
@@ -192,7 +193,7 @@ def page_context(con, f, text_id):
 
 def page(con, f, page_id):
     """A page in detail: page_context() of its current version (or None if never fetched: the page row only), plus
-    its LLM results (analysis, status, output) and facts (None if never fetched): its text's text_id, words and
+    its LLM results (answers.outputs()) and facts (None if never fetched): its text's text_id, words and
     question_headings, page_type (as the latest citation read it), and _named()'s."""
     p = con.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
     target = con.execute("SELECT current_text_id FROM pages WHERE id = ?",
@@ -202,7 +203,5 @@ def page(con, f, page_id):
         "SELECT text_id, words, question_headings, (SELECT s.page_type FROM source_light s WHERE s.text_id = l.text_id "
         "ORDER BY s.source_id DESC LIMIT 1) AS page_type FROM text_light l WHERE text_id = ?", (target,)).fetchone()
     out["facts"] = facts and {**dict(zip(facts.keys(), facts)), **_named(con, f, [target]).to_dict("records")[0]}
-    out["results"] = [{"analysis": r[0], "status": r[1], "output": json.loads(r[2])} for r in con.execute(
-        "SELECT analysis, status, output FROM analysis_results WHERE item_type = 'page' AND text_id = ?",
-        (target,))] if target else []
+    out["results"] = outputs(con, "page", target) if target else []
     return out

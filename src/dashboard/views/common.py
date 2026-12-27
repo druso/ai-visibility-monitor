@@ -390,16 +390,52 @@ def _n(n, word):
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def llm_marks(df):
+    """How far each LLM analysis is (queries/quality.py, llm_marks())."""
+    if df.empty:
+        return st.caption("No record needs an LLM analysis yet.")
+    st.dataframe(df, hide_index=True, width="stretch", column_config={
+        "state": st.column_config.TextColumn(help="Of the version each answer or page wants"),
+        "with_rejection": st.column_config.NumberColumn(
+            "with a rejected reply", help="A check (schema, quotes found in the text, brands) rejected a reply at least "
+                                          "once; the job was retried on the next model"),
+        "other_version": st.column_config.NumberColumn(
+            "read from another version", help="The output in the figures is of another version than the one wanted"),
+        "out_of_step": st.column_config.NumberColumn(
+            "out of step", help="The output was made from what the answer or page no longer says (its text, or a brand "
+                                "its prompt names)")})
+
+
+def output_note(r):
+    """What an output shown on its own says of itself (queries/answers.py, outputs())."""
+    return (", no longer needed: in no figure" if not r["needed"] else "") + \
+        (", made before this text was read as it is now" if r["out_of_step"] else "")
+
+
+def _progress(cov, what):
+    """': 178 done, 2 under way, 1 failed. 12 were made with an earlier version.' of metrics.mark_counts()."""
+    if not cov["needed"]:
+        return ""
+    states = cov["states"]
+    text = ": all done." if set(states) == {"done"} else ": " + ", ".join(f"{n} {s}" for s, n in states.items()) + "."
+    if n := cov["other_version"]:
+        text += f" {n} {'was' if n == 1 else 'were'} made with an earlier version."
+    if n := cov["out_of_step"]:
+        text += f" {n} {'was' if n == 1 else 'were'} made before {what} was read as it is now."
+    return text
+
+
 def coverage_caption(analysis, cov, branded=0):
-    """'Read from 261 answers naming <brand> (of 319 answers to non-branded prompts); all analysed'."""
-    text = (f"Read from {_n(cov['eligible'], 'answer')}{naming_text(analysis)} (of {_n(cov['answers'], 'answer')} to "
-            f"{'branded' if branded else 'non-branded'} prompts)")
-    waiting = cov["eligible"] - cov["ok"]
-    return text + (f"; {cov['ok']} analysed so far, {waiting} waiting for the LLM" if waiting > 0 else "; all analysed")
+    """'181 answers naming <brand> need this analysis (of 319 answers to non-branded prompts): 178 done, 2 under way, 1
+    failed. 12 were made with an earlier version.'"""
+    n = cov["needed"]
+    return (f"{_n(n, 'answer')}{naming_text(analysis)} need{'s' if n == 1 else ''} this analysis (of "
+            f"{_n(cov['answers'], 'answer')} to {'branded' if branded else 'non-branded'} prompts)"
+            + _progress(cov, "the answer"))
 
 
 def page_coverage_caption(analysis, cov):
-    """'Read from 520 cited pages naming <brand> (fetched, with enough text); 502 analysed so far'."""
-    text = f"Read from {_n(cov['eligible'], 'cited page')}{naming_text(analysis)} (fetched, with enough text)"
-    waiting = cov["eligible"] - cov["analysed"]
-    return text + (f"; {cov['analysed']} analysed so far" if waiting > 0 else "; all analysed")
+    """'520 cited pages naming <brand> need this analysis: 502 done, 18 under way.'"""
+    n = cov["needed"]
+    return (f"{_n(n, 'cited page')}{naming_text(analysis)} need{'s' if n == 1 else ''} this analysis"
+            + _progress(cov, "the page"))

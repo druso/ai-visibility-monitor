@@ -6,7 +6,7 @@ import pandas as pd
 
 from dashboard.queries import frame
 from dashboard.queries import metrics as m
-from storage import config_tables, db, schedule
+from storage import config_tables, db, marks, schedule
 
 ROLES = {"cited": "Cited", "listed": "Listed, not cited"}
 ROLE_UNKNOWN = "Cited or only listed: the reply doesn't tell"   # role NULL
@@ -55,6 +55,15 @@ def prompt_answers(con, f, prompt_id):
                      collected_on=df["collected_on"].map(schedule.shown(con)))
 
 
+def outputs(con, item_type, item_id):
+    """The LLM results of an answer or a page text, per analysis the output that would count: analysis, version, model,
+    output, needed (0: the record no longer needs the analysis, so it is in no figure) and out_of_step (1: made from
+    what the record no longer says)."""
+    return [{**dict(r), "output": json.loads(r["output"])} for r in con.execute(
+        "SELECT analysis, version, model, output, needed, out_of_step FROM mark_outputs "
+        f"WHERE {marks.COLUMN[item_type]} = ? ORDER BY analysis", (item_id,))]
+
+
 def answer(con, f, answer_id):
     """Everything about one answer: the answer and its prompt (`replaced_by`: the answer that counts instead, when its
     reply was read again; None: this one counts); brands (with snippet, whether each is us and whether an
@@ -73,17 +82,12 @@ def answer(con, f, answer_id):
         return None
     a = dict(zip(a.keys(), a))
     a["collected_on"] = schedule.shown(con)(a["due_at"])
-    results = [dict(zip(r.keys(), r)) for r in con.execute(
-        "SELECT analysis, version, status, model, output FROM analysis_results WHERE item_type = 'answer' "
-        "AND answer_id = ? ORDER BY analysis", (answer_id,))]
+    results = outputs(con, "answer", answer_id)
     configs = {(name, version): cfg for name, version, cfg in con.execute("SELECT name, version, config FROM analyses")}
-    for r in results:
-        r["config"] = configs.get((r["analysis"], r["version"]))
     renamed = config_tables.renamed_brands(con)
     false, main = set(), config_tables.main_analysis(con)
     for r in results:
-        r["output"] = json.loads(r["output"])
-        fm = json.loads(r.pop("config") or "{}").get("false_match_field")
+        fm = json.loads(configs[(r["analysis"], r["version"])]).get("false_match_field")
         if fm and r["analysis"] == main:   # the main analysis's flags only, as on Data quality
             false |= {renamed.get(b, b) for b in r["output"].get(fm, [])}
     brands = [dict(zip(r.keys(), r), us=m.is_ours(f, r["name"], r["kind"]), false_match=r["name"] in false)

@@ -112,7 +112,7 @@ def test_the_paused_load_holds_the_tick_lock(con, monkeypatch):
         held.pop()
     loads = []
     monkeypatch.setattr(tick, "tick_lock", lock)
-    monkeypatch.setattr(tick, "load_definitions", lambda c: loads.append(bool(held)))
+    monkeypatch.setattr(tick.analyse, "load_definitions", lambda c: loads.append(bool(held)))
     monkeypatch.setattr(sys, "argv", ["tick.py"])
     tick.main()
     tick.main()          # the second has no past data to bring up to date
@@ -237,7 +237,7 @@ def test_analyses_are_optional_for_the_start(con):
     llm = by_name()["LLM analyses"]
     assert not llm["ok"] and "none switched on" in llm["detail"]   # loaded but never runs
     prompt = con.execute("SELECT MIN(id) FROM prompts").fetchone()[0]
-    con.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) VALUES (?, 'garden_tone', '2026-12-01')",
+    con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?, 'garden_tone')",
                 (prompt,))
     assert by_name()["LLM analyses"]["ok"]
 
@@ -421,7 +421,7 @@ def test_a_provider_that_cannot_be_reached_shows_since_when(con, monkeypatch):
     text = next(w.value for w in at.warning if "azure" in w.value)
     assert "can't be reached" in text and since in text and "last met 2026-12-24T09:30 UTC" in text
     assert "nothing to fix on our side" in text and "clears at the next call that works" in text
-    assert "Queued work is tried again by itself" in text and "must be queued again under Failed work" in text
+    assert "Queued work is tried again by itself" in text and "waited 7 days is given up" in text
     assert not any("rejected its key" in e.value for e in at.error)
 
 

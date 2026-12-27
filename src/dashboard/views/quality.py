@@ -56,10 +56,7 @@ def render(f):
                  column_config={"rate": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)})
 
     st.subheader("LLM analyses")
-    st.dataframe(c.q(qq.llm_jobs), hide_index=True, width="stretch",
-                 column_config={"with_rejection": st.column_config.NumberColumn(
-                     "with a rejected reply", help="A check (schema, quotes found in the text, brands) rejected a "
-                                                   "reply at least once; the job was retried on the next model")})
+    c.llm_marks(c.q(qq.llm_marks))
     rej = c.q(qq.rejections)
     if len(rej):
         with st.expander(f"The latest rejected replies ({len(rej)})"):

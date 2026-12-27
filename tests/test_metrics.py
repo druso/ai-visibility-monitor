@@ -119,8 +119,9 @@ def test_share_of_voice_counts_us_once(con):
 
 def test_headline_rate_and_coverage(con):
     assert kn(m.headline_rate(con, F, "orchard_hall").iloc[0]) == (1, 2)    # A1 key, of A1 A2 (A6 not ok)
-    assert m.coverage(con, F, "orchard_hall") == {"answers": 4, "analysed": 3, "ok": 2,   # A1 A2 A3 A6 answered
-                                                 "eligible": 2}                       # A6: confirmed false
+    assert m.coverage(con, F, "orchard_hall") == {
+        "answers": 4, "needed": 2, "analysed": 2, "states": {"done": 2},              # A1 A2 A3 A6 answered
+        "other_version": 0, "out_of_step": 0}                                         # A6: confirmed false
     with pytest.raises(ValueError):
         m.headline_rate(con, F, "nope")
 
@@ -247,10 +248,10 @@ def test_field_examples_with_their_quotes(con):
     key = ev.field_items(con, F, "orchard_hall", "", "prominence", "key")
     assert list(key["answer_id"]) == [response(con, "Visit the Orchard Hall")]
     assert kn(ev.field_weekly(con, F, "orchard_hall", "", "prominence", "key", by=()).iloc[0]) == (1, 2)
-    a1 = con.execute("SELECT id FROM analysis_results WHERE answer_id = ?",
+    a1 = con.execute("SELECT output_id FROM current_outputs WHERE answer_id = ?",
                      (response(con, "Visit the Orchard Hall"),)).fetchone()[0]
-    builders.result_fields(con, a1, [("risks", 1, "risk", 0, "crowds"), ("risks", 1, "quote", 0, "very busy"),
-                                     ("risks", 2, "risk", 0, "price"), ("risks", 2, "quote", 0, "pricey")])
+    builders.fields(con, a1, [("risks", 1, "risk", 0, "crowds"), ("risks", 1, "quote", 0, "very busy"),
+                              ("risks", 2, "risk", 0, "price"), ("risks", 2, "quote", 0, "pricey")])
     con.commit()
     crowds = ev.field_items(con, F, "orchard_hall", "risks", "risk", "crowds", "quote")
     assert list(crowds["quote"]) == ["very busy"]                             # the quote of the same entry
@@ -309,7 +310,7 @@ def test_a_brands_perspective(con):
     assert list(asked["brand"]) == ["Rosewood Gardens", "The Gatehouse"] and (asked["k"] <= asked["n"]).all()
     assert m.answers(con, rt, branded=1).empty
     assert len(m.answers(con, own, branded=1)) == 1                               # B1
-    assert m.coverage(con, own, "orchard_hall")["eligible"] == 2                    # A6: confirmed false
+    assert m.coverage(con, own, "orchard_hall")["needed"] == 2                    # A6: confirmed false
     with pytest.raises(ValueError):
         m.with_perspective(con, F, "Nope")
 
@@ -417,10 +418,12 @@ def test_an_analysis_applies_only_under_a_perspective_it_is_about(con):
 def test_coverage_captions_say_what_is_read(monkeypatch):
     from dashboard.views import common as c
     monkeypatch.setattr(c, "q", lambda fn, *a, **kw: ["Orchard Hall"])   # analysis_about, without a database
-    cov = {"answers": 319, "analysed": 261, "ok": 261, "eligible": 261}
-    assert c.coverage_caption("orchard_hall", cov) == ("Read from 261 answers naming Orchard Hall (of 319 answers "
-                                                      "to non-branded prompts); all analysed")
-    assert c.coverage_caption("orchard_hall", {**cov, "ok": 200}).endswith("200 analysed so far, 61 waiting for the LLM")
-    assert c.page_coverage_caption("orchard_hall", {"analysed": 502, "eligible": 520}).endswith("502 analysed so far")
-    assert c.coverage_caption("orchard_hall", {**cov, "answers": 1, "eligible": 1, "ok": 1}).startswith(
-        "Read from 1 answer naming Orchard Hall (of 1 answer to")
+    cov = {"answers": 319, "needed": 261, "analysed": 261, "states": {"done": 261}, "other_version": 0,
+           "out_of_step": 0}
+    assert c.coverage_caption("orchard_hall", cov) == ("261 answers naming Orchard Hall need this analysis (of 319 "
+                                                      "answers to non-branded prompts): all done.")
+    assert c.coverage_caption("orchard_hall", {**cov, "states": {"done": 200, "due": 61}}).endswith("200 done, 61 due.")
+    assert c.page_coverage_caption("orchard_hall", {**cov, "needed": 1}).startswith(
+        "1 cited page naming Orchard Hall needs this analysis")
+    assert c.coverage_caption("orchard_hall", {**cov, "answers": 1, "needed": 1}).startswith(
+        "1 answer naming Orchard Hall needs this analysis (of 1 answer to")

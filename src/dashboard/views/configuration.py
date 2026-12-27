@@ -1,5 +1,5 @@
 """Configuration: brands (patterns tested before saving, candidates from the analyses), prompts, LLM analyses (switches,
-backfills, the definition, report settings and explanations), domain labels, action settings, annotations, downloads
+the definition, report settings and explanations), domain labels, action settings, annotations, downloads
 and the change log. Reads in queries/configuration.py; every write through storage/config_tables.py (logged), after
 the editor unlocks editing (common.editor_form: a name, and admin_password when set)."""
 import json
@@ -269,7 +269,7 @@ def analyses(editor):
     on = _fresh(qc.switched_on, name)
     chosen = st.multiselect("Prompts", list(label), default=sorted(on), format_func=label.get, key=f"cfg_on_{name}",
                             disabled=not editor)
-    st.caption("Forward only: a prompt switched on is analysed from today's collections on; earlier answers need a backfill.")
+    st.caption("Forward only: a switch acts on what is collected from now on.")
     if editor and set(chosen) != on:
         add, drop = set(chosen) - on, on - set(chosen)
         st.caption(f"Switch on {len(add)}, off {len(drop)}.")
@@ -283,21 +283,6 @@ def analyses(editor):
             st.cache_data.clear()
             st.session_state["cfg_saved"] = "Switches saved."
             st.rerun()
-
-    st.subheader("Backfill")
-    if editor:
-        with st.form(f"cfg_backfill_{name}"):
-            prompts_ = st.multiselect("Prompts (empty: those switched on)", list(label), format_func=label.get)
-            since = st.date_input("Runs on or after (empty: all)", value=None)
-            st.caption("The next tick queues the earlier answers and their cited pages that have no result of the "
-                       "current version: never analysed, failed, or analysed by an older version (it costs Azure "
-                       "tokens, within the monthly limit if one is set).")
-            if st.form_submit_button("Request the backfill"):
-                _write(config_tables.request_backfill, name, prompts_ or None,
-                       since.isoformat() if since else None)
-    bf = _fresh(qc.backfills)
-    st.dataframe(bf[bf["analysis"] == name], hide_index=True, width="stretch") if len(bf) else \
-        st.caption("No backfill requested yet.")
 
     st.subheader("Report settings and explanations")
     st.caption("What the Perception page shows, what the action rules look for and where missed brands are listed "
@@ -319,9 +304,9 @@ def analyses(editor):
                        flatten.fields(json.loads(parts["schema"])))
 
     st.subheader("Definition")
-    st.caption("Editing the analysis's configuration, prompt or schema makes a new version: new items are analysed "
-               "with it, and the next tick analyses again those of the switched-on prompts since their switch date "
-               "(a backfill takes earlier ones). Validated before saving.")
+    st.caption("Editing the analysis's configuration, prompt or schema makes a new version. What is collected "
+               "from now on is analysed with it, a page cited again too; what was analysed before keeps its outputs. "
+               "Validated before saving.")
     if not editor:
         with st.expander("analysis.yaml, prompt.md, schema.json"):
             st.code(parts["config"], language="yaml")
@@ -513,7 +498,7 @@ def downloads(editor):
 
 
 def change_log(editor):
-    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "analysis_backfills", "jobs", "pages",
+    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "marks", "jobs", "pages",
               "domain_labels", "settings", "annotations"]
     table = st.selectbox("Table", tables, format_func=lambda t: t or "all")
     log = _fresh(qc.changes, 500, table or None)

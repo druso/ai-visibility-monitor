@@ -256,9 +256,15 @@ def jobs(con):
     return df, spent
 
 
+# The queue jobs (alias j), an LLM one with its mark (m); ITEM: what the job is about.
+JOBS = f"jobs j LEFT JOIN marks m ON {spend.LLM_JOB} AND CAST(m.id AS TEXT) = j.item_key"
+ITEM = "COALESCE('answer ' || m.answer_id, 'page text ' || m.text_id, j.item_key)"
+
+
 def job_errors(con, limit=30):
-    return frame(con, "SELECT task, item_key, status, attempts, model, last_error, updated_at FROM jobs "
-                      "WHERE last_error IS NOT NULL ORDER BY updated_at DESC LIMIT ?", (limit,))
+    return frame(con, f"SELECT j.task, m.analysis, {ITEM} AS item, j.status, j.attempts, j.model, j.last_error, "
+                      f"j.updated_at FROM {JOBS} WHERE j.last_error IS NOT NULL ORDER BY j.updated_at DESC LIMIT ?",
+                 (limit,))
 
 
 def batches(con, limit=30):
@@ -298,7 +304,8 @@ def log_text(con, log_id):
 def project(con, f=None):
     """What the landing page says about the setup and the data, as one or, with filters, from their perspective: prompts
     (active, non-branded), our brands (ours: us; our_other_brands: the rest, under a brand) and the
-    competitors, engines and providers with answers, ended collections and their answers, pages fetched, LLM results."""
+    competitors, engines and providers with answers, ended collections and their answers, pages fetched, LLM outputs
+    that count."""
     one = lambda sql: con.execute(sql).fetchone()[0]   # noqa: E731
     naming = config_tables.prompts_naming(con, f and f.perspective)
     brands = config_tables.brands(con)
@@ -319,6 +326,6 @@ def project(con, f=None):
         "answers": one("SELECT COUNT(*) FROM current_answers WHERE has_answer = 1 AND ended_at IS NOT NULL"),
         "pages": one("SELECT COUNT(*) FROM pages"),
         "fetched": one("SELECT COUNT(*) FROM pages WHERE current_text_id IS NOT NULL"),
-        "analysed": one("SELECT COUNT(*) FROM analysis_results"),
+        "analysed": one("SELECT COUNT(*) FROM current_outputs"),
         "analyses": [r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")],
     }

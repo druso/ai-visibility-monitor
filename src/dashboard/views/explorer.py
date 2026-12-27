@@ -19,28 +19,29 @@ def render(f):
         return
     mine = all_[all_["name"] == name]
     current = mine["version"].tolist()[-1:]
-    versions = cols[1].multiselect(
-        "Versions", mine["version"].tolist(), default=mine["version"].tolist(), key="ex_versions",
-        format_func=lambda v: f"{v} ({mine.set_index('version').loc[v, 'created_at'][:10]}"
-                              + (", current" if v in current else "") + ")",
-        help="Results of several versions are pooled; a version changes the prompt or schema, so compare them "
-             "with care.")
+    version = cols[1].selectbox(
+        "Version", [None, *reversed(mine["version"].tolist())], key="ex_version",
+        format_func=lambda v: "the outputs that count" if v is None else
+        f"{v} ({mine.set_index('version').loc[v, 'created_at'][:10]}" + (", current" if v in current else "") + ")",
+        help="The figures read one output per item: the version set by hand for it, else the version made current last "
+             "that it has. Choose a version to read its own outputs, whichever count.")
     item_type = cols[2].radio("Items", mine["applies_to"].iloc[-1], horizontal=True, key="ex_items",
                               format_func={"answer": "AI answers", "page": "cited pages"}.get)
     branded = c.prompts_radio(cols[2], "ex_prompts") if item_type == "answer" else 0
-    n = c.q(qa.analysed, f, name, item_type, versions=tuple(versions), branded=branded)
+    n = c.q(qa.analysed, f, name, item_type, version=version, branded=branded)
+    chosen = f" · {n} with an output of `{version}`" if version else ""
     if item_type == "answer":
         cov = c.q(m.coverage, f, name, branded=branded)
-        st.caption(f"{f.window.label} · {c.coverage_caption(name, cov, branded)} · {n} in the selected versions",
+        st.caption(f"{f.window.label} · {c.coverage_caption(name, cov, branded)}{chosen}",
                    help=definitions.tooltip("coverage"))
     else:
-        st.caption(f"{f.window.label} · {c.page_coverage_caption(name, c.q(qa.page_coverage, f, name))} · {n} in the "
-                   "selected versions", help=definitions.tooltip("coverage"))
+        st.caption(f"{f.window.label} · {c.page_coverage_caption(name, c.q(qa.page_coverage, f, name))}{chosen}",
+                   help=definitions.tooltip("coverage"))
     if not n:
         st.info("No analysed items for these filters.")
         return
-    kw = {"item_type": item_type, "versions": tuple(versions), "branded": branded}
-    for fld in c.q(qa.fields, name, current[0] if current else None):
+    kw = {"item_type": item_type, "version": version, "branded": branded}
+    for fld in c.q(qa.fields, name, version):
         st.divider()
         st.subheader(fld["name"])
         c.not_evaluated(c.q(qa.evaluated, name, fld["name"]) is not None)

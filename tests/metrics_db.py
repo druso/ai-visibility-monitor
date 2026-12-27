@@ -13,7 +13,8 @@ from tasks import analyse
 #   A5 chatgpt  failed
 #   B1 chatgpt  done (branded prompt) "Orchard Hall"
 #   X1 chatgpt  done 2026-11-09 (next week, outside) "Orchard Hall"
-# orchard_hall results: A1 ok prominence key, A2 ok prominence passing, A6 false_match.
+# orchard_hall outputs: A1 prominence key, A2 prominence passing, A6 a confirmed false match: no longer needed. B1 and
+# X1 are due.
 
 
 def build(path):
@@ -21,7 +22,6 @@ def build(path):
     c = db.connect(path)
     db.seed(c)
     analyse.sync_definitions(c)
-    c.execute("UPDATE prompt_analyses SET since = '2026-01-01'")
     naming = config_tables.prompts_naming(c)
     numbers = dict(c.execute("SELECT number, id FROM prompts ORDER BY number").fetchall())
     branded = next(n for n, i in numbers.items() if i in naming)
@@ -48,17 +48,16 @@ def build(path):
     guide = builders.page(c, "guide.example/x", "The best gardens: the Orchard Hall and others.")
     for resp, page in ((ids["A1"], ours), (ids["A1"], rose), (ids["A2"], guide)):
         builders.source(c, resp, page)
-    job = builders.job(c)
 
-    def result(resp, status, prominence, false_matches=()):
+    def output(resp, prominence, false_matches=()):
         fields = [("", 0, "prominence", 0, prominence)]
         fields += [("false_matches", 0, "", i, b) for i, b in enumerate(false_matches, 1)]
-        builders.result(c, "orchard_hall", job, fields, answer_id=resp, status=status,
-                        output={"prominence": prominence, "false_matches": list(false_matches)})
+        builders.output(c, "orchard_hall", fields, answer_id=resp,
+                        reply={"prominence": prominence, "false_matches": list(false_matches)})
 
-    result(ids["A1"], "ok", "key")
-    result(ids["A2"], "ok", "passing")
-    result(ids["A6"], "false_match", "passing", ["Orchard Hall"])
+    output(ids["A1"], "key")
+    output(ids["A2"], "passing")
+    output(ids["A6"], "passing", ["Orchard Hall"])
     false_matches.confirm(c, "test", "answer", ids["A6"], "Orchard Hall")
     # The SQLite search index (extraction fills it in the app); Postgres derives answer_tsv itself.
     c.execute("INSERT INTO answers_fts (answer_md, answer_id) SELECT answer_md, id FROM answers "

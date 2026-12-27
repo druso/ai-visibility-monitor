@@ -11,7 +11,7 @@ GRANTED = (
     "collections", "replies", "answers", "reply_redirects", "scheduler_state", "pages", "page_texts", "page_mentions",
     "sources", "quotes", "quote_checks", "organic_results", "mentions", "false_matches",
     "answer_light", "question_brands", "answer_sites", "source_light", "text_light", "domain_types",
-    "analysis_results", "analysis_fields", "current_answers", "source_details", "current_analyses", "current_outputs",
+    "analysis_fields", "current_answers", "source_details", "current_analyses", "current_outputs",
     "mark_outputs", "mark_states", "marks", "outputs",
     "config_changes",   # brand renames: get_answer flags false matches under a brand's current name
 )

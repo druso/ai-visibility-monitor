@@ -56,7 +56,7 @@ def page_detail(f, page_id):
         return
     st.markdown("Brands on the page: " + (" → ".join(b["name"] for b in ctx["brands"]) or "_none_"))
     for r in d["results"]:
-        with st.expander(f"LLM analysis `{r['analysis']}` ({r['status']})"):
+        with st.expander(f"LLM analysis `{r['analysis']}` ({r['model']}{c.output_note(r)})"):
             c.not_evaluated(False)
             st.json(r["output"], expanded=1)
     srcs = pd.DataFrame(ctx["sources"])

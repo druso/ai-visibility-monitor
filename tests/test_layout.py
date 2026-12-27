@@ -148,3 +148,12 @@ def test_the_names_of_earlier_releases_are_gone():
                 and facts.search(p.read_text())]
     schemas = "".join((SRC / "storage" / f).read_text() for f in ("schema.sql", "schema_pg.sql"))
     assert not re.search(SQL_NAME.format("(?:runs|responses)"), schemas)
+
+
+def test_one_module_says_which_record_needs_which_analysis():
+    """A trigger is evaluated where the marks are written; whoever else needs to know reads the marks."""
+    calls = re.compile(r"\btriggers\.where\(|\bfrom llm\.triggers import\b.*\bwhere\b")
+    assert {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if calls.search(p.read_text())} == {"storage/marks.py"}
+    gone = re.compile(r"\b(?:analysis_results|is_current|reanalyse)\b")
+    assert not [str(p.relative_to(SRC)) for p in SRC.rglob("*") if p.suffix in (".py", ".sql")
+                and gone.search(p.read_text())]

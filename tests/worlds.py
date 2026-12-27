@@ -123,15 +123,14 @@ def build(c, w):
     builders.source(c, a["2g"], pages[about])        # our site cited for prompt 2 on another engine: refresh
     for k in ("3a1", "3a2"):
         builders.organic(c, a[k], 3, f"https://www.{w.our_site}/")
-    job = builders.job(c, "analyse_page")
 
-    def result(rows, **item):
-        builders.result(c, w.analysis, job, [(record, position, field, 0, value)
-                                             for record, position, field, value in rows], **item)
+    def output(rows, **item):
+        builders.output(c, w.analysis, [(record, position, field, 0, value)
+                                        for record, position, field, value in rows], **item)
 
     field, good, weak = w.headline
-    result([("", 0, field, weak), *w.risks], text_id=builders.current(c, pages["blog.example/weak"]))
-    result([("", 0, field, good)], text_id=builders.current(c, pages["blog.example/key"]))
-    result([("", 0, field, good), *w.stances], text_id=builders.current(c, pages[about]))
-    result([("", 0, field, good), *w.risks, *w.stances], answer_id=a["2c1"])
+    output([("", 0, field, weak), *w.risks], text_id=builders.current(c, pages["blog.example/weak"]))
+    output([("", 0, field, good)], text_id=builders.current(c, pages["blog.example/key"]))
+    output([("", 0, field, good), *w.stances], text_id=builders.current(c, pages[about]))
+    output([("", 0, field, good), *w.risks, *w.stances], answer_id=a["2c1"])
     c.commit()

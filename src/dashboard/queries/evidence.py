@@ -63,12 +63,12 @@ def brand_answers(con, f, brand, condition="named", branded=0):
 # ---- LLM fields -----------------------------------------------------------------------------------------------------
 
 def field_items(con, f, analysis, record, field, value, quote=None, item_type="answer", branded=0):
-    """Items (ok results, in the window) where `record`/`field` has `value`, with the quote at `quote` (the same
-    entry: same position in a list of objects). Answers: the answer columns; pages: page_id, url, domain, title.
-    One row per item and quote."""
+    """Items (with an output that counts, in the window) where `record`/`field` has `value`, with the quote at `quote`
+    (the same entry: same position in a list of objects). Answers: the answer columns; pages: page_id, url, domain,
+    title. One row per item and quote."""
     sql, params = qa.items_sql(f, analysis, item_type, None, branded)
     rows = frame(con, f"SELECT i.item_id, af.position, af.field, af.value FROM ({sql}) i "
-                      "JOIN analysis_fields af ON af.result_id = i.result_id WHERE af.record = ?", [*params, record])
+                      "JOIN analysis_fields af ON af.output_id = i.output_id WHERE af.record = ?", [*params, record])
     hit = rows[(rows["field"] == field) & (rows["value"] == value)][["item_id", "position"]].drop_duplicates()
     if quote:
         q = rows[rows["field"] == quote][["item_id", "position", "value"]].rename(columns={"value": "quote"})
@@ -92,10 +92,10 @@ def field_items(con, f, analysis, record, field, value, quote=None, item_type="a
 
 
 def field_weekly(con, f, analysis, record, field, value, by=("week",), branded=0):
-    """Per week (and `by`): k = analysed answers with the value, n = analysed answers (ok)."""
+    """Per week (and `by`): k = analysed answers with the value, n = analysed answers."""
     sql, params = qa.items_sql(f, analysis, "answer", None, branded)
     items = frame(con, f"SELECT i.item_id, MAX(CASE WHEN af.field = ? AND af.value = ? THEN 1 ELSE 0 END) AS hit "
-                       f"FROM ({sql}) i LEFT JOIN analysis_fields af ON af.result_id = i.result_id AND af.record = ? "
+                       f"FROM ({sql}) i LEFT JOIN analysis_fields af ON af.output_id = i.output_id AND af.record = ? "
                        "GROUP BY i.item_id", [field, value, *params, record])
     ans = _answers(con, f, branded)
     df = ans.merge(items, left_on="answer_id", right_on="item_id")

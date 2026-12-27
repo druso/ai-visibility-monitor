@@ -2,7 +2,6 @@
 explorer, Examples, Perception and the MCP tools. On the fixture of tests/metrics_db.py plus `visit_verdict`, an
 answers-only analysis with two lists (objections, strengths), and more answers to the branded prompts.
 Run with: .venv/bin/pytest"""
-import json
 
 import builders
 import metrics_db
@@ -41,24 +40,22 @@ def path(tmp_path_factory):
     p = tmp_path_factory.mktemp("branded") / "t.db"
     c = metrics_db.build(p)
     builders.analysis(c, NAME, {"applies_to": ["answer"], "trigger": {"brands": ["Orchard Hall"]}}, SCHEMA)
-    c.execute("INSERT INTO prompt_analyses (prompt_id, analysis, since) SELECT id, ?, '2026-01-01' FROM prompts",
-              (NAME,))
+    c.execute("INSERT INTO prompt_analyses (prompt_id, analysis) SELECT id, ? FROM prompts", (NAME,))
     ct.set_setting(c, "test", f"report.{NAME}", REPORT)
     collection, a1 = c.execute("SELECT collection_id, answer_id FROM current_answers WHERE answer_md LIKE 'Visit the Orchard%'").fetchone()
     b1 = c.execute("SELECT id FROM answers WHERE answer_md LIKE 'The Orchard Hall is in%'").fetchone()[0]
-    job = c.execute("SELECT id FROM jobs").fetchone()[0]
 
-    def result(resp, verdict, entries=(), theme="visits"):
+    def output(resp, verdict, entries=(), theme="visits"):
         fields = [("", 0, "verdict", 0, verdict), ("themes", 0, "", 1, theme)]
         for record, enum, value, quote in entries:
             fields += [(record, 1, enum, 0, value), (record, 1, "quote", 0, quote)]
-        builders.result(c, NAME, job, fields, answer_id=resp)
+        builders.output(c, NAME, fields, answer_id=resp)
 
-    result(a1, "recommended")
-    result(b1, "recommended", [("strengths", "strength", "roses", "the roses are a joy")], theme="families")
-    result(builders.answer(c, collection, 7, "gemini", "Orchard Hall is lovely but dear."), "mixed",
+    output(a1, "recommended")
+    output(b1, "recommended", [("strengths", "strength", "roses", "the roses are a joy")], theme="families")
+    output(builders.answer(c, collection, 7, "gemini", "Orchard Hall is lovely but dear."), "mixed",
            [("objections", "objection", "price", "but dear"), ("strengths", "strength", "tea_room", "lovely")])
-    result(builders.answer(c, collection, 8, "gemini", "Orchard Hall costs 20 crowns."), "mixed")
+    output(builders.answer(c, collection, 8, "gemini", "Orchard Hall costs 20 crowns."), "mixed")
     c.commit()
     c.close()
     return p
@@ -102,7 +99,8 @@ def test_mcp_analysis_reads_the_prompts_asked_for(path):
     themes = call(path, "get_analysis", field="themes", prompts="branded", **END)
     assert {r["value"]: r["k"] for r in themes["rates"]["rows"]} == {"visits": 2, "families": 1}
     fields = call(path, "get_analysis", prompts="branded", **END)
-    assert fields["coverage"] == {"answers": 3, "analysed": 3, "ok": 3, "eligible": 3}
+    assert fields["coverage"] == {"answers": 3, "needed": 3, "analysed": 3, "states": {"done": 3},
+                                  "other_version": 0, "out_of_step": 0}
     assert fields["report"]["strengths"] == REPORT["strengths"]
 
 
@@ -183,10 +181,10 @@ def test_the_explorer_reads_the_chosen_prompts_and_links_with_them(page):
     at = page("explorer", ex_analysis=NAME)
     assert not at.exception
     assert at.radio(key="ex_prompts").value == 0
-    assert "to non-branded prompts); 1 analysed so far" in at.caption[0].value
+    assert "to non-branded prompts): all done." in at.caption[0].value
     at.radio(key="ex_prompts").set_value(1).run()
     assert not at.exception
-    assert "to branded prompts); all analysed · 3 in" in at.caption[0].value
+    assert "3 answers to branded prompts): all done." in at.caption[0].value
     at.button(key="ex_explorer_verdict").click().run()
     assert at.session_state["opened"] == {"kind": "field", "analysis": NAME, "field": "verdict", "item_type": "answer",
                                           "branded": 1}

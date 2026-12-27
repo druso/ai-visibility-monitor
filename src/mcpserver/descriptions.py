@@ -66,7 +66,9 @@ TOOLS = {
                 "for a page never fetched), links to our sites, the answers citing it with quotes, and its LLM "
                 "results.",
     "get_analysis": "An LLM analysis of the answers (default: the main analysis, named by get_overview). Without "
-                    "`field`: its fields with kinds, values, explanation, evaluation and coverage. "
+                    "`field`: its fields with kinds, values, explanation, evaluation and `coverage` (how "
+                    "many answers or pages need the analysis, how many are analysed, the state of the others, and how "
+                    "many outputs are of an earlier version or out of step with the record). "
                     "With `field`: the share of analysed answers per value (k of n, interval) and, for lists, the "
                     "quotes; an enum field also per prompt (`by: \"prompt_id\"`: counts of its n answers). A pooled "
                     "rate reflects which prompts were asked: check it per prompt. `prompts: \"branded\"` reads the "

@@ -67,12 +67,11 @@ METRICS = {
         "those where it is the key recommendation).",
         "Set per analysis in its report settings (field, value, label). An analysis with trigger brands reads "
         "only the answers naming them, so its rate is out of those, not out of every answer; one that runs on every "
-        "answer has them all as its base. Only "
-        "analysed answers count (result status `ok`), and the coverage line says how many are still waiting for the "
-        "LLM. Shown only under a perspective the analysis is about (Perspective). LLM figures carry 'not yet "
+        "answer has them all as its base. Only analysed answers count, and the coverage line says how many are not, "
+        "and why. Shown only under a perspective the analysis is about (Perspective). LLM figures carry 'not yet "
         "evaluated' until a published eval run reports agreement for the field.",
         "analysed answers with the headline value",
-        "analysed answers (status ok): those naming the analysis's brand, or all when it runs on every answer",
+        "analysed answers: those naming the analysis's brand, or all when it runs on every answer",
         NON_BRANDED),
     "domain_citation_rate": Definition(
         "Domain citation rate",
@@ -181,12 +180,15 @@ TERMS = {
         "it move up, and the item leaves the analysis's figures and coverage."),
     "coverage": Definition(
         "Coverage",
-        "Which answers the analysis reads (those naming its brand, or all when it runs on every answer) and how many "
-        "it has analysed: some wait while LLM batches are out.",
-        "An answer is read when it names a trigger brand of the analysis (a match confirmed as false on Data quality "
-        "doesn't count) or the analysis runs on every answer, and its prompt has the analysis switched on since "
-        "before the collection. Pages: the texts the citations were read with that are long enough and, with trigger "
-        "brands, name one."),
+        "Which answers need the analysis (those naming its brand, or all when it runs on every answer) and how far they "
+        "are: done, under way, failed.",
+        "An answer needs an analysis when its prompt had it switched on as the answer came in and its trigger selects "
+        "it: it names one of the analysis's brands (a match confirmed as false on Data quality doesn't count), or the "
+        "analysis runs on every answer. Pages: the texts the citations were read with that are long enough and, with "
+        "trigger brands, name one. The figures read one output per answer or page: that of the version made current "
+        "last, or the one set by hand. After a change of the analysis, those from before it keep the output they have, "
+        "and the line says how many are of an earlier version, or were made before the answer or page was read as it "
+        "is now."),
     "not_evaluated": Definition(
         "Not yet evaluated",
         "This LLM field hasn't been checked on the eval cases for the analysis's current version: read with care.",
