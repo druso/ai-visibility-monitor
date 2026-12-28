@@ -3,6 +3,7 @@ Run with:  .venv/bin/pytest"""
 import gzip
 import json
 import sqlite3
+import zipfile
 
 import pytest
 
@@ -11,7 +12,6 @@ import config
 from storage import db, export as storage_export
 import export
 from test_extract import BASE, gemini
-from test_load_export import old_export  # noqa: F401
 
 
 @pytest.fixture
@@ -21,8 +21,14 @@ def target(tmp_path, monkeypatch):
     return config.DB_PATH
 
 
-def test_restore_refuses_an_older_export_before_touching_the_database(old_export, target, tmp_path, monkeypatch):
+def test_restore_refuses_an_older_export_before_touching_the_database(target, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    old = sqlite3.connect(tmp_path / "geo.db")
+    old.execute("CREATE TABLE responses (id INTEGER PRIMARY KEY)")   # a table every earlier release had
+    old.close()
+    old_export = tmp_path / "old.zip"
+    with zipfile.ZipFile(old_export, "w") as z:
+        z.write(tmp_path / "geo.db", "geo.db")
     con = db.connect()
     db.seed(con)
     con.commit()

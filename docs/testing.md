@@ -28,7 +28,7 @@ TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_test .venv/bin/p
 - **In parallel:** add `-n 4` (pytest-xdist; about half the CPUs). Each worker is a process of its own, so it gets its
   own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
-  `test_current_answers.py`, `test_load_export.py`, `test_metrics.py`, `test_redirects.py`, `test_spend.py`,
+  `test_current_answers.py`, `test_metrics.py`, `test_redirects.py`, `test_spend.py`,
   `test_schedule.py`, `test_health.py`, `test_objects.py`, `test_sites.py`, `test_perspective.py`, `test_own_sites.py`,
   `test_setup_changes.py`: collection end to end, the LLM queue and its batches, every dashboard metric and search, the
   recorded costs and the Azure limit, the rhythm of the collections, source health per engine, products, ads and

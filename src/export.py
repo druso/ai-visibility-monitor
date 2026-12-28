@@ -10,8 +10,8 @@ fail it. It is not a backup (there is none).
 
 The dashboard's Pipeline page offers only the logs and batches as a download. restore works on the local SQLite file only:
 run it with DATABASE_URL unset (or empty), then use to-postgres to load the result into a fresh Postgres database.
-restore needs an export with today's schema; scripts/load_export.py loads one an earlier release made into an empty
-database.
+restore needs an export with today's schema; one of release 0.11 is loaded into an empty database by release v0.12.0
+(docs/deployment.md, "Logs and backups").
 """
 import argparse
 from pathlib import Path

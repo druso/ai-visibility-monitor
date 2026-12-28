@@ -13,9 +13,8 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 past](llm_analysis.md#asking-for-the-past-again)), `instance.py` (a configuration folder as a whole: its check, and
 [what an instance's own tests may use](testing.md#an-instances-own-tests)) and one package per layer. `scripts/`
 holds the maintainer's tools, which are not in the image: `release_check.py`
-([testing.md](testing.md#before-and-after-a-release)), `check_neutral.py`
-([testing.md](testing.md#brand-neutrality)) and `load_export.py` ([Loading an older
-export](#loading-an-older-export)).
+([testing.md](testing.md#before-and-after-a-release)) and `check_neutral.py`
+([testing.md](testing.md#brand-neutrality)).
 
 | Package | What it holds |
 |---|---|
@@ -154,7 +153,7 @@ export](#loading-an-older-export)).
   copy gets its own, the latter from the configuration it is opened with).
 - **No migrations.** Applying the schema adds the tables, views and indexes a database lacks (`CREATE … IF NOT EXISTS`)
   and never changes a table it has. A release that changes one starts from an empty database: an older one is refused
-  before anything is written to it, and [its export loaded](#loading-an-older-export). `db.ensure_schema()` knows it by
+  before anything is written to it, and [its export loaded](deployment.md#upgrading-the-schema). `db.ensure_schema()` knows it by
   the table `responses`, which every earlier release had, not by its version, which may have been deleted to [apply the
   schema again](deployment.md#upgrading-the-schema). So a change to an existing table also makes that check tell the
   table of before apart.
@@ -591,50 +590,6 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 - `mcp_server.py` never runs in `logs.capture()`: it never writes.
 - `mcp` is pinned exactly (v2 API, `MCPServer`, not FastMCP).
 - Large results fill the caller's context: lower `tools.MAX_LIMIT` rather than add tools.
-
-## Loading an older export
-
-`python scripts/load_export.py <zip>` loads an export of release 0.11, the last one with the former tables (`runs`,
-`responses`, `analysis_results`), into the app's empty database; one of an earlier release is brought up to 0.11 by
-starting that release on its database. It fetches nothing and calls no provider and no LLM. For production:
-[deployment.md](deployment.md#loading-the-data-of-the-former-tables). To test new code on old data: a scratch folder
-(`DATABASE_URL= GEO_DATA_DIR=<scratch dir> python scripts/load_export.py <zip>`) or an empty Postgres.
-
-- **Kept, with its ids:** the configuration and its change log, collections, raw replies, redirects, pages with their
-  texts and the scraper's state, confirmed false matches, LLM results with their jobs, the LLM jobs that failed for a
-  record without a result, and the page fetches that crashed. **Made again** by today's code: answers, sources, the
-  light analysis. **Only in the export:** batches, logs, alerts and the other jobs, so the spending shown starts
-  lower.
-- **Collections:** the setting `schedule` counts from 0.11's last slot, and the run that used that slot stands for it,
-  so the next collection falls where it would have. That is the first run since 10 minutes before the slot, however
-  late, or one started by hand earlier that day, which 0.11 took for the slot's. The others stand for the time they
-  started: `scheduled` when they lie a whole number of intervals before the slot, else `manual`.
-- **Replies queued or pending** in the export are loaded as failed; the load says how many, by collection.
-- **A citation's text** is the first one of its page fetched after the answer, else the last before it.
-- **LLM results** want the version they have, so none is due. Their light version is `before the run model`, and their
-  `input_hash` is of what the export says they were made from: where today's code reads something else, they are out
-  of step. A result on a page text no answer cites, or on a record that no longer names the brands it is about, is
-  kept with a mark that isn't needed, in no figure.
-- **Records that need an analysis and have none** wait for an OK, one request per analysis (editor `load_export`). The
-  pipeline is loaded paused.
-- **All or nothing:** the database is put together in a temporary SQLite file, written in one transaction, and
-  committed only when what it holds, read back, passes the checks below. Else it ends with an error and the database
-  is empty. One with rows is refused.
-- **Checked against the temporary file:** every table, by its number of rows and a hash of them all.
-- **Checked against the export,** row by row: the configuration; collections (provider, start, end); replies
-  (prompt, engine, request, cost, how they ended and when they came, the raw reply by its hash), which of them have an
-  answer, and their redirects; pages with their dates and state, their texts and stored files by hash, domains; LLM
-  results with their record, cost and fields; the failed jobs loaded, with their errors; the number of confirmed false
-  matches. Redirects, and replies with an answer, may be more than the export's.
-- **Checked by itself:** each citation has the text the rule gives; the pipeline is paused; no LLM analysis is due, no
-  job, reply, redirect or collection is open; no page is due that wasn't in the old database; and for each provider
-  with a collection nothing is due from the last slot until 10 minutes before the next one, which is due.
-- **Only told, not refused,** since today's code may read the past otherwise: how many answers have another text,
-  other sources or other brands than in the export, how many page texts name other brands, how many results are out of
-  step, and how many are in no figure now, with those among them that 0.11 counted.
-
-An export with today's schema goes through `export.py restore`; that, `export` and `to-postgres`:
-[deployment.md](deployment.md#logs-and-backups).
 
 ## Documentation
 
