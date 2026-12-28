@@ -151,7 +151,7 @@ def connect_sqlite(db_path):
 OLD_SCHEMA = ("{where} was made by an earlier release, whose tables this one can't use. This code starts from an "
               "empty database: move the old one aside. To use its answers with this code, export it with the release "
               "that made it (`python src/export.py export <zip>`), then load that into an empty database with "
-              "`python scripts/load_export.py <zip>`.")
+              "`python scripts/load_export.py <zip>` of release v0.12.0.")
 
 
 EARLIER_TABLES = ("responses", "confirmed_false_matches", "analysis_backfills")   # an earlier release had one of them,

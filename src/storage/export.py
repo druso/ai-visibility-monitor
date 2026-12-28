@@ -94,7 +94,7 @@ def restore_file(zip_path):
             src.close()
             raise SystemExit(f"{zip_path} was made by an earlier release, whose tables this one can't use. Nothing was "
                              "changed. To use its answers, load it into an empty database with "
-                             "`python scripts/load_export.py <zip>`.")
+                             "`python scripts/load_export.py <zip>` of release v0.12.0.")
         if config.DB_PATH.exists():
             archive = config.DATA_DIR / "archive" / f"geo_before_restore_{stamp}.db"
             archive.parent.mkdir(parents=True, exist_ok=True)
