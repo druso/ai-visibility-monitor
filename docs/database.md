@@ -7,7 +7,7 @@ development). Both have the same tables and column types. The schema is in `src/
 newer version of it than the database (`schema_version`). How to write SQL both accept and how to change the schema:
 [development.md](development.md#database-code).
 
-Read-only access (the MCP server's roles, which tables they can read): [mcp.md](mcp.md#the-database-roles).
+The other database roles (the MCP server's, which only reads, and the accounts'): [mcp.md](mcp.md#the-database-roles).
 
 Conventions:
 - Dates and timestamps are ISO 8601 **text** in UTC: dates are `YYYY-MM-DD`; timestamps are like
@@ -356,7 +356,7 @@ tables ([development.md](development.md#conventions)).
 | `domain_labels` | labelled domain | `domain` (applies to subdomains), `type` (domain types below), `brand_id` (owner of an official site, brand resold), `source` (where the label came from: the CSV's own value, e.g. `hand`; `app` when set in the app), `note` |
 | `settings` | setting | `key`, `value` (JSON); the keys are below |
 | `annotations` | note on trend charts | `date`, `engine` (NULL = all), `text`. The trend charts also mark each analysis version's creation (`analyses.created_at`) |
-| `config_changes` | configuration change, retry or version set by hand | `at`, `editor`, `table_name`, `key`, `old`, `new` (JSON; NULL = added / deleted) |
+| `config_changes` | configuration change, retry, version set by hand, or change to an account | `at`, `editor`, `table_name`, `key`, `old`, `new` (JSON; NULL = added / deleted) |
 
 The `settings` keys:
 
@@ -376,6 +376,14 @@ by its form alone: one that fails that check reads as missing, and a section or 
 
 A brand rename changes its name everywhere at once, as records point at its id. Past LLM results keep the old name (in
 their false-match field); readers map old names to the current one through the brand renames in `config_changes`.
+
+**People.** Who may sign in to the web app ([accounts.md](accounts.md)); written by `accounts/`. No export or copy holds
+a row of these (`db.PRIVATE`).
+
+| Table | One row per | Main columns |
+|---|---|---|
+| `accounts` | person | `username` (unique, lowercase; the name in `config_changes`), `role` (`reader`, `editor`, `admin`; checked by the code, not here), `password_hash` (NULL = no password), `password_temporary_until` (NULL = chosen by the person), `google_email` (unique, lowercase; NULL = no Google), `google_sub` (unique; Google's id of the account, NULL until the first sign-in with it), `created_at`, `last_signin_at` |
+| `sessions` | signed-in browser | `id_hash` (SHA-256 of the cookie's value), `account_id` (deleted with the account), `csrf` (what its forms carry), `created_at`, `seen_at`, `expires_at` |
 
 **Collection.** Written by `collection/` (`src/collect.py`, or the tick).
 
@@ -643,7 +651,7 @@ failed at once), and "Azure has refused us since …" for a job given up. A retr
 
 **The schema's version.** `schema_version`: one row, `version`, the `db.SCHEMA_VERSION` whose schema the database has.
 Written by the process that applied it. `db.copy()` leaves it out, since the target has its own, and the MCP server's
-role can't read it ([development.md](development.md#database-code)).
+role can't read it; the accounts' can ([development.md](development.md#database-code)).
 
 **LLM analysis.** Definitions loaded from `analyses/<name>/` (by each tick), marks written with the
 light analysis (`storage/marks.py`), outputs by the queue tasks `analyse_answer` and `analyse_page`

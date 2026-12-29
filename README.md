@@ -87,6 +87,7 @@ image `FROM` this one that copies it to `/app/config`: [configuration.md](docs/c
 .venv/bin/python src/llm_analysis.py --status  # LLM analyses: queue, tokens, batches (llm_analysis.md)
 .venv/bin/python src/scraper.py --status       # cited pages: fetch progress (development.md, "Page scraper")
 .venv/bin/python src/mcp_server.py --check     # the MCP server's start-up checks (mcp.md)
+.venv/bin/python src/people.py list            # who may sign in to the web app; also the first admin (accounts.md)
 .venv/bin/pytest                               # tests on SQLite; on Postgres too: testing.md
 ```
 
@@ -116,6 +117,7 @@ tick, spending, deploy checks, logs and backups, with Railway as a worked exampl
 | [development.md](docs/development.md) | Code layout, conventions and the rules each package relies on |
 | [testing.md](docs/testing.md) | Tests on SQLite and Postgres, release checks, brand neutrality, CI, pinned dependencies |
 | [mcp.md](docs/mcp.md) | The read-only MCP server: using it, running it, its database roles |
+| [accounts.md](docs/accounts.md) | People and their roles, the web app, the first admin, what is stored |
 | [templates/analysis/README.md](templates/analysis/README.md) | How to write an LLM analysis |
 
 ## Licence

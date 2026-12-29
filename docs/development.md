@@ -7,12 +7,12 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 
 ## Code layout
 
-`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `redo`, `labels`, `scraper`,
-`llm_analysis`, `export`, `mcp_server`, `check_config`; `streamlit run src/app.py`), `config.py` (the settings we choose),
+`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `redo`, `labels`, `scraper`, `llm_analysis`,
+`export`, `mcp_server`, `people`, `check_config`; `streamlit run src/app.py`), `config.py` (the settings we choose),
 `jobqueue.py` (the queue), `past.py` (the work of a [request about the
 past](llm_analysis.md#asking-for-the-past-again)), `instance.py` (a configuration folder as a whole: its check, and
-[what an instance's own tests may use](testing.md#an-instances-own-tests)) and one package per layer. `scripts/`
-holds the maintainer's tools, which are not in the image: `release_check.py`
+[what an instance's own tests may use](testing.md#an-instances-own-tests)) and one package per layer. `scripts/` holds
+the maintainer's tools, which are not in the image: `release_check.py`
 ([testing.md](testing.md#before-and-after-a-release)) and `check_neutral.py`
 ([testing.md](testing.md#brand-neutrality)).
 
@@ -29,6 +29,8 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
 | `common/` | URL normalisation (`url_key`), brand matching, the light analysis's version (`light_rules.py`), helpers several layers share. |
 | `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
+| `accounts/` | Who may sign in ([accounts.md](accounts.md)): `people.py` (add, change, reset, remove, and the rules), `roles.py`, `passwords.py`, `sessions.py`, `database.py` (their own connection and database role). |
+| `web/` | The server-rendered web app, served by the MCP service: `app.py` (routes, guard, headers), one module per page, `templates/` (Jinja2), `static/`. |
 
 - **Imports are absolute** from `src/` (`from storage import db`), never relative. Package modules are imported,
   never run: none has `if __name__ == "__main__"`. A script's folder goes first on `sys.path`, so a runnable module
@@ -55,6 +57,8 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
   | `past` | `collection`, `tasks`, `analysis`, `storage` |
   | `instance` | `llm`, `storage`, `analysis`, `common`, `config` |
   | `mcpserver` | `dashboard` (queries, definitions, statistics), `storage`, `config` |
+  | `accounts` | `storage`, `config` |
+  | `web` | `accounts`, `storage`, `config` |
 
   `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `dashboard/queries/`, `stats.py` and
   `definitions.py` never import Streamlit. When it fails, move the code to the right layer; don't widen the rule.
@@ -108,6 +112,41 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
   then the checkout's `.env` (`config.secret()`; [configuration.md](configuration.md#secrets); list in
   `.env.example`). Never print or commit them.
 
+## Access
+
+Who may do what is enforced twice, by the code and by the database.
+
+- **Every page declares the permission it needs** (`read`, `configure` or `people`), or that it is public: its line in
+  `web.app.ROUTES`. A route without one can't be written, and `tests/test_web.py` walks the service's whole route table
+  for one added another way.
+- **The permission is checked on every request,** from the session and the account as they are then (`web/app.py`), so a
+  changed role or a removal counts at once. The code asks `accounts.roles.allows(role, permission)`, never which role
+  someone has; a test fails on a role's name outside `accounts/roles.py`.
+- **What reads runs on a database role that can only read. What writes has its own role,** limited to the tables it
+  needs: the MCP tools on `geo_mcp`, the accounts on `geo_accounts` ([mcp.md](mcp.md#the-database-roles)). The service
+  refuses to start when either can write more.
+- **A new kind of write means a new grant,** reviewed in the same change.
+
+The MCP tools are all reads, open to whoever has a named token.
+
+**A page** is an async function that takes a `Visit` and returns a Starlette response, usually
+`visit.render("x.html", …)`, plus its line in `ROUTES`. The guard has run by then: `visit.session` says who it is,
+`visit.form` holds a form's text fields, and `visit.may(permission)` says what else to show.
+
+- **A form** is a `POST` with the hidden field `csrf` (`session.csrf`). The guard refuses one whose `Origin` isn't ours
+  or whose token isn't the session's, before the page's function runs. A public page has no session, so only its
+  `Origin` is checked.
+- **Database work** goes through `await accounts.database.run(fn, *args)`: `fn(con, *args)` in a worker thread, on a
+  fresh connection, committed unless it raises, at most 3 at once, apart from the tools' 3. Nothing slow happens in it:
+  a password is hashed before.
+- **A change to people** is a function of `accounts/people.py`, which locks `accounts`, checks again that whoever asks
+  may still do it, then the rules (`Refused` carries what to tell them), and logs it.
+- **Headers** are added around the whole service (`web.app.Headers`), errors and redirects included: no script, no
+  inline style, nothing from another site, no framing, no caching. A reply that needs another content policy sets its
+  own.
+- **Errors:** an exception's message may quote what someone typed, so it is neither shown nor logged: only its type and
+  the line of code.
+
 ## Database code
 
 - **One code path for both engines** (`storage/db.py`): `DATABASE_URL` set → Postgres through `PgConnection`, which
@@ -150,7 +189,9 @@ holds the maintainer's tools, which are not in the image: `release_check.py`
   define the same. Both files and [database.md](database.md) change together, and applying a file again must be
   harmless.
 - **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version` and `domain_types`: a
-  copy gets its own, the latter from the configuration it is opened with).
+  copy gets its own, the latter from the configuration it is opened with), or in `db.PRIVATE` when it is about who may
+  sign in: no export or copy holds a row of those, and the accounts' role is granted them. A change to a private table
+  also raises `db.ACCOUNTS_VERSION`, the lowest schema version the web app starts on.
 - **No migrations.** Applying the schema adds the tables, views and indexes a database lacks (`CREATE … IF NOT EXISTS`)
   and never changes a table it has. A release that changes one starts from an empty database: an older one is refused
   before anything is written to it, and [its export loaded](deployment.md#upgrading-the-schema). `db.ensure_schema()` knows it by
@@ -587,7 +628,9 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 - **A tool reading a new table** fails `tests/test_mcp.py` (an SQLite authorizer records the tables read) until the
   table is in `mcpserver.GRANTED`; then the role's grants are re-run ([mcp.md](mcp.md#the-database-roles)).
 - Each call opens `db.connect_readonly()` (no schema step).
-- `mcp_server.py` never runs in `logs.capture()`: it never writes.
+- `mcp_server.py` never runs in `logs.capture()`: its tools' connection can't write.
+- Hosted, it also serves the web app ([Access](#access)): `mcp_server.http_app()` puts the two together, and the tokens
+  then guard the `/mcp` route only.
 - `mcp` is pinned exactly (v2 API, `MCPServer`, not FastMCP).
 - Large results fill the caller's context: lower `tools.MAX_LIMIT` rather than add tools.
 

@@ -121,22 +121,26 @@ with empty results in its usual shape. Anything else returns "internal error (<t
   Postgres service's private host, port and database plus two variables holding the login and its password:
   `postgresql://${{mcp_db_user}}:${{mcp_db_password}}@${{<Postgres service>.PGHOST}}:${{<Postgres service>.PGPORT}}/${{<Postgres service>.PGDATABASE}}`
   (never its `PGUSER` or `DATABASE_URL`, the admin).
-- It refuses to start without valid tokens or the host, or on a database role that can write. Start command
-  `python src/mcp_server.py --http` (without it the image starts the dashboard); health check path `/health`. It
-  opens a fresh connection per call and keeps no pool, so a platform can put it to sleep when idle (Railway:
-  Serverless).
+- **With accounts** ([accounts.md](accounts.md)) the service also serves the web app, at `/`. It needs one more
+  variable, `accounts_database_url` (the URL of the login `geo_accounts_service`, below, on the private host), and
+  `mcp_tokens` becomes optional. Without that variable, it has named tokens only and no pages.
+- It refuses to start without the host, with a malformed token, with neither tokens nor accounts, on a database role
+  that can write, or on an accounts' role that can write more than the accounts. Start command
+  `python src/mcp_server.py --http` (without it the image starts the dashboard); health check path `/health`. It opens a
+  fresh connection per call and keeps no pool, so a platform can put it to sleep when idle (Railway: Serverless).
 - At most 3 calls run at once per server process (`server.MAX_OPEN`, local servers too); the others wait their turn,
   and the duration in the log includes the wait.
-- **Tokens:** names lowercase (`[a-z][a-z0-9_]*`, up to 32 characters), tokens at least 32 characters, no name or
-  token twice. Every request but `/health` needs `Authorization: Bearer <token>`; each token is compared in constant
-  time and the name it matches is the caller. Otherwise 401, with no detail. `/health` answers `ok` without a token
-  and touches no database (for the platform's health check).
+- **Tokens:** names lowercase (`[a-z][a-z0-9_]*`, up to 32 characters), tokens at least 32 characters, no name or token
+  twice. `/mcp` needs `Authorization: Bearer <token>`, and without accounts so does everything but `/health`; each token
+  is compared in constant time and the name it matches is the caller. Otherwise 401, with no detail. `/health` answers
+  `ok` without a token and touches no database (for the platform's health check).
 - **Why `mcp_public_host`:** the MCP SDK's DNS-rebinding guard answers 421 to any `Host` it doesn't know, so the
-  server must be told its public name.
+  server must be told its public name. The web app takes its own address from it: https, or http on this computer
+  (`127.0.0.1`, `localhost`), where it needs the port.
 - **Logs:** one JSON line per call on stdout (the service's log stream): time, `who` (the token's name), tool,
-  parameters, duration, size, outcome. Never a token or a database URL. The start-up lines and the SDK's own go to
-  stderr, which some platforms show as errors: `Terminating session: None` after each request is the SDK's stateless
-  mode, not an error.
+  parameters, duration, size, outcome. Never a token or a database URL. The web app adds a line per request it refuses
+  ([accounts.md](accounts.md#logs)). The start-up lines and the SDK's own go to stderr, which some platforms show as
+  errors: `Terminating session: None` after each request is the SDK's stateless mode, not an error.
 - **Add a person:** a token (`python -c "import secrets; print(secrets.token_urlsafe(32))"`), add `name:token` to
   `mcp_tokens`, redeploy, send them the address and the token (the part after `name:`) privately.
   **Remove or rotate:** edit their entry, redeploy; after a rotation the person adds the server again with the new
@@ -161,35 +165,46 @@ app. Calls are logged to stderr (stdout is the protocol) and to `mcp_calls.jsonl
 version and, when hosted, the instance repository's commit; a warning follows when the checkout is behind `origin/main`
 (`git pull`, then restart Claude Code's server).
 `python src/mcp_server.py --check` runs these start-up checks and exits. To try the hosted version locally:
-`mcp_public_host=127.0.0.1 python src/mcp_server.py --http` (port 8000).
+`mcp_public_host=127.0.0.1:8000 python src/mcp_server.py --http`. On a local SQLite database it has accounts and the web
+app; on Postgres, with `accounts_database_url`.
 
 To use the hosted and the local server side by side, keep the stdio `geo` and add the hosted one at user scope under
 another name (`claude mcp add --transport http --scope user geo-hosted https://<server>/mcp …`).
 
 ## The database roles
 
-Group `geo_mcp` (no login) has `SELECT` on the tables in `mcpserver.GRANTED` only (not `logs`, `llm_batches`, `jobs`,
-`redo_requests`: the view `mark_states` says how far each LLM analysis is without them, and when one was declined). Logins in it: `geo_mcp_service`
-(the hosted service) and one `geo_mcp_<name>` per developer for local use. Each login is read-only by default, with a 15
-s statement timeout, a 60 s idle-in-transaction timeout and at most 10 connections: enough for three servers sharing it
-(e.g. three Claude Code sessions), each with at most 3 open. A login created with a lower limit is raised with the admin
-URL: `ALTER ROLE geo_mcp_<name> CONNECTION LIMIT 10;`. The SQL revokes `CREATE` on the schema from `PUBLIC` and sets no
-default privileges, so a new table stays closed until it is granted. On top of the role, every tool call opens
-`db.connect_readonly()`: a read-only transaction with a 15 s statement timeout on Postgres, `mode=ro` on SQLite. A
-Postgres connection the network lost without closing it (a laptop's sleep, a NAT drop) fails its call within about 30 s
-instead of holding one of the 3 places. The server refuses to start on a role that can write (an admin URL put in
-`mcp_database_url` by mistake).
+**The tools' role, which only reads.** Group `geo_mcp` (no login) has `SELECT` on the tables in `mcpserver.GRANTED` only
+(not `logs`, `llm_batches`, `jobs`, `redo_requests`: the view `mark_states` says how far each LLM analysis is without
+them, and when one was declined). Logins in it: `geo_mcp_service` (the hosted service) and one `geo_mcp_<name>` per
+developer for local use. Each login is read-only by default, with a 15 s statement timeout, a 60 s idle-in-transaction
+timeout and at most 10 connections: enough for three servers sharing it (e.g. three Claude Code sessions), each with at
+most 3 open. A login created with a lower limit is raised with the admin URL: `ALTER ROLE geo_mcp_<name> CONNECTION
+LIMIT 10;`. The SQL revokes `CREATE` on the schema from `PUBLIC` and sets no default privileges, so a new table stays
+closed until it is granted. On top of the role, every tool call opens `db.connect_readonly()`: a read-only transaction
+with a 15 s statement timeout on Postgres, `mode=ro` on SQLite. A Postgres connection the network lost without closing
+it (a laptop's sleep, a NAT drop) fails its call within about 30 s instead of holding one of the 3 places. The server
+refuses to start on a role that can write (an admin URL put in `mcp_database_url` by mistake).
 
-`python src/mcp_server.py --role-sql [NAME] > role.sql` writes the SQL: without a name the group and its grants
-(re-run it with the admin URL when a tool starts reading a new table, before deploying the core that needs it: the
-running one isn't affected; `tests/test_mcp.py` fails until the table is in `GRANTED`), with a name also the login
-`geo_mcp_<NAME>` with a generated password (its URL in a comment at the end, `<database>` to fill in).
+`python src/mcp_server.py --role-sql [NAME] > role.sql` writes the SQL: without a name the group and its grants, and the
+accounts' role (below) (re-run it with the admin URL when a tool starts reading a new table, before deploying the core
+that needs it: the running one isn't affected; `tests/test_mcp.py` fails until the table is in `GRANTED`), with a name
+also the login `geo_mcp_<NAME>` with a generated password (its URL in a comment at the end, `<database>` to fill in).
 The hosted service's login is `--role-sql service` (`geo_mcp_service`); a developer's is `--role-sql <name>`. The SQL
-grants `CONNECT` on the database it is run on, whatever its name. Run it with the admin URL, loaded from the
-instance's `.env` first
-([deployment.md](deployment.md#services), "Database URLs"): `psql "${RAILWAY_DB:?}" -f role.sql`, or without `psql`:
+grants `CONNECT` on the database it is run on, whatever its name. Run it with the admin URL, loaded from the instance's
+`.env` first ([deployment.md](deployment.md#services), "Database URLs"): `psql "${RAILWAY_DB:?}" -f role.sql`, or
+without `psql`:
 `.venv/bin/python -c "import psycopg,sys; psycopg.connect(sys.argv[1], autocommit=True).execute(open('role.sql').read())" "${RAILWAY_DB:?}"`.
-The file holds a password: delete it once run. Remove a login with `DROP ROLE geo_mcp_<name>;`. The view
-`source_details` is dropped and recreated whenever the schema is applied, which a new schema version does
-([development.md](development.md#database-code)); `schema_pg.sql` grants it to `geo_mcp` again each time. What
-only the view reads (`domain_types`) needs no grant.
+The file holds a password: delete it once run.
+Remove a login with `DROP ROLE geo_mcp_<name>;`. The view `source_details` is dropped and recreated whenever the schema
+is applied, which a new schema version does ([development.md](development.md#database-code)); `schema_pg.sql` grants it
+to `geo_mcp` again each time. What only the view reads (`domain_types`) needs no grant.
+
+**The accounts' role, which writes them.** Group `geo_accounts` reads and writes the account tables (`db.PRIVATE`), adds
+lines to `config_changes` without reading them, reads `schema_version`, and can do nothing else. Its one login,
+`geo_accounts_service`, is the hosted service's (`accounts_database_url`): 15 s statement timeout, 60 s
+idle-in-transaction timeout, at most 10 connections; a process opens at most 3 at once, apart from the tools' 3. The
+tools' role can't read these tables: they are never added to `GRANTED`.
+
+`--role-sql` without a name writes both groups and that login, whose URL is in a comment at the end, once the database
+has the account tables: apply the release's schema first. Run again, it leaves an existing login and its password as
+they are. Remove it with `DROP ROLE geo_accounts_service;`; to change its password, run the SQL again after that.
