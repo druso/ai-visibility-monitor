@@ -8,12 +8,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from accounts import people, sessions
-from accounts.line import Busy
+from accounts.line import Line
 from storage import db
 
 MAX_FAILURES, WINDOW = 10, timedelta(minutes=15)   # wrong passwords for one person, then none is looked at
 PENDING = timedelta(minutes=10)   # how long Google's page may take
 MAX_PENDING = 10_000              # Google sign-ins under way at once: anyone can start one, and each is a row
+
+# Where the service begins a Google sign-in, so that a flood of them takes one of the accounts' connections, not all.
+beginning = Line(at_once=1, waiting=10)
 
 
 class Refused(Exception):
@@ -84,12 +87,14 @@ class Pending:
 
 
 def begin(con, next_path):
-    """A new Pending, to go on to this path. Raises Busy when there are MAX_PENDING."""
+    """A new Pending, to go on to this path. Above MAX_PENDING the oldest go: a flood must not shut everyone out."""
     now = datetime.now(timezone.utc)
     db.lock_table(con, "pending_signins")
     con.execute("DELETE FROM pending_signins WHERE expires_at <= ?", (_at(now),))
-    if con.execute("SELECT COUNT(*) FROM pending_signins").fetchone()[0] >= MAX_PENDING:
-        raise Busy
+    too_many = con.execute("SELECT COUNT(*) FROM pending_signins").fetchone()[0] - MAX_PENDING + 1
+    if too_many > 0:
+        con.execute("DELETE FROM pending_signins WHERE state_hash IN "
+                    "(SELECT state_hash FROM pending_signins ORDER BY expires_at LIMIT ?)", (too_many,))
     new = Pending(secrets.token_urlsafe(32), secrets.token_urlsafe(48), secrets.token_urlsafe(32), next_path)
     con.execute("INSERT INTO pending_signins (state_hash, verifier, nonce, next, expires_at) VALUES (?,?,?,?,?)",
                 (sessions.hash_of(new.state), new.verifier, new.nonce, new.next, _at(now + PENDING)))

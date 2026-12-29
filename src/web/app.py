@@ -174,7 +174,8 @@ async def _answer(visit):
 
 
 async def _form(request):
-    """A form's text fields. HTTPException when it is too long or malformed."""
+    """A form's text fields. HTTPException when it is too long or malformed, or holds half a character: its sender
+    chooses the encoding, and that would fail later, where the text is first used."""
     read = 0
 
     async def receive():
@@ -184,8 +185,13 @@ async def _form(request):
         if read > MAX_FORM:
             raise HTTPException(413)
         return message
-    sent = await Request(request.scope, receive).form(max_files=0, max_fields=MAX_FIELDS)
-    return {name: value for name, value in sent.items() if isinstance(value, str)}
+    try:
+        sent = await Request(request.scope, receive).form(max_files=0, max_fields=MAX_FIELDS)
+        fields = {name: value for name, value in sent.items() if isinstance(value, str)}
+        "".join([*fields, *fields.values()]).encode()
+    except UnicodeError:
+        raise HTTPException(400) from None
+    return fields
 
 
 def _where(e):

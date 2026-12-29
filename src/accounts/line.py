@@ -1,6 +1,6 @@
 """A waiting line in front of slow work that a stranger can ask for: so many at once, so many waiting, and whoever comes
 next is told to try again. The work runs in worker threads of its own, never in those of the MCP tools."""
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 import anyio
 import anyio.to_thread
@@ -25,6 +25,14 @@ class Line:
             yield
         finally:
             self.taken -= 1
+
+    @asynccontextmanager
+    async def turn(self):
+        """A place in the line, then the block runs once its turn comes. For work that awaits; run() is for a function
+        that blocks. Raises Busy."""
+        with self.place():
+            async with self._threads:
+                yield
 
     async def run(self, fn, *args):
         """fn(*args) in one of the line's threads, once one is free."""

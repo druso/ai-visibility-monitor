@@ -2,6 +2,7 @@
 password, how a session ends, the path to go on to, and what is stored and logged of all this.
 Run with: .venv/bin/pytest"""
 import base64
+import hashlib
 import json
 import re
 import sqlite3
@@ -11,13 +12,15 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 
+import anyio
+import anyio.to_thread
 import pytest
 import requests
 from starlette.testclient import TestClient
 
 import mcp_server
 from accounts import database, google, passwords, people, roles, sessions, signin
-from accounts.line import Busy
+from accounts.line import Busy, Line
 from conftest import DATABASES, accounts_database
 from storage import db
 from web import app as web, browser, signin as pages
@@ -130,14 +133,15 @@ def test_every_refusal_is_the_same(new, con, monkeypatch):
     change(con, "UPDATE accounts SET password_temporary_until = ? WHERE username = 'cleo'", ago(seconds=1))
     for _ in range(signin.MAX_FAILURES):
         login(new(), "dan", "wrong")
-    hashed, compared = [], passwords.matches
-    monkeypatch.setattr(passwords, "matches", lambda given, stored: hashed.append(stored) or compared(given, stored))
+    hashed, scrypt = [], hashlib.scrypt
+    monkeypatch.setattr(passwords.hashlib, "scrypt", lambda given, **how: hashed.append(
+        (how["n"], how["r"], how["p"])) or scrypt(given, **how))
     replies = [login(new(), *who) for who in (("ada", "wrong"), ("nobody", OWN), ("bea", OWN), ("cleo", PASSWORD),
                                               ("dan", OWN), ("", ""), ("a\x00b", OWN), ("x" * 5000, OWN))]
     assert {(r.status_code, r.text, r.headers.get("set-cookie")) for r in replies} == {
         (403, replies[0].text, None)}
     assert said(replies[0]) == pages.REFUSED
-    assert len(hashed) == len(replies) and len({h.rsplit("$", 2)[0] for h in hashed}) == 1   # each with the same work
+    assert hashed == [(2 ** 4, passwords.R, passwords.P)] * len(replies)   # each with the same work, done once
 
 
 def test_a_refusal_takes_a_whole_number_of_its_time(new, monkeypatch):
@@ -150,12 +154,40 @@ def test_a_refusal_takes_a_whole_number_of_its_time(new, monkeypatch):
         assert time.monotonic() - start >= least
 
 
+def test_an_error_too_takes_whole_seconds(new, monkeypatch):
+    def breaks(*args):
+        raise RuntimeError
+    monkeypatch.setattr(pages, "REFUSAL_S", 0.4)
+    monkeypatch.setattr(passwords, "matches", breaks)
+    for username in ("ada", "nobody"):
+        start = time.monotonic()
+        assert login(new(), username).status_code == 500
+        assert time.monotonic() - start >= 0.4
+
+
+@pytest.mark.parametrize("name, value, charset", [
+    ("password", b"+2AA-", "utf-7"), ("username", b"+2AA-", "utf-7"), ("+2AA-", b"x", "utf-7")])
+def test_a_form_with_half_a_character_reaches_no_page(new, con, monkeypatch, name, value, charset):
+    monkeypatch.setattr(database, "connect", lambda: pytest.fail("asked the database"))
+    part = f'--b\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode() + value + b"\r\n--b--\r\n"
+    reply = new().post("/login", content=part, headers={
+        "origin": ORIGIN, "content-type": f"multipart/form-data; boundary=b; charset={charset}"})
+    assert reply.status_code == 400 and "be read. Go back" in reply.text
+
+
+def test_nobodys_hash_takes_no_hashing_of_its_own(monkeypatch):
+    monkeypatch.setattr(passwords.hashlib, "scrypt", lambda *a, **k: pytest.fail("hashed"))
+    assert passwords.nobodys().count("$") == 5
+
+
 def test_ten_failures_close_the_password_until_they_age_out(new, con):
-    for _ in range(signin.MAX_FAILURES):
-        assert login(new(), "bea", "wrong").status_code == 403
+    for _ in range(9):
+        login(new(), "bea", "wrong")
+    assert login(new()).status_code == 303                  # nine don't
+    login(new(), "bea", "wrong")
     assert login(new()).status_code == 403                  # the right one too
     assert login(new(), "ada").status_code == 303           # nobody else's
-    assert one(con, "SELECT COUNT(*) FROM signin_failures") == signin.MAX_FAILURES   # refused tries add none
+    assert one(con, "SELECT COUNT(*) FROM signin_failures") == 10   # refused tries add none
     change(con, "UPDATE signin_failures SET at = ?", ago(minutes=14))
     assert login(new()).status_code == 403
     change(con, "UPDATE signin_failures SET at = ?", ago(minutes=16))
@@ -279,8 +311,65 @@ def _session(con, username):
     return value
 
 
+def test_a_line_works_one_at_a_time_in_threads_of_its_own():
+    line, lock, count = Line(at_once=1, waiting=5), threading.Lock(), {"now": 0, "peak": 0}
+
+    def work():
+        with lock:
+            count["now"] += 1
+            count["peak"] = max(count["peak"], count["now"])
+        time.sleep(0.02)
+        with lock:
+            count["now"] -= 1
+
+    async def main():
+        everyones = anyio.to_thread.current_default_thread_limiter()
+        everyones.total_tokens = 1
+        async with everyones:   # the threads that all other work shares are taken
+            with anyio.fail_after(5):
+                async with anyio.create_task_group() as group:
+                    for _ in range(5):
+                        group.start_soon(line.run, work)
+    anyio.run(main)
+    assert count == {"now": 0, "peak": 1}
+
+
+def test_a_new_password_waits_in_the_same_line(new, con, monkeypatch):
+    client = new()
+    login(client)
+    token = csrf(client)
+    monkeypatch.setattr(passwords.line, "taken", passwords.line.places)
+    full = post(client, "/account", csrf=token, current=OWN, new=OWN + "s", again=OWN + "s")
+    assert full.status_code == 503 and "busy" in said(full)
+    assert one(con, "SELECT COUNT(*) FROM signin_failures") == 0
+
+
+def test_a_flood_of_google_sign_ins_leaves_connections_to_the_pages(new, con, monkeypatch):
+    hold, begin = threading.Event(), signin.begin
+    count = {"begun": 0}
+
+    def slow(*args):
+        count["begun"] += 1
+        hold.wait(20)
+        return begin(*args)
+    monkeypatch.setattr(signin, "begin", slow)
+    signed = {"cookie": f"{browser.SESSION}={_session(con, 'ada')}"}
+    with new() as client, ThreadPoolExecutor(11) as pool:
+        waiting = [pool.submit(client.post, "/login/google", headers={"origin": ORIGIN}) for _ in range(11)]
+        try:
+            until = time.monotonic() + 10
+            while (signin.beginning.taken < 11 or not count["begun"]) and time.monotonic() < until:
+                time.sleep(0.01)
+            busy = client.post("/login/google", headers={"origin": ORIGIN})
+            assert (busy.status_code, said(busy)) == (503, pages.BUSY)
+            assert client.get("/people", headers=signed).status_code == 200
+            assert count["begun"] == 1
+        finally:
+            hold.set()
+        assert {w.result().status_code for w in waiting} == {303}
+
+
 def test_a_line_gives_its_place_back_when_the_work_fails():
-    from accounts.line import Line
     line = Line(at_once=1, waiting=0)
     with pytest.raises(RuntimeError, match="broken"):
         with line.place():
@@ -358,14 +447,32 @@ def test_changing_a_password(new, con):
     assert post(client, "/account", csrf=token, current=OWN + "s", new=OWN, again=OWN).status_code == 403
 
 
+def test_a_reset_during_a_change_wins(new, con, monkeypatch):
+    client, hashed = new(), passwords.hashed
+    login(client)
+    token, given = csrf(client), hashed(PASSWORD)
+
+    def slow(password):
+        c = database.connect()
+        people.reset(c, people.CLI, "bea", given)
+        c.commit()
+        c.close()
+        return hashed(password)
+    monkeypatch.setattr(passwords, "hashed", slow)
+    late = post(client, "/account", csrf=token, current=OWN, new=OWN + "s", again=OWN + "s")
+    assert late.status_code == 400 and "changed meanwhile" in said(late)
+    assert login(new(), "bea", OWN + "s").status_code == 403 and login(new(), "bea", PASSWORD).status_code == 303
+
+
 def test_a_reset_ends_the_sessions_but_the_admins_own(new, con):
     ada, elsewhere, bea = new(), new(), new()
     login(ada, "ada"), login(elsewhere, "ada"), login(bea)
     token = csrf(ada)
     assert post(ada, "/people/bea/reset", csrf=token).status_code == 200
-    assert not signed_in(bea) and signed_in(ada) and signed_in(elsewhere)
+    assert bea.get("/").headers["location"] == "/login" and signed_in(ada) and signed_in(elsewhere)
+    assert one(con, "SELECT COUNT(*) FROM sessions") == 2
     password = re.search(r"<pre>(.*)</pre>", post(ada, "/people/ada/reset", csrf=token).text)[1]
-    assert not signed_in(elsewhere) and ada.get("/").headers["location"] == "/account"
+    assert elsewhere.get("/").headers["location"] == "/login" and ada.get("/").headers["location"] == "/account"
     assert post(ada, "/account", csrf=token, current=password, new=OWN, again=OWN).headers["location"] == "/"
 
 
@@ -460,7 +567,8 @@ def test_the_first_time_by_email_then_by_googles_id(new, con, fake):
 def test_who_is_not_invited_reads_the_same(new, con, fake, capsys):
     change(con, "UPDATE accounts SET google_sub = '5005' WHERE username = 'bea'")
     replies = [with_google(new(), fake, **claims) for claims in (
-        {"email": "stranger@elsewhere.example"}, {}, {"email_verified": False}, {"email": None}, {"email": ""})]
+        {"email": "stranger@elsewhere.example"}, {}, {"email_verified": False}, {"email": None}, {"email": ""},
+        {"email": "bea@orchardhall.example\x00"}, {"email": "\ud800@orchardhall.example"})]
     assert {(r.status_code, said(r)) for r in replies} == {(403, pages.NO_ACCESS)}
     out = capsys.readouterr().out
     assert "another Google account already signs in" in out and "example" not in out and "1001" not in out
@@ -473,7 +581,9 @@ def test_who_is_not_invited_reads_the_same(new, con, fake, capsys):
     ({"aud": None}, "another client"), ({"azp": "client-8"}, "another client"),
     ({"nonce": "other"}, "wrong nonce"), ({"nonce": None}, "wrong nonce"),
     ({"exp": 1}, "expired"), ({"exp": None}, "expired"), ({"exp": "9999999999"}, "expired"),
-    ({"exp": True}, "expired"), ({"sub": None}, "no account id"), ({"sub": 1001}, "no account id")])
+    ({"exp": True}, "expired"), ({"sub": None}, "no account id"), ({"sub": 1001}, "no account id"),
+    ({"sub": ""}, "no account id"), ({"sub": "1" * 256}, "no account id"), ({"sub": "1\x00"}, "no account id"),
+    ({"sub": "\ud800"}, "no account id"), ({"sub": "é"}, "no account id"), ({"nonce": "\ud800"}, "wrong nonce")])
 def test_an_id_token_that_fails_a_check(new, con, fake, capsys, claims, why):
     reply = with_google(new(), fake, **claims)
     assert (reply.status_code, said(reply)) == (400, pages.FAILED) and why in capsys.readouterr().out
@@ -507,7 +617,8 @@ def test_cancelled_failed_and_not_answering(new, con, fake, capsys):
     assert (other.status_code, said(other)) == (400, pages.FAILED) and "x-secret" not in other.text
     for trouble in ({"error": requests.ConnectTimeout("code-9")}, {"error": None, "status": 400},
                     {"status": 200, "body": b"<html>"}, {"body": b"[]"}, {"body": b'{"id_token": 5}'},
-                    {"body": b'{"id_token": "a.!.c"}'}, {"body": b'{"id_token": "e30.W10.x"}'}):
+                    {"body": b'{"id_token": "a.!.c"}'}, {"body": b'{"id_token": "e30.W10.x"}'},
+                    {"body": b"[" * 200_000}):
         for name, value in trouble.items():
             setattr(fake, name, value)
         assert said(back(client, start(client, fake)["state"])) == pages.FAILED, trouble
@@ -564,7 +675,13 @@ def test_pending_sign_ins_are_few_short_and_deleted(new, con, fake, monkeypatch)
     for _ in range(3):
         post(new(), "/login/google", next="/" + "x" * 5000)
     assert one(con, "SELECT MAX(LENGTH(next)) FROM pending_signins") == 1
-    assert post(new(), "/login/google").status_code == 503
+    change(con, "UPDATE pending_signins SET expires_at = ?", ago(minutes=-5))
+    change(con, "UPDATE pending_signins SET expires_at = ? WHERE state_hash = (SELECT MAX(state_hash) FROM "
+                "pending_signins)", ago(minutes=-1))
+    oldest = one(con, "SELECT MAX(state_hash) FROM pending_signins")
+    assert post(new(), "/login/google").status_code == 303   # one more, in the place of the oldest
+    assert one(con, "SELECT COUNT(*) FROM pending_signins") == 3
+    assert one(con, "SELECT COUNT(*) FROM pending_signins WHERE state_hash = ?", oldest) == 0
     change(con, "UPDATE pending_signins SET expires_at = ?", ago(seconds=1))
     state = start(new(), fake)["state"]
     assert one(con, "SELECT COUNT(*) FROM pending_signins") == 1

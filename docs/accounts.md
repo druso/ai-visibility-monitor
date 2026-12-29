@@ -62,8 +62,9 @@ A page opened without a session leads to `/login`, and after signing in the pers
 
 ### With a password
 
-- **Every refusal has the same text and takes the same time:** "Wrong username or password, or too many tries. Try again
-  in 15 minutes." So the page doesn't tell which usernames exist. The log says the reason ([Logs](#logs)).
+- **Every refusal has the same text:** "Wrong username or password, or too many tries. Try again in 15 minutes." It comes
+  after a whole number of seconds, so neither the text nor, to speak of, the time tells which usernames exist. The log
+  says the reason ([Logs](#logs)).
 - **Ten failures for one person in 15 minutes** close their password until these are 15 minutes old: until then the
   right one is refused too. So whoever knows a username can keep its password closed. Google and the sessions already
   open still work, and a reset clears the failures.
@@ -74,6 +75,8 @@ A page opened without a session leads to `/login`, and after signing in the pers
 - **Forgotten:** an admin resets it. The service sends no email.
 - **Many at once:** passwords are compared one at a time and 10 sign-ins wait for their turn; the next ones read "Too
   many people are signing in right now. Try again shortly." (503). The pages and the MCP tools don't wait with them.
+  Not covered: a flood of requests with made-up session cookies waits for the same 3 connections as the pages, and slows
+  them.
 
 ### With Google
 
@@ -89,8 +92,9 @@ The button is there when the instance has a Google client ([below](#google)).
 - It skips the choice of a password, even when the person has a temporary one.
 - **Taking access away is removing the person.** Changing their Google email stops the next sign-in with the former
   account, not the sessions already open.
-- The page on Google's side can take 10 minutes, and its answer counts once, in the browser that asked. At most 10,000
-  of these sign-ins are under way at once (then 503).
+- The page on Google's side can take 10 minutes, and its answer counts once, in the browser that asked. These
+  sign-ins begin one at a time with 10 waiting (then 503), and at most 10,000 are kept: above that the oldest is
+  dropped, and that person starts again.
 
 ### How long a session lasts
 

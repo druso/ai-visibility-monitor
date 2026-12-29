@@ -34,9 +34,16 @@ async def password(visit):
         return _page(visit, next_path, BUSY, 503)
     except signin.Refused as e:
         visit.log(403, str(e))
-        await anyio.sleep(REFUSAL_S - (anyio.current_time() - started) % REFUSAL_S)
+        await _whole_seconds(started)
         return _page(visit, next_path, REFUSED, 403)
+    except Exception:   # an error too could come sooner for a name that is nobody's
+        await _whole_seconds(started)
+        raise
     return browser.to(next_path, session=value)
+
+
+async def _whole_seconds(started):
+    await anyio.sleep(REFUSAL_S - (anyio.current_time() - started) % REFUSAL_S)
 
 
 async def _with_password(visit):
@@ -54,9 +61,10 @@ async def to_google(visit):
         return visit.not_found()
     next_path = browser.safe_next(visit.form.get("next"))
     try:
-        pending = await database.run(signin.begin, next_path)
+        async with signin.beginning.turn():
+            pending = await database.run(signin.begin, next_path)
     except Busy:
-        visit.log(503, "too many Google sign-ins under way")
+        visit.log(503, "the waiting line to begin with Google is full")
         return _page(visit, next_path, BUSY, 503)
     return browser.to_google(visit.site.google.address(pending), pending.state)
 

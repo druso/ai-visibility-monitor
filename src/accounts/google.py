@@ -19,6 +19,7 @@ from accounts.line import Line
 AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN = "https://oauth2.googleapis.com/token"
 ISSUERS = ("https://accounts.google.com", "accounts.google.com")
+MAX_SUB = 255     # characters of an account id, by the standard
 TIMEOUT_S = 10    # to connect, and for each wait on the answer
 
 line = Line(at_once=3, waiting=10)   # where the service waits for Google
@@ -67,7 +68,7 @@ class Client:
         try:
             token = reply.json()["id_token"]
             claims = _claims(token)
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             raise Failed("Google's answer has no readable ID token") from None
         return self._checked(claims, pending.nonce)
 
@@ -79,13 +80,18 @@ class Client:
             raise Failed("made for another client")
         if type(claims.get("exp")) not in (int, float) or not claims["exp"] > time.time():
             raise Failed("expired")
-        if not hmac.compare_digest(str(claims.get("nonce")).encode(), nonce.encode()):
+        if not _plain(claims.get("nonce")) or not hmac.compare_digest(claims["nonce"], nonce):
             raise Failed("wrong nonce")
         sub, email = claims.get("sub"), claims.get("email")
-        if not isinstance(sub, str) or not sub:
+        if not _plain(sub) or not 0 < len(sub) <= MAX_SUB:
             raise Failed("no account id")
-        return Identity(sub, email.strip().lower() if isinstance(email, str) else "",
-                        claims.get("email_verified") in (True, "true"))
+        # An address the database couldn't take counts as none: whoever has signed in before doesn't need one.
+        email = email.strip().lower() if isinstance(email, str) and email.isprintable() else ""
+        return Identity(sub, email, claims.get("email_verified") in (True, "true"))
+
+
+def _plain(value):
+    return isinstance(value, str) and value.isascii() and value.isprintable()
 
 
 def _claims(token):
