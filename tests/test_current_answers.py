@@ -1,6 +1,8 @@
 """Which answers the figures count: one per reply (the last one read from it), of ended collections, whatever became of
 their prompt since. On SQLite, and on Postgres with TEST_DATABASE_URL. Run with:  .venv/bin/pytest"""
 
+from dataclasses import replace
+
 import builders
 import pandas as pd
 import pytest
@@ -51,7 +53,7 @@ def figures(con):
     out |= {"sources": sources.top_domains(con, F), "pages": sources.top_pages(con, F), "mix": sources.mix(con, F),
             "gaps": sources.gap_matrix(con, F), "searches": seo.searches(con, F),
             "engines": quality.answers_by_engine(con, F), "grid": answers.prompt_grid(con, F),
-            "found": answers.search(con, F, "Orchard Hall"), "answers": basis.answers(con, F, branded=None),
+            "found": answers.search(con, F, "Orchard Hall"), "answers": basis.answers(con, replace(F, branded=None)),
             "examples": evidence.brand_answers(con, F, "Orchard Hall"),
             "week": windows.latest_week(con, "oxylabs"), "health": pd.DataFrame(health.history(con))}
     return {k: _comparable(v) for k, v in out.items()}
@@ -69,7 +71,9 @@ def test_the_figures_count_what_was_collected(con):
     assert (rate["k"], rate["n"]) == (12, 12)   # 2 collections x 3 prompts x 2 engines that answered
     f = figures(con)
     assert len(f["found"]) == 12 and len(f["answers"]) == 12
-    assert all(len(v) for k, v in f.items() if k not in ("gaps", "candidates", "searches", "naming us"))
+    # No AI Overview was shown, and nothing else is empty but these.
+    assert [k for k, v in f.items() if not len(v) and not k.startswith("cited_when_")
+            and k not in ("gaps", "candidates", "searches", "naming us")] == []
 
 
 def test_a_replay_moves_no_figure(con):

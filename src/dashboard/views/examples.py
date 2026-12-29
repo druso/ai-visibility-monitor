@@ -89,14 +89,14 @@ def brand(f):
     b = cols[0].selectbox("Brand", names, key="ex_brand", help=definitions.tooltip("us"))
     cond = cols[1].selectbox("Answers that…", list(ev.BRAND_CONDITIONS), format_func=ev.BRAND_CONDITIONS.get,
                              key="ex_condition")
-    branded = c.prompts_radio(cols[2], "ex_branded")
+    f = replace(f, branded=c.prompts_radio(cols[2], "ex_branded"))
     key = {"named": "visibility", "first": "first_mention", "not_named": "visibility"}[cond]
     label = {"named": f"Visibility of {b}", "first": f"First-mention rate of {b}",
              "not_named": f"Answers not naming {b}"}[cond]
     st.caption(definitions.METRICS[key].short + " " + definitions.tooltip("false_match"))
-    figure(label, c.q(metrics.brand_rate, f, b, cond, by=(), branded=branded), definitions.tooltip(key))
-    over_time(metrics.brand_rate, f, label, brand=b, condition=cond, branded=branded)
-    df = c.q(ev.brand_answers, f, b, cond, branded)
+    figure(label, c.q(metrics.brand_rate, f, b, cond, by=()), definitions.tooltip(key))
+    over_time(metrics.brand_rate, f, label, brand=b, condition=cond)
+    df = c.q(ev.brand_answers, f, b, cond)
     row = table(df, ["collected_on", "engine", "number", "prompt", "position", "brands", "snippet"], "brand", "ex_brand_t",
                 {**ANSWER_CONFIG, "position": st.column_config.NumberColumn(help="1 = the first tracked brand named"),
                  "brands": st.column_config.TextColumn("brands in order", width="medium"),
@@ -122,14 +122,12 @@ def field(f):
     if fld["kind"] == "stances":
         key = cols[2].selectbox("Value of", fld["keys"], key="ex_key")
     item_type = cols[3].radio("Items", list(ITEMS), format_func=ITEMS.get, horizontal=True, key="ex_item_type")
-    branded = 0
     if item_type == "answer":
-        branded = c.prompts_radio(cols[3], "ex_branded")
+        f = replace(f, branded=c.prompts_radio(cols[3], "ex_branded"))
     if fld["kind"] in ("enum", "occurrence", "stances"):
         values = fld["values"]
     else:
-        top = c.q(qa.top_values, f, analysis, fld["record"], fld.get("field", ""), item_type=item_type,
-                  branded=branded)
+        top = c.q(qa.top_values, f, analysis, fld["record"], fld.get("field", ""), item_type=item_type)
         values = top["value"].tolist()
         if not values:
             st.info("No values for this field in the window.")
@@ -151,12 +149,11 @@ def field(f):
         st.caption(f"`{key}`: {e['keys'][key]}")
     label = f"{name}{'.' + key if key else ''} = {value}"
     if item_type == "answer":
-        figure(f"Answers with {label}", c.q(metrics.field_rate, f, analysis, record, path, value, by=(),
-                                             branded=branded),
+        figure(f"Answers with {label}", c.q(metrics.field_rate, f, analysis, record, path, value, by=()),
                "Share of analysed answers (status ok) whose analysis gave this value.")
         over_time(metrics.field_rate, f, f"Answers with {label}", analysis=analysis, record=record, field=path,
-                  value=value, branded=branded)
-    df = c.q(ev.field_items, f, analysis, record, path, value, quote, item_type, branded)
+                  value=value)
+    df = c.q(ev.field_items, f, analysis, record, path, value, quote, item_type)
     if item_type == "page":
         n = c.q(qa.analysed, f, analysis, "page")
         st.metric(f"Cited pages with {label}", f"{df['item_id'].nunique()} of {n}", border=True,

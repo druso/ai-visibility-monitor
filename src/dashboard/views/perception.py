@@ -1,11 +1,14 @@
 """Perception: how answers and cited pages present us, from an analysis's report settings (headline, tone, risks,
 strengths, stances). Only analyses sharing a schema can be compared (e.g. a later competitor analysis)."""
+from dataclasses import replace
+
 import altair as alt
 import streamlit as st
 
 from dashboard.views import common as c
 from figures import definitions, metrics, windows
 from figures import analyses as qa
+from llm import flatten
 
 ITEMS = {"answer": "AI answers", "page": "Cited pages"}
 
@@ -25,9 +28,9 @@ def _quotes(q, by, title, preset, item_type, uid, limit=6):
                               key=f"ex_{uid}_{'_'.join(map(str, v))}")
 
 
-def _per_prompt(f, analysis, fld, branded):
+def _per_prompt(f, analysis, fld):
     """The headline field per prompt: a pooled rate mostly reflects which prompts were asked."""
-    df = c.q(qa.by_prompt, f, analysis, fld["record"], fld["field"], branded=branded, values=fld["values"])
+    df = c.q(qa.by_prompt, f, analysis, fld["record"], fld["field"], values=fld["values"])
     st.markdown(f"**{fld['name']} per prompt**: answers with each value")
     # Columns are keyed by position, so a value named like another column can't clash with it.
     table = df[["number", "prompt"]].assign(
@@ -39,10 +42,10 @@ def _per_prompt(f, analysis, fld, branded):
         "n": st.column_config.NumberColumn("of answers", width="small", help="The prompt's analysed answers")})
 
 
-def _list(f, analysis, spec, verb, item_type, branded, base, uid):
+def _list(f, analysis, spec, verb, item_type, base, uid):
     """A list of objects (report sections risks and strengths): the share of items with each value, its quotes."""
     rates, q = c.q(qa.occurrence, f, analysis, spec["field"], spec["enum"], spec.get("quote"),
-                   item_type=item_type, branded=branded)
+                   item_type=item_type)
     if rates.empty:
         st.caption(f"No {spec['field']} found.")
         return
@@ -52,15 +55,15 @@ def _list(f, analysis, spec, verb, item_type, branded, base, uid):
     _quotes(q, "value", f"Quotes ({len(q)}) and examples", {**base, "field": spec["field"]}, item_type, uid)
 
 
-def block(f, analysis, rep, item_type, branded=0):
+def block(f, analysis, rep, item_type):
     """The report for one item type: coverage, headline (for answers also per prompt) and tone, risks, strengths,
     stances; each section explained (setting explain.<analysis>) and linked to its examples."""
-    uid = f"{item_type}{branded}"
-    base = {"kind": "field", "analysis": analysis, "branded": branded}
-    n = c.q(qa.analysed, f, analysis, item_type, branded=branded)
+    uid = f"{item_type}{f.branded}"
+    base = {"kind": "field", "analysis": analysis, "branded": f.branded}
+    n = c.q(qa.analysed, f, analysis, item_type)
     if item_type == "answer":
-        cov = c.q(metrics.coverage, f, analysis, branded=branded)
-        st.caption(c.coverage_caption(analysis, cov, branded), help=definitions.tooltip("coverage"))
+        cov = c.q(metrics.coverage, f, analysis)
+        st.caption(c.coverage_caption(analysis, cov, f.branded), help=definitions.tooltip("coverage"))
     else:
         st.caption(c.page_coverage_caption(analysis, c.q(qa.page_coverage, f, analysis)),
                    help=definitions.tooltip("coverage"))
@@ -69,12 +72,12 @@ def block(f, analysis, rep, item_type, branded=0):
         return
     fields = {x["name"]: x for x in c.q(qa.fields, analysis)}
     if head := rep.get("headline"):
-        d = c.q(qa.distribution, f, analysis, "", head["field"], item_type=item_type, branded=branded,
+        d = c.q(qa.distribution, f, analysis, "", head["field"], item_type=item_type,
                 values=fields.get(head["field"], {}).get("values"))
         if item_type == "answer":
-            r = c.q(metrics.headline_rate, f, analysis, branded=branded)
+            r = c.q(metrics.headline_rate, f, analysis)
         else:    # pages: the same share, read off the distribution (analysed pages with the headline value)
-            r = d[d["value"] == str(head["value"])]
+            r = d[d["value"] == flatten.text(head["value"])]
         if len(r):
             st.metric(head.get("label", "Headline rate"), f"{r.iloc[0]['rate']:.0%} {c.pm(r.iloc[0]['lo'], r.iloc[0]['hi'])}",
                       help=definitions.tooltip("headline_rate"), border=True)
@@ -86,9 +89,9 @@ def block(f, analysis, rep, item_type, branded=0):
                           key=f"ex_{uid}_head")
         fld = fields.get(head["field"], {})
         if item_type == "answer" and fld.get("kind") == "enum":
-            _per_prompt(f, analysis, fld, branded)
+            _per_prompt(f, analysis, fld)
     if tone := rep.get("tone"):
-        d = c.q(qa.distribution, f, analysis, "", tone["field"], item_type=item_type, branded=branded,
+        d = c.q(qa.distribution, f, analysis, "", tone["field"], item_type=item_type,
                 values=fields.get(tone["field"], {}).get("values"))
         st.markdown(f"**{tone['field']}**")
         c.explain_field(analysis, tone["field"])
@@ -97,11 +100,11 @@ def block(f, analysis, rep, item_type, branded=0):
                           key=f"ex_{uid}_tone")
     for section, verb in (("risks", "raising"), ("strengths", "giving")):
         if spec := rep.get(section):
-            _list(f, analysis, spec, verb, item_type, branded, base, f"{uid}_{section}")
+            _list(f, analysis, spec, verb, item_type, base, f"{uid}_{section}")
     spec = fields.get(rep.get("stances", {}).get("field"), {})
     if spec.get("kind") == "stances":   # not so when the schema was edited since
         rates, q = c.q(qa.stances, f, analysis, spec["record"], spec["enum"], spec["quote"], keys=spec["keys"],
-                       item_type=item_type, branded=branded, values=spec["values"])
+                       item_type=item_type, values=spec["values"])
         if len(rates):
             st.markdown(f"**{spec['name']}**: {spec['enum']} per value")
             c.explain_field(analysis, spec["name"])
@@ -151,4 +154,4 @@ def render(f):
     st.divider()
     st.subheader("Brand description: branded prompts")
     st.caption("How engines describe us when asked about us by name. Not comparable with the figures above.")
-    block(f, analysis, rep, "answer", branded=1)
+    block(replace(f, branded=1), analysis, rep, "answer")

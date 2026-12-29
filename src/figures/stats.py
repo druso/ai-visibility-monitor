@@ -8,6 +8,8 @@ import math
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+import pandas as pd
+
 Z95 = 1.959963984540054   # two-sided 95%
 ALPHA = 0.05              # the change test's threshold
 MIN_N = 30                # below this a cell is greyed out and gets no arrow
@@ -57,6 +59,31 @@ def add_wilson(df, k="k", n="n"):
     return out
 
 
+def means(df, column, by=()):
+    """Per group of `by`, the average of a column: n, sum and sumsq (what a longer window adds up), mean, and its 95%
+    interval (lo, hi; None under two values)."""
+    by, x = list(by), df[column].astype(float)
+    g = df.assign(n=1, sum=x, sumsq=x * x)[[*by, "n", "sum", "sumsq"]]
+    if g.empty:
+        return pd.DataFrame(columns=[*by, "n", "sum", "sumsq", "mean", "lo", "hi"])
+    return add_mean(g.groupby(by).sum().reset_index() if by else g.sum().to_frame().T.astype({"n": int}))
+
+
+def _variance(n, total, squares):
+    return max(0.0, (squares - total * total / n) / (n - 1)) if n > 1 else None
+
+
+def add_mean(df):
+    """A copy of a DataFrame with mean, lo and hi computed from its n, sum and sumsq."""
+    rows = []
+    for n, total, squares in zip(df["n"], df["sum"], df["sumsq"]):
+        var = _variance(n, total, squares)
+        half = None if var is None else Z95 * math.sqrt(var / n)
+        rows.append((total / n if n else None, None if half is None else total / n - half,
+                     None if half is None else total / n + half))
+    return df.assign(**{c: [r[i] for r in rows] for i, c in enumerate(("mean", "lo", "hi"))})
+
+
 # ---- The change test -----------------------------------------------------------------------------------------------
 
 def two_proportion_p(k1, n1, k2, n2):
@@ -80,6 +107,16 @@ def change(current, previous, alpha=ALPHA, min_n=MIN_N):
     if p is None or p >= alpha:
         return None
     return "up" if current.k / current.n > previous.k / previous.n else "down"
+
+
+def mean_change(current, previous, alpha=ALPHA, min_n=MIN_N):
+    """change() for two averages, each (n, sum, sumsq): Welch's test, read on the normal curve (both n >= min_n)."""
+    if current[0] < min_n or previous[0] < min_n:
+        return None
+    (m1, v1), (m2, v2) = ((total / n, _variance(n, total, squares) / n) for n, total, squares in (current, previous))
+    if m1 == m2 or v1 + v2 > 0 and math.erfc(abs(m1 - m2) / math.sqrt(2 * (v1 + v2))) >= alpha:
+        return None
+    return "up" if m1 > m2 else "down"
 
 
 # ---- Weeks and windows ---------------------------------------------------------------------------------------------
