@@ -21,6 +21,10 @@ An engine whose baseline share is under `min_share` cites too rarely to judge, a
 - "ok", "not enough history" (no baseline, or fewer than `min_runs` for a fall), "too few answers" (fewer than
   `min_answers`).
 
+A loss that is there from the first collection on has no earlier figure to show against. So, apart from the state, a
+collection is `low` ("unusually low") when less than `low_share` of its answers cite a source: a value for every engine,
+which finds a parser that reads no sources and not a partial loss.
+
 Computed on read from collections, replies, answers, sources and reply_redirects, nothing stored: a collection read again
 by a repaired parser stops being flagged by itself. Shown on the Pipeline page, in the tick's summary, on the Overview
 and Sources pages and in the MCP server's get_overview (docs/deployment.md, "Source health")."""
@@ -117,7 +121,7 @@ COUNTS = ("answers", "no_answer", "unreadable", "failed", "with_sources", "sourc
 def history(con):
     """Every ended collection × engine, oldest first per provider and engine: collection_id, due_at, collected_on,
     provider, engine, the COUNTS, received (answers, no_answer and unreadable), told (answers whose cited pages are),
-    share, per_answer, base_share, base_per_answer, base_runs, state."""
+    share, per_answer, base_share, base_per_answer, base_runs, state, low."""
     out, earlier = [], {}
     for r in con.execute(_COLLECTIONS).fetchall():
         row = dict(zip(r.keys(), r))
@@ -129,6 +133,8 @@ def history(con):
         row["per_answer"] = row["sources"] / n if n else 0.0
         past = earlier.setdefault((row["provider"], row["engine"]), [])
         row.update(_assess(row, past))
+        row["low"] = n >= config.SOURCE_HEALTH["min_answers"] and row["state"] != NOT_LOOKED_UP \
+            and row["share"] < config.SOURCE_HEALTH["low_share"]
         past.append(row)
         out.append(row)
     return out
@@ -167,6 +173,15 @@ def alerts(con):
     for row in history(con):
         latest[(row["provider"], row["engine"])] = row
     return [row for row in latest.values() if row["state"] in FLAGGED]
+
+
+def unusually_low(con):
+    """A line per provider and engine whose latest ended collection is `low` and not flagged."""
+    latest = {(row["provider"], row["engine"]): row for row in history(con)}
+    return [f"{r['engine']}: unusually low in collection {r['collection_id']} ({schedule.minute(r['due_at'])}, "
+            f"{r['provider']}): {r['with_sources']} of {r['told']} answers cite a source ({r['share']:.0%}), where every "
+            "engine normally does in more than half: its replies may be read wrongly" for r in latest.values()
+            if r["low"] and r["state"] not in FLAGGED]
 
 
 def flagged(con, provider, start, end, engines=None):

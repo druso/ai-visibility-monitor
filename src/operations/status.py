@@ -63,7 +63,8 @@ def core_versions(beat):
 
 
 def checks(con):
-    """The readiness checklist: [{check, ok, detail, required}]. Start is allowed when every required one is ok."""
+    """The readiness checklist: [{check, ok, detail, required}], and `address` where the detail gives the database's.
+    Start is allowed when every required one is ok."""
     d = database(con)
     beat = config_tables.heartbeat(con)
     age = _age(beat["at"]) if beat else None
@@ -71,7 +72,7 @@ def checks(con):
     collects = [p for p in config.PROVIDERS if keys.get(p)]
     unpriced = unpriced_models(con)
     out = [
-        {"check": "Dashboard reaches the database", "ok": True, "required": True,
+        {"check": "Dashboard reaches the database", "ok": True, "required": True, "address": True,
          "detail": f"{d['location']} · {d['version']} · {d['ms']} ms"},
         {"check": "The database is Postgres", "ok": d["postgres"], "required": True,
          "detail": "Postgres" if d["postgres"] else "SQLite: a local database, not the hosted one"},
@@ -94,7 +95,7 @@ def checks(con):
                     f"{beat.get('service') or '?'}, core {tick_version(beat)}, instance commit "
                     f"{(beat.get('commit') or '?')[:7]}") if beat
                    else "no heartbeat yet: the cron service hasn't run against this database"},
-        {"check": "Tick service uses this same database", "required": True,
+        {"check": "Tick service uses this same database", "required": True, "address": True,
          "ok": bool(beat) and beat.get("database") == d["location"],
          "detail": f"tick: {beat.get('database')}" if beat else "unknown until the first heartbeat"},
         {"check": "Tick service has a collecting provider's key", "required": True, "ok": bool(collects),

@@ -139,6 +139,12 @@ def _known_pages(con, pages):
             raise Invalid(f"no page {p}: find_pages and get_sources (view pages) give the ids")
 
 
+def is_since(text):
+    """Refuses a `since` that isn't a day."""
+    if text and not _is_date(text):
+        raise Invalid(f"since is a date written YYYY-MM-DD, not {text!r}")
+
+
 def _is_date(text):
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
         return False

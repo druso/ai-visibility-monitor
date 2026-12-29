@@ -38,6 +38,7 @@ def get_overview(con):
     f = scope.filters(con)
     found = ask.figures(con, f, list(MAIN))
     careful = [health.describe(r) for r in health.flagged(con, f.provider, f.window.start, f.window.end)]
+    careful += health.unusually_low(con)
     if missing := [e for e in config.ENGINES if e not in project["engines"]]:
         careful.append(f"No answer from {', '.join(missing)} yet.")
     careful += _notes(con, f, found, list(MAIN))

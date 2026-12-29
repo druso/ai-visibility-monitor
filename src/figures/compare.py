@@ -1,9 +1,9 @@
-"""Compare analyses: two analyses of the same items, field by field and on cost (the Compare analyses page;
-docs/llm_analysis.md, "Analyses side by side").
+"""Compare analyses: two analyses of the same items, or two versions of one, field by field and on cost (the Compare
+analyses page, the MCP tool compare_analyses; docs/llm_analysis.md, "Analyses side by side").
 
-Items are those with an output of the current version of both analyses: the window's answers (all prompts, as
-an analysis reads them) or the page texts their citations were read with. Fields are those both schemas share, matched
-on name and kind (analyses.fields()): enum, occurrence (a list of objects with an enum), stances (an object of
+Each is named "<analysis>" for its current version or "<analysis>@<version>" (side()). Items are those with an output of
+both: the answers of the filters' window or the page texts their citations were read with. Fields are those both schemas
+share, matched on name and kind (analyses.fields()), with the values of both: enum, occurrence (a list of objects with an enum), stances (an object of
 {enum, quote}), strings (a list of names, folded as the eval folds them). The outputs are read from outputs.output
 (each item's whole reply, with its quotes)."""
 import json
@@ -21,20 +21,24 @@ from storage import marks
 KINDS = ("enum", "occurrence", "stances", "strings")
 
 
-def _current(con, analysis):
-    row = con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
-    return row[0] if row else None
+def side(con, name):
+    """(analysis, version) of "<analysis>" or "<analysis>@<version>"; the version None when there is none."""
+    analysis, _, version = name.partition("@")
+    row = con.execute("SELECT version FROM analyses WHERE name = ? AND version = ?", (analysis, version)).fetchone() \
+        if version else con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()
+    return analysis, row[0] if row else None
 
 
 def common_items(con, f, a, b, item_type="answer", engine=None):
-    """The items both analyses read (current version) in the window: item_id, engine, item (engine #prompt
+    """The items both (side()) read among those of the filters: item_id, engine, item (engine #prompt
     and its text, or the page URL), page_id (pages), out_a, out_b (the parsed replies). engine narrows the answers
     (pages: those its answers cite)."""
     if engine:
         f = replace(f, engines=(engine,))
     outs = []
     for name in (a, b):
-        sql, params = qa.items_sql(basis.every_prompt(f), name, item_type, _current(con, name))
+        analysis, version = side(con, name)
+        sql, params = qa.items_sql(f, analysis, item_type, version)
         outs.append(frame(con, f"SELECT i.item_id, o.output FROM ({sql}) i JOIN outputs o "
                                "ON o.id = i.output_id", params).set_index("item_id")["output"])
     both = pd.DataFrame({"out_a": outs[0], "out_b": outs[1]}).dropna()
@@ -56,11 +60,14 @@ def common_items(con, f, a, b, item_type="answer", engine=None):
 
 
 def shared_fields(con, a, b):
-    """The fields both analyses' current schemas have, with the same kind (analyses.fields() entries of A), and the
-    names of the others (not compared): (fields, others)."""
-    fa = {(x["name"], x["kind"]): x for x in qa.fields(con, a)}
-    fb = {(x["name"], x["kind"]): x for x in qa.fields(con, b)}
-    shared = [x for k, x in fa.items() if k in fb and x["kind"] in KINDS]
+    """The fields both schemas have, with the same kind: analyses.fields() entries of A, with the values of both and the
+    keys that both have. And the names of the others (not compared): (fields, others)."""
+    fa, fb = ({(x["name"], x["kind"]): x for x in qa.fields(con, *side(con, name))} for name in (a, b))
+
+    def both(x, y):
+        values = {"values": list(dict.fromkeys([*x["values"], *y["values"]]))} if x.get("values") and y.get("values") else {}
+        return {**x, **values, **({"keys": [k for k in x["keys"] if k in y["keys"]]} if x["kind"] == "stances" else {})}
+    shared = [both(x, fb[k]) for k, x in fa.items() if k in fb and x["kind"] in KINDS]
     others = sorted({k[0] for k in set(fa) ^ set(fb)} | {k[0] for k, x in fa.items() if x["kind"] not in KINDS})
     return shared, others
 
@@ -185,15 +192,16 @@ def summary(con, f, a, b, item_type="answer", engine=None):
 # ---- Cost per item ---------------------------------------------------------------------------------------------------
 
 def cost(con, analyses, item_type="answer"):
-    """Per analysis, its current version's done jobs of this item type (all of them, not only the window's): analysis,
+    """Per analysis (side()), its version's done jobs of this item type (all of them, not only the window's): analysis,
     model (the most used), items, input and output tokens per item (median and mean), retried (share of jobs needing
     more than one attempt), usd_per_item and usd_per_100 (None when a model's price is unknown)."""
     rows = []
     for name in analyses:
+        analysis, version = side(con, name)
         jobs = frame(con, "SELECT j.model, j.attempts, j.input_tokens, j.output_tokens FROM jobs j "
                           "JOIN marks m ON j.item_key = CAST(m.id AS TEXT) WHERE m.analysis = ? AND j.task = ? "
                           "AND j.version = ? AND j.status = 'done'",
-                     (name, marks.TASKS[item_type], _current(con, name)))
+                     (analysis, marks.TASKS[item_type], version))
         if jobs.empty:
             rows.append({"analysis": name, "model": None, "items": 0})
             continue

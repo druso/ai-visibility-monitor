@@ -2,6 +2,7 @@
 before saving, brand candidates from the LLM analyses, the most used unlabelled domains, the change log. Writes go
 through storage/config_tables.py. No Streamlit."""
 import dataclasses
+import difflib
 import json
 import re
 from collections import Counter, defaultdict
@@ -216,15 +217,24 @@ def switched_on(con, analysis):
     return {r[0] for r in con.execute("SELECT prompt_id FROM prompt_analyses WHERE analysis = ?", (analysis,))}
 
 
-def analysis_parts(con, name):
-    """The current version of an analysis as editable text: version, config (YAML), prompt, schema (JSON)."""
-    row = con.execute("SELECT version, config, prompt, schema FROM current_analyses WHERE name = ?",
-                      (name,)).fetchone()
+def analysis_parts(con, name, version=None):
+    """A version of an analysis (default: the current one) as editable text: version, config (YAML), prompt, schema
+    (JSON)."""
+    row = con.execute("SELECT version, config, prompt, schema FROM " + ("analyses WHERE name = ? AND version = ?" if version
+                      else "current_analyses WHERE name = ?"), (name, version) if version else (name,)).fetchone()
     if not row:
         return None
     return {"version": row["version"],
             "config": yaml.safe_dump(json.loads(row["config"]), sort_keys=False, allow_unicode=True, width=120),
             "prompt": row["prompt"], "schema": json.dumps(json.loads(row["schema"]), ensure_ascii=False, indent=2)}
+
+
+def version_differences(con, name, version, other):
+    """What differs from a version to another, as a unified diff of the settings, the prompt and the schema; "" when only
+    the version's name does."""
+    then, now = (analysis_parts(con, name, v) for v in (version, other))
+    return "\n".join(line for part in ("config", "prompt", "schema") for line in difflib.unified_diff(
+        then[part].splitlines(), now[part].splitlines(), f"{part} of {version}", f"{part} of {other}", lineterm="", n=1))
 
 
 def annotations(con):
@@ -239,3 +249,70 @@ def changes(con, limit=200, table=None):
         sql += " WHERE table_name = ?"
         params.append(table)
     return frame(con, sql + " ORDER BY id DESC LIMIT ?", [*params, limit])
+
+
+# ---- The change log by section -----------------------------------------------------------------------------------------
+
+# The sections of the configuration as people name them, and what each holds: tables, and keys of the settings table (one
+# that ends in "." begins the key of an analysis's own). WORK: what was asked to run again, no configuration.
+WORK = "work"
+SECTIONS = {
+    "brands": (("brands", "false_matches"), ("perspective",)),
+    "prompts": (("prompts", "prompt_analyses"), ()),
+    "sites": (("domain_labels", "domain_types"), (config_tables.TYPE_ORDER, "page_words")),
+    "analyses": (("analyses", "eval_cases"), ("main_analysis", "report.", "explain.", "eval.")),
+    "actions": ((), ("actions",)),
+    "schedule": ((), ("schedule", "scheduler")),
+    "notes": (("annotations",), ()),
+}
+
+
+def section_of(table, key):
+    """The section a row of the change log belongs to."""
+    if table == "settings":
+        key = key.split(".")[0] + "." if "." in key else key
+        return next((s for s, (_, keys) in SECTIONS.items() if key in keys), "settings")
+    return next((s for s, (tables, _) in SECTIONS.items() if table in tables), WORK)
+
+
+def history(con, section=None, item=None, editor=None, since=None):
+    """The change log, latest first, without what changed: id, at, editor, section, table, item: what it is about, as
+    people name it. item: a brand, site, analysis, setting or prompt number; since: a day (YYYY-MM-DD)."""
+    prompts_ = {str(r[0]): (str(r[1]), r[2]) for r in con.execute("SELECT id, number, text FROM prompts")}
+    out = []
+    for r in con.execute("SELECT id, at, editor, table_name, key FROM config_changes ORDER BY id DESC"):
+        table, key = r["table_name"], r["key"]
+        said, names = key, {key, *key.split(":"), *key.split("/"), key.split(".", 1)[-1] if table == "settings" else key}
+        if table in ("prompts", "prompt_analyses"):
+            id_, _, analysis = key.partition(":")
+            number, text = prompts_.get(id_, (f"id {id_}", "deleted"))
+            said, names = f"{number}: {text}" + (f" · {analysis}" if analysis else ""), {number, analysis}
+        if (not section or section_of(table, key) == section) and (not editor or r["editor"].lower() == editor.lower()) \
+                and (not since or r["at"] >= since) and (not item or item.lower() in {n.lower() for n in names}):
+            out.append({"id": r["id"], "at": r["at"], "editor": r["editor"], "section": section_of(table, key),
+                        "table": table, "item": said})
+    return out
+
+
+def before_and_after(con, ids):
+    """{id of a change: (before, after)} as values; None: it wasn't there, or was deleted."""
+    marks_ = ",".join("?" * len(ids)) or "NULL"
+    return {r["id"]: tuple(json.loads(v) if v else None for v in (r["old"], r["new"])) for r in con.execute(
+        f"SELECT id, old, new FROM config_changes WHERE id IN ({marks_})", list(ids))}
+
+
+def last_changes(con, table):
+    """{key: "2026-12-24 by <editor>"} of the rows of a table that were changed since the log began."""
+    return {r["key"]: f"{r['at'][:10]} by {r['editor']}" for r in con.execute(
+        "SELECT key, at, editor FROM config_changes WHERE table_name = ? ORDER BY id", (table,))}
+
+
+def scores(con):
+    """Each current analysis with the version its test scores were measured on: {analysis: {version, tested_version, date,
+    cases, up_to_date}}; tested_version None: no scores."""
+    out = {}
+    for name, version in con.execute("SELECT name, version FROM current_analyses ORDER BY name").fetchall():
+        s = config_tables.setting(con, f"eval.{name}") or {}
+        out[name] = {"version": version, "tested_version": s.get("version"), "date": s.get("date"), "cases": s.get("cases"),
+                     "up_to_date": s.get("version") == version}
+    return out
