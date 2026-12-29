@@ -6,6 +6,7 @@ import re
 import sys
 import threading
 from collections import Counter
+from dataclasses import replace
 
 import builders
 import pytest
@@ -317,7 +318,7 @@ def test_a_site_and_a_question_keep_the_side_of_the_day(con):
     new = ask(con, builders.collection(con, "2026-11-04"), "Yes.", ("rosewoodgardens.com/a",))
     assert dict(con.execute("SELECT answer_id, owner FROM source_details").fetchall()) == {old: "competitor", new: "ours"}
     assert list(basis.answers(con, F)["answer_id"]) == [old]
-    assert list(basis.answers(con, F, branded=1)["answer_id"]) == [new]
+    assert list(basis.answers(con, replace(F, branded=1))["answer_id"]) == [new]
 
 
 def test_a_site_that_changed_sides_is_ours_from_its_own_perspective(con):
@@ -553,9 +554,9 @@ def test_a_prompt_that_becomes_branded_moves_no_figure_until_a_redo(con):
     assert qans.prompts(con, F).set_index("number").loc[1, "branded"] == 1            # what is shown without an answer
     assert (visible(con, ROSE), qans.prompt_grid(con, F)["branded"].tolist()) == figures[:2] == ((1, 1), [0])
     own = basis.with_perspective(con, F, "Foo Garden")
-    assert len(basis.answers(con, own)) == 1 and len(basis.answers(con, own, branded=1)) == 0
+    assert len(basis.answers(con, own)) == 1 and len(basis.answers(con, replace(own, branded=1))) == 0
     builders.light_again(con)
-    assert visible(con, ROSE) is None and len(basis.answers(con, own, branded=1)) == 1
+    assert visible(con, ROSE) is None and len(basis.answers(con, replace(own, branded=1))) == 1
 
 
 def test_a_window_counts_the_versions_of_its_citations_and_their_texts(con):

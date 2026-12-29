@@ -94,7 +94,7 @@ def test_the_examples_count_the_role_asked_for(db_):
 
 
 def test_the_page_analyses_are_of_cited_pages(db_):
-    sql, params = analyses.items_sql(F, "orchard_hall", "page", None, 0)
+    sql, params = analyses.items_sql(F, "orchard_hall", "page")
     assert [r["item_id"] for r in db_.con.execute(sql, params).fetchall()] == [db_.versions[CITED]]
     assert analyses.page_coverage(db_.con, F, "orchard_hall") == {
         "needed": 1, "analysed": 1, "states": {"done": 1}, "declined_on": {}, "other_version": 0, "out_of_step": 0}

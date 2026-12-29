@@ -37,6 +37,7 @@ TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_test .venv/bin/p
   assistant), plus `test_schema.py` (what a start does at each schema version), `test_transactions.py` (a whole tick,
   below) and `test_postgres.py` (the schema applied twice, next to a held table and by four processes at once, claims
   that skip locked rows, the advisory lock, SQLite → Postgres → SQLite copies with every table and row).
+- `test_ask.py` runs on SQLite and has one test that asks a set of questions on both databases and compares the answers.
 - To run another test module on both databases, give its database fixture `params=DATABASES` and open the connection
   with `conftest.database(request.param, path)`.
 

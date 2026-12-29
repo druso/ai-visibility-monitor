@@ -21,9 +21,9 @@ from storage import schedule
 ANSWER_COLS = ["answer_id", "collected_on", "week", "engine", "number", "prompt"]
 
 
-def _answers(con, f, branded=0):
+def _answers(con, f):
     """The base set's answers with their prompt; `collected_on` as lists show it (schedule.shown())."""
-    ans = basis.answers(con, f, branded=branded)
+    ans = basis.answers(con, f)
     ans["collected_on"] = ans["due_at"].map(schedule.shown(con))
     prompts = frame(con, "SELECT id AS prompt_id, text AS prompt FROM prompts")
     return ans.merge(prompts, on="prompt_id")
@@ -34,11 +34,11 @@ def _answers(con, f, branded=0):
 BRAND_CONDITIONS = {"named": "names it", "first": "names it first", "not_named": "doesn't name it"}
 
 
-def brand_answers(con, f, brand, condition="named", branded=0):
+def brand_answers(con, f, brand, condition="named"):
     """Answers (answered, of the base set) meeting the condition for a brand (or basis.US): the answer columns, the
     brands in order of first mention, the brand's position, and the text around its first match (both empty
     when it isn't named)."""
-    ans, h = _answers(con, f, branded), basis.hits(con, f, branded)
+    ans, h = _answers(con, f), basis.hits(con, f)
     hb = h[h["brand"] == brand]
     pos = hb.groupby("answer_id")["first_pos"].min()
     out = ans[metrics.meets(ans, h, brand, condition)].copy()
@@ -59,11 +59,11 @@ def brand_answers(con, f, brand, condition="named", branded=0):
 
 # ---- LLM fields -----------------------------------------------------------------------------------------------------
 
-def field_items(con, f, analysis, record, field, value, quote=None, item_type="answer", branded=0):
+def field_items(con, f, analysis, record, field, value, quote=None, item_type="answer"):
     """Items (with an output that counts, in the window) where `record`/`field` has `value`, with the quote at `quote`
     (the same entry: same position in a list of objects). Answers: the answer columns; pages: page_id, url, domain,
     title. One row per item and quote."""
-    sql, params = qa.items_sql(f, analysis, item_type, None, branded)
+    sql, params = qa.items_sql(f, analysis, item_type)
     rows = frame(con, f"SELECT i.item_id, af.position, af.field, af.value FROM ({sql}) i "
                       "JOIN analysis_fields af ON af.output_id = i.output_id WHERE af.record = ?", [*params, record])
     hit = rows[(rows["field"] == field) & (rows["value"] == value)][["item_id", "position"]].drop_duplicates()
@@ -78,7 +78,7 @@ def field_items(con, f, analysis, record, field, value, quote=None, item_type="a
         return pd.DataFrame(columns=[*cols, "item_id", "quote"])
     ids = sorted({int(i) for i in hit["item_id"]})
     if item_type == "answer":
-        info = _answers(con, f, branded)[ANSWER_COLS]
+        info = _answers(con, f)[ANSWER_COLS]
         out = hit.merge(info, left_on="item_id", right_on="answer_id")
         return out[[*ANSWER_COLS, "item_id", "quote"]].sort_values(["collected_on", "engine", "number"],
                                                                  ascending=[False, True, True], ignore_index=True)

@@ -7,6 +7,7 @@ import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -528,7 +529,7 @@ def test_lists_show_the_time_when_the_rhythm_is_under_a_day(shown, every, times)
                 (ids[18], config_tables.OWN_KINDS[0]))
     assert answers.prompt_grid(con, F)["branded"].tolist() == [1]                        # as the latest one was asked
     assert [s["collected_on"] for s in sources.page(con, F, shown.page)["context"]["sources"]] == times[::-1]
-    assert basis.answers(con, F, None)["collected_on"].tolist() == ["2026-11-02"] * 2   # what figures group by
+    assert basis.answers(con, replace(F, branded=None))["collected_on"].tolist() == ["2026-11-02"] * 2   # what figures group by
 
 
 def test_a_site_is_as_the_latest_answer_of_the_day_had_it(shown):

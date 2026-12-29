@@ -51,7 +51,7 @@ def false_matches(con, f):
     """Per brand, the window's answered answers our text search found it in (all prompts), how many an LLM analysis
     flagged as a false match (an alert) and how many were confirmed by hand (only those change the figures: they are in
     no mention): brand, kind (today's), found, flagged, confirmed, rate (flagged of found)."""
-    sql, params = basis.base_sql(f, None)
+    sql, params = basis.base_sql(basis.every_prompt(f))
     found = frame(con, "SELECT b.name AS brand, b.kind, m.answer_id, 0 AS confirmed FROM mentions m "
                        f"JOIN brands b ON b.id = m.brand_id WHERE m.answer_id IN (SELECT answer_id FROM ({sql}) x) "
                        "UNION ALL SELECT b.name, b.kind, a.answer_id, 1 FROM false_matches c "
@@ -73,7 +73,7 @@ def false_match_flags(con, f):
     with, with the flagged brand and whether it is confirmed: item_type, item_id, item (engine #prompt, or the page
     URL), brand (its name today), analysis, confirmed, by. The main analysis's flags only
     (basis.false_match_source())."""
-    sql, params = basis.base_sql(f, None)
+    sql, params = basis.base_sql(basis.every_prompt(f))
     source = basis.false_match_source(con)
     cols = ["item_type", "item_id", "item", "brand", "analysis", "confirmed", "by"]
     if not source:
@@ -114,7 +114,7 @@ def answers_by_engine(con, f):
     done = df[df["outcome"] == "answered"]
     told = ~done["not_told"].fillna("").str.contains('"cited"')
     out["no source"] = done[told & (done["n_cited"].fillna(0) == 0)].groupby("engine").size()
-    named = done["answer_id"].isin(basis.hits(con, f, None)["answer_id"])
+    named = done["answer_id"].isin(basis.hits(con, basis.every_prompt(f))["answer_id"])
     out["no tracked brand"] = done[~named].groupby("engine").size()
     out["under 40 words"] = done[done["words"].fillna(0) < 40].groupby("engine").size()
     return out.fillna(0).astype(int).reset_index()
@@ -123,7 +123,7 @@ def answers_by_engine(con, f):
 def page_quotes(con, f):
     """Per engine, the quotes the engine gives from a cited page (Gemini, AI Mode) checked against the page version the
     citation was read with, and how many were found on it: engine, quotes, checked, found, rate."""
-    sql, params = basis.base_sql(f, None)
+    sql, params = basis.base_sql(basis.every_prompt(f))
     df = frame(con, "SELECT b.engine, q.id, k.found FROM quotes q "
                     "JOIN sources s ON s.id = q.source_id JOIN (" + sql + ") b ON b.answer_id = s.answer_id "
                     "JOIN source_light l ON l.source_id = s.id LEFT JOIN quote_checks k ON k.quote_id = q.id "

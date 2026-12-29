@@ -17,7 +17,7 @@ OWNED = {"official": "untracked brand site", "reseller": "reseller"}   # a role'
 def _sources(con, f, roles=("cited",)):
     """Source rows of the window's answers, the latest answer's first: source_details joined with the base set, with the
     page each resolves to (`main_id`: itself, or an alias's target)."""
-    sql, params = basis.base_sql(f, 0)
+    sql, params = basis.base_sql(f)
     s = frame(con, "SELECT d.answer_id, d.engine, d.domain, d.domain_role, d.domain_brand, d.type_group, d.owner, "
                    "d.age_days, COALESCE(p.alias_of, p.id) AS main_id FROM source_details d "
                    f"JOIN ({sql}) b ON b.answer_id = d.answer_id JOIN pages p ON p.id = d.page_id "
@@ -43,7 +43,7 @@ def mix(con, f, roles=("cited",)):
 def fetched(con, f):
     """{'pages': pages cited in the window, each under its main address, 'fetched': of them with a text that a citation
     of the window was read with}."""
-    sql, params = basis.base_sql(f, 0)
+    sql, params = basis.base_sql(f)
     row = con.execute(
         "SELECT COUNT(DISTINCT t.id), COUNT(DISTINCT CASE WHEN l.text_id IS NOT NULL THEN t.id END) "
         "FROM sources s JOIN source_light l ON l.source_id = s.id "

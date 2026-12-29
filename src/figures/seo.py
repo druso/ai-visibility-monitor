@@ -13,12 +13,12 @@ ENGINE = "google_ai_overview"
 
 
 def searches(con, f, top=None):
-    """One row per Google search (AI Overview engine, shown or not) in the window, all prompts:
+    """One row per Google search (AI Overview engine, shown or not; none when the filters' engines are ()) in the window:
     answer_id, collected_on, prompt_id, number, has_answer, best_rank (our best organic rank, None = not in the results),
     in_top (ranked in the top N), cited (the AI Overview cites one of our sites)."""
     top = top or config_tables.actions_settings(con)["organic_top"]
-    f = replace(f, engines=(ENGINE,))
-    base, params = basis.base_sql(f, None, answered=False)
+    f = replace(f, engines=() if f.engines == () else (ENGINE,))
+    base, params = basis.base_sql(f, answered=False)
     df = frame(con, f"SELECT answer_id, collected_on, prompt_id, number, branded, has_answer FROM ({base}) b", params)
     organic = basis.with_owner(f, frame(
         con, f"SELECT o.answer_id, o.rank, {basis.SITE} FROM organic_results o LEFT JOIN answer_sites w "
@@ -39,9 +39,9 @@ QUADRANTS = {(True, True): "ranks and cited", (True, False): "ranks, not cited",
 
 
 def quadrants(con, f, top=None):
-    """Per prompt, searches in each quadrant (organic top N × cited in the AI Overview), AI Overviews shown, and
+    """Per prompt (all of them), searches in each quadrant (organic top N × cited in the AI Overview), AI Overviews shown, and
     searches: number, prompt_id, quadrant, searches. A search without an AI Overview counts as not cited."""
-    df = searches(con, f, top)
+    df = searches(con, basis.every_prompt(f), top)
     if df.empty:
         return pd.DataFrame(columns=["number", "prompt_id", "quadrant", "searches"])
     df["quadrant"] = [QUADRANTS[(t, c)] for t, c in zip(df["in_top"], df["cited"])]
