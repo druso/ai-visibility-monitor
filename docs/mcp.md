@@ -95,8 +95,8 @@ collection, by default), `engines`, `groups`, `prompts` (by number), `brand` (an
 - **Figures** come as `k` of `n` with a 95% interval (none on share of voice and citation share). `change` says in words
   whether the difference from the window before is significant; `significant_changes` lists those that are.
 - **`notes`** are sentences to say with the figures: few answers, prompts that name us, the prompts that ask to compare us
-  with a competitor and are in no figure of the others, a set-up that changed between the
-  two windows (which prompts and engines weren't in every collection; it doesn't say how much of a change comes from it:
+  with a competitor (no figure of the others has them), a set-up that changed between the two windows (which prompts and
+  engines weren't in every collection; not how much of a change comes from it:
   [development.md](development.md#dashboard)).
 - **Prompts that name us** and the others are never pooled in a figure: `branded` chooses. The lists of answers and pages
   read both by default, and say which each prompt is.
