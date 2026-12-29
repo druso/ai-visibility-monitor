@@ -4,10 +4,10 @@ Tracks how AI assistants (ChatGPT, Gemini, Google AI Overviews, Google AI Mode) 
 competitors.
 
 On a schedule (weekly by default) it asks each engine a fixed set of prompts through a scraping service, stores every
-answer with its sources and Google's organic results, and measures whether your brand is named, how early, next to
-which competitors, and which websites are cited. It fetches the cited pages and runs LLM analyses, which you define,
-on the answers and pages to see what they say about you. A Streamlit dashboard shows the results, ranks what to do
-next and runs the pipeline; a read-only MCP server lets Claude Code answer questions on the same figures. How it
+answer with its sources and Google's organic results, and measures whether your brand is named, how early, next to which
+competitors, and which websites are cited. It fetches the cited pages and runs LLM analyses, which you define, on the
+answers and pages to see what they say about you. A Streamlit dashboard shows the results, ranks what to do next and
+runs the pipeline; a read-only MCP server lets Claude and other assistants answer questions on the same figures. How it
 works: [overview.md](docs/overview.md).
 
 ## Engines and providers
@@ -117,7 +117,7 @@ tick, spending, deploy checks, logs and backups, with Railway as a worked exampl
 | [development.md](docs/development.md) | Code layout, conventions and the rules each package relies on |
 | [testing.md](docs/testing.md) | Tests on SQLite and Postgres, release checks, brand neutrality, CI, pinned dependencies |
 | [mcp.md](docs/mcp.md) | The read-only MCP server: using it, running it, its database roles |
-| [accounts.md](docs/accounts.md) | People and their roles, signing in, the Google client, the first admin, what is stored |
+| [accounts.md](docs/accounts.md) | People and their roles, signing in, connected assistants, the Google client, the first admin, what is stored |
 | [templates/analysis/README.md](templates/analysis/README.md) | How to write an LLM analysis |
 
 ## Licence
