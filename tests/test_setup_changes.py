@@ -1,4 +1,4 @@
-"""What we changed ourselves between two compared windows (metrics.setup_changes(), definitions.setup_text()): which
+"""What we changed ourselves between two compared windows (windows.setup_changes(), definitions.setup_text()): which
 collections count, which prompts and engines are reported, the sentence, the Overview page and the MCP server's get_metric.
 Run with: .venv/bin/pytest"""
 import json
@@ -9,14 +9,13 @@ import streamlit as st
 from conftest import DATABASES, database
 
 from analysis import light
-from dashboard import definitions
-from dashboard.queries import metrics as m
+from figures import basis, definitions, metrics, windows
 from mcpserver import tools
 from storage import config_tables, db
 from tasks import analyse
 
 # Windows of 2 weeks: previous 2026-10-12 .. 2026-10-25, current 2026-10-26 .. 2026-11-08; one collection a week.
-F = m.Filters("oxylabs", "2026-11-08", 2)
+F = basis.Filters("oxylabs", "2026-11-08", 2)
 DATES = ["2026-10-13", "2026-10-20", "2026-10-27", "2026-11-03"]
 ENGINES = ("chatgpt", "gemini")
 STEADY = (1, 2, 7)      # prompts asked in every collection: two non-branded, one naming Orchard Hall
@@ -60,7 +59,7 @@ def fail(con, collection, where="1 = 1"):
 
 
 def changes(con, key="visibility", f=F):
-    return m.setup_changes(con, f, key, "orchard_hall" if key == "headline_rate" else None)
+    return windows.setup_changes(con, f, key, "orchard_hall" if key == "headline_rate" else None)
 
 
 def only_prompts(total, **counts):
@@ -73,14 +72,14 @@ def test_a_prompt_added_midway_is_reported_with_its_collections(con):
     for date, prompts in zip(DATES, (STEADY, STEADY, STEADY, (*STEADY, 3))):
         collect(con, date, prompts)
     assert changes(con) == only_prompts(4, p3=1)
-    for key in m.METRICS:
+    for key in metrics.METRICS:
         assert changes(con, key) == only_prompts(4, p3=1), key
 
 
 def test_nothing_is_said_when_everything_was_in_every_collection(con):
     for date in DATES:
         collect(con, date)
-    assert [changes(con, key) for key in m.METRICS] == [None] * len(m.METRICS)
+    assert [changes(con, key) for key in metrics.METRICS] == [None] * len(metrics.METRICS)
 
 
 def test_a_failed_answer_is_no_change_and_an_engine_that_failed_for_a_collection_is(con):
@@ -92,7 +91,7 @@ def test_a_failed_answer_is_no_change_and_an_engine_that_failed_for_a_collection
     assert changes(con) is None                             # prompt 1 was asked, and prompt 2 brought Gemini back
     fail(con, last, "engine = 'gemini'")
     assert changes(con) == {"collections": 4, "prompts": [], "engines": [{"engine": "gemini", "collections": 3}]}
-    assert changes(con, f=m.Filters("oxylabs", F.end, 2, engines=("chatgpt",))) is None     # not among the chosen
+    assert changes(con, f=basis.Filters("oxylabs", F.end, 2, engines=("chatgpt",))) is None     # not among the chosen
     fail(con, last)
     assert changes(con) is None                             # nothing came back: the collection doesn't count
 
@@ -103,7 +102,7 @@ def test_a_prompt_switched_off_is_a_change_and_one_out_of_the_groups_is_not(con)
         collect(con, date, prompts)
     con.execute("UPDATE prompts SET active = 0 WHERE number = 3")
     assert changes(con) == only_prompts(4, p3=2, p5=1)
-    assert changes(con, f=m.Filters("oxylabs", F.end, 2, groups=("A",))) == only_prompts(4, p3=2)   # 5 is in group B
+    assert changes(con, f=basis.Filters("oxylabs", F.end, 2, groups=("A",))) == only_prompts(4, p3=2)   # 5 is in group B
 
 
 # ---- Which collections ------------------------------------------------------------------------------------------------------
@@ -150,7 +149,7 @@ def test_a_window_without_a_counted_collection_has_nothing_to_compare(con):
     assert changes(con) is None
     con.execute("UPDATE collections SET ended_at = ? WHERE id = ?", (DATES[0], first))
     assert changes(con) == only_prompts(3, p3=1)
-    assert changes(con, f=m.Filters("oxylabs", "2026-11-22", 2)) is None                    # none in the current one
+    assert changes(con, f=basis.Filters("oxylabs", "2026-11-22", 2)) is None                    # none in the current one
 
 
 # ---- The base set is the metric's own --------------------------------------------------------------------------------
@@ -160,7 +159,7 @@ def test_a_new_branded_prompt_shows_where_branded_prompts_count(con):
         collect(con, date, prompts)
     new = only_prompts(4, p11=1)
     assert changes(con, "ai_answer_rate") == new and changes(con) is None
-    hall, gate = m.with_perspective(con, F, HALL), m.with_perspective(con, F, GATE)
+    hall, gate = basis.with_perspective(con, F, HALL), basis.with_perspective(con, F, GATE)
     assert changes(con, f=hall) == new                      # it doesn't name Orchard Hall
     assert changes(con, f=gate) is None and changes(con, "ai_answer_rate", gate) == new
 
@@ -170,7 +169,7 @@ def test_an_analysis_switched_on_midway_shows_for_the_headline_only(con):
         collect(con, date)
     switched_on(con, DATES[2], 2)                           # the collection of that day included
     assert changes(con, "headline_rate") == only_prompts(4, p2=2)
-    assert [k for k in m.METRICS if changes(con, k)] == ["headline_rate"]
+    assert [k for k in metrics.METRICS if changes(con, k)] == ["headline_rate"]
     switched_on(con, DATES[2])
     assert changes(con, "headline_rate") is None            # nothing analysed in the previous window: no comparison
 
@@ -232,11 +231,11 @@ def lines(tmp_path, monkeypatch, perspective=None):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
 
     def page(perspective):
-        from dashboard.queries import metrics as m
+        from figures import basis
         from dashboard.views import overview
         from storage import db
         con = db.connect_readonly()
-        f = m.with_perspective(con, m.Filters("oxylabs", "2026-11-08", 2), perspective)
+        f = basis.with_perspective(con, basis.Filters("oxylabs", "2026-11-08", 2), perspective)
         con.close()
         overview.render(f)
     st.cache_data.clear()
@@ -267,7 +266,7 @@ def test_the_overview_says_it_under_the_tiles_and_the_table(con, tmp_path, monke
     ask(8)                                                                     # names Orchard Hall
     switched_on(con, DATES[2], 2)
     con.commit()
-    label = m.report(con, config_tables.main_analysis(con))["headline"]["label"]
+    label = metrics.report(con, config_tables.main_analysis(con))["headline"]["label"]
     assert lines(tmp_path, monkeypatch) == [
         everywhere, f"{label}: " + definitions.setup_text(changes(con, "headline_rate"), "headline_rate"),
         "AI answer rate: " + definitions.setup_text(changes(con, "ai_answer_rate"), "ai_answer_rate"), everywhere]

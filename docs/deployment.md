@@ -195,7 +195,7 @@ doesn't set (never committed;
 the last one is still going, so a long tick delays the next instead of overlapping it.
 
 **Start and pause.** The pipeline is off until started on the dashboard's **Pipeline** page (setting `scheduler`).
-Start is allowed once the required checks pass (`dashboard/queries/ops.py`, `checks()`): the dashboard reaches the
+Start is allowed once the required checks pass (`operations/status.py`, `checks()`): the dashboard reaches the
 database, it is Postgres, there are brands and active prompts, a tick heartbeat came in the last 2 hours from a service
 on the same database, and that service has the key of at least one collecting provider and, if an LLM analysis is
 switched on for an active prompt, the Azure settings. The other checks only warn: no domain is labelled (no site counts

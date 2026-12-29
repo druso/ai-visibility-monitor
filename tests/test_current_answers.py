@@ -9,13 +9,14 @@ from chatgpt_reply import Cite, reply
 from analysis import light
 from collection import reading
 from conftest import DATABASES, database
-from dashboard.queries import answers, evidence, metrics, quality, seo, sources
 from extraction import parsers
+from figures import answers, basis, evidence, metrics, seo, sources, windows
+from operations import quality
 from storage import db, health
 from test_collection import SERP
 from test_extract import BASE, gemini
 
-F = metrics.Filters("oxylabs", "2026-11-15", 2)
+F = basis.Filters("oxylabs", "2026-11-15", 2)
 GUIDE = "https://guide.example/orchard"
 CHATGPT = reply([["The Orchard Hall is lovely.", Cite(GUIDE)]], [(GUIDE, "text")])
 
@@ -45,15 +46,14 @@ def figures(con):
     """What every page with figures reads, but the answers' ids, which a replay changes."""
     out = {f"{key} by {by}": fn(con, F, by=by) for key, fn in metrics.METRICS.items() if key != "headline_rate"
            for by in ((), ("engine",), ("week",))}
-    out |= {f"{key} trend": metrics.trend(fn, con, F) for key, fn in metrics.METRICS.items() if key != "headline_rate"}
-    out |= {f"{key} compared": metrics.compare(fn, con, F) for key, fn in metrics.METRICS.items() if key != "headline_rate"}
+    out |= {f"{key} trend": windows.trend(fn, con, F) for key, fn in metrics.METRICS.items() if key != "headline_rate"}
+    out |= {f"{key} compared": windows.compare(fn, con, F) for key, fn in metrics.METRICS.items() if key != "headline_rate"}
     out |= {"sources": sources.top_domains(con, F), "pages": sources.top_pages(con, F), "mix": sources.mix(con, F),
-            "gaps": sources.gap_matrix(con, F), "searches": seo.searches(con, F), "naming us": seo.naming_us(con, F),
+            "gaps": sources.gap_matrix(con, F), "searches": seo.searches(con, F),
             "engines": quality.answers_by_engine(con, F), "grid": answers.prompt_grid(con, F),
-            "found": answers.search(con, F, "Orchard Hall"), "answers": metrics.answers(con, F, branded=None),
+            "found": answers.search(con, F, "Orchard Hall"), "answers": basis.answers(con, F, branded=None),
             "examples": evidence.brand_answers(con, F, "Orchard Hall"),
-            "candidates": quality.candidates_by_week(con, F),
-            "week": metrics.latest_week(con, "oxylabs"), "health": pd.DataFrame(health.history(con))}
+            "week": windows.latest_week(con, "oxylabs"), "health": pd.DataFrame(health.history(con))}
     return {k: _comparable(v) for k, v in out.items()}
 
 

@@ -811,7 +811,7 @@ def test_a_new_reading_equal_to_another_text_of_the_page_is_that_one(scon):
 
 
 def test_thin_pages_are_listed_for_the_pipeline_page(scon):
-    from dashboard.queries import ops
+    from operations import status as ops
     stored_with_old_reading(scon)
     thin = ops.thin_pages(scon)
     assert list(thin["url"]) == [SHOP_URL] and thin["words"][0] == 13 and thin["answers"][0] == 1

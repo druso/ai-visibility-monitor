@@ -1,5 +1,5 @@
 """Statistics for the dashboard's figures: rates with 95% Wilson intervals, the windows they are read over, and the
-change test between two windows. Pure functions, no database, no Streamlit (definitions: dashboard/definitions.py).
+change test between two windows. Pure functions, no database, no Streamlit (definitions: figures/definitions.py).
 
 A week is the ISO week (Monday to Sunday) of current_answers.collected_on. A window is `weeks` whole weeks ending with the week of
 its end date; the previous window is as long, just before.

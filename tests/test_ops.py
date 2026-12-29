@@ -1,5 +1,5 @@
 """Operations: run logs in the database (storage/logs.py), the scheduler switch and the tick's heartbeat (tick.py),
-the readiness checks of the Pipeline page (dashboard/queries/ops.py), the export's logs and batches. On a temporary
+the readiness checks of the Pipeline page (operations/status.py), the export's logs and batches. On a temporary
 SQLite database."""
 import gzip
 import io
@@ -14,7 +14,7 @@ import builders
 import pytest
 
 import config
-from dashboard.queries import ops
+from operations import status as ops
 from storage import config_tables, db, export, logs
 
 sys.path.insert(0, str(config.ROOT / "src"))

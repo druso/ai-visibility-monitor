@@ -24,9 +24,9 @@ import tasks  # noqa: F401  (registers the queue tasks)
 import tick
 from collection import reading, redirects, replies
 from connectors import azure_openai
-from dashboard.queries import configuration, sources
-from dashboard.queries import metrics as m
 from extraction import parsers
+from figures import basis, metrics, sources
+from operations import setup as configuration
 from scraping import extract
 from storage import config_tables as ct
 from storage import export as export_files
@@ -680,7 +680,7 @@ def test_a_replaced_reading_is_not_another_version_of_its_page(con, azure, monke
     scraper.print_versions(con, NEWS)
     out = capsys.readouterr().out
     assert "1 versions of 1 pages" in out and out.count("Version ") == 1 and f"Version {new} (current)" in out
-    f = m.Filters("oxylabs", builders.DATE)
+    f = basis.Filters("oxylabs", builders.DATE)
     assert [v["id"] for v in sources.page_context(con, f, new)["versions"]] == [new]
     assert dict(configuration.brands(con).set_index("name")["pages"])[HALL] == 1
 
@@ -810,10 +810,10 @@ def test_the_captions_say_who_waits_and_who_was_declined(con, azure, monkeypatch
     from dashboard.views import common
     monkeypatch.setattr(common, "naming_text", lambda analysis: "")
     id_, _ = brings_work(con, monkeypatch)
-    f = m.Filters("oxylabs", builders.DATE)
+    f = basis.Filters("oxylabs", builders.DATE)
 
     def caption():
-        return common.coverage_caption("mood", m.coverage(con, f, "mood"))
+        return common.coverage_caption("mood", metrics.coverage(con, f, "mood"))
     assert "2 more wait for an OK on the Pipeline page." in caption()
     redo_requests.decline(con, ED, id_)
     assert f"2 were not analysed: declined on {redo_requests.day(ct.now())}." in caption()

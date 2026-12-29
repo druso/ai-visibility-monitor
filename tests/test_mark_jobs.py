@@ -16,11 +16,11 @@ import config
 import jobqueue
 from analysis import light
 from connectors import azure_openai
-from dashboard.queries import analyses as qa
-from dashboard.queries import metrics as m
-from dashboard.queries import quality
 from dashboard.views import common
+from figures import basis, metrics
+from figures import analyses as qa
 from mcpserver import tools
+from operations import quality
 from storage import alerts, config_tables, false_matches, marks, redo_requests, retries
 from tasks import analyse, llm
 
@@ -483,10 +483,10 @@ def test_the_queue_the_captions_and_the_figures_count_the_same_marks(con, item_t
     con.commit()
     expected = {state: n for n, state in enumerate(STATES, 1)}
     needed = {s: n for s, n in expected.items() if s != "not needed"}
-    f = m.Filters("oxylabs", "2026-11-12")
+    f = basis.Filters("oxylabs", "2026-11-12")
 
     # The captions, on the pages and for the MCP server.
-    cov = m.coverage(con, f, "tone") if item_type == "answer" else qa.page_coverage(con, f, "tone")
+    cov = metrics.coverage(con, f, "tone") if item_type == "answer" else qa.page_coverage(con, f, "tone")
     assert cov["states"] == needed and cov["needed"] == sum(needed.values())
     assert tools.get_analysis(con, analysis="tone", item_type=item_type, end="2026-11-12")["coverage"] == cov
     text = common._progress(cov, "the answer")
@@ -528,7 +528,7 @@ def test_an_analysis_read_in_one_version(con):
     builders.output(con, "orchard_hall", [("", 0, "prominence", 0, "key")], answer_id=a)
     config_tables.save_analysis(con, ED, "orchard_hall", "v2", v1["config"], v1["prompt"] + " ", v1["schema"])
     builders.output(con, "orchard_hall", [("", 0, "prominence", 0, "passing")], answer_id=a, version="v2")
-    f = m.Filters("oxylabs", "2026-11-12")
+    f = basis.Filters("oxylabs", "2026-11-12")
     read = lambda version: [r["value"] for _, r in qa.distribution(   # noqa: E731
         con, f, "orchard_hall", "", "prominence", version=version).iterrows() if r["k"]]
     assert (read(None), read(v1["version"]), read("v2")) == (["passing"], ["key"], ["passing"])

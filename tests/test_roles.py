@@ -8,14 +8,15 @@ import pytest
 
 import config
 from conftest import DATABASES, database
-from dashboard.queries import actions, analyses, configuration, evidence, ops, seo
-from dashboard.queries import metrics as m
-from dashboard.queries import sources as qs
+from figures import actions, analyses, basis, evidence, metrics
+from figures import sources as qs
 from mcpserver import tools
+from operations import setup as configuration
+from operations import status as ops
 from storage import config_tables, db
 from tasks import analyse, fetch_page
 
-F = m.Filters("oxylabs", "2026-11-08", 4)
+F = basis.Filters("oxylabs", "2026-11-08", 4)
 ENGINE = "google_ai_overview"   # so that the same answers count for the search page too
 CITED, LISTED, UNKNOWN, PLAIN = ("cited.example", "listed.example", "unknown.example", "plain.example")
 
@@ -67,7 +68,7 @@ def kn(df):
 
 
 def test_the_brand_supporting_rate_counts_cited_pages(db_):
-    assert kn(m.brand_supporting_citation_rate(db_.con, F)) == (1, 2)   # a, of a and d
+    assert kn(metrics.brand_supporting_citation_rate(db_.con, F)) == (1, 2)   # a, of a and d
 
 
 def test_the_actions_read_cited_pages(db_):
@@ -84,7 +85,7 @@ def test_the_actions_read_cited_pages(db_):
 
 def test_the_examples_count_the_role_asked_for(db_):
     def weekly(*scope, **kw):
-        return kn(evidence.citation_weekly(db_.con, F, *scope, **kw))
+        return kn(metrics.citation_rate(db_.con, F, *scope, **kw))
     assert weekly("supporting") == (1, 2)   # d cites a page that doesn't name us, and lists one that does
     assert weekly("supporting", role="listed") == (3, 3)
     assert weekly("domain", LISTED) == (0, 2) and weekly("page", db_.pages[UNKNOWN]) == (0, 2)
@@ -97,11 +98,6 @@ def test_the_page_analyses_are_of_cited_pages(db_):
     assert [r["item_id"] for r in db_.con.execute(sql, params).fetchall()] == [db_.versions[CITED]]
     assert analyses.page_coverage(db_.con, F, "orchard_hall") == {
         "needed": 1, "analysed": 1, "states": {"done": 1}, "declined_on": {}, "other_version": 0, "out_of_step": 0}
-
-
-def test_the_search_page_compares_with_cited_pages(db_):
-    row = seo.naming_us(db_.con, F).set_index("side").loc["AI Overview cited"]
-    assert (row["results"], row["fetched"], row["naming_us"]) == (2, 1, 1)
 
 
 def test_the_sources_page_counts_the_roles_asked_for(db_):
@@ -154,9 +150,9 @@ def test_an_answer_shows_each_role_under_its_own_label(tmp_path, monkeypatch):
     s = seed(con)
     con.close()
     script = tmp_path / "view.py"
-    script.write_text("import streamlit as st\nfrom dashboard.queries import answers\n"
-                      "from dashboard.queries import metrics as m\nfrom dashboard.views import common, prompts\n"
-                      "f = m.Filters('oxylabs', '2026-11-08')\n"
+    script.write_text("import streamlit as st\nfrom figures import answers\n"
+                      "from figures import basis, metrics, windows\nfrom dashboard.views import common, prompts\n"
+                      "f = basis.Filters('oxylabs', '2026-11-08')\n"
                       "prompts.show_answer(f, common.q(answers.answer, f, st.session_state['id']), 'Answer')\n")
 
     def shown(name):

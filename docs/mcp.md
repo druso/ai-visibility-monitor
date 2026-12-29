@@ -1,7 +1,7 @@
 # Asking an assistant about the data (MCP server)
 
 `geo` is a read-only MCP server that gives an AI assistant, such as Claude Code or Claude on the web, the tracking data:
-12 tools on the dashboard's own queries (`src/mcpserver/`, entry `src/mcp_server.py`), so its figures and definitions
+12 tools on the dashboard's own figures (`src/mcpserver/`, entry `src/mcp_server.py`), so its figures and definitions
 are the dashboard's. The assistant can answer "how visible is our brand on Gemini this month, and is that a change?" and
 show the answers behind it. It can't change anything: no configuration, no collection, no free SQL.
 

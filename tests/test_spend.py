@@ -13,7 +13,7 @@ import tick
 from collection import replies
 from conftest import DATABASES, database
 from connectors import oxylabs
-from dashboard.queries import ops
+from operations import status as ops
 from storage import db, spend
 from tasks import llm
 

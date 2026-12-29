@@ -1,10 +1,9 @@
 """Analysis explorer: any analysis, field by field, rendered from its schema."""
 import streamlit as st
 
-from dashboard import definitions
-from dashboard.queries import analyses as qa
-from dashboard.queries import metrics as m
 from dashboard.views import common as c
+from figures import definitions, metrics
+from figures import analyses as qa
 
 
 def render(f):
@@ -31,7 +30,7 @@ def render(f):
     n = c.q(qa.analysed, f, name, item_type, version=version, branded=branded)
     chosen = f" · {n} with an output of `{version}`" if version else ""
     if item_type == "answer":
-        cov = c.q(m.coverage, f, name, branded=branded)
+        cov = c.q(metrics.coverage, f, name, branded=branded)
         st.caption(f"{f.window.label} · {c.coverage_caption(name, cov, branded)}{chosen}",
                    help=definitions.tooltip("coverage"))
     else:

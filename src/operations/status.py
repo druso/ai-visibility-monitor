@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 
 import config
-from dashboard.queries import frame
+from figures import frame
 from llm import definitions
 from storage import alerts, config_tables, db, health, schedule, spend
 

@@ -28,8 +28,10 @@ ALLOWED = {
     "instance": {"llm", "storage", "analysis", "common", "config"},   # a configuration folder as a whole
     "tasks": {"jobqueue", "llm", "scraping", "analysis", "connectors", "storage", "common", "config"},
     "past": {"collection", "tasks", "analysis", "storage"},    # a request about the past, record by record
-    "dashboard": {"llm", "storage", "common", "config"},   # llm: validate an edited analysis; field kinds
-    "mcpserver": {"dashboard", "accounts", "storage", "config"},   # dashboard: its queries only (test_mcp.py checks)
+    "figures": {"llm", "storage", "common", "config"},     # llm: the kinds of an analysis's fields, its trigger
+    "operations": {"figures", "llm", "storage", "common", "config"},
+    "dashboard": {"figures", "operations", "llm", "storage", "common", "config"},   # llm: validate an edited analysis
+    "mcpserver": {"figures", "operations", "accounts", "storage", "config"},
     "accounts": {"storage", "config"},
     "web": {"accounts", "storage", "config"},
 }
@@ -79,11 +81,10 @@ def test_no_package_module_runs_as_a_script():
     assert not scripts
 
 
-def test_dashboard_reads_never_import_streamlit():
-    """The query layer, the statistics and the definitions are plain Python (notebooks, the MCP server); only
+def test_the_reads_never_import_streamlit():
+    """The figures and the operations reads are plain Python (notebooks, the MCP server); only
     the views and app.py use Streamlit."""
-    pure = [*sorted((SRC / "dashboard" / "queries").rglob("*.py")), SRC / "dashboard" / "stats.py",
-            SRC / "dashboard" / "definitions.py"]
+    pure = [p for package in ("figures", "operations") for p in sorted((SRC / package).rglob("*.py"))]
     bad = []
     for path in pure:
         for node in ast.walk(ast.parse(path.read_text())):
@@ -99,8 +100,8 @@ SQL_NAME = r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE|REFERENCES|ON|EXISTS)\s+{}\b"
 # replies and answers hold what doesn't count too: replies without an answer, answers replaced since, collections under
 # way. Whoever reads them says why here; the rest reads the view current_answers.
 WRITE = {"collection/replies.py", "collection/reading.py", "collection/redirects.py", "extraction/store.py"}
-READ = {"dashboard/queries/ops.py": "the Pipeline page's collections and costs",
-        "dashboard/queries/answers.py": "any answer by its id, a replaced one too",
+READ = {"operations/status.py": "the Pipeline page's collections and costs",
+        "figures/answers.py": "any answer by its id, a replaced one too",
         "analysis/light.py": "the light analysis of an answer as it is stored",
         "storage/false_matches.py": "a confirmation belongs to the reply",
         "storage/marks.py": "what an output was made from, whichever answer counts now",
@@ -125,15 +126,15 @@ def test_only_these_modules_read_replies_and_answers_past_the_view():
 
 # Where the dashboard and the MCP server read a brand's kind or a domain's label of today, and why. A figure takes them
 # from the record: mentions.kind, question_brands.kind, answer_sites.
-OF_TODAY = {"dashboard/queries/configuration.py": "the Configuration page shows the setup as it is",
-            "dashboard/queries/quality.py": "false_matches(): a brand once, with its kind of today",
-            "dashboard/queries/ops.py": "how many labels the database has",
+OF_TODAY = {"operations/setup.py": "the Configuration page shows the setup as it is",
+            "operations/quality.py": "false_matches(): a brand once, with its kind of today",
+            "operations/status.py": "how many labels the database has",
             "dashboard/views/common.py": "one colour per brand"}
 
 
 def test_no_figure_reads_todays_kinds_or_labels():
     today = re.compile(r"\b(?:b|br|brands)\.kind\b|" + SQL_NAME.format("domain_labels"))
-    found = {str(p.relative_to(SRC)) for folder in ("dashboard", "mcpserver") for p in (SRC / folder).rglob("*.py")
+    found = {str(p.relative_to(SRC)) for folder in ("figures", "operations", "dashboard", "mcpserver") for p in (SRC / folder).rglob("*.py")
              if today.search(sql_of(p))}
     assert found == set(OF_TODAY)
 

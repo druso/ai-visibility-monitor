@@ -1,14 +1,13 @@
-"""Methodology: what every figure means and how it is computed (dashboard/definitions.py, the same texts as the
+"""Methodology: what every figure means and how it is computed (figures/definitions.py, the same texts as the
 tooltips), with the current settings from the database."""
 import pandas as pd
 import streamlit as st
 
 import config
-from dashboard import definitions, stats
-from dashboard.queries import analyses as qa
-from dashboard.queries import metrics as m
 from dashboard.views import common as c
 from dashboard.views.actions import rules_off
+from figures import definitions, metrics, stats
+from figures import analyses as qa
 from storage import config_tables, schedule
 
 
@@ -51,7 +50,7 @@ def render(f=None):
 
     st.subheader("LLM analyses and their report settings")
     for name in c.q(qa.analyses)["name"].unique():
-        rep = c.q(m.report, name)
+        rep = c.q(metrics.report, name)
         st.markdown(f"**{name}**: " + (", ".join(f"{k} = `{v}`" for k, v in rep.items()) if rep else
                                        "no report settings"))
 

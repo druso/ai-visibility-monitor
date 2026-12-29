@@ -4,14 +4,13 @@ one or two sentences) and a `full` text (Markdown, for the Methodology page); me
 (numerator, denominator, prompts). setup_text() is the sentence saying that our own set-up changed, for the page and
 the MCP server.
 
-Keys of METRICS match dashboard.queries.metrics.METRICS; keys of RULES match the action rules (step 5). A test checks
+Keys of METRICS match figures.metrics.METRICS; keys of RULES match the action rules (step 5). A test checks
 that every metric and rule has an entry, so a new figure can't ship without its definition.
 """
 from dataclasses import dataclass
 
 import config
-from dashboard import stats
-from dashboard.queries import actions
+from figures import actions, stats
 
 
 @dataclass(frozen=True)
@@ -164,16 +163,6 @@ TERMS = {
         "'Prompts' choice of the Analysis explorer, Examples and Prompts, and `prompts: branded` in the MCP server's "
         "get_analysis and get_examples. The two are never pooled: an answer to a prompt naming us names us by "
         "construction."),
-    "pages_naming_us": Definition(
-        "Pages naming us, organic vs AI Overview",
-        "An organic result is read with the text its page has now, so an earlier week's figure can move when the page "
-        "is fetched again; a cited page with the text it was cited with, which stays.",
-        "Of the organic top results and of the AI Overview's cited pages, how many have a fetched page, and how many "
-        "of those name us (from a perspective: that brand). No answer cites an organic result, so nothing records the "
-        "text it had then: the figure reads the page's current text, for past weeks too. When a page is fetched again, "
-        "because a new collection cites it or by hand, and its text is another, the organic side of every week that "
-        "lists it follows. The cited side reads each citation with the text it was read with, and doesn't move with a "
-        "later fetch. Compare the two sides within one window; don't read a trend from the organic side."),
     "answered": Definition(
         "Answered",
         "A reply that holds an AI answer.",
@@ -303,7 +292,7 @@ def tooltip(key):
     """The short text of a metric or term (for `help=`)."""
     d = METRICS.get(key) or TERMS.get(key) or RULES.get(key)
     if d is None:
-        raise KeyError(f"no definition for {key!r}: add it to dashboard/definitions.py")
+        raise KeyError(f"no definition for {key!r}: add it to figures/definitions.py")
     return d.short
 
 
@@ -311,7 +300,7 @@ MAX_PROMPT_GROUPS = 5   # setup_text(): prompts are grouped by the number of col
 
 
 def setup_text(changes, key):
-    """metrics.setup_changes() of metric `key` as a sentence (Markdown), or None when there is nothing to say."""
+    """windows.setup_changes() of metric `key` as a sentence (Markdown), or None when there is nothing to say."""
     if not changes:
         return None
     total, groups = changes["collections"], {}

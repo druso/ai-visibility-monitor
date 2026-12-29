@@ -3,10 +3,9 @@ strengths, stances). Only analyses sharing a schema can be compared (e.g. a late
 import altair as alt
 import streamlit as st
 
-from dashboard import definitions
-from dashboard.queries import analyses as qa
-from dashboard.queries import metrics as m
 from dashboard.views import common as c
+from figures import definitions, metrics, windows
+from figures import analyses as qa
 
 ITEMS = {"answer": "AI answers", "page": "Cited pages"}
 
@@ -60,7 +59,7 @@ def block(f, analysis, rep, item_type, branded=0):
     base = {"kind": "field", "analysis": analysis, "branded": branded}
     n = c.q(qa.analysed, f, analysis, item_type, branded=branded)
     if item_type == "answer":
-        cov = c.q(m.coverage, f, analysis, branded=branded)
+        cov = c.q(metrics.coverage, f, analysis, branded=branded)
         st.caption(c.coverage_caption(analysis, cov, branded), help=definitions.tooltip("coverage"))
     else:
         st.caption(c.page_coverage_caption(analysis, c.q(qa.page_coverage, f, analysis)),
@@ -73,7 +72,7 @@ def block(f, analysis, rep, item_type, branded=0):
         d = c.q(qa.distribution, f, analysis, "", head["field"], item_type=item_type, branded=branded,
                 values=fields.get(head["field"], {}).get("values"))
         if item_type == "answer":
-            r = c.q(m.headline_rate, f, analysis, branded=branded)
+            r = c.q(metrics.headline_rate, f, analysis, branded=branded)
         else:    # pages: the same share, read off the distribution (analysed pages with the headline value)
             r = d[d["value"] == str(head["value"])]
         if len(r):
@@ -125,14 +124,14 @@ def block(f, analysis, rep, item_type, branded=0):
 def render(f):
     st.title("Perception")
     all_ = c.q(qa.analyses)
-    names = [n for n in all_["name"].unique() if c.q(m.report, n)]
+    names = [n for n in all_["name"].unique() if c.q(metrics.report, n)]
     if not names:
         st.info("No analysis has report settings (Configuration › Analyses).")
         return
     analysis = c.analysis_select(st, names, "perception_analysis")
     if c.analysis_off(f, analysis):
         return
-    rep = c.q(m.report, analysis)
+    rep = c.q(metrics.report, analysis)
     head = rep.get("headline", {})
     c.not_evaluated(c.q(qa.evaluated, analysis, head.get("field")) is not None)
     st.caption(f"{f.window.label} · {f.provider} · non-branded prompts · analysed items only")
@@ -148,7 +147,7 @@ def render(f):
         if len(trend):
             c.trend_chart(trend.assign(series=head.get("label", "Headline rate")), "series",
                           None, f"{head.get('label', 'Headline rate')}, {f.weeks}-week rolling, answers",
-                          c.q(m.annotations, None, f.window.end))
+                          c.q(windows.annotations, None, f.window.end))
     st.divider()
     st.subheader("Brand description: branded prompts")
     st.caption("How engines describe us when asked about us by name. Not comparable with the figures above.")
