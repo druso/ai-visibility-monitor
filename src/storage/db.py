@@ -88,13 +88,16 @@ def connect_readonly(path=None):
     """A read-only connection that never touches the schema (the MCP server): to the app's database
     (DATABASE_URL), or with `path` to that SQLite file. Postgres: every transaction
     read-only and statements cut at READONLY_TIMEOUT_S (the read-only role is the real guard); SQLite: opened in
-    mode=ro, so a write raises and a missing file is an error instead of a new empty database.
+    mode=ro, so a write raises and a missing file is an error instead of a new empty database, and with no way to
+    attach another file, or this one again, which could be written.
     A Postgres connection that the network lost without closing it (a laptop's sleep, a NAT drop) fails within about
     half a minute, waiting for a reply (keepalives) or sending a query (tcp_user_timeout), instead of holding its
     call, and the MCP server's slot, for hours."""
     if path is None and is_postgres():
         return _connect_service(config.DATABASE_URL, "-c default_transaction_read_only=on ")
-    return _open_sqlite(Path(path or config.DB_PATH), "ro")
+    con = _open_sqlite(Path(path or config.DB_PATH), "ro")
+    con.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+    return con
 
 
 def connect_accounts(url=None):
