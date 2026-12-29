@@ -264,10 +264,11 @@ def test_the_start_says_what_the_accounts_lack(con, monkeypatch, capsys):
     with pytest.raises(SystemExit, match="start the dashboard"):
         mcp_server.check_accounts()
     if not db.is_postgres():
-        monkeypatch.setattr(config, "DB_PATH", config.DB_PATH.parent / "none.db")
-        with pytest.raises(SystemExit, match="no database"):
-            mcp_server.check_accounts()
-        assert not config.DB_PATH.exists()
+        with monkeypatch.context() as m:   # undone before `con` ends, which puts back what was there before it
+            m.setattr(config, "DB_PATH", config.DB_PATH.parent / "none.db")
+            with pytest.raises(SystemExit, match="no database"):
+                mcp_server.check_accounts()
+            assert not config.DB_PATH.exists()
         return
     con.execute("UPDATE schema_version SET version = ?", (db.SCHEMA_VERSION,))
     con.commit()
@@ -276,16 +277,17 @@ def test_the_start_says_what_the_accounts_lack(con, monkeypatch, capsys):
     con.commit()
     with pytest.raises(SystemExit, match=r"lacks INSERT on config_changes \(old\): run the SQL .*--role-sql accounts"):
         mcp_server.check_accounts()
-    monkeypatch.setenv("accounts_database_url", config.DATABASE_URL)
-    with pytest.raises(SystemExit, match="can write more"):
+    with monkeypatch.context() as m:
+        m.setenv("accounts_database_url", config.DATABASE_URL)
+        with pytest.raises(SystemExit, match="can write more"):
+            mcp_server.check_accounts()
+        m.setenv("accounts_database_url", "postgresql://nobody:hidden-word@localhost:1/none")
+        with pytest.raises(SystemExit, match="can't use the accounts' database") as e:
+            mcp_server.check_accounts()
+        assert "hidden-word" not in str(e.value)
+        m.delenv("accounts_database_url")
         mcp_server.check_accounts()
-    monkeypatch.setenv("accounts_database_url", "postgresql://nobody:hidden-word@localhost:1/none")
-    with pytest.raises(SystemExit, match="can't use the accounts' database") as e:
-        mcp_server.check_accounts()
-    assert "hidden-word" not in str(e.value)
-    monkeypatch.delenv("accounts_database_url")
-    mcp_server.check_accounts()
-    assert "named tokens only" in capsys.readouterr().err
+        assert "named tokens only" in capsys.readouterr().err
 
 
 BAD_URLS = ["postgresq://svc:Hidden-1@localhost:1/db", "postgresql://svc:Hidden%zz1@localhost:1/db",
