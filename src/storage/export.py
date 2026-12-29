@@ -14,7 +14,7 @@ from storage import db
 
 def build_export():
     """Zip bytes holding geo.db, the logs and batches (as build_logs_export() writes them) and the local log files
-    data/logs/*.log. The database from SQLite via its backup API (safe while a tick is writing); from Postgres by
+    data/logs/*.log, without the accounts (db.PRIVATE). The database from SQLite via its backup API (safe while a tick is writing); from Postgres by
     copying every table into a new SQLite file, which is best effort: a tick writing during the copy can fail it
     with a foreign-key error. CLI only (export.py export);
     the Pipeline page offers the logs alone."""
@@ -30,6 +30,7 @@ def build_export():
         else:
             src, dst = sqlite3.connect(config.DB_PATH), sqlite3.connect(snapshot)
             src.backup(dst)
+            _drop_private(dst)
         dst.close()
         src.close()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -42,6 +43,15 @@ def build_export():
             finally:
                 snap.close()
     return buf.getvalue()
+
+
+def _drop_private(con):
+    """Take the rows of db.PRIVATE out of a copy of a whole SQLite file, its free pages included."""
+    for table in db.PRIVATE:
+        if db.has_table(con, table):   # not in a database older than they are
+            con.execute(f"DELETE FROM {table}")
+    con.commit()
+    con.execute("VACUUM")
 
 
 def build_logs_export():
@@ -100,6 +110,7 @@ def restore_file(zip_path):
             archive.parent.mkdir(parents=True, exist_ok=True)
             old, copy = sqlite3.connect(config.DB_PATH), sqlite3.connect(archive)
             old.backup(copy)
+            _drop_private(copy)
             old.close()
             copy.close()
             print(f"Archived the current database to {archive}")

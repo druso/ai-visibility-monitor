@@ -541,7 +541,14 @@ def test_a_session_over_http_names_the_caller(http_url, monkeypatch):
 def test_http_refuses_to_start_without_tokens_or_host(monkeypatch):
     values = {}
     monkeypatch.setattr(mcp_server.config, "secret", lambda name: values.get(name))
+    monkeypatch.setattr(mcp_server.config, "DATABASE_URL", "postgresql://geo_mcp_service@localhost/test")
     with pytest.raises(SystemExit, match="mcp_tokens"):
+        mcp_server.http_settings()
+    values.update(accounts_database_url="postgresql://geo_accounts_service@localhost/test", mcp_public_host="x.example")
+    assert mcp_server.http_settings() == ({}, "x.example")   # with accounts, tokens are optional
+    values.clear()
+    monkeypatch.setattr(mcp_server.config, "DATABASE_URL", None)   # SQLite has accounts, in the same file
+    with pytest.raises(SystemExit, match="mcp_public_host"):
         mcp_server.http_settings()
     values["mcp_tokens"] = f"alice:{'d' * 40}"
     with pytest.raises(SystemExit, match="mcp_public_host"):
