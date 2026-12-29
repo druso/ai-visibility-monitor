@@ -1,8 +1,9 @@
 """The MCP server: the tools of tools.py, each call on a fresh read-only connection and logged with who made it.
 
 Two transports: stdio (local, started by Claude Code from .mcp.json; logs to stderr and data/mcp_calls.jsonl) and
-streamable HTTP (the hosted service; logs to stdout, i.e. Railway's logs), where every request but /health needs
-`Authorization: Bearer <token>` matching one of the named tokens of the secret `mcp_tokens` ("name:token,...")."""
+streamable HTTP (the hosted service; logs to stdout, i.e. Railway's logs), where /mcp needs `Authorization: Bearer
+<token>` matching one of the named tokens of the secret `mcp_tokens` ("name:token,..."). The web app's pages (web/) are
+served next to it when the instance has accounts; without them, everything but /health needs the token."""
 import contextvars
 import functools
 import hmac
@@ -17,6 +18,7 @@ from datetime import datetime, timezone
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
+from starlette.responses import PlainTextResponse
 
 import config
 from mcpserver import descriptions, tools
@@ -126,17 +128,15 @@ def who(header, tokens):
 
 
 class TokenGate:
-    """ASGI middleware: /health answers without a token; every other HTTP request needs a known bearer token (401
+    """ASGI middleware: /health passes without a token; every other HTTP request needs a known bearer token (401
     otherwise), and runs with `caller` set to its name. Lifespan events pass through."""
 
     def __init__(self, app, tokens):
         self.app, self.tokens = app, tokens
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        if scope["type"] != "http" or scope["path"] == "/health":
             return await self.app(scope, receive, send)
-        if scope["path"] == "/health":
-            return await _plain(send, 200, b"ok")
         headers = dict(scope.get("headers") or [])
         name = who(headers.get(b"authorization", b"").decode("latin-1"), self.tokens)
         if name is None:
@@ -168,12 +168,29 @@ async def _plain(send, status, body, headers=()):
     await send({"type": "http.response.body", "body": body})
 
 
-def http_app(tokens, hosts, connect=db.connect_readonly):
-    """The hosted app: the server over streamable HTTP at /mcp (stateless, JSON replies), behind TokenGate. `hosts`:
-    the public host names the SDK's DNS-rebinding check accepts (Railway's domain)."""
+async def health(_request):
+    """For the platform's health check: no token, no database."""
+    return PlainTextResponse("ok")
+
+
+MCP_PATH = "/mcp"
+
+
+def http_app(tokens, hosts, connect=db.connect_readonly, pages=()):
+    """The hosted app: the server over streamable HTTP at /mcp (stateless, JSON replies). `hosts`: the public host
+    names the SDK's DNS-rebinding check accepts (Railway's domain). `pages`: the web app's (path, method, endpoint)
+    (web.app.endpoints()), each with a guard of its own; TokenGate is then on /mcp alone. Without pages it is around
+    everything."""
     from mcp.server.transport_security import TransportSecuritySettings
     allowed = [h for host in hosts for h in (host, f"{host}:*")]
-    app = build(connect).streamable_http_app(
-        stateless_http=True, json_response=True,
+    mcp = build(connect)
+    for path, method, endpoint in [("/health", "GET", health), *pages]:
+        mcp.custom_route(path, methods=[method])(endpoint)
+    app = mcp.streamable_http_app(
+        streamable_http_path=MCP_PATH, stateless_http=True, json_response=True,
         transport_security=TransportSecuritySettings(allowed_hosts=allowed))
-    return TokenGate(app, tokens)
+    if not pages:
+        return TokenGate(app, tokens)
+    route, = (r for r in app.routes if r.path == MCP_PATH)
+    route.app = TokenGate(route.app, tokens)   # the route itself: a comparison of paths could miss one that it serves
+    return app

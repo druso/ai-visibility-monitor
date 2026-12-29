@@ -124,11 +124,11 @@ def test_a_start_needing_the_schema_gives_up_on_a_held_table(pg_url, monkeypatch
         db.connect()
     end.cancel()
     assert isinstance(busy.value.__cause__, psycopg.errors.LockNotAvailable)
-    assert db.schema_version(a) == 0 and not db._has_table(a, "false_matches")
+    assert db.schema_version(a) == 0 and not db.has_table(a, "false_matches")
     assert len(opened) == 1 and opened[0].closed
     a.commit()
     db.connect().close()
-    assert db.schema_version(a) == db.SCHEMA_VERSION and db._has_table(a, "false_matches")
+    assert db.schema_version(a) == db.SCHEMA_VERSION and db.has_table(a, "false_matches")
     a.close()
 
 

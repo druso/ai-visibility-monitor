@@ -132,17 +132,35 @@ def mcp_reader(url):
     no transaction open. Yields (the login's URL, the group role)."""
     import mcpserver
     group = f"geo_mcp_test_{secrets.token_hex(6)}"
-    login = f"{group}_reader"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(mcpserver, "GROUP", group)
+        sql = mcpserver.role_sql("reader")
+    with _login(url, sql, f"{group}_reader", group) as login_url:
+        yield login_url, group
+
+
+@contextmanager
+def accounts_writer(url):
+    """The same for the accounts' role, made by accounts.database.role_sql(): yields its login's URL."""
+    from accounts import database
+    group = f"geo_accounts_test_{secrets.token_hex(6)}"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(database, "GROUP", group)
+        mp.setattr(database, "LOGIN", f"{group}_service")
+        sql = database.role_sql()
+    with _login(url, sql, f"{group}_service", group) as login_url:
+        yield login_url
+
+
+@contextmanager
+def _login(url, sql, login, group):
     admin = db.connect_postgres(url)
     try:
-        with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(mcpserver, "GROUP", group)
-            sql = mcpserver.role_sql("reader")
         admin.raw.execute(sql)
         admin.commit()
         password = re.search(r"PASSWORD '([^']+)'", sql)[1]
         u = urlsplit(url)
-        yield urlunsplit(u._replace(netloc=f"{login}:{password}@{u.hostname}:{u.port or 5432}")), group
+        yield urlunsplit(u._replace(netloc=f"{login}:{password}@{u.hostname}:{u.port or 5432}"))
     finally:
         admin.rollback()
         for role in (login, group):
@@ -152,6 +170,31 @@ def mcp_reader(url):
                 admin.execute(f"DROP ROLE {role}")
         admin.commit()
         admin.close()
+
+
+@contextmanager
+def accounts_database(kind, tmp_path):
+    """An empty database whose accounts the code reaches as the hosted service does: on Postgres with a login of the
+    accounts' role, on SQLite in the same file. Yields a connection that may do anything."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(config, "DB_PATH", tmp_path / "t.db")
+        with database(kind, tmp_path / "t.db") as con:
+            if kind == "sqlite":
+                yield con
+                return
+            with accounts_writer(config.DATABASE_URL) as login_url:
+                mp.setenv("accounts_database_url", login_url)
+                yield con
+
+
+def signed_in(con, username, role):
+    """A new person with this role, whatever it is, and a session of theirs: the cookie's value."""
+    from accounts import sessions
+    con.execute("INSERT INTO accounts (username, role, google_email, created_at) VALUES (?,?,?,?)",
+                (username, role, f"{username}@orchardhall.example", "2026-11-02T08:00:00+00:00"))
+    value = sessions.start(con, con.execute("SELECT id FROM accounts WHERE username = ?", (username,)).fetchone()[0])
+    con.commit()
+    return value
 
 
 # ---- No transaction while waiting (docs/development.md, "Database code") -------------------------------------------

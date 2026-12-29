@@ -25,10 +25,13 @@ TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "conf
           "product_brands", "ad_brands", "place_brands", "answer_sites", "source_light", "text_light", "page_mentions",
           "false_matches", "quote_checks", "domains", "jobs", "logs", "llm_batches",
           "marks", "outputs", "analysis_fields"]
+# Who may sign in (docs/accounts.md): never in an export or a copy, and written through a role of their own.
+PRIVATE = ["accounts", "sessions"]
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
+ACCOUNTS_VERSION = 11   # the one that last changed a PRIVATE table: what a service that signs people in needs at least
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
 # lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.
@@ -53,6 +56,22 @@ def location():
     return f"SQLite {config.DB_PATH}"
 
 
+def valid_url(url):
+    """Whether this is a Postgres URL that says what its writer meant. The driver's errors quote parts of a mistyped
+    one, the password too; so would location() when a / or an @ in the password moves its end into the host or the
+    database."""
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+    try:
+        urlsplit(url)
+        parts = conninfo_to_dict(url)
+    except (ValueError, psycopg.Error):
+        return False
+    return (url.startswith(("postgresql://", "postgres://"))
+            and "@" not in str(parts.get("host", "")) + str(parts.get("dbname", ""))
+            and all(p.isdigit() for p in str(parts.get("port") or 0).split(",")))
+
+
 def connect(path=None):
     """A connection to the app's database; with `path`, to that SQLite file instead."""
     if path is None and is_postgres():
@@ -72,15 +91,32 @@ def connect_readonly(path=None):
     half a minute, waiting for a reply (keepalives) or sending a query (tcp_user_timeout), instead of holding its
     call, and the MCP server's slot, for hours."""
     if path is None and is_postgres():
-        import psycopg
-        opts = f"-c default_transaction_read_only=on -c statement_timeout={READONLY_TIMEOUT_S * 1000}"
-        return PgConnection(psycopg.connect(
-            config.DATABASE_URL, connect_timeout=30, options=opts, keepalives=1, keepalives_idle=10,
-            keepalives_interval=5, keepalives_count=3, tcp_user_timeout=30_000))   # tcp_user_timeout in ms
-    db_path = Path(path or config.DB_PATH)
+        return _connect_service(config.DATABASE_URL, "-c default_transaction_read_only=on ")
+    return _open_sqlite(Path(path or config.DB_PATH), "ro")
+
+
+def connect_accounts(url=None):
+    """A connection for the PRIVATE tables that never touches the schema either: to Postgres at `url`, whose role may
+    write only these (accounts/database.py), with the timeouts of connect_readonly(); without one, to the SQLite
+    file."""
+    if url:
+        return _connect_service(url)
+    con = _open_sqlite(Path(config.DB_PATH), "rw")
+    con.execute("PRAGMA foreign_keys = ON")
+    return con
+
+
+def _connect_service(url, options=""):
+    import psycopg
+    return PgConnection(psycopg.connect(
+        url, connect_timeout=30, options=f"{options}-c statement_timeout={READONLY_TIMEOUT_S * 1000}", keepalives=1,
+        keepalives_idle=10, keepalives_interval=5, keepalives_count=3, tcp_user_timeout=30_000))   # the last in ms
+
+
+def _open_sqlite(db_path, mode):
     if not db_path.exists():
         raise FileNotFoundError(f"no database at {db_path}")
-    con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30, check_same_thread=False)
+    con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode={mode}", uri=True, timeout=30, check_same_thread=False)
     con.row_factory = sqlite3.Row
     return con
 
@@ -165,12 +201,12 @@ class OldDatabase(SystemExit):
 def made_by_an_earlier_release(con):
     """By its shape: a table that only earlier releases had, or one that lacks a column. Not by its version, which may
     have been deleted to apply the schema again (docs/deployment.md)."""
-    return any(_has_table(con, t) for t in EARLIER_TABLES) or any(
-        _has_table(con, table) and column not in [
+    return any(has_table(con, t) for t in EARLIER_TABLES) or any(
+        has_table(con, table) and column not in [
             c[0] for c in con.execute(f"SELECT * FROM {table} LIMIT 0").description] for table, column in SINCE)
 
 
-def _has_table(con, name):
+def has_table(con, name):
     if isinstance(con, PgConnection):   # not to_regclass(): it can miss a table made while this transaction waited
         return con.execute("SELECT 1 FROM pg_class WHERE relname = ? AND relnamespace = current_schema()::regnamespace",
                            (name,)).fetchone() is not None
@@ -179,7 +215,7 @@ def _has_table(con, name):
 
 def schema_version(con):
     """The schema version the database has; 0 for an empty database, or one whose version was deleted."""
-    row = con.execute("SELECT version FROM schema_version").fetchone() if _has_table(con, "schema_version") else None
+    row = con.execute("SELECT version FROM schema_version").fetchone() if has_table(con, "schema_version") else None
     return row[0] if row else 0
 
 
@@ -333,9 +369,9 @@ def pipeline(con):
 
 
 def copy(src, dst, tables=None, convert=None):
-    """Copy tables (default: every table) from one database to another, keeping ids and the columns both have.
-    Every table of dst must be empty. `convert` maps (table, column) to a function applied to that column's values.
-    Returns {table: rows}."""
+    """Copy tables (default: every one of TABLES, so none of PRIVATE) from one database to another, keeping ids and the
+    columns both have. Every table of dst must be empty. `convert` maps (table, column) to a function applied to
+    that column's values. Returns {table: rows}."""
     counts, convert = {}, convert or {}
     for table in TABLES:
         if dst.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:

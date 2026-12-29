@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} · AI Visibility Monitor</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <strong>AI Visibility Monitor</strong>
+  {% if session %}
+  <nav>
+    <a href="/">Home</a>
+    {% if may(permissions.PEOPLE) %}<a href="/people">People</a>{% endif %}
+  </nav>
+  <span class="who">{{ session.username }}</span>
+  {% endif %}
+</header>
+<main>
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

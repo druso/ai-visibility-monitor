@@ -61,6 +61,31 @@ CREATE TABLE IF NOT EXISTS config_changes (
     new         TEXT                   -- NULL = deleted
 );
 
+-- People (docs/accounts.md). These tables never leave the database: db.PRIVATE keeps them out of every export and copy.
+
+-- A person who may sign in. role is one of accounts/roles.py, checked there and not here.
+CREATE TABLE IF NOT EXISTS accounts (
+    id            INTEGER PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE,  -- lowercase; the name in config_changes
+    role          TEXT NOT NULL,
+    password_hash TEXT,                  -- NULL = no password
+    password_temporary_until TEXT,       -- UTC ISO 8601; NULL = chosen by the person
+    google_email  TEXT UNIQUE,           -- trimmed, lowercase; NULL = no Google
+    google_sub    TEXT UNIQUE,           -- Google's id of the account, from the first sign-in with it
+    created_at    TEXT NOT NULL,         -- UTC ISO 8601, as the next one
+    last_signin_at TEXT
+);
+
+-- A browser signed in.
+CREATE TABLE IF NOT EXISTS sessions (
+    id_hash     TEXT PRIMARY KEY,      -- SHA-256 of the cookie's value, which is stored nowhere
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    csrf        TEXT NOT NULL,         -- what every form of the session carries
+    created_at  TEXT NOT NULL,         -- UTC ISO 8601, as the next two
+    seen_at     TEXT NOT NULL,
+    expires_at  TEXT NOT NULL
+);
+
 -- Collected: what we bought -------------------------------------------------
 
 -- One provider asked every prompt x engine x location x sample. It ends when none of its replies is queued, pending or
