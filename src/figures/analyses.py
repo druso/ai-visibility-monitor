@@ -11,9 +11,7 @@ import json
 
 import pandas as pd
 
-from dashboard import stats
-from dashboard.queries import frame
-from dashboard.queries import metrics as m
+from figures import basis, frame, metrics, stats
 from llm import flatten
 from storage import config_tables, marks
 
@@ -41,8 +39,8 @@ def fields(con, analysis, version=None):
 def items_sql(f, analysis, item_type, version, branded):
     """(sql, params): output_id, item_id of the window's items that need the analysis and have an output: the one that
     counts or, with a version, that version's, whichever counts."""
-    base, params = m.base_sql(f, branded)
-    items = f"SELECT answer_id FROM ({base}) b" if item_type == "answer" else m.CITED_TEXTS.format(answers=base)
+    base, params = basis.base_sql(f, branded)
+    items = f"SELECT answer_id FROM ({base}) b" if item_type == "answer" else basis.CITED_TEXTS.format(answers=base)
     column = marks.COLUMN[item_type]
     if version is None:
         return (f"SELECT o.output_id, o.{column} AS item_id FROM current_outputs o WHERE o.analysis = ? "
@@ -80,7 +78,7 @@ def by_prompt(con, f, analysis, record, field, version=None, branded=0, values=N
     answers with it}; every value of `values`), in prompt order. A prompt with no analysed answer has no row. Counts,
     not rates: a prompt has few answers in a window."""
     items, rows = _rows(con, f, analysis, "answer", record, version, branded)
-    answers = m.answers(con, f, branded=branded)[["answer_id", "prompt_id"]]
+    answers = basis.answers(con, f, branded=branded)[["answer_id", "prompt_id"]]
     items = items.merge(answers, left_on="item_id", right_on="answer_id")
     hits = rows[rows["field"] == field].merge(answers, left_on="item_id", right_on="answer_id")
     counts = hits.groupby(["prompt_id", "value"])["item_id"].nunique()
@@ -150,5 +148,5 @@ def evaluated(con, analysis, field):
 
 def page_coverage(con, f, analysis):
     """How far the analysis is on the page texts the window's citations were read with (metrics.mark_counts())."""
-    base, params = m.base_sql(f, 0)
-    return m.mark_counts(con, analysis, "page", m.CITED_TEXTS.format(answers=base), params)
+    base, params = basis.base_sql(f, 0)
+    return metrics.mark_counts(con, analysis, "page", basis.CITED_TEXTS.format(answers=base), params)

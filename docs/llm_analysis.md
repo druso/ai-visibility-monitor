@@ -274,8 +274,8 @@ of that version. Logged in the change log.
 - **Missed brands:** an analysis can have a list of the brands the content names that the text search didn't find; its
   report settings say which field (`missed_brands_field`). It is stored as the model gives it, and may repeat a tracked
   brand under another spelling (without its accents, or with a longer name). Readers filter it: the Brand candidates
-  (Configuration › Brands; Data quality shows only their count per week) read the main analysis's lists and drop the
-  names a tracked brand's patterns match. Without the setting both pages say that the analysis lists none.
+  (Configuration › Brands) read the main analysis's lists and drop the names a tracked brand's patterns match. Without
+  the setting the page says that the analysis lists none.
 - `analysis_fields`: the output flattened, one row per value: `record` (top-level list or object; `''` for a scalar),
   `position` (1… in a list of objects), `field` (path inside), `n` (1… in a list of scalars), `value`.
   Read figures from here, joined to `current_outputs` and filtered on analysis and field; JSON is not queried in SQL. An
@@ -311,7 +311,7 @@ page says so:
 | `strengths` (`field`, `enum`, `quote`) | Perception | not shown |
 | `stances` (`field`) | Perception, a bar per key in the schema's order of values | not shown |
 | `stances.weak`, a list of values | Actions, *Strengthen our page*: a value of ours that a page of ours doesn't convey | the rule goes by the page's date and question headings only |
-| `missed_brands_field` | the Brand candidates, and their count per week on Data quality | no candidates |
+| `missed_brands_field` | the Brand candidates | no candidates |
 
 - `weak: []` says that no value is weak: the rule is off on purpose, and the page says that instead.
 - They are display settings, not part of the analysis's version: a change re-analyses nothing.
@@ -335,7 +335,7 @@ items with both.
   current analysis falls back to the first by name with report settings (Configuration warns). The other analyses show
   only in the selectors (Perception, Analysis explorer, Examples; the main one first, marked "(main)"), by name in the
   MCP tools, and on Compare analyses. A confirmed false match applies to every analysis.
-- **Compare analyses** (Operations; `dashboard/queries/compare.py`): two analyses on the items that have an
+- **Compare analyses** (Operations; `figures/compare.py`): two analyses on the items that have an
   output of the current version of both, in the window, all prompts; answers (one engine or all) or the current versions
   of the pages they cite. The fields both schemas share with the same shape are compared: an enum by agreement and a
   confusion table, a list of objects by its enum (items where both, only A or only B raised each value), an object of

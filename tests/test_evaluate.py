@@ -280,7 +280,8 @@ def test_a_rate_limit_waits_without_using_an_attempt(monkeypatch):
 
 def test_publish_writes_the_current_versions_pass_rates_and_the_dashboard_reads_them(tmp_path, monkeypatch):
     import config
-    from dashboard.queries import analyses as qa, quality as qq
+    from figures import analyses as qa
+    from operations import quality as qq
     from storage import config_tables, db
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "geo.db")
     con = db.connect()

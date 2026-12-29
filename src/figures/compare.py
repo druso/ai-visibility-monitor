@@ -14,8 +14,8 @@ from dataclasses import replace
 import pandas as pd
 
 import config
-from dashboard.queries import analyses as qa
-from dashboard.queries import frame
+from figures import frame
+from figures import analyses as qa
 from storage import marks
 
 KINDS = ("enum", "occurrence", "stances", "strings")

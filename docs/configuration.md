@@ -289,8 +289,7 @@ scraper:
 - **The new citation waits for the fetch,** usually the same tick, and until then its page counts as not read yet. Then
   it takes the text there is, the new one or, when the fetch gave none, the one the page had. While a failed fetch by
   hand still has retries to come (by default after 1, 3 and 7 days), it waits for those. Earlier citations keep the text
-  they were read with. One figure reads a page's current text for past weeks too: the organic side of the pages naming us
-  ([overview.md](overview.md), SEO vs AI).
+  they were read with.
 - **Every change is a new text,** a changed date on the page too, and the LLM analyses of pages read each new text once:
   a page that says the same costs its fetch only.
 - **By hand,** whatever the setting: `python src/scraper.py --refetch-page <id or URL>`.

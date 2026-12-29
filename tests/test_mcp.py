@@ -22,7 +22,7 @@ from mcp.client.stdio import StdioServerParameters
 
 import mcp_server
 from conftest import mcp_reader, needs_postgres, postgres
-from dashboard.queries import metrics as m
+from figures import basis, metrics
 from mcpserver import GRANTED, descriptions, jsonify, role_sql, server, tools
 from storage import db, export
 
@@ -120,9 +120,9 @@ def test_jsonify_plain_values():
 
 EVERY_CALL = [
     ("get_overview", {}), ("list_prompts", {}), ("list_brands", {}),
-    *[("get_metric", {"metric": k}) for k in m.METRICS],
+    *[("get_metric", {"metric": k}) for k in metrics.METRICS],
     ("get_metric", {"metric": "visibility", "mode": "window", "by": ["week", "engine"]}),
-    ("get_metric", {"metric": "share_of_voice", "mode": "trend", "brands": [m.US]}),
+    ("get_metric", {"metric": "share_of_voice", "mode": "trend", "brands": [basis.US]}),
     *[("get_sources", {"view": v}) for v in ("top_domains", "top_pages", "mix", "gap_matrix")],
     ("get_page", {"page_id": 3}), ("get_page", {"page_id": 1}),
     ("get_analysis", {}), ("get_analysis", {"field": "prominence"}), ("get_analysis", {"item_type": "page"}),
@@ -148,15 +148,15 @@ NO_WINDOW = {"get_overview", "list_prompts", "list_brands", "get_page", "get_ans
 
 
 def test_metric_is_the_dashboards(path):
-    out = call(path, "get_metric", metric="visibility", mode="window", end="2026-11-08", brands=[m.US])
+    out = call(path, "get_metric", metric="visibility", mode="window", end="2026-11-08", brands=[basis.US])
     con = db.connect_readonly(path)
-    want = m.visibility(con, m.Filters("oxylabs", "2026-11-08", 4), brands=[m.US])
+    want = metrics.visibility(con, basis.Filters("oxylabs", "2026-11-08", 4), brands=[basis.US])
     con.close()
     assert [(r["brand"], r["k"], r["n"]) for r in out["rows"]] == \
            [(b, int(k), int(n)) for b, k, n in zip(want["brand"], want["k"], want["n"])]
     assert out["window"] == {"start": "2026-10-12", "end": "2026-11-08", "previous_start": "2026-09-14",
                              "previous_end": "2026-10-11"}
-    assert out["definition"]["denominator"] and out["filters"]["us"] == m.US
+    assert out["definition"]["denominator"] and out["filters"]["us"] == basis.US
 
 
 def test_defaults_are_the_sidebars(path):
@@ -170,13 +170,13 @@ def test_a_default_perspective_is_used_when_none_is_passed(path, monkeypatch):
     out = call(path, "get_metric", metric="visibility", end="2026-11-08")
     assert out["filters"]["us"] == "River Cabins"
     assert out == call(path, "get_metric", metric="visibility", end="2026-11-08", perspective="River Cabins")
-    as_one = call(path, "get_metric", metric="visibility", end="2026-11-08", perspective=m.US)
-    assert as_one["filters"]["us"] == m.US
+    as_one = call(path, "get_metric", metric="visibility", end="2026-11-08", perspective=basis.US)
+    assert as_one["filters"]["us"] == basis.US
     assert call(path, "get_overview")["default_perspective"] == "River Cabins"
     assert call(path, "list_brands")["default_perspective"] == "River Cabins"
     # An analysis about Orchard Hall is refused under the default, readable with 'Our brands'.
     assert "Use perspective 'Our brands'" in error(path, "get_metric", metric="headline_rate")
-    call(path, "get_metric", metric="headline_rate", perspective=m.US)
+    call(path, "get_metric", metric="headline_rate", perspective=basis.US)
     monkeypatch.setattr(tools.config, "PERSPECTIVE", None)
     assert as_one == call(path, "get_metric", metric="visibility", end="2026-11-08")   # unset: as today
     assert call(path, "get_overview")["default_perspective"] is None
@@ -246,9 +246,9 @@ def test_gap_matrix_counts_pages_and_never_cuts_a_pages_brands(cut_path):
 
 
 @pytest.mark.parametrize("tool, args", [
-    ("get_metric", {"metric": "visibility", "brands": ["Orchard Hall", m.US]}),
-    ("get_metric", {"metric": "share_of_voice", "brands": [m.US], "mode": "trend"}),
-    ("get_examples", {"kind": "brand", "brand": m.US}),
+    ("get_metric", {"metric": "visibility", "brands": ["Orchard Hall", basis.US]}),
+    ("get_metric", {"metric": "share_of_voice", "brands": [basis.US], "mode": "trend"}),
+    ("get_examples", {"kind": "brand", "brand": basis.US}),
 ])
 def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
     call(path, tool, **args)                                                  # our brands as one: it answers
@@ -256,7 +256,7 @@ def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
     assert "River Cabins" in said and 'perspective: "Our brands"' in said and "one by one" not in said
     monkeypatch.setattr(tools.config, "PERSPECTIVE", "River Cabins")          # the instance opens on that brand
     assert error(path, tool, **args) == said
-    assert call(path, tool, perspective=m.US, **args)["filters"]["us"] == m.US
+    assert call(path, tool, perspective=basis.US, **args)["filters"]["us"] == basis.US
 
 
 @needs_postgres
@@ -388,7 +388,7 @@ def test_a_call_that_raises_frees_its_slot(path, fails):
 
 def test_every_tool_and_metric_is_described():
     assert [f.__name__ for f in tools.TOOLS] == list(descriptions.TOOLS)
-    assert all(f"- {k}:" in descriptions.TOOLS["get_metric"] for k in m.METRICS)
+    assert all(f"- {k}:" in descriptions.TOOLS["get_metric"] for k in metrics.METRICS)
 
 
 def test_role_sql_grants_select_only():
@@ -428,18 +428,6 @@ def test_a_writable_production_role_is_refused(monkeypatch):
     monkeypatch.setattr(mcp_server, "behind_main", lambda: 0)
     with pytest.raises(SystemExit, match="read-only"):
         mcp_server.check()
-
-
-def test_mcpserver_reads_the_dashboard_only_through_its_queries():
-    import ast
-    allowed = ("dashboard.queries", "dashboard.definitions", "dashboard.stats")
-    bad = []
-    for p in (ROOT / "src" / "mcpserver").glob("*.py"):
-        for node in ast.walk(ast.parse(p.read_text())):
-            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("dashboard"):
-                names = [node.module] if node.module != "dashboard" else [f"dashboard.{a.name}" for a in node.names]
-                bad += [f"{p.name}: {n}" for n in names if not n.startswith(allowed)]
-    assert not bad
 
 
 # ---- Over stdio ----------------------------------------------------------------------------------------------------

@@ -1,15 +1,15 @@
 """Compare analyses: two LLM analyses of the same items, field by field (agreement, counts side by side, the
-disagreements with both quotes) and on cost per item (queries/compare.py). An operator's page: it judges models, it
+disagreements with both quotes) and on cost per item (figures/compare.py). An operator's page: it judges models, it
 reports no figure."""
 import streamlit as st
 
 import config
-from dashboard.queries import analyses as qa
-from dashboard.queries import answers as qans
-from dashboard.queries import compare as qcmp
 from dashboard.views import common as c
 from dashboard.views.prompts import show_answer
 from dashboard.views.sources import page_detail
+from figures import analyses as qa
+from figures import answers as qans
+from figures import compare as qcmp
 from storage import config_tables
 
 PAGE = 50   # disagreements shown at a time

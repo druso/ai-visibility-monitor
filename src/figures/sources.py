@@ -1,15 +1,14 @@
 """Sources: who supplies the answers. Owner split and domain type groups per engine, top domains and pages, the gap
 matrix (top cited third-party pages × tracked brands named on them), one page in detail. Window answers are the
-answered non-branded answers of the filters; owners are metrics.site_owner(). No Streamlit."""
+answered non-branded answers of the filters; owners are basis.site_owner(). No Streamlit."""
 import json
 from collections import defaultdict
 
 import pandas as pd
 
 from common import urls
-from dashboard.queries import frame
-from dashboard.queries import metrics as m
-from dashboard.queries.answers import outputs
+from figures import basis, frame, metrics
+from figures.answers import outputs
 from storage import config_tables, schedule
 
 OWNED = {"official": "untracked brand site", "reseller": "reseller"}   # a role's group in mix(), whatever its type's
@@ -18,13 +17,13 @@ OWNED = {"official": "untracked brand site", "reseller": "reseller"}   # a role'
 def _sources(con, f, roles=("cited",)):
     """Source rows of the window's answers, the latest answer's first: source_details joined with the base set, with the
     page each resolves to (`main_id`: itself, or an alias's target)."""
-    sql, params = m.base_sql(f, 0)
+    sql, params = basis.base_sql(f, 0)
     s = frame(con, "SELECT d.answer_id, d.engine, d.domain, d.domain_role, d.domain_brand, d.type_group, d.owner, "
                    "d.age_days, COALESCE(p.alias_of, p.id) AS main_id FROM source_details d "
                    f"JOIN ({sql}) b ON b.answer_id = d.answer_id JOIN pages p ON p.id = d.page_id "
                    f"WHERE d.role IN ({','.join('?' * len(roles))}) "
                    "ORDER BY b.due_at DESC, d.answer_id DESC, d.source_id", [*params, *roles])
-    return s.assign(owner=m.site_owner(f, s["owner"], s["domain_brand"]))
+    return s.assign(owner=basis.site_owner(f, s["owner"], s["domain_brand"]))
 
 
 def mix(con, f, roles=("cited",)):
@@ -44,7 +43,7 @@ def mix(con, f, roles=("cited",)):
 def fetched(con, f):
     """{'pages': pages cited in the window, each under its main address, 'fetched': of them with a text that a citation
     of the window was read with}."""
-    sql, params = m.base_sql(f, 0)
+    sql, params = basis.base_sql(f, 0)
     row = con.execute(
         "SELECT COUNT(DISTINCT t.id), COUNT(DISTINCT CASE WHEN l.text_id IS NOT NULL THEN t.id END) "
         "FROM sources s JOIN source_light l ON l.source_id = s.id "
@@ -56,7 +55,7 @@ def fetched(con, f):
 
 def top_domains(con, f, limit=30, roles=("cited",)):
     """Domains, as cited, by answers using them: domain, owner and group (as for the latest of these answers), answers,
-    share (of the answers with a source in these roles: metrics.answers_citing()), engines.
+    share (of the answers with a source in these roles: basis.answers_citing()), engines.
     attrs["total"]: how many there are before the cut to `limit`."""
     s = _sources(con, f, roles)
     if s.empty:
@@ -65,7 +64,7 @@ def top_domains(con, f, limit=30, roles=("cited",)):
         owner=("owner", "first"), type_group=("type_group", "first"), answers=("answer_id", "nunique"),
         engines=("engine", lambda e: ", ".join(sorted(set(e))))).reset_index()
     g = g.rename(columns={"type_group": "group"})
-    g["share"] = g["answers"] / len(m.answers_citing(con, f, roles))
+    g["share"] = g["answers"] / len(basis.answers_citing(con, f, roles))
     out = g.sort_values(["answers", "domain"], ascending=[False, True]).head(limit).reset_index(drop=True)
     out.attrs["total"] = len(g)
     return out
@@ -73,18 +72,18 @@ def top_domains(con, f, limit=30, roles=("cited",)):
 
 def _pages(con, f, roles=("cited",)):
     """Every page used by the window's answers, once, under its main address (an alias counts for its target), the most
-    used first: page_id, url, domain, owner, group, page_type, text_id (metrics.page_sites()), age_days (latest answer),
+    used first: page_id, url, domain, owner, group, page_type, text_id (basis.page_sites()), age_days (latest answer),
     answers, prompts, engines. The same columns when there are none."""
     s = _sources(con, f, roles)
     cols = ["page_id", "url", "domain", "owner", "group", "page_type", "text_id", "age_days", "answers", "prompts",
             "engines"]
     if s.empty:
         return pd.DataFrame(columns=cols)
-    s = s.merge(m.answers(con, f)[["answer_id", "prompt_id"]], on="answer_id")
+    s = s.merge(basis.answers(con, f)[["answer_id", "prompt_id"]], on="answer_id")
     g = s.groupby("main_id").agg(
         age_days=("age_days", "min"), answers=("answer_id", "nunique"), prompts=("prompt_id", "nunique"),
         engines=("engine", lambda e: ", ".join(sorted(set(e))))).reset_index()
-    g = g.merge(m.page_sites(con, f, roles).rename(columns={"type_group": "group"}), left_on="main_id",
+    g = g.merge(basis.page_sites(con, f, roles).rename(columns={"type_group": "group"}), left_on="main_id",
                 right_on="page_id")[cols]
     return g.sort_values(["answers", "url"], ascending=[False, True], ignore_index=True)
 
@@ -93,9 +92,9 @@ def _named(con, f, text_ids):
     """Per page version (of these, the fetched ones): text_id, tracked_brands (how many it names), names_us, us_first
     (the first one named is us; None when it names none)."""
     vids = sorted({int(v) for v in text_ids if pd.notna(v)})
-    named, naming = m.page_mentions(con, vids), m.versions_naming_us(con, f, vids)
+    named, naming = basis.page_mentions(con, vids), basis.versions_naming_us(con, f, vids)
     first = named.drop_duplicates("text_id").set_index("text_id")   # ordered by position
-    ours = dict(zip(first.index, m.is_ours(f, first["brand"], first["kind"]))) if len(first) else {}
+    ours = dict(zip(first.index, basis.is_ours(f, first["brand"], first["kind"]))) if len(first) else {}
     counts = named["text_id"].value_counts()
     return pd.DataFrame([{"text_id": v, "tracked_brands": int(counts.get(v, 0)), "names_us": v in naming,
                           "us_first": bool(ours[v]) if v in ours else None} for v in vids],
@@ -111,7 +110,7 @@ def top_pages(con, f, limit=50, roles=("cited",), analysis=None):
     if g.empty:
         return g.assign(tracked_brands=None, names_us=None, us_first=None)
     g = g.merge(_named(con, f, g["text_id"]), on="text_id", how="left")
-    head = (m.report(con, analysis) or {}).get("headline") if analysis else None
+    head = (metrics.report(con, analysis) or {}).get("headline") if analysis else None
     if head and len(g):
         vids = [int(v) for v in g["text_id"].dropna()]
         vals = frame(con, "SELECT o.text_id, af.value AS headline FROM current_outputs o "
@@ -135,7 +134,7 @@ def gap_matrix(con, f, limit=20):
     if pages.empty:
         return pd.DataFrame(columns=["page_id", "url", "answers", "brand", "kind", "first_pos"])
     vids = [int(v) for v in pages["text_id"]]
-    named = m.page_mentions(con, vids)
+    named = basis.page_mentions(con, vids)
     grid = pages[["page_id", "url", "answers", "text_id"]].merge(
         pd.DataFrame({"brand": named["brand"].unique()}), how="cross") if len(named) else pages.iloc[0:0]
     grid = grid.merge(named, on=["text_id", "brand"], how="left")
@@ -148,13 +147,13 @@ def gap_matrix(con, f, limit=20):
 def page_context(con, f, text_id):
     """A page version with everything that explains why it was scraped: the page, its versions (its own, and any other
     page's that a citation of it was read with: `url` says whose; the oldest first), brands found, links to our sites
-    (metrics.our_sites()), and every source row of it or of its aliases (answer, prompt, engine, date, role, first URL
+    (basis.our_sites()), and every source row of it or of its aliases (answer, prompt, engine, date, role, first URL
     as given, quotes). For each, `text_id` is the version the citation was read with (None: none yet),
     `fetched_after_answer` whether that one was fetched after the answer's date. Each page quote has `found_at_answer`:
     whether it is on that version (quote_checks; None without one)."""
     v = con.execute("SELECT * FROM page_texts WHERE id = ?", (text_id,)).fetchone()
     page = con.execute("SELECT * FROM pages WHERE id = ?", (v["page_id"],)).fetchone()
-    names_us, us = m.branded_sql(f)
+    names_us, us = basis.branded_sql(f)
     ids = [page["id"]] + [r["id"] for r in con.execute("SELECT id FROM pages WHERE alias_of = ?", (page["id"],))]
     rows = con.execute(
         "SELECT s.id, s.answer_id, s.role, s.linked, s.rank, s.url, l.text_id, t.fetched_at, a.engine, a.due_at, "
@@ -188,7 +187,7 @@ def page_context(con, f, text_id):
                         for q in quotes[c["id"]] if q["kind"] == "page"],
         "answer_quotes": [q["text"] for q in quotes[c["id"]] if q["kind"] == "answer"]} for c in rows]
     links = [(l, urls.domain(l["url"])) for l in json.loads(v["links"] or "[]")]
-    ours = m.our_sites(con, f, [d for _, d in links])
+    ours = basis.our_sites(con, f, [d for _, d in links])
     return {"page": dict(page), "version": {k: v[k] for k in v.keys() if k != "html_gz"},
             "versions": [dict(x) for x in versions],
             "brands": [dict(r) for r in con.execute(

@@ -16,17 +16,17 @@ import tick
 from analysis import light
 from collection import reading
 from common import light_rules, urls
-from dashboard.queries import answers as qans
-from dashboard.queries import configuration as qc
-from dashboard.queries import metrics as m
-from dashboard.queries import evidence, quality, seo, sources
 from extraction import store
+from figures import basis, evidence, metrics, seo, sources, windows
+from figures import answers as qans
+from operations import quality
+from operations import setup as qc
 from storage import config_tables as ct
 from storage import db, false_matches
 
 ED = "tester"
 HALL, ROSE, HIDDEN = "Orchard Hall", "Rosewood Gardens", "Hidden Garden"
-F = m.Filters("oxylabs", "2026-11-08", 4)
+F = basis.Filters("oxylabs", "2026-11-08", 4)
 # What the light analysis writes, and the row each table's rows belong to.
 KEPT = {"answer_light": "answer_id", "mentions": "answer_id", "question_brands": "answer_id", "answer_sites": "answer_id",
         "source_light": "source_id", "text_light": "text_id", "page_mentions": "text_id"}
@@ -118,9 +118,9 @@ def test_an_edit_changes_no_past_record_and_the_next_answer_has_its_version(con,
     assert version_of(con, old) == v1 != version_of(con, new) == light.version(con)
     kept = dict(con.execute("SELECT version, config FROM light_versions").fetchall())
     assert kept[light.version(con)] == today(con) and set(kept) == {v1, light.version(con)}
-    assert m.light_versions(con, F) == 2 and builders.current(con, page)
+    assert basis.light_versions(con, F) == 2 and builders.current(con, page)
     builders.light_again(con)   # on request
-    assert m.light_versions(con, F) == 1 and qc.earlier_settings(con)["answers"] == 0
+    assert basis.light_versions(con, F) == 1 and qc.earlier_settings(con)["answers"] == 0
 
 
 def test_a_text_cited_again_is_read_again_and_one_only_listed_is_not(con):
@@ -287,7 +287,7 @@ def test_a_redo_checks_the_quotes_not_checked_yet(con):
 # ---- A brand that changes sides, or goes ------------------------------------------------------------------------------
 
 def visible(con, brand):
-    v = m.visibility(con, F)
+    v = metrics.visibility(con, F)
     r = v[v["brand"] == brand]
     return tuple(int(x) for x in r[["k", "n"]].iloc[0]) if len(r) else None
 
@@ -295,18 +295,18 @@ def visible(con, brand):
 def test_a_competitor_that_becomes_ours_is_us_from_the_next_answer_on(con):
     text = f"{ROSE} is calm."
     old = ask(con, builders.collection(con), text, ())
-    assert visible(con, m.US) == (0, 1) and visible(con, ROSE) == (1, 1)
+    assert visible(con, basis.US) == (0, 1) and visible(con, ROSE) == (1, 1)
     before = everything(con)
     ct.save_brand(con, ED, ROSE, "own_property", next(b["patterns"] for b in ct.brands(con) if b["name"] == ROSE), ROSE)
-    assert visible(con, m.US) == (0, 1) and everything(con) == before
+    assert visible(con, basis.US) == (0, 1) and everything(con) == before
     new = ask(con, builders.collection(con, "2026-11-04"), text, ())
-    assert visible(con, m.US) == (1, 2) and visible(con, ROSE) == (2, 2)      # the brand itself is shown once
+    assert visible(con, basis.US) == (1, 2) and visible(con, ROSE) == (2, 2)      # the brand itself is shown once
     us = {i: qans.answer(con, F, i)["brands"][0]["us"] for i in (old, new)}
     assert us == {old: False, new: True}
     found = quality.false_matches(con, F)
     assert found[["brand", "kind", "found"]].values.tolist() == [[ROSE, "own_property", 2]]
     builders.light_again(con)
-    assert visible(con, m.US) == (2, 2)
+    assert visible(con, basis.US) == (2, 2)
 
 
 def test_a_site_and_a_question_keep_the_side_of_the_day(con):
@@ -316,17 +316,17 @@ def test_a_site_and_a_question_keep_the_side_of_the_day(con):
     ct.save_brand(con, ED, ROSE, "own_property", next(b["patterns"] for b in ct.brands(con) if b["name"] == ROSE), ROSE)
     new = ask(con, builders.collection(con, "2026-11-04"), "Yes.", ("rosewoodgardens.com/a",))
     assert dict(con.execute("SELECT answer_id, owner FROM source_details").fetchall()) == {old: "competitor", new: "ours"}
-    assert list(m.answers(con, F)["answer_id"]) == [old]
-    assert list(m.answers(con, F, branded=1)["answer_id"]) == [new]
+    assert list(basis.answers(con, F)["answer_id"]) == [old]
+    assert list(basis.answers(con, F, branded=1)["answer_id"]) == [new]
 
 
 def test_a_site_that_changed_sides_is_ours_from_its_own_perspective(con):
     ct.save_label(con, ED, "rosewoodgardens.com", "official", ROSE)
     old = ask(con, builders.collection(con), "Yes.", ("rosewoodgardens.com/a",))
     edit(con, ROSE, "own_property")
-    own = m.with_perspective(con, F, ROSE)
-    assert m.domain_citation_rate(con, own)["k"].tolist() == [1] and m.domain_citation_rate(con, F)["k"].tolist() == [0]
-    assert m.page_sites(con, own)["owner"].tolist() == ["ours"] and m.page_sites(con, F)["owner"].tolist() == ["competitor"]
+    own = basis.with_perspective(con, F, ROSE)
+    assert metrics.domain_citation_rate(con, own)["k"].tolist() == [1] and metrics.domain_citation_rate(con, F)["k"].tolist() == [0]
+    assert basis.page_sites(con, own)["owner"].tolist() == ["ours"] and basis.page_sites(con, F)["owner"].tolist() == ["competitor"]
     assert evidence.citations(con, own, "competitor").empty
     assert evidence.citations(con, own, "ours")["answer_id"].tolist() == [old]
 
@@ -350,9 +350,9 @@ def test_a_page_text_keeps_the_side_its_brands_had(con):
     ask(con, builders.collection(con))
     edit(con, ROSE, "own_property")
     shown = lambda: sources.top_pages(con, F)[["names_us", "us_first"]].astype(bool).values.tolist()   # noqa: E731
-    assert m.page_mentions(con, [text])["kind"].tolist() == ["competitor"] and shown() == [[False, False]]
+    assert basis.page_mentions(con, [text])["kind"].tolist() == ["competitor"] and shown() == [[False, False]]
     builders.light_again(con)
-    assert m.page_mentions(con, [text])["kind"].tolist() == ["own_property"] and shown() == [[True, True]]
+    assert basis.page_mentions(con, [text])["kind"].tolist() == ["own_property"] and shown() == [[True, True]]
 
 
 def test_a_deleted_brands_name_is_not_for_another_brand(con):
@@ -385,7 +385,7 @@ def test_a_confirmed_false_match_leaves_its_record_and_the_later_brands_move_up(
     one, other = ask(con, collection_id), ask(con, collection_id)
     before = rows(con, "mentions", one)
     untouched = rows(con, "mentions", other)
-    first = lambda brand: m.first_mention(con, F, brands=[brand])["k"].iloc[0]   # noqa: E731
+    first = lambda brand: metrics.first_mention(con, F, brands=[brand])["k"].iloc[0]   # noqa: E731
     assert (first(HALL), first(ROSE)) == (2, 0)
     assert false_matches.confirm(con, ED, "answer", one, HALL)
     assert named(con, one) == [ROSE, HIDDEN] and [r[3] for r in sorted(rows(con, "mentions", one),
@@ -547,29 +547,29 @@ def test_a_prompt_that_becomes_branded_moves_no_figure_until_a_redo(con):
     ask(con, builders.collection(con), f"{ROSE} is calm.", ())
     prompt_id, text = con.execute("SELECT id, text FROM prompts WHERE number = 1").fetchone()
     word = re.escape(max(text.rstrip("?").split(), key=len))
-    figures = visible(con, ROSE), qans.prompt_grid(con, F)["branded"].tolist(), m.setup_changes(con, F, "visibility")
+    figures = visible(con, ROSE), qans.prompt_grid(con, F)["branded"].tolist(), windows.setup_changes(con, F, "visibility")
     ct.save_brand(con, ED, "Foo Garden", "own_property", [word])
     assert prompt_id in ct.prompts_naming(con)
     assert qans.prompts(con, F).set_index("number").loc[1, "branded"] == 1            # what is shown without an answer
     assert (visible(con, ROSE), qans.prompt_grid(con, F)["branded"].tolist()) == figures[:2] == ((1, 1), [0])
-    own = m.with_perspective(con, F, "Foo Garden")
-    assert len(m.answers(con, own)) == 1 and len(m.answers(con, own, branded=1)) == 0
+    own = basis.with_perspective(con, F, "Foo Garden")
+    assert len(basis.answers(con, own)) == 1 and len(basis.answers(con, own, branded=1)) == 0
     builders.light_again(con)
-    assert visible(con, ROSE) is None and len(m.answers(con, own, branded=1)) == 1
+    assert visible(con, ROSE) is None and len(basis.answers(con, own, branded=1)) == 1
 
 
 def test_a_window_counts_the_versions_of_its_citations_and_their_texts(con):
     page, old = builders.page(con, GUIDE, TEXT), builders.page(con, "old.example/a")
     ask(con, builders.collection(con))
     builders.source(con, builders.answer(con, builders.collection(con)), old)
-    assert m.light_versions(con, F) == 1
+    assert basis.light_versions(con, F) == 1
     ct.save_label(con, ED, "one.example", "official", ROSE)
     con.execute("UPDATE pages SET alias_of = ?, status = 'alias' WHERE id = ?", (page, old))
     light.page(con, page, light.load(con))                    # a citation gets a text that had been read before
-    assert m.light_versions(con, F) == 2
+    assert basis.light_versions(con, F) == 2
     ct.save_label(con, ED, "two.example", "official", ROSE)
     ask(con, builders.collection(con, "2026-11-10"))          # after the window: the text is read again
-    assert m.light_versions(con, F) == 3
+    assert basis.light_versions(con, F) == 3
 
 
 def test_a_page_is_shown_as_the_latest_citation_with_a_text_read_it(con):
@@ -578,7 +578,7 @@ def test_a_page_is_shown_as_the_latest_citation_with_a_text_read_it(con):
     last = ask(con, builders.collection(con, "2026-11-04"), cites=("new.example/products/a",))
     con.execute("UPDATE source_light SET text_id = NULL, page_type = 'unknown' WHERE source_id IN "
                 "(SELECT id FROM sources WHERE answer_id = ?)", (last,))
-    assert m.page_sites(con, F)[["text_id", "page_type"]].values.tolist() == [[builders.current(con, page), "product"]]
+    assert basis.page_sites(con, F)[["text_id", "page_type"]].values.tolist() == [[builders.current(con, page), "product"]]
 
 
 def test_light_settings_are_json_of_what_the_reading_uses(con):

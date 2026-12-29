@@ -6,8 +6,9 @@ import pandas as pd
 import streamlit as st
 
 import config
-from dashboard.queries import ops, quality
 from dashboard.views import common as c
+from operations import quality
+from operations import status as ops
 from storage import alerts, config_tables, db, export, health, redo_requests, retries, schedule
 
 

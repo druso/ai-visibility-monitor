@@ -1,10 +1,10 @@
 """The actions: what to do next, from the window's answers and the pages they cite. One function
 per rule (RULES) finds its candidates; actions() scores and sorts them. The rules' texts are in
-dashboard/definitions.py (RULES, same keys; a test checks); thresholds and lever weights in the `actions` setting
+figures/definitions.py (RULES, same keys; a test checks); thresholds and lever weights in the `actions` setting
 (config_tables.actions_settings()). What a rule looks for in an LLM analysis is what its report settings name; without
 it, or with a lever of 0, the rule is off (rules_off()). No Streamlit.
 
-Every rule reads the window's answered non-branded answers (metrics.answers(); the perspective's "us") and their cited
+Every rule reads the window's answered non-branded answers (basis.answers(); the perspective's "us") and their cited
 sources. "Our" page or site is the perspective's: another brand of ours gives neither a page of ours nor a third
 party's. An action is a dict:
 - id: a hash of rule + subject, stable across windows; rule, type (earned / refresh / publish / competitor_copy);
@@ -21,10 +21,8 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from dashboard.queries import analyses as qan
-from dashboard.queries import frame
-from dashboard.queries import metrics as m
-from dashboard.queries import seo
+from figures import basis, frame, metrics, seo
+from figures import analyses as qan
 from llm import flatten
 from storage import config_tables, schedule
 
@@ -85,9 +83,9 @@ def page_analysis(con, f):
         return None, {}, "there is no main analysis (Configuration › Analyses)"
     if "page" not in json.loads(row[0]).get("applies_to", []):
         return None, {}, f"the main analysis, `{name}`, doesn't read pages (Configuration › Analyses)"
-    if f and not m.analysis_applies(con, f, name):
+    if f and not metrics.analysis_applies(con, f, name):
         return None, {}, f"the main analysis, `{name}`, isn't about {f.perspective} (Configuration › Analyses)"
-    if not (report := m.report(con, name)):
+    if not (report := metrics.report(con, name)):
         return None, {}, f"the main analysis, `{name}`, has no report settings (Configuration › Analyses)"
     return name, report, None
 
@@ -141,15 +139,15 @@ class Context:
     def __init__(self, con, f):
         self.con, self.f = con, f
         self.s = config_tables.actions_settings(con)
-        self.answers = m.answers(con, f)
+        self.answers = basis.answers(con, f)
         weights = dict(con.execute("SELECT id, weight FROM prompts").fetchall())
         self.answers["weight"] = self.answers["prompt_id"].map(weights).fillna(1.0)
         self.texts = dict(con.execute("SELECT id, text FROM prompts").fetchall())
         self.uses = self._uses()
         self.pages = self._pages()
-        self.hits = m.hits(con, f)
+        self.hits = basis.hits(con, f)
         vids = sorted({int(v) for v in self.pages["text_id"].dropna()})
-        self.named = m.page_mentions(con, vids).sort_values("first_pos", kind="stable")
+        self.named = basis.page_mentions(con, vids).sort_values("first_pos", kind="stable")
         types = self.pages[self.pages["text_id"].notna()].drop_duplicates("text_id").set_index("text_id")["page_type"]
         self.versions = frame(con, "SELECT v.id AS text_id, v.title, v.published, v.modified, l.words, "
                                    "l.question_headings FROM page_texts v JOIN text_light l ON l.text_id = v.id "
@@ -162,27 +160,27 @@ class Context:
     def _uses(self):
         """Cited sources of the window's answers, with the page they resolve to (an alias's target): answer_id,
         engine, page_id, url, status, last_error, prompt_id, number; and the site as cited: domain,
-        domain_role, domain_brand, owner (metrics.site_owner()), our_reseller (a site reselling us)."""
-        sql, params = m.base_sql(self.f, 0)
+        domain_role, domain_brand, owner (basis.site_owner()), our_reseller (a site reselling us)."""
+        sql, params = basis.base_sql(self.f, 0)
         u = frame(self.con,
                   "SELECT d.answer_id, d.engine, t.id AS page_id, t.url, d.domain, d.domain_role, d.domain_brand, "
                   "d.brand_kind, d.owner, t.status, t.last_error FROM source_details d "
                   "JOIN pages p ON p.id = d.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
                   f"WHERE d.role = 'cited' AND d.answer_id IN (SELECT answer_id FROM ({sql}) b)", params)
-        u["owner"] = m.site_owner(self.f, u["owner"], u["domain_brand"])
+        u["owner"] = basis.site_owner(self.f, u["owner"], u["domain_brand"])
         u["our_reseller"] = self._resells_us(u)
         return u.merge(self.answers[["answer_id", "prompt_id", "number"]], on="answer_id")
 
     def _pages(self):
-        """The same sources for the rules about a page: the site is the page's own (metrics.page_sites()), whatever
+        """The same sources for the rules about a page: the site is the page's own (basis.page_sites()), whatever
         address was cited, with the text it was read with (text_id) and its page_type."""
         site = ["domain", "domain_role", "domain_brand", "brand_kind", "owner"]
         p = self.uses.drop(columns=site).merge(
-            m.page_sites(self.con, self.f)[["page_id", *site, "text_id", "page_type"]], on="page_id")
+            basis.page_sites(self.con, self.f)[["page_id", *site, "text_id", "page_type"]], on="page_id")
         return p.assign(our_reseller=self._resells_us(p))
 
     def _resells_us(self, u):
-        return (u["domain_role"] == "reseller") & m.is_ours(self.f, u["domain_brand"], u["brand_kind"])
+        return (u["domain_role"] == "reseller") & basis.is_ours(self.f, u["domain_brand"], u["brand_kind"])
 
     def _fields(self, vids):
         return frame(self.con, "SELECT o.text_id, af.record, af.position, af.field, af.value FROM current_outputs o "
@@ -207,7 +205,7 @@ class Context:
 
     def names_us(self, vid):
         b = self.brands_on(vid)
-        return bool(m.is_ours(self.f, b["brand"], b["kind"]).any())
+        return bool(basis.is_ours(self.f, b["brand"], b["kind"]).any())
 
     def page_field(self, vid, record, field):
         r = self.fields[(self.fields["text_id"] == vid) & (self.fields["record"] == record)
@@ -272,7 +270,7 @@ def _answers(n):
 
 
 def _us_label(ctx):
-    return m.us(ctx.f) if ctx.f.perspective else "our brands"
+    return basis.us(ctx.f) if ctx.f.perspective else "our brands"
 
 
 # ---- The rules ------------------------------------------------------------------------------------------------------

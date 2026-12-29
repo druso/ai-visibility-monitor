@@ -11,7 +11,7 @@ import yaml
 import config
 from common import brands as cb
 from common import light_rules, urls
-from dashboard.queries import frame
+from figures import frame
 from storage import config_tables, redo_requests
 
 

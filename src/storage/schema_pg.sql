@@ -632,7 +632,7 @@ CREATE TABLE IF NOT EXISTS analysis_fields (
     PRIMARY KEY (output_id, record, position, field, n)
 );
 
--- Indexes for the dashboard's queries (dashboard/queries/)
+-- Indexes for the figures (figures/)
 CREATE INDEX IF NOT EXISTS ix_mentions_brand ON mentions(brand_id);
 
 -- The version of this schema the database has (storage/db.py, SCHEMA_VERSION): one row, written after the rest.

@@ -1,4 +1,4 @@
-"""Examples: the raw answers, pages and quotes behind a figure, and the figure week by week (queries/evidence.py).
+"""Examples: the raw answers, pages and quotes behind a figure, and the figure week by week (figures/evidence.py).
 
 Other pages open it preset with common.examples_button(label, preset): preset keys are those of PRESET below (kind
 plus the kind's fields), set into the widgets' session state before they are drawn.
@@ -7,15 +7,14 @@ from dataclasses import replace
 
 import streamlit as st
 
-from dashboard import definitions
-from dashboard.queries import analyses as qa
-from dashboard.queries import answers as qans
-from dashboard.queries import evidence as ev
-from dashboard.queries import metrics as m
-from dashboard.queries import sources as qs
 from dashboard.views import common as c
 from dashboard.views.prompts import show_answer
 from dashboard.views.sources import ROLES_HELP, page_detail
+from figures import basis, definitions, metrics, windows
+from figures import analyses as qa
+from figures import answers as qans
+from figures import evidence as ev
+from figures import sources as qs
 from storage import config_tables
 
 KINDS = {"brand": "A brand in AI answers", "field": "An LLM analysis value", "citation": "Citations"}
@@ -30,7 +29,7 @@ PRESET = {"kind": "ex_kind", "brand": "ex_brand", "condition": "ex_condition", "
 def apply_preset(f):
     preset = st.session_state.pop("examples_preset", None)
     for k, v in (preset or {}).items():
-        st.session_state[PRESET[k]] = m.us(f) if (k, v) == ("brand", m.US) else v
+        st.session_state[PRESET[k]] = basis.us(f) if (k, v) == ("brand", basis.US) else v
 
 
 def figure(label, total, help_text):
@@ -52,7 +51,7 @@ def over_time(fn, f, label, **kw):
     if t.empty or not t["n"].sum():
         st.caption("No data over time.")
         return
-    c.trend_chart(t.assign(series=label), "series", None, f"{label}, {how}", c.q(m.annotations, None, f.window.end))
+    c.trend_chart(t.assign(series=label), "series", None, f"{label}, {how}", c.q(windows.annotations, None, f.window.end))
     if t["week"].nunique() < 3:
         st.caption("Few weeks of data yet: the line fills in as collections come in.")
 
@@ -84,7 +83,7 @@ ANSWER_CONFIG = {"number": st.column_config.NumberColumn("#", width="small"),
 # ---- The three kinds ------------------------------------------------------------------------------------------------
 
 def brand(f):
-    label = m.us(f)
+    label = basis.us(f)
     names = [label, *[b["name"] for b in c.q(config_tables.brands) if b["name"] != label]]
     cols = st.columns(3)
     b = cols[0].selectbox("Brand", names, key="ex_brand", help=definitions.tooltip("us"))
@@ -95,8 +94,8 @@ def brand(f):
     label = {"named": f"Visibility of {b}", "first": f"First-mention rate of {b}",
              "not_named": f"Answers not naming {b}"}[cond]
     st.caption(definitions.METRICS[key].short + " " + definitions.tooltip("false_match"))
-    figure(label, c.q(ev.brand_weekly, f, b, cond, by=(), branded=branded), definitions.tooltip(key))
-    over_time(ev.brand_weekly, f, label, brand=b, condition=cond, branded=branded)
+    figure(label, c.q(metrics.brand_rate, f, b, cond, by=(), branded=branded), definitions.tooltip(key))
+    over_time(metrics.brand_rate, f, label, brand=b, condition=cond, branded=branded)
     df = c.q(ev.brand_answers, f, b, cond, branded)
     row = table(df, ["collected_on", "engine", "number", "prompt", "position", "brands", "snippet"], "brand", "ex_brand_t",
                 {**ANSWER_CONFIG, "position": st.column_config.NumberColumn(help="1 = the first tracked brand named"),
@@ -152,10 +151,10 @@ def field(f):
         st.caption(f"`{key}`: {e['keys'][key]}")
     label = f"{name}{'.' + key if key else ''} = {value}"
     if item_type == "answer":
-        figure(f"Answers with {label}", c.q(ev.field_weekly, f, analysis, record, path, value, by=(),
+        figure(f"Answers with {label}", c.q(metrics.field_rate, f, analysis, record, path, value, by=(),
                                              branded=branded),
                "Share of analysed answers (status ok) whose analysis gave this value.")
-        over_time(ev.field_weekly, f, f"Answers with {label}", analysis=analysis, record=record, field=path,
+        over_time(metrics.field_rate, f, f"Answers with {label}", analysis=analysis, record=record, field=path,
                   value=value, branded=branded)
     df = c.q(ev.field_items, f, analysis, record, path, value, quote, item_type, branded)
     if item_type == "page":
@@ -203,9 +202,9 @@ def citation(f):
                 "supporting": definitions.METRICS["brand_supporting_citation_rate"].short}.get(
         scope, "Share of answers with such a source that cite it.") +
         " One row per answer × address cited; 'backs' is the answer text the engine attributes to the page.")
-    figure(label, c.q(ev.citation_weekly, f, scope, value, role, by=()),
+    figure(label, c.q(metrics.citation_rate, f, scope, value, role, by=()),
            "Answered non-branded answers with such a source; k = those citing it.")
-    over_time(ev.citation_weekly, f, label, scope=scope, value=value, role=role)
+    over_time(metrics.citation_rate, f, label, scope=scope, value=value, role=role)
     df = c.q(ev.citations, f, scope, value, role)
     df = df.assign(owner=df["owner"].replace(c.OWNER_LABELS))
     row = table(df, ["collected_on", "engine", "number", "prompt", "url", "owner", "type_group", "role", "linked", "rank",

@@ -16,10 +16,11 @@ import redo
 import tick
 from analysis import light
 from collection import reading, replies
-from connectors import brightdata, oxylabs, retry
 from conftest import DATABASES, database
-from dashboard.queries import metrics, ops
+from connectors import brightdata, oxylabs, retry
 from extraction import parsers, store
+from figures import basis
+from operations import status as ops
 from storage import alerts, config_tables, db, retries, schedule
 from test_extract import BASE, gemini
 
@@ -361,8 +362,8 @@ def test_a_failed_reply_tried_again_by_hand_counts_once_read(con, oxy):
     assert (failed["what"], failed["attempts"], failed["reason"]) == ("reply", config.MAX_ATTEMPTS,
                                                                       "RuntimeError: job faulted")
     assert ", gemini: " in failed["item"] and failed["price"] == "$0.0015"
-    f = metrics.Filters("oxylabs", "2026-11-02", 1)
-    read = lambda: len(metrics.answers(con, f, branded=None))   # noqa: E731
+    f = basis.Filters("oxylabs", "2026-11-02", 1)
+    read = lambda: len(basis.answers(con, f, branded=None))   # noqa: E731
     before = read()
 
     oxy.answers["gemini"] = gemini(BASE)
@@ -591,8 +592,8 @@ def test_by_hand_on_a_scheduled_day_both_are_made_and_count(con, oxy, monkeypatc
     run_cli(con, monkeypatch, "--prompts", "1")
     assert [tuple(r) for r in con.execute("SELECT kind, ended_at IS NOT NULL FROM collections ORDER BY id")] == [
         ("scheduled", 1), ("manual", 1)]
-    f = metrics.Filters("oxylabs", now.date().isoformat(), 1)
-    assert len(metrics.answers(con, f, branded=None)) == 6 and len(oxy.sent) == 8   # an AI Overview has no answer
+    f = basis.Filters("oxylabs", now.date().isoformat(), 1)
+    assert len(basis.answers(con, f, branded=None)) == 6 and len(oxy.sent) == 8   # an AI Overview has no answer
 
     run_cli(con, monkeypatch, "--resume")
     assert one(con, "SELECT COUNT(*) FROM collections") == 2 and len(oxy.sent) == 8

@@ -34,7 +34,7 @@ referral data, and engines no scraping service offers ([providers.md](providers.
 | 3. LLM analysis of answers | `tasks/analyse.py` (`analyse_answer`) on the job queue (`src/jobqueue.py`, `tasks/llm.py`, `llm/`), definitions in the configuration folder's `analyses/` |
 | 4. Scrape cited pages | `tasks/fetch_page.py` on the job queue, `scraping/` |
 | 5. LLM analysis of pages | `tasks/analyse.py` (`analyse_page`), the same analyses |
-| 6. Dashboard | `src/app.py`, `dashboard/` (views, queries) |
+| 6. Dashboard | `src/app.py`, `dashboard/` (pages), `figures/` (every figure), `operations/` (status, set-up, data quality) |
 
 Paths without `src/` are packages in `src/` ([development.md](development.md#code-layout)).
 
@@ -97,7 +97,7 @@ points at a private or internal address. Two sites have a method of their own th
 Reddit thread its post and comments (off by default, since Reddit's robots.txt disallows it). From each page it keeps
 the main text as Markdown (trafilatura), its title, dates, outbound links and the tracked brands it names, as a new
 version when the text changes. Every version can be traced back to the answers, prompts and quotes that cited it
-(`page_context()` in `dashboard/queries/sources.py`).
+(`page_context()` in `figures/sources.py`).
 Details: [development.md](development.md#page-scraper).
 
 ### 5. LLM analysis of pages
@@ -130,10 +130,6 @@ about.
 The share of answers citing a site is out of the answers that cite any source. A site is the domain as cited, its
 subdomains apart; a page counts once, under its main address, when several addresses lead to it.
 
-On the SEO vs AI page, the share of pages naming us reads a cited page with the text it was cited with, and an organic
-result with the text its page has now: no citation records which text it had then. So the organic side of a past week can
-move when a page is [fetched again](configuration.md#fetching-again).
-
 - **Start here:** a landing page ("About this project": the aim, how it works, live counts, a map of the pages).
 - **Analysis:** **Overview** (KPI strip, what changed in our own set-up, visibility trend with bands, engine × prompt
   group), **Prompts** (prompt × engine grid and the answer inspector), **Perception** (an LLM analysis's report
@@ -142,7 +138,7 @@ move when a page is [fetched again](configuration.md#fetching-again).
   on non-branded or branded prompts), **Sources** (owner and site-type mix, top domains and pages, gap matrix, page
   detail), **SEO vs AI**, **Examples** (the raw answers, pages and quotes behind a figure, the figure week by week, CSV;
   the other pages link to it preset) and **Search**. Each LLM field is explained from its analysis's `explain.yaml`.
-- **Act:** **Actions** ranks what to do next by fixed rules (`dashboard/queries/actions.py`: pages to get onto, risks to
+- **Act:** **Actions** ranks what to do next by fixed rules (`figures/actions.py`: pages to get onto, risks to
   counter, your pages to fix or strengthen, prompts where your site should be the source…), each with its evidence, a
   suggested step and the figure that would show it worked, and the rules that are off with the reason. Actions are
   deterministic: SQL rules plus a score, no LLM call. They are computed for the selected window each time, no status is
@@ -156,7 +152,7 @@ move when a page is [fetched again](configuration.md#fetching-again).
   domain labels, action settings, the collection schedule (Configuration › Schedule), annotations, downloads of the seed
   files and the change log. Editing needs a name and `admin_password`.
 - **About:** **Methodology**, every definition (the same texts as the tooltips). The metric definitions live in one
-  place, `src/dashboard/definitions.py`, which feeds both: read them on the Methodology page.
+  place, `src/figures/definitions.py`, which feeds both: read them on the Methodology page.
 
 ## Running it
 

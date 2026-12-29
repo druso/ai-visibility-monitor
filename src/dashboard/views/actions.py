@@ -1,13 +1,13 @@
-"""Actions: what to do next, ranked (queries/actions.py; rule texts in definitions.RULES)."""
+"""Actions: what to do next, ranked (figures/actions.py; rule texts in definitions.RULES)."""
 import pandas as pd
 import streamlit as st
 
-from dashboard import definitions
-from dashboard.queries import actions as qa
-from dashboard.queries import answers as qans
 from dashboard.views import common as c
 from dashboard.views.prompts import show_answer
 from dashboard.views.sources import page_detail
+from figures import definitions
+from figures import actions as qa
+from figures import answers as qans
 
 SHOW = [10, 25, 50, 100]
 ENGINE_NAMES = {"chatgpt": "ChatGPT", "gemini": "Gemini", "google_ai_overview": "AI Overview",
