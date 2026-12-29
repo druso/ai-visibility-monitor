@@ -519,7 +519,7 @@ def test_lists_show_the_time_when_the_rhythm_is_under_a_day(shown, every, times)
     as_shown = [evidence.brand_answers(con, F, basis.US), evidence.citations(con, F, "page", shown.page)]
     for df in by_time + (as_shown if len(set(times)) == 2 else []):
         assert (df["answer_id"].tolist(), df["collected_on"].tolist()) == (both, times)
-    for df in [*as_shown, answers.search(con, F, "lovely")]:                               # a search: by match
+    for df in [*as_shown, answers.listed(con, F, "lovely")]:                               # a search
         assert dict(zip(df["answer_id"], df["collected_on"])) == dict(zip(both, times))
     assert [answers.answer(con, F, i)["answer"]["collected_on"] for i in both] == times
     assert answers.answer(con, F, ids[18])["previous_id"] == ids[6]                      # by time, not by id

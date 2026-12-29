@@ -9,6 +9,7 @@ from mcpserver import jsonify
 
 MAX_CHARS = 15_000          # of a whole reply
 PART, MAX_PART = 5_000, 12_000   # characters of a long text: by default, at most
+MIN_PART = 500              # what is left of it at least when a reply is too long
 CELL = 600                  # characters of a text in a row: the whole of it is in the tool that gives one item
 WEB_TEXT = "web_text"       # the key a tool marks a reply with that carries words from outside (carries_web_text())
 PROMPTS = {0: "non-branded", 1: "branded", None: "both"}
@@ -50,13 +51,25 @@ def _cell(v):
     return [_cell(x) for x in v] if isinstance(v, list) else v
 
 
+@dataclass
+class Part:
+    """A piece of a long text, from character `start` of `length`. render() shortens it when nothing else gives way."""
+    text: str
+    length: int
+    start: int = 0
+
+    def shown(self):
+        end = self.start + len(self.text)
+        return {"text": self.text, "length": self.length, **({"next_from_char": end} if end < self.length else {})}
+
+
 def part(text, from_char=0, max_chars=PART):
-    """{text, length, next_from_char} of a long text: at most MAX_PART characters from from_char on."""
+    """The Part of a long text: at most MAX_PART characters from from_char on."""
     text = text or ""
     if from_char and from_char >= len(text):
         raise Invalid(f"from_char {from_char} is past the end: the text has {len(text)} characters")
     end = from_char + min(max_chars, MAX_PART)
-    return {"text": text[from_char:end], "length": len(text), **({"next_from_char": end} if end < len(text) else {})}
+    return Part(text[from_char:end], len(text), from_char)
 
 
 def head(f, compared=False, which_prompts=True, **asked):
@@ -80,18 +93,18 @@ def _text(out):
 
 
 def render(out):
-    """(the reply's text, whether its tool marked it as carrying web text). Rows under "rows" stand at the top level;
-    under any other name they are {rows, given, total, next_from}. Over MAX_CHARS the longest rows lose their last ones,
-    until it fits."""
+    """(the reply's text, whether its tool marked it as carrying web text). Rows under "rows" and the Part under "text"
+    stand at the top level; Rows under any other name are {rows, given, total, next_from}. Over MAX_CHARS the longest rows
+    lose their last ones, then the text its end, until it fits."""
     out = dict(out)
     web = out.pop(WEB_TEXT, False)
     lists = [v for v in out.values() if isinstance(v, Rows)]
     while True:
         shown = {}
         for k, v in out.items():
-            if not isinstance(v, Rows):
+            if not isinstance(v, (Rows, Part)):
                 shown[k] = jsonify.value(v)
-            elif k == "rows":
+            elif k in ("rows", "text"):
                 shown.update(v.shown())
             else:
                 shown[k] = v.shown()
@@ -100,6 +113,10 @@ def render(out):
             return text, web
         lengths = [(sum(len(_text(r)) + 1 for r in v.rows), v) for v in lists if len(v.rows) > 1]
         if not lengths:
+            text_ = out.get("text")
+            if isinstance(text_, Part) and len(text_.text) > over + MIN_PART:
+                text_.text = text_.text[:-over]
+                continue
             raise TooLong(f"{len(text)} characters, and no rows to leave out")
         _, longest = max(lengths, key=lambda x: x[0])
         while over > 0 and len(longest.rows) > 1:

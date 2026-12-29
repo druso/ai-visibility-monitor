@@ -6,8 +6,9 @@ import pandas as pd
 from pydantic import Field
 
 import config
-from figures import ask, basis, definitions, fields as fields_, metrics, windows
-from mcpserver import scope
+from figures import actions as actions_, ask, basis, columns as columns_, definitions, fields as fields_, metrics
+from figures import sources as sources_, windows
+from mcpserver import jsonify, scope
 from mcpserver.reply import Invalid, carries_web_text, head, rows
 from operations import status as ops
 from storage import config_tables, health
@@ -15,6 +16,7 @@ from storage import config_tables, health
 MAIN = ("visibility", "share_of_voice", "domain_citation_rate", "ai_answer_rate")   # what get_overview opens with
 EVERY_PROMPT = ("ai_answer_rate",)       # metrics that read every prompt, whatever `branded` says
 SHOWN_CHANGES = 30
+SHOWN_ANSWERS = 10     # behind an action
 KINDS = {"one": "one of a list", "yes_no": "yes or no", "several": "several from a list", "stances": "a stance per item",
          "number": "number", "text": "free text"}
 
@@ -212,4 +214,86 @@ def _reads_text(con, measures):
     return any(m not in metrics.METRICS and fields_.ask(con, m).field.kind == "text" for m in measures)
 
 
-TOOLS = [get_overview, get_data_model, get_figures]
+# ---- get_sources -----------------------------------------------------------------------------------------------------
+
+def get_sources(con, view: Annotated[Literal["sites", "pages", "mix", "gaps"], Field(description=(
+                    "sites; pages; mix: share of ours, competitors' and others' per engine; gaps: the most used outside pages "
+                    "and which brands each names"))] = "sites",
+                columns: Annotated[list[str] | None, Field(description=(
+                    "views pages and gaps: analysis fields to show, as read on the page itself"))] = None,
+                sort: Annotated[Literal["answers", "name"], Field(description="most used first, or by name")] = "answers",
+                limit: scope.Limit = 25, from_row: scope.FromRow = 0, branded: scope.Branded = "non-branded",
+                engines: scope.Engines = None, groups: scope.Groups = None, prompts: scope.Prompts = None,
+                brand: scope.Brand = None, site: scope.Site = None, page: scope.Page = None, fields: scope.Fields = None,
+                weeks: scope.Weeks = 4, end: scope.End = None, provider: scope.Provider = None,
+                perspective: scope.Perspective = None):
+    if branded == "both":
+        raise Invalid("sources are read for the prompts that name us or for those that don't: ask for one, then the other; "
+                      "find_pages lists the pages of both, counted apart")
+    if columns and view not in ("pages", "gaps"):
+        raise Invalid("columns are read on a page: take view pages or gaps")
+    f = scope.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
+    last = from_row + limit if sort == "answers" else None
+    if view == "sites":
+        df = sources_.top_domains(con, f, limit=last)
+        df, total, name = df.rename(columns={"domain": "site", "group": "site_type"}), df.attrs.get("total", 0), "site"
+    elif view == "pages":
+        df = sources_.top_pages(con, f, limit=last)
+        total, name = df.attrs.get("total", 0), "url"
+        df = df.rename(columns={"group": "site_type", "tracked_brands": "brands_named"}).drop(
+            columns=["domain", "prompts"], errors="ignore")
+    elif view == "gaps":
+        df, name = sources_.gaps(con, f), "url"
+        total = len(df)
+    else:
+        df = sources_.mix(con, f).rename(columns={"group": "site_type"})
+        total, name = len(df), None
+    if sort == "name" and name:
+        df = df.sort_values(name, ignore_index=True)
+    if total and from_row >= total:
+        raise Invalid(f"from_row {from_row} is past the end: there are {total} rows, counted from 0")
+    df = df.iloc[from_row:from_row + limit]
+    if view in ("pages", "gaps"):
+        df = with_columns(con, df, columns, "text_id", "page").drop(columns="text_id", errors="ignore")
+    out = {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),
+           "view": view, "answers_citing_a_source": len(basis.answers_citing(con, f)),
+           "rows": rows(df, start=from_row, total=total)}
+    return carries_web_text(out) if columns else out
+
+
+def with_columns(con, df, columns, item, item_type):
+    """The frame with a column per analysis field (figures/columns.py) of the answers or page texts its column `item`
+    names."""
+    df = df.copy()
+    for name in dict.fromkeys(columns or []):
+        said = columns_.column(con, fields_.ask(con, name), df[item].dropna(), item_type)
+        df[name] = pd.Series([None if pd.isna(i) else said.get(int(i)) for i in df[item]], index=df.index, dtype=object)
+    return df
+
+
+# ---- get_actions -----------------------------------------------------------------------------------------------------
+
+def get_actions(con, type: Annotated[str | None, Field(description=f"one of {', '.join(actions_.TYPES)}")] = None,
+                rule: Annotated[str | None, Field(description="one rule's key")] = None,
+                limit: scope.Limit = 10, from_row: scope.FromRow = 0, engines: scope.Engines = None,
+                groups: scope.Groups = None, prompts: scope.Prompts = None, brand: scope.Brand = None,
+                site: scope.Site = None, page: scope.Page = None, fields: scope.Fields = None, weeks: scope.Weeks = 4,
+                end: scope.End = None, provider: scope.Provider = None, perspective: scope.Perspective = None):
+    if type and type not in actions_.TYPES:
+        raise Invalid(f"unknown type {type!r}: {', '.join(actions_.TYPES)}")
+    if rule and rule not in actions_.RULES:
+        raise Invalid(f"unknown rule {rule!r}: {', '.join(actions_.RULES)}")
+    f = scope.filters(con, weeks, end, provider, perspective, engines, groups, prompts, "non-branded", brand, site, page, fields)
+    df = actions_.actions(con, f)
+    off, by_rule = df.attrs["rules_off"], df["rule"].value_counts().to_dict()
+    df = df[(df["rule"] == rule if rule else True) & (df["type"] == type if type else True)] if rule or type else df
+    listed = [{"rule": a["rule"], "type": a["type"], "title": a["title"], "why": a["detail"], "facts": a["facts"],
+               "step": actions_.STEPS[a["rule"]][0], "score": a["score"], "prompts": a["prompts"], "engines": a["engines"],
+               "answers": a["answers"], "answer_ids": list(a["answer_ids"])[:SHOWN_ANSWERS], "page_id": a["page_id"],
+               "url": a["url"]} for a in jsonify.records(df)[0]]
+    return {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),
+            "not_in_this_list": [f"{x['rule']} ({definitions.RULES[x['rule']].short}): {x['plain']}" for x in off],
+            "actions_per_rule": by_rule, "rows": rows(listed, limit, from_row)}
+
+
+TOOLS = [get_overview, get_data_model, get_figures, get_sources, get_actions]

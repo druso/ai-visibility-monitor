@@ -4,6 +4,7 @@ import json
 
 import pandas as pd
 
+from common.words import parse
 from figures import basis, frame
 from storage import config_tables, db, marks, schedule
 
@@ -115,22 +116,65 @@ def answer(con, f, answer_id):
             "organic": organic, "results": results, "previous_id": prev[0] if prev else None}
 
 
-def search(con, f, q, advanced=False):
-    """Answers in the filters matching a full-text query: answer_id, collected_on, engine, number, prompt, snippet
-    (matches in **bold**); only the answers that count. Postgres: English stemming; SQLite: FTS5. Raises on a bad query."""
+def search(con, f, words):
+    """The base set's answers with these words (common/words.py) in their text: answer_id, snippet (the words in **bold**),
+    the best match first. Postgres also finds a word's other forms (English); SQLite, as written."""
+    terms = parse(words)
     if db.is_postgres():
-        fn = "websearch_to_tsquery" if advanced else "phraseto_tsquery"
+        query = " && ".join(("!!" if t.without else "") + "(" + " || ".join(["phraseto_tsquery('english', ?)"] * len(t.any))
+                            + ")" for t in terms)
         sql = (f"SELECT id AS answer_id, ts_headline('english', answer_md, tsq, "
                f"'StartSel=**, StopSel=**, MaxWords=24, MinWords=12') AS snippet "
-               f"FROM answers, {fn}('english', ?) tsq WHERE answer_tsv @@ tsq ORDER BY ts_rank(answer_tsv, tsq) DESC")
-        match = q
+               f"FROM answers, (SELECT {query} AS tsq) q WHERE answer_tsv @@ tsq ")
+        order, match = "ORDER BY ts_rank(answer_tsv, tsq) DESC, id", [w for t in terms for w in t.any]
+        column = "id"
     else:
+        def said(without):
+            return ["(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in t.any) + ")" for t in terms
+                    if t.without == without]
         sql = ("SELECT answer_id, snippet(answers_fts, 0, '**', '**', '…', 24) AS snippet "
-               "FROM answers_fts WHERE answers_fts MATCH ? ORDER BY rank")
-        match = q if advanced else '"' + q.replace('"', '""') + '"'
-    hits = frame(con, sql, [match])
-    base_sql, params = basis.base_sql(basis.every_prompt(f))
-    base = frame(con, f"SELECT b.answer_id, b.due_at AS collected_on, b.engine, b.number, p.text AS prompt "
-                      f"FROM ({base_sql}) b JOIN prompts p ON p.id = b.prompt_id", params)
-    base["collected_on"] = base["collected_on"].map(schedule.shown(con))
-    return hits.merge(base, on="answer_id")
+               "FROM answers_fts WHERE answers_fts MATCH ? ")
+        order, match, column = "ORDER BY rank, answer_id", [" NOT ".join([" AND ".join(said(False)), *said(True)])], "answer_id"
+    base, params = basis.base_sql(f)
+    return frame(con, f"{sql} AND {column} IN (SELECT answer_id FROM ({base}) b) {order}", [*match, *params])
+
+
+def listed(con, f, words=None, oldest=False):
+    """The base set's answers as a list, the newest first: answer_id, collected_on (as lists show it), engine, prompt_id,
+    branded (its prompt names us), names_us and, with words to find, snippet."""
+    ans, h = basis.answers(con, f), basis.hits(con, f)
+    if words:
+        ans = ans.merge(search(con, f, words), on="answer_id")
+    ans = ans.assign(names_us=ans["answer_id"].isin(h.loc[h["brand"] == basis.us(f), "answer_id"]))
+    ans = ans.sort_values(["due_at", "answer_id"], ascending=oldest, ignore_index=True)
+    ans["collected_on"] = ans["due_at"].map(schedule.shown(con))
+    return ans[["answer_id", "collected_on", "engine", "prompt_id", "branded", "names_us", *(["snippet"] if words else [])]]
+
+
+CARDS = ("ads", "products", "places")
+
+
+def cards(con, answer_id):
+    """What an answer shows beside its text: {ads, products (each with its offers), places, searches}, each a list of dicts
+    in its order, with the tracked brands in them."""
+    def rows(sql):
+        return frame(con, sql, (answer_id,)).to_dict("records")
+    out = {}
+    for table in CARDS:
+        one = table[:-1]
+        named = {}
+        for i, brand in con.execute(f"SELECT x.{one}_id, b.name FROM {one}_brands x JOIN brands b ON b.id = x.brand_id "
+                                    f"JOIN {table} t ON t.id = x.{one}_id WHERE t.answer_id = ? ORDER BY b.name", (answer_id,)):
+            named.setdefault(i, []).append(brand)
+        out[table] = [{**r, "brands": named.get(r["id"])} for r in rows(
+            f"SELECT * FROM {table} WHERE answer_id = ? ORDER BY placement, position")]
+    offers = {}
+    for o in rows("SELECT o.* FROM offers o JOIN products p ON p.id = o.product_id WHERE p.answer_id = ? "
+                  "ORDER BY o.product_id, o.position"):
+        offers.setdefault(o.pop("product_id"), []).append(
+            {k: o[k] for k in ("merchant", "price", "price_before", "currency", "url") if pd.notna(o[k])})
+    for p in out["products"]:
+        p["offers"] = offers.get(p["id"])
+    inner = {"id", "answer_id", "position", "url_key", "domain"}
+    out = {k: [{c: v for c, v in r.items() if c not in inner} for r in v] for k, v in out.items()}
+    return {**out, "searches": [r["text"] for r in rows("SELECT text FROM search_queries WHERE answer_id = ? ORDER BY position")]}

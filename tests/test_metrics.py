@@ -211,12 +211,20 @@ def test_prompt_grid_and_answer(con):
 
 
 
-def test_search_finds_the_phrase_in_the_window(con):
+def test_search_finds_words_in_the_window(con):
     """FTS5 on SQLite, answer_tsv on Postgres: the same answers, matches in bold."""
-    hits = qans.search(con, F, "Rosewood Gardens")
+    hits = qans.search(con, F, '"Rosewood Gardens"')
     assert sorted(hits["answer_id"]) == sorted([response(con, "Visit the Orchard Hall"), response(con, "Rosewood Gardens is")])
     assert all("**" in s for s in hits["snippet"])
-    assert qans.search(con, F, "Nightclub Ohio")["answer_id"].tolist() == []   # a phrase, not two words
+
+    def found(words):
+        return sorted(qans.search(con, F, words)["answer_id"])
+    visit, rose, hidden, club = (response(con, t) for t in ("Visit the Orchard Hall", "Rosewood Gardens is",
+                                                            "The Hidden Garden", "The Orchard Hall Nightclub"))
+    assert found('"Nightclub Ohio"') == [] and found("Nightclub Ohio") == [club]      # a phrase, or two words
+    assert found("Orchard -Rosewood") == [club] and found("Nightclub OR Hidden") == sorted([hidden, club])
+    assert found("Orchard bigger OR visit -Ohio") == sorted([visit, rose])
+    assert found("Marlow") == []                                                        # a branded prompt's answer
 
 
 def test_sources_and_seo(con):

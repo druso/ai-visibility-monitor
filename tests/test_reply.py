@@ -52,6 +52,12 @@ def test_of_several_lists_the_longest_is_cut():
     assert len(out["rows"]) == 3 and out["pages"]["given"] < out["pages"]["total"] == 100
 
 
+def test_a_text_gives_way_when_the_rest_takes_the_room():
+    text = "".join(chr(97 + i % 26) for i in range(20_000))
+    out = shown({"text": reply.part(text, 0, 12_000), "analyses": [{"output": "y" * 9_000}]})
+    assert text.startswith(out["text"]) and out["next_from_char"] == len(out["text"]) < 6_000
+
+
 def test_a_reply_without_rows_to_take_off_is_a_fault():
     with pytest.raises(reply.TooLong):
         reply.render({"text": "x" * (reply.MAX_CHARS + 1)})
@@ -65,11 +71,12 @@ def test_a_long_text_in_a_row_is_cut():
 def test_a_text_is_read_to_its_end_in_parts():
     text, got, at = "".join(chr(97 + i % 26) for i in range(30_000)), "", 0
     while at is not None:
-        p = reply.part(text, at, 50_000)
+        p = shown({"text": reply.part(text, at, 50_000)})
         assert len(p["text"]) <= reply.MAX_PART and p["length"] == 30_000
         got, at = got + p["text"], p.get("next_from_char")
     assert got == text
-    assert reply.part("abc") == {"text": "abc", "length": 3} and reply.part(None) == {"text": "", "length": 0}
+    assert shown({"text": reply.part("abc")}) == {"text": "abc", "length": 3}
+    assert shown({"text": reply.part(None)}) == {"text": "", "length": 0}
     with pytest.raises(Invalid, match="30000 characters"):
         reply.part(text, 30_000)
 

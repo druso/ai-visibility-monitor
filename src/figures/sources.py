@@ -2,11 +2,14 @@
 matrix (top cited third-party pages × tracked brands named on them), one page in detail. Window answers are the
 answered non-branded answers of the filters; owners are basis.site_owner(). No Streamlit."""
 import json
+import re
 from collections import defaultdict
+from dataclasses import replace
 
 import pandas as pd
 
 from common import urls
+from common.words import parse
 from figures import basis, frame, metrics
 from figures.answers import outputs
 from storage import config_tables, schedule
@@ -144,6 +147,84 @@ def gap_matrix(con, f, limit=20):
     return grid
 
 
+def gaps(con, f):
+    """The cited third-party pages with a text, the most used first, and the tracked brands each names, in order: page_id,
+    url, site_type, text_id, answers, names_us, brands."""
+    pages = _pages(con, f)
+    pages = pages[(pages["owner"] == "third_party") & pages["text_id"].notna()].reset_index(drop=True)
+    named = basis.page_mentions(con, pages["text_id"])
+    brands, naming = named.groupby("text_id")["brand"].agg(list), basis.versions_naming_us(con, f, pages["text_id"])
+    pages = pages.rename(columns={"group": "site_type"})
+    pages["brands"] = [brands.get(i, []) for i in pages["text_id"]]
+    pages["names_us"] = pages["text_id"].isin(naming)
+    return pages[["page_id", "url", "site_type", "text_id", "answers", "names_us", "brands"]]
+
+
+READ, NOT_READ = "read", "not_read"
+
+
+def listed(con, f, words=None, status=None):
+    """The pages the answers cite, the most used first, under their main addresses: page_id, url, domain, owner, site_type,
+    text_id (as the latest citation read it), answers, non_branded, branded (the answers by whether their prompt names us)
+    and, for one without a text, state and error. Here the filters say something else of a page: sites are its own, and
+    fields what an analysis found on the page itself. words: those its title and text have (with_words()). status: only
+    those with a text (READ) or without (NOT_READ)."""
+    asked, f = f, replace(f, fields=None)
+    pages = _pages(con, f).rename(columns={"group": "site_type"})
+    for name, branded in (("non_branded", 0), ("branded", 1)):
+        same = f.branded == branded
+        n = pages if same else _pages(con, replace(f, branded=branded)) if f.branded is None else pages.iloc[0:0]
+        pages[name] = pages["page_id"].map(n.set_index("page_id")["answers"]).fillna(0).astype(int)
+    if f.sites is not None:
+        pages = pages[pages["domain"].isin(f.sites)]
+    if f.pages is not None:
+        main = {r[0] for r in con.execute("SELECT COALESCE(alias_of, id) FROM pages WHERE id IN "
+                                          f"({','.join('?' * len(f.pages))})", list(f.pages))}
+        pages = pages[pages["page_id"].isin(main)]
+    if status:
+        pages = pages[pages["text_id"].notna() == (status == READ)]
+    for c in asked.fields or ():
+        said, params = c.sql("t.id", "page")
+        pages = pages[pages["text_id"].isin({r[0] for r in con.execute(f"SELECT t.id FROM page_texts t WHERE {said}", params)})]
+    if words:
+        pages = pages[pages["text_id"].isin(with_words(con, pages["text_id"].dropna(), words))]
+    states = {r[0]: (r[1], r[2]) for r in con.execute("SELECT id, status, last_error FROM pages WHERE current_text_id IS NULL")}
+    unread = pages["text_id"].isna()
+    pages["state"] = [(states.get(i, (None,))[0] or "not fetched") if u else None for i, u in zip(pages["page_id"], unread)]
+    pages["error"] = [states.get(i, (None, None))[1] if u else None for i, u in zip(pages["page_id"], unread)]
+    return pages[["page_id", "url", "domain", "owner", "site_type", "text_id", "answers", "non_branded", "branded", "state",
+                  "error"]].reset_index(drop=True)
+
+
+def with_words(con, text_ids, words):
+    """Of these page texts, those whose title or text has the words (common/words.py), as spelled, whatever their case
+    and also inside a longer word. Every text is read once, whatever the number of words: under half a second for 3,000
+    texts, so there is no index."""
+    ids = [int(i) for i in text_ids]
+    if not ids:
+        return set()
+    tests, params = [], []
+    for t in parse(words):
+        tests.append(("NOT " if t.without else "") + "(" + " OR ".join(["x LIKE ? ESCAPE '!'"] * len(t.any)) + ")")
+        params += ["%" + re.sub(r"([!%_])", r"!\1", w.lower()) + "%" for w in t.any]
+    return {r[0] for r in con.execute(
+        "WITH s AS MATERIALIZED (SELECT id, lower(COALESCE(title, '') || ' ' || COALESCE(text_md, '')) AS x FROM page_texts "
+        f"WHERE id IN ({','.join('?' * len(ids))})) SELECT id FROM s WHERE {' AND '.join(tests)}", [*ids, *params])}
+
+
+def snippets(con, text_ids, words, around=120):
+    """{text id: the first place in the text where one of the words stands, with `around` characters on each side}."""
+    ids = [int(i) for i in text_ids]
+    wanted = "|".join(re.escape(w) for t in parse(words) if not t.without for w in t.any)
+    out = {}
+    for i, text in con.execute(f"SELECT id, text_md FROM page_texts WHERE id IN ({','.join('?' * len(ids)) or 'NULL'})", ids):
+        if m := re.search(wanted, text or "", re.I):
+            start, end = max(0, m.start() - around), m.end() + around
+            out[i] = ("…" if start else "") + " ".join(
+                f"{text[start:m.start()]}**{m[0]}**{text[m.end():end]}".split()) + ("…" if end < len(text) else "")
+    return out
+
+
 def page_context(con, f, text_id):
     """A page version with everything that explains why it was scraped: the page, its versions (its own, and any other
     page's that a citation of it was read with: `url` says whose; the oldest first), brands found, links to our sites
@@ -197,13 +278,13 @@ def page_context(con, f, text_id):
             "sources": sources}
 
 
-def page(con, f, page_id):
-    """A page in detail: page_context() of its current version (or None if never fetched: the page row only), plus
+def page(con, f, page_id, text_id=None):
+    """A page in detail: page_context() of its current version, or of `text_id` (None if never fetched: the page row only), plus
     its LLM results (answers.outputs()) and facts (None if never fetched): its text's text_id, words and
     question_headings, page_type (as the latest citation read it), and _named()'s."""
     p = con.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
-    target = con.execute("SELECT current_text_id FROM pages WHERE id = ?",
-                         (p["alias_of"] or p["id"],)).fetchone()[0]
+    target = text_id or con.execute("SELECT current_text_id FROM pages WHERE id = ?",
+                                    (p["alias_of"] or p["id"],)).fetchone()[0]
     out = {"page": dict(zip(p.keys(), p)), "context": page_context(con, f, target) if target else None}
     facts = con.execute(
         "SELECT text_id, words, question_headings, (SELECT s.page_type FROM source_light s WHERE s.text_id = l.text_id "
