@@ -122,6 +122,9 @@ How to connect one: [mcp.md](mcp.md#using-it-each-person-once). The steps behind
 - **It ends sooner** on Disconnect, when the person is removed, when an admin resets their password, or when a code or a
   refresh token is used twice: it may then be in two hands. A refresh token used again within 60 seconds only gives new
   tokens, since the reply to the first use may have been lost.
+- So someone who steals a refresh token and uses it within that minute shares the connection, for as long as they keep
+  using it, and nothing shows it. Disconnect ends it for both, as do a password reset by an admin and removing the
+  person.
 - Signing out, the end of a session and a new password of one's own leave it as it is.
 - **What it may do** is what the role of the person allows at each call, not at the moment they allowed it.
 - The name is what the assistant calls itself, in plain letters: anything else in it is left out.

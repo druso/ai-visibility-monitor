@@ -6,8 +6,10 @@ import hmac
 import json
 import logging
 import re
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
+import anyio
 from mcp.server.auth.provider import (AccessToken, AuthorizationCode, AuthorizeError, OAuthAuthorizationServerProvider,
                                       RefreshToken, RegistrationError, TokenError, TokenVerifier)
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
@@ -25,7 +27,8 @@ SCOPE = "geo"   # the one an assistant asks for; what the person may do is their
 MCP_PATH = "/mcp"
 PATHS = ("/authorize", "/token", "/register", "/revoke")   # the SDK's, which anyone may ask for something
 MAX_BODY = 16 * 1024          # bytes sent to one of them; the SDK takes 4 MB
-MAX_UNREAD = 1024 * 1024      # ... and read of a request to /mcp that is refused
+MAX_UNREAD = 1024 * 1024      # ... and read of a request to /mcp that is refused, within UNREAD_S
+UNREAD_S = 5
 MAX_REGISTRATION = 8 * 1024   # characters kept of an assistant
 MAX_STATE, MAX_ADDRESS = 4096, 512
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")       # what grants.py makes; nothing else is looked up
@@ -33,10 +36,16 @@ CLIENT_ID = re.compile(r"[0-9a-f-]{36}")       # what the SDK makes
 CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")   # a SHA-256
 PART = re.compile(r"[A-Za-z0-9._~-]+")         # of a path, where RETURN_ADDRESSES has a *
 
-# Anyone can ask for these with made-up values, so they wait in lines: they then take one and two of the accounts'
-# connections, and the pages always get their turn. A named token needs neither.
-asking = Line(at_once=1, waiting=20)
-checking = Line(at_once=2, waiting=50)
+# Anyone can ask for these with made-up values, so they wait in lines. The accounts have three connections, given in the
+# order they are asked for (accounts/database.py): with four at once from here, a page waits for two of them at most. A
+# named token needs none.
+asking = Line(at_once=1, waiting=20)      # to register and to be sent to a person
+# Apart from the first, which costs a stranger nothing to fill: an assistant that is refused here may drop its tokens,
+# and its person must then connect it again. A swap takes three turns: with 30 ahead at each, some 7 s on a busy
+# computer with Postgres, within the 10 s that Claude waits for a reply.
+swapping = Line(at_once=1, waiting=30)
+checking = Line(at_once=2, waiting=50)    # the token of a call
+_path = ContextVar("path", default=None)   # which of PATHS is being answered
 
 
 class Unavailable(Exception):
@@ -81,8 +90,8 @@ class Assistant(OAuthClientInformationFull):
     def _registered(self, address):
         if address is None or not allowed(address) or not _local(address):
             return address
-        return next((a for a in self.redirect_uris or () if _local(a) and (a.host, a.path) == (
-            address.host, address.path)), address)
+        return next((a for a in self.redirect_uris or () if _local(a) and (a.host, a.path or "/") == (
+            address.host, address.path or "/")), address)
 
 
 # ---- Who calls -----------------------------------------------------------------------------------------------------
@@ -146,7 +155,8 @@ class SignIn(OAuthAuthorizationServerProvider):
     # Registering
 
     async def get_client(self, client_id):
-        kept = CLIENT_ID.fullmatch(client_id) and await _run(asking, grants.registration, client_id)
+        line = swapping if _path.get() in ("/token", "/revoke") else asking
+        kept = CLIENT_ID.fullmatch(client_id) and await _run(line, grants.registration, client_id)
         return Assistant.model_validate_json(kept) if kept else None
 
     async def register_client(self, client_info):
@@ -205,15 +215,15 @@ class SignIn(OAuthAuthorizationServerProvider):
         return await self._swap("refresh", client, refresh_token.token)
 
     async def revoke_token(self, token):
-        await _run(asking, grants.end_of, token.client_id, token.token)
+        await _run(swapping, grants.end_of, token.client_id, token.token)
 
     async def _token(self, kind, client, value):
         """grants.token(), or None too when it was made for another address of this service."""
-        found = TOKEN.fullmatch(value) and await _run(asking, grants.token, kind, client.client_id, value)
+        found = TOKEN.fullmatch(value) and await _run(swapping, grants.token, kind, client.client_id, value)
         return found if found and found[1] == self.resource else None
 
     async def _swap(self, kind, client, value):
-        pair = await _run(asking, grants.swap, kind, client.client_id, value)
+        pair = await _run(swapping, grants.swap, kind, client.client_id, value)
         if not pair:
             log("/token", 400, f"a {kind} that was used before or is gone: any connection it had is ended",
                 assistant=grants.shown(client.client_name))
@@ -243,7 +253,7 @@ def protect(app):
     while the database or the waiting lines can't answer."""
     for route in app.routes:
         if route.path in PATHS:
-            route.app = RequestBodyLimitMiddleware(_PlainForms(route.app), MAX_BODY)
+            route.app = RequestBodyLimitMiddleware(_PlainForms(route.app, route.path), MAX_BODY)
     app.add_middleware(_Refusals)
     # The SDK logs a traceback for each error of /authorize: not for the ones logged here.
     logger = logging.getLogger("mcp.server.auth.handlers.authorize")
@@ -257,20 +267,23 @@ def _unexpected(record):
 
 
 class _PlainForms:
-    """Refuses a multipart form: no assistant sends one, and it could hold files, and text in any encoding."""
+    """Refuses a multipart form: no assistant sends one, and it could hold files, and text in any encoding.
+    Notes which address this is, for the line that get_client() waits in."""
 
-    def __init__(self, app):
-        self.app = app
+    def __init__(self, app, path):
+        self.app, self.path = app, path
 
     async def __call__(self, scope, receive, send):
         if Request(scope).headers.get("content-type", "").lower().startswith("multipart/"):
             return await JSONResponse({"error": "invalid_request"}, 415)(scope, receive, send)
+        _path.set(self.path)
         await self.app(scope, receive, send)
 
 
 class _Refusals:
     """Answers 503 for Unavailable, and reads the rest of a request before a 401 or a 503: unread, it makes the closing
-    socket reset the connection, and the assistant never learns that it must sign in or try again."""
+    socket reset the connection, and the assistant never learns that it must sign in or try again. One that is too long
+    or too slow isn't waited for."""
 
     def __init__(self, app):
         self.app = app
@@ -278,7 +291,8 @@ class _Refusals:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        unread = MAX_UNREAD
+        declared = Request(scope).headers.get("content-length", "")
+        unread = 0 if declared.isdecimal() and int(declared) > MAX_UNREAD else MAX_UNREAD
 
         async def reading():
             nonlocal unread
@@ -289,8 +303,9 @@ class _Refusals:
 
         async def answering(message):
             if message["type"] == "http.response.start" and message["status"] in (401, 503):
-                while unread > 0:
-                    await reading()
+                with anyio.move_on_after(UNREAD_S):
+                    while unread > 0:
+                        await reading()
             await send(message)
         try:
             await self.app(scope, reading, answering)
@@ -307,5 +322,6 @@ def _logged(address):
 
 def log(where, status, reason, **more):
     """One JSON line on stdout for what was refused, as the web app writes them: never a token, a code or a secret."""
-    print(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "who": None, "page": where,
-                      "status": status, "reason": reason, **more}, ensure_ascii=False), flush=True)
+    line = json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "who": None, "page": where,
+                       "status": status, "reason": reason, **more}, ensure_ascii=False)
+    print(line + "\n", end="", flush=True)   # in one go: the calls write there too

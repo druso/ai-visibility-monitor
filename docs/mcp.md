@@ -186,11 +186,15 @@ Anyone may register an assistant, but the answer goes only to an address of the 
   is checked, and one for another server refused; the SDK doesn't pass on the one in `/token`. A token is for this
   server's `/mcp` in any case, and stops working when the service's address (`mcp_public_host`) changes: people then
   connect again.
-- **A flood:** `/register`, `/authorize`, `/token` and `/revoke` take 16 KB at most and are answered one at a time, with
-  20 waiting; access tokens are looked up two at a time, with 50 waiting. Above that: 503, try again. So a flood of
-  made-up requests slows or stops people's assistants while it lasts, but not the pages or the named tokens. At most
-  10,000 registrations without a connection and 10,000 open requests are kept: above that the oldest is dropped, and
-  that assistant starts again.
+- **A flood** of made-up requests slows or stops people's assistants while it lasts, but not the pages or the named
+  tokens. There is no limit per visitor's address, only waiting lines, and 503 when one is full:
+  - `/register` and `/authorize`: one at a time, 20 waiting. When it is full nobody can connect an assistant; those
+    connected go on.
+  - `/token` and `/revoke`: one at a time, 30 waiting. A stranger can fill it too, with made-up assistants. Then a
+    connected one can't renew its access, and some drop theirs at such a refusal: their person must connect them again.
+  - the token of a call: two at a time, 50 waiting.
+- **What is kept:** a request to these four addresses is 16 KB at most. At most 10,000 registrations without a connection
+  and 10,000 open requests are kept: above that the oldest is dropped, and that assistant starts again.
 
 ## Running the service (admin)
 

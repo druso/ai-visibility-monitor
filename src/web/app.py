@@ -88,10 +88,10 @@ class Visit:
     def log(self, status, reason):
         """One JSON line on stdout for a request that was refused or failed: the route as declared, never the address
         asked for, the form or the cookie."""
-        print(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                          "who": self.session.username if self.session else None, "page": self.page.path,
-                          "method": self.page.method, "status": status, "reason": reason}, ensure_ascii=False),
-              flush=True)
+        line = json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                           "who": self.session.username if self.session else None, "page": self.page.path,
+                           "method": self.page.method, "status": status, "reason": reason}, ensure_ascii=False)
+        print(line + "\n", end="", flush=True)   # in one go: the MCP calls write there too
 
 @dataclass(frozen=True)
 class Page:

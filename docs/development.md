@@ -156,8 +156,10 @@ All the tools declare `read` today. One that needs another permission also needs
   people, then touches `sessions` and `signin_failures`, always in this order. The assistants' tables come after:
   `oauth_clients`, `oauth_requests`, `oauth_grants`, `oauth_tokens`.
 - **What an assistant sends** (`/register`, `/authorize`, `/token`, `/revoke`) is the SDK's to receive and
-  `mcpserver/oauth.py`'s to judge. Its database work goes through a `Line` of its own, since anyone may send it. A code
-  or token is used and marked as used in one statement; `accounts/grants.py` does it, and stores only hashes.
+  `mcpserver/oauth.py`'s to judge. Its database work waits in a `Line`, since anyone may send it: one for `/register` and
+  `/authorize`, one for `/token` and `/revoke`, one for the token of a call. Using a code or a refresh token
+  (`accounts/grants.py`, `swap()`) locks the connection's row first, so a second use at the same moment waits, then sees
+  the first. Only hashes are stored.
 - **A change to people** is a function of `accounts/people.py`, which locks `accounts`, checks again that whoever asks
   may still do it, then the rules (`Refused` carries what to tell them), and logs it.
 - **Headers** are added around the whole service (`web.app.Headers`), errors and redirects included: no script, no

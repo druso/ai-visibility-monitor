@@ -59,7 +59,8 @@ def log(event, caller):
     event = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "who": caller.who, "via": caller.via,
              **event}
     line = json.dumps(event, ensure_ascii=False, default=str)
-    print(line, file=LOG_STREAM, flush=True)
+    LOG_STREAM.write(line + "\n")   # in one go: calls end side by side
+    LOG_STREAM.flush()
     if CALL_LOG is None:
         return
     try:

@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -188,6 +189,27 @@ def ago(**time_):
     return (datetime.now(timezone.utc) - timedelta(**time_)).isoformat(timespec="seconds")
 
 
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@contextmanager
+def served(app, port):
+    """The app on a socket of its own."""
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False))
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    try:
+        while not srv.started:
+            time.sleep(0.02)
+        yield
+    finally:
+        srv.should_exit = True
+        thread.join(5)
+
+
 def calls(out):
     """The call log's lines."""
     return [e for e in map(json.loads, out.splitlines()) if "tool" in e]
@@ -276,16 +298,8 @@ def test_an_address_taken_off_the_list_stops_working(client, con, monkeypatch):
 
 def test_what_the_sdks_client_goes_through(con, monkeypatch, capsys):
     """Discovery, registration, sign-in, a call, a refresh and a revocation, over a real socket."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        host = f"127.0.0.1:{s.getsockname()[1]}"
-    app = mcp_server.http_app(TOKENS, host, connections=CONNECTIONS)
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=int(host.split(":")[1]), log_level="warning",
-                                        access_log=False))
-    thread = threading.Thread(target=srv.run, daemon=True)
-    thread.start()
-    while not srv.started:
-        time.sleep(0.02)
+    port = free_port()
+    host = f"127.0.0.1:{port}"
     origin, seen = f"http://{host}", []
     ada = Browser(httpx2.Client(base_url=origin), con)
 
@@ -327,20 +341,13 @@ def test_what_the_sdks_client_goes_through(con, monkeypatch, capsys):
         auth.context.token_expiry_time = time.time() - 1
         assert await call_it() == '{"prompts":0}'
         return storage
-    try:
+    with served(mcp_server.http_app(TOKENS, host, connections=CONNECTIONS), port):
         storage = asyncio.run(go())
         assert len(seen) == 2 and seen[0].refresh_token != seen[1].refresh_token and storage.info.client_secret
         revoked = httpx2.post(f"{origin}/revoke", data={"token": storage.tokens.refresh_token,
                                                         "client_id": storage.info.client_id,
                                                         "client_secret": storage.info.client_secret})
         assert revoked.status_code == 200 and one(con, "SELECT COUNT(*) FROM oauth_grants") == 0
-        big = b'{"x": "' + b"x" * 200_000   # a refusal arrives, whatever the size of what it refuses
-        refused = httpx2.post(f"{origin}/mcp", content=big, headers={
-            "authorization": f"Bearer {storage.tokens.access_token}", "content-type": "application/json"})
-        assert refused.status_code == 401
-    finally:
-        srv.should_exit = True
-        thread.join(5)
     lines = capsys.readouterr().out
     assert [(e["who"], e["via"], e["outcome"]) for e in calls(lines)] == [("ada", "A test", "ok")] * 2
 
@@ -447,10 +454,17 @@ def test_who_may_not_connect(client, con):
     change(con, "UPDATE sessions SET must_choose = 1 WHERE csrf = ?", new.csrf)
     assert new.get(question).headers["location"].startswith("/account?next=%2Fconnect")
     assert answer(new, question).headers["location"] == "/account"
-    # The last look at the account is in the transaction that makes the connection.
-    session = sessions.Session("gone", "x", 1, "ada", roles.ADMIN, False)
-    assert grants.allow(con, session, question.partition("=")[2]) is None
-    con.rollback()
+    # The last look at the account is in the transaction that makes the connection: what the guard saw may have changed.
+    value, ada = question.partition("=")[2], Browser(client, con)
+    session = sessions.find(con, ada.cookie["cookie"].partition("=")[2])
+    for before, after in (("UPDATE sessions SET must_choose = 1", "UPDATE sessions SET must_choose = 0"),
+                          ("UPDATE accounts SET role = 'keeper'", "UPDATE accounts SET role = 'admin'")):
+        change(con, before)
+        assert grants.allow(con, session, value) is None, before
+        change(con, after)
+    gone = sessions.Session("gone", "x", session.account_id, "ada", roles.ADMIN, False)
+    assert grants.allow(con, gone, value) is None
+    con.commit()
     assert one(con, "SELECT COUNT(*) FROM oauth_requests") == 1
 
 
@@ -527,6 +541,15 @@ def test_a_refresh_token_is_its_assistants_and_lasts_30_days(client, con):
     change(con, "UPDATE oauth_tokens SET expires_at = ?", ago(seconds=1))
     assert not works(client, pair["access_token"])
     assert cli.refresh(pair["refresh_token"]).json()["error"] == "invalid_grant"
+
+
+@pytest.mark.parametrize("address", ["http://localhost:3000", "http://localhost:3000/"])
+def test_a_local_address_without_a_path(client, con, address):
+    cli = Assistant(client, address=address)
+    assert cli.registered.status_code == 201
+    code = cli.code(Browser(client, con), redirect_uri="http://localhost:4000")
+    assert cli.swap(code, redirect_uri="http://localhost:4000").status_code == 200
+    assert cli.authorize(redirect_uri="http://localhost:3000/other").status_code == 400
 
 
 @pytest.mark.parametrize("kind", ["code", "refresh"])
@@ -628,6 +651,13 @@ def test_a_tool_that_says_it_reads_cannot_write(client, con, monkeypatch):
     status, text = call(client, token, "sneak")
     assert text.startswith("internal error (ReadOnlySqlTransaction)" if db.is_postgres() else
                            "internal error (OperationalError)")
+    if not db.is_postgres():   # ... nor by opening the file again
+        c = db.connect_readonly()
+        for sql in (f"ATTACH 'file:{config.DB_PATH}?mode=rw' AS again", f"ATTACH '{config.DB_PATH}.new' AS new",
+                    f"VACUUM INTO '{config.DB_PATH}.copy'"):
+            with pytest.raises(sqlite3.OperationalError):
+                c.execute(sql)
+        c.close()
     if db.is_postgres():   # ... and with the hosted service's role, also when the transaction isn't read-only
         import psycopg
         with mcp_reader(config.DATABASE_URL) as (url, _):
@@ -788,7 +818,7 @@ def test_named_tokens_and_pages_answer_during_a_flood(client, con, monkeypatch):
     """Made-up tokens and sign-ins that hold their connections: the lines fill, the rest goes on."""
     ada = Browser(client, con)
     monkeypatch.setattr(oauth, "checking", oauth.Line(at_once=2, waiting=2))
-    monkeypatch.setattr(oauth, "asking", oauth.Line(at_once=1, waiting=2))
+    monkeypatch.setattr(oauth, "swapping", oauth.Line(at_once=1, waiting=2))
     held, release = threading.Semaphore(0), threading.Event()
 
     def slow(con, *_):
@@ -796,7 +826,7 @@ def test_named_tokens_and_pages_answer_during_a_flood(client, con, monkeypatch):
         release.wait(20)
     monkeypatch.setattr(grants, "holder", slow)
     monkeypatch.setattr(grants, "registration", slow)
-    # A page's own connection is the third: the flood holds two for tokens, or one for sign-ins.
+    # A page's own connection is the third: the flood holds two for tokens, or one for their assistants.
     for flood in (lambda i: client.get("/mcp", headers={"authorization": f"Bearer {str(i) * 43}"}).status_code,
                   lambda i: client.post("/token", data={"client_id": "0" * 36}).status_code):
         release.clear()
@@ -812,6 +842,63 @@ def test_named_tokens_and_pages_answer_during_a_flood(client, con, monkeypatch):
         assert found == {401, 503}
         while held.acquire(blocking=False):
             pass
+
+
+def test_a_refresh_works_while_the_line_for_registering_is_full(client, con, monkeypatch):
+    cli = Assistant(client)
+    pair = cli.connect(Browser(client, con))
+    monkeypatch.setattr(oauth, "asking", oauth.Line(at_once=1, waiting=2))
+    held, release = threading.Event(), threading.Event()
+
+    def slow(con, *_):
+        held.set()
+        release.wait(20)
+    monkeypatch.setattr(grants, "register", slow)
+    with ThreadPoolExecutor(8) as pool:
+        jobs = [pool.submit(Assistant, client) for _ in range(8)]
+        try:
+            assert held.wait(10)
+            while sum(j.done() for j in jobs) < 5:   # three have a place
+                time.sleep(0.01)
+            assert Assistant(client).registered.status_code == cli.authorize().status_code == 503
+            pair = cli.refresh(pair["refresh_token"])
+            assert pair.status_code == 200 and works(client, pair.json()["access_token"])
+            assert client.post("/revoke", data={"client_id": "0" * 36, "client_secret": "", "token": "x"}
+                               ).status_code == 401
+        finally:
+            release.set()
+        assert sorted(j.result(20).registered.status_code for j in jobs) == [201] * 3 + [503] * 5
+
+
+def refused_after(port, length, *pieces, wait=0.0):
+    """(the reply, the seconds it took) to a request without a token that says it is so long and sends these pieces."""
+    with socket.create_connection(("127.0.0.1", port), timeout=20) as s:
+        began = time.monotonic()
+        s.sendall(f"POST /mcp HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: {length}\r\n\r\n".encode())
+        for piece in pieces:
+            time.sleep(wait)
+            s.sendall(piece)
+        reply = b""
+        while part := s.recv(65536):   # raises when the connection is reset
+            reply += part
+            if b"\r\n\r\n" in reply and reply.endswith(b"}"):
+                break
+        return reply, time.monotonic() - began
+
+
+def test_a_refusal_arrives_after_the_whole_request(con, monkeypatch):
+    """... sent in pieces, and isn't kept waiting for one that is too long or never comes."""
+    port = free_port()
+    with served(server.http_app(oauth.NamedTokens(TOKENS), [HOST], CONNECTIONS), port):
+        piece = b"x" * 100_000
+        reply, took = refused_after(port, 9 * len(piece), *[piece] * 9, wait=0.05)
+        assert reply.startswith(b"HTTP/1.1 401") and took > 0.44   # not before the last one
+        monkeypatch.setattr(oauth, "UNREAD_S", 0.3)
+        reply, took = refused_after(port, 1000, b"x")
+        assert reply.startswith(b"HTTP/1.1 401") and 0.25 < took < 5
+        monkeypatch.setattr(oauth, "UNREAD_S", 15)
+        reply, took = refused_after(port, oauth.MAX_UNREAD + 1, b"x")
+        assert reply.startswith(b"HTTP/1.1 401") and took < 5
 
 
 def test_an_error_of_the_database_says_nothing(client, con, monkeypatch, capfd):
@@ -859,6 +946,27 @@ def test_no_token_code_or_secret_is_stored_or_logged(client, con, caplog, capfd)
         assert value not in stored and value not in logged
     assert cli.secret["client_secret"] in stored and cli.secret["client_secret"] not in logged
     assert VERIFIER not in stored + logged and ada.csrf not in logged
+
+
+def test_a_log_line_is_one_write(client, con, monkeypatch):
+    """Lines of calls and refusals that end together don't mix."""
+    written = []
+
+    class Recorder:
+        def write(self, text):
+            if text:
+                written.append(text)
+
+        def flush(self):
+            pass
+    ada = Browser(client, con)
+    monkeypatch.setattr(server, "LOG_STREAM", Recorder())
+    monkeypatch.setattr(sys, "stdout", Recorder())
+    call(client, TOKENS["kiosk"])
+    Assistant(client, address="https://elsewhere.example/cb")
+    ada.post("/connect", csrf="")
+    monkeypatch.undo()
+    assert len(written) == 3 and all(w.endswith("}\n") and json.loads(w) for w in written)
 
 
 def test_exports_hold_no_assistant(client, con, tmp_path):
