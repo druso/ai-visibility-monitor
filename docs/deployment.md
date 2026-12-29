@@ -145,8 +145,8 @@ itself for a moment, so on Postgres:
 4. Optionally, the MCP server: create its read-only roles on the database (they grant tables that must exist:
    [mcp.md](mcp.md#the-database-roles)), set its variables, then deploy it.
 5. Optionally, accounts and the web app ([accounts.md](accounts.md)): run the SQL of
-   `python src/mcp_server.py --role-sql` with the admin URL, set `accounts_database_url` on the MCP service and redeploy
-   it, then make the first admin with `src/people.py`, from a checkout of the deployed version.
+   `python src/mcp_server.py --role-sql accounts` with the admin URL, set `accounts_database_url` on the MCP service and
+   redeploy it, then make the first admin with `src/people.py`, from a checkout of the deployed version.
 6. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
 
 **Locally**, `docker compose up -d --build` runs the image as two containers: the dashboard and a tick every 15

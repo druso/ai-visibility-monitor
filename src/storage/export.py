@@ -2,6 +2,7 @@
 SQLite file, and copying SQLite into Postgres. File and copy work only."""
 import gzip
 import io
+import shutil
 import sqlite3
 import tempfile
 import zipfile
@@ -14,10 +15,10 @@ from storage import db
 
 def build_export():
     """Zip bytes holding geo.db, the logs and batches (as build_logs_export() writes them) and the local log files
-    data/logs/*.log, without the accounts (db.PRIVATE). The database from SQLite via its backup API (safe while a tick is writing); from Postgres by
-    copying every table into a new SQLite file, which is best effort: a tick writing during the copy can fail it
-    with a foreign-key error. CLI only (export.py export);
-    the Pipeline page offers the logs alone."""
+    data/logs/*.log, without the accounts (db.PRIVATE). The database from SQLite via its backup API (safe while a tick
+    is writing); from Postgres by copying every table into a new SQLite file, which is best effort: a tick writing
+    during the copy can fail it with a foreign-key error. CLI only (export.py export); the Pipeline page offers the logs
+    alone."""
     buf = io.BytesIO()
     with tempfile.TemporaryDirectory() as tmp:
         snapshot = Path(tmp) / "geo.db"
@@ -108,11 +109,13 @@ def restore_file(zip_path):
         if config.DB_PATH.exists():
             archive = config.DATA_DIR / "archive" / f"geo_before_restore_{stamp}.db"
             archive.parent.mkdir(parents=True, exist_ok=True)
-            old, copy = sqlite3.connect(config.DB_PATH), sqlite3.connect(archive)
+            aside = Path(tmp) / "aside.db"   # the archive only ever gets a copy without the accounts
+            old, copy = sqlite3.connect(config.DB_PATH), sqlite3.connect(aside)
             old.backup(copy)
             _drop_private(copy)
             old.close()
             copy.close()
+            shutil.move(aside, archive)
             print(f"Archived the current database to {archive}")
         config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         dst = sqlite3.connect(config.DB_PATH)

@@ -560,6 +560,24 @@ def test_http_refuses_to_start_without_tokens_or_host(monkeypatch):
         mcp_server.http_settings()
 
 
+@pytest.mark.parametrize("given, host", [
+    ("geo-mcp.up.railway.app", "geo-mcp.up.railway.app"), (" https://Geo-MCP.Example/ ", "geo-mcp.example"),
+    ("HTTPS://geo.example", "geo.example"), ("geo.example:8443", "geo.example:8443"),
+    ("127.0.0.1", "127.0.0.1"), ("127.0.0.1:8000", "127.0.0.1:8000"), ("[::1]:8000", "[::1]:8000")])
+def test_the_public_host_as_browsers_write_it(given, host):
+    assert mcp_server.public_host(given) == host
+
+
+@pytest.mark.parametrize("given, says", [
+    ("http://geo.example", "domain alone"), ("geo.example/mcp", "domain alone"), ("me@geo.example", "domain alone"),
+    ("geo.example:", "domain alone"), ("geo.example:0", "domain alone"), ("geo.example:65536", "domain alone"),
+    ("geo.example:x", "domain alone"), ("geo.example, b.example", "domain alone"), ("geo.example:443", "port 443"),
+    ("https://geo.example:443/", "port 443"), ("localhost:80", "port 80"), ("https://", "needs mcp_public_host")])
+def test_a_public_host_that_no_browser_would_send_is_refused(given, says):
+    with pytest.raises(SystemExit, match=says):
+        mcp_server.public_host(given)
+
+
 def test_http_refuses_any_role_that_can_write(monkeypatch):
     monkeypatch.setattr(mcp_server, "use_mcp_database", lambda: False)   # the app's own DATABASE_URL
     monkeypatch.setattr(mcp_server.db, "is_postgres", lambda: True)

@@ -3,6 +3,7 @@ who manages people, passwords, sessions, the accounts' database role, what an ex
 Run with: .venv/bin/pytest"""
 import io
 import json
+import re
 import sqlite3
 import sys
 import threading
@@ -217,8 +218,15 @@ def test_the_accounts_role_writes_its_tables_and_nothing_else(tmp_path):
                       for t in tables}
             everything = {"SELECT", "INSERT", "UPDATE", "DELETE"}
             assert {t: r for t, r in rights.items() if r} == {
-                **{t: everything for t in db.PRIVATE}, "config_changes": {"INSERT"}, "schema_version": {"SELECT"}}
-            for sql in ("CREATE TABLE x (y integer)", "SELECT * FROM config_changes", "SELECT * FROM prompts"):
+                **{t: everything for t in db.PRIVATE}, "schema_version": {"SELECT"}}
+            columns = role.execute("SELECT attrelid::regclass::text, attname, p FROM pg_attribute, "
+                                   "unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) p "
+                                   "WHERE attrelid IN (SELECT oid FROM pg_class "
+                                   "WHERE relnamespace = 'public'::regnamespace) "
+                                   "AND attacl IS NOT NULL AND has_column_privilege(attrelid, attnum, p)").fetchall()
+            assert {tuple(r) for r in columns} == {("config_changes", c, "INSERT") for c in database.LOG_COLUMNS}
+            for sql in ("INSERT INTO config_changes (id, at, editor, table_name, key) VALUES (9, '1', 'a', 'b', 'c')",
+                        "CREATE TABLE x (y integer)", "SELECT * FROM config_changes", "SELECT * FROM prompts"):
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     role.execute(sql)
                 role.rollback()
@@ -263,9 +271,9 @@ def test_the_start_says_what_the_accounts_lack(con, monkeypatch, capsys):
     con.execute("UPDATE schema_version SET version = ?", (db.SCHEMA_VERSION,))
     con.commit()
     group = database.url().split("//")[1].split("_service:")[0]
-    con.execute(f"REVOKE INSERT ON config_changes FROM {group}")
+    con.execute(f"REVOKE INSERT (old) ON config_changes FROM {group}")
     con.commit()
-    with pytest.raises(SystemExit, match="lacks INSERT on config_changes: run the SQL"):
+    with pytest.raises(SystemExit, match=r"lacks INSERT on config_changes \(old\): run the SQL .*--role-sql accounts"):
         mcp_server.check_accounts()
     monkeypatch.setenv("accounts_database_url", config.DATABASE_URL)
     with pytest.raises(SystemExit, match="can write more"):
@@ -277,6 +285,53 @@ def test_the_start_says_what_the_accounts_lack(con, monkeypatch, capsys):
     monkeypatch.delenv("accounts_database_url")
     mcp_server.check_accounts()
     assert "named tokens only" in capsys.readouterr().err
+
+
+BAD_URLS = ["postgresq://svc:Hidden-1@localhost:1/db", "postgresql://svc:Hidden%zz1@localhost:1/db",
+            "postgresql://svc:Hidden/1@localhost:1/db", "postgresql://svc:1/Hidden@localhost:1/db",
+            "postgresql://svc:x@Hidden@localhost:1/db", "svc:Hidden@localhost:1/db",
+            "postgresql://svc:Hidden[@localhost/db"]
+
+
+@pytest.mark.parametrize("url", BAD_URLS)
+@pytest.mark.parametrize("setting", ["mcp_database_url", "accounts_database_url"])
+def test_a_mistyped_database_url_is_never_quoted(monkeypatch, capsys, setting, url):
+    monkeypatch.setattr(config, "DATABASE_URL", "postgresql://geo_mcp_service@localhost:1/db")
+    monkeypatch.setenv(setting, url)
+    with pytest.raises(SystemExit, match=f"{setting} isn't a valid database URL") as e:
+        (mcp_server.check if setting == "mcp_database_url" else mcp_server.check_accounts)()
+    out = capsys.readouterr()
+    assert "Hidden" not in f"{e.value}{out.out}{out.err}"
+
+
+@pytest.mark.parametrize("url", ["postgresql://u:p%40%2F%23@h.internal:5432/railway", "postgres://u:p@h/db",
+                                 "postgresql://u:p@[::1]:5432/db?sslmode=require", "postgresql://u:p#x@h/db"])
+def test_a_database_url_as_used_is_valid(url):
+    assert db.valid_url(url)
+
+
+def test_a_token_named_like_a_person_is_said_at_the_start(con, monkeypatch, capsys):
+    people.add(con, people.CLI, "ada", roles.ADMIN, HASH)
+    con.commit()
+    monkeypatch.setenv("mcp_tokens", f"kiosk:{'k' * 40}")
+    mcp_server.check_accounts()
+    assert capsys.readouterr().err == ""
+    monkeypatch.setenv("mcp_tokens", f"ada:{'t' * 40},kiosk:{'k' * 40}")
+    mcp_server.check_accounts()
+    said = capsys.readouterr().err
+    assert "warning: ada: a token and a person have the same name" in said and "ttt" not in said
+
+
+def test_the_accounts_role_is_written_only_when_asked_for(monkeypatch, capsys):
+    def role_sql(*args):
+        monkeypatch.setattr(sys, "argv", ["mcp_server.py", "--role-sql", *args])
+        mcp_server.main()
+        return capsys.readouterr().out
+    for sql in (role_sql(), role_sql("service")):
+        assert "GRANT SELECT ON prompts" in sql and "geo_accounts" not in sql
+        assert not any(re.search(rf"\b{table}\b", sql) for table in db.PRIVATE)
+    sql = role_sql("accounts")
+    assert "CREATE ROLE geo_accounts_service LOGIN" in sql and "geo_mcp" not in sql
 
 
 def test_a_local_database_never_uses_the_hosted_accounts(tmp_path, monkeypatch):
@@ -318,6 +373,22 @@ def test_the_database_a_restore_puts_aside_holds_no_account(tmp_path, monkeypatc
         (kept,) = (tmp_path / "data" / "archive").iterdir()
         assert b"known-hash" not in kept.read_bytes()
         assert people.everyone(con) == []
+
+
+def test_a_restore_that_fails_leaves_no_account_in_the_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    with accounts_database("sqlite", tmp_path) as con:
+        people.add(con, people.CLI, "ada", roles.ADMIN, "scrypt$known-hash")
+        con.commit()
+        (tmp_path / "e.zip").write_bytes(export.build_export())
+
+        def fails(con):
+            raise OSError("disk full")
+        monkeypatch.setattr(export, "_drop_private", fails)
+        with pytest.raises(OSError):
+            export.restore_file(tmp_path / "e.zip")
+        assert list((tmp_path / "data" / "archive").iterdir()) == []
+        assert [p["username"] for p in people.everyone(con)] == ["ada"]   # and the database is as it was
 
 
 # ---- src/people.py -------------------------------------------------------------------------------------------------

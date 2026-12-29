@@ -12,6 +12,8 @@ GROUP = "geo_accounts"       # holds the grants
 LOGIN = f"{GROUP}_service"   # the hosted service's login
 # Connections open at once per process, apart from the MCP tools' own. A request that waits for one holds no thread.
 MAX_OPEN = 3
+# What a change log line is made of: all that the role may write there, so not the id, which the database gives.
+LOG_COLUMNS = ("at", "editor", "table_name", "key", "old", "new")
 _slots = anyio.CapacityLimiter(MAX_OPEN)
 
 
@@ -56,11 +58,13 @@ def check(con):
                        "applies the schema (on a local database, `python src/people.py list` does too)")
     if db.is_postgres():
         needed = [(t, p) for t in db.PRIVATE for p in ("SELECT", "INSERT", "UPDATE", "DELETE")]
-        missing = [f"{p} on {t}" for t, p in [*needed, ("config_changes", "INSERT")]
+        missing = [f"{p} on {t}" for t, p in needed
                    if not con.execute("SELECT has_table_privilege(current_user, ?, ?)", (t, p)).fetchone()[0]]
+        missing += [f"INSERT on config_changes ({c})" for c in LOG_COLUMNS if not con.execute(
+            "SELECT has_column_privilege(current_user, 'config_changes', ?, 'INSERT')", (c,)).fetchone()[0]]
         if missing:
             raise Unusable(f"the role of accounts_database_url lacks {', '.join(missing)}: run the SQL of "
-                           "`python src/mcp_server.py --role-sql` with the admin URL")
+                           "`python src/mcp_server.py --role-sql accounts` with the admin URL")
 
 
 def role_sql():
@@ -77,7 +81,7 @@ def role_sql():
         "END $$;",
         f"GRANT USAGE ON SCHEMA public TO {GROUP};",
         f"GRANT SELECT, INSERT, UPDATE, DELETE ON {', '.join(db.PRIVATE)} TO {GROUP};",
-        f"GRANT INSERT ON config_changes TO {GROUP};",
+        f"GRANT INSERT ({', '.join(LOG_COLUMNS)}) ON config_changes TO {GROUP};",
         f"GRANT SELECT ON schema_version TO {GROUP};",
         "DO $$ BEGIN",
         f"  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{LOGIN}') THEN",

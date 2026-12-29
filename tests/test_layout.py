@@ -163,8 +163,8 @@ def test_one_module_says_which_record_needs_which_analysis():
 
 
 # Whose edits a table says, in the column `editor`: not the role.
-EDITOR_COLUMN = {"dashboard/views/common.py", "dashboard/views/configuration.py", "dashboard/views/pipeline.py",
-                 "redo.py", "storage/redo_requests.py"}
+EDITOR_COLUMN = {"accounts/database.py", "dashboard/views/common.py", "dashboard/views/configuration.py",
+                 "dashboard/views/pipeline.py", "redo.py", "storage/redo_requests.py"}
 
 
 def test_a_role_is_named_in_one_module():
@@ -176,6 +176,7 @@ def test_a_role_is_named_in_one_module():
         found[name] = {node.value for node in ast.walk(ast.parse(path.read_text()))
                        if isinstance(node, ast.Constant) and node.value in roles.ROLES}
     for path in (SRC / "web" / "templates").iterdir():
-        found[path.name] = {r for r in roles.ROLES if re.search(rf"[\"']{r}[\"']|\broles\.{r}\b", path.read_text(), re.I)}
+        found[path.name] = {r for r in roles.ROLES
+                            if re.search(rf"[\"']{r}[\"']|\broles\.{r}\b", path.read_text(), re.I)}
     assert {name for name, names in found.items() if names - ({"editor"} if name in EDITOR_COLUMN else set())} == {
         "accounts/roles.py"}

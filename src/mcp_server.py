@@ -2,8 +2,8 @@
 
 Hosted (`--http`, e.g. a Railway service of its own): streamable HTTP at /mcp, with `Authorization: Bearer <token>`
 from the secret `mcp_tokens` ("name:token,..."), and, once the instance has accounts (docs/accounts.md), the web app's
-pages at /; `mcp_public_host` is the public domain; logs to stdout. Local (no argument, a developer's machine): stdio, started by Claude Code from .mcp.json
-(`geo`); logs to stderr (stdout is the protocol) and data/mcp_calls.jsonl.
+pages at /; `mcp_public_host` is the public domain; logs to stdout. Local (no argument, a developer's machine): stdio,
+started by Claude Code from .mcp.json (`geo`); logs to stderr (stdout is the protocol) and data/mcp_calls.jsonl.
 
 It reads `mcp_database_url` when set (a read-only role geo_mcp_<name>, see docs/mcp.md), else the app's
 usual database (DATABASE_URL, or SQLite data/geo.db), and refuses to start on a Postgres role that can write. The
@@ -12,16 +12,17 @@ accounts have a connection of their own: `accounts_database_url`, or the same SQ
     python src/mcp_server.py                   # stdio (Claude Code does this)
     python src/mcp_server.py --http            # the hosted server on 0.0.0.0:$PORT (default 8000)
     python src/mcp_server.py --check [--http]  # the start-up checks only, then exit
-    python src/mcp_server.py --role-sql [NAME] # print the SQL creating the read-only role and NAME's login;
-                                               # without NAME, the read-only and the accounts' roles
+    python src/mcp_server.py --role-sql [NAME] # print the SQL creating the read-only role (and NAME's login)
+    python src/mcp_server.py --role-sql accounts   # ... the accounts' role and its login
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 
 import config
-from accounts import database as accounts
+from accounts import database as accounts, people
 from mcpserver import role_sql, server
 from storage import db
 from web import app as web
@@ -69,10 +70,19 @@ def code():
     return f"core {config.core_version()}" + (f", instance commit {commit[:7]}" if commit else "")
 
 
+def check_url(setting, url):
+    """Exits when this isn't a database URL, without quoting it: the driver's own message would, password included."""
+    if not db.valid_url(url):
+        sys.exit(f"mcp_server: {setting} isn't a valid database URL. It is postgresql://user:password@host:port/"
+                 "database, with the special characters of the password percent-encoded")
+
+
 def check(http=False):
     """The start-up checks: the database answers, and a production role can't write (over HTTP: no role that can
     write at all). Exits on failure."""
     production = use_mcp_database()
+    if config.DATABASE_URL:
+        check_url("mcp_database_url" if production else "DATABASE_URL", config.DATABASE_URL)
     say(f"reads {db.location()}{' (mcp_database_url)' if production else ''}; {code()}")
     try:
         con = db.connect_readonly()
@@ -100,11 +110,14 @@ def check_accounts():
     write the others. Exits on failure; does nothing on an instance without accounts."""
     if not accounts.on():
         return say("no accounts (accounts_database_url is unset): named tokens only, no pages")
+    if db.is_postgres():
+        check_url("accounts_database_url", accounts.url())
     try:
         con = accounts.connect()
         try:
             accounts.check(con)
             too_much = db.is_postgres() and writable(con)
+            same = [] if too_much else [name for name in token_names() if people.find(con, name)]
         finally:
             con.close()
     except accounts.Unusable as e:
@@ -113,23 +126,51 @@ def check_accounts():
         sys.exit(f"mcp_server: can't use the accounts' database (accounts_database_url): {type(e).__name__}: {e}")
     if too_much:
         sys.exit(f"mcp_server: accounts_database_url's role can write more than the accounts; it must be "
-                 f"{accounts.LOGIN} (python src/mcp_server.py --role-sql), never the admin URL")
+                 f"{accounts.LOGIN} (python src/mcp_server.py --role-sql accounts), never the admin URL")
+    if same:
+        say(f"warning: {', '.join(same)}: a token and a person have the same name, so the logs can't tell them apart; "
+            "rename the token in mcp_tokens")
+
+
+def token_names():
+    """Of the named tokens; none when mcp_tokens can't be read, which http_settings() says."""
+    try:
+        return sorted(server.parse_tokens(config.secret("mcp_tokens")))
+    except ValueError:
+        return []
+
+
+HOST = re.compile(r"(?P<name>[a-z0-9._-]+|\[[0-9a-f:.]+\])(:(?P<port>[0-9]{1,5}))?")
+
+
+def public_host(value):
+    """mcp_public_host as browsers write it: lowercase, without https:// and a final slash. Exits when more than a name
+    and a port is left: the pages would then refuse every form, whose Origin is compared with it."""
+    host = (value or "").strip().lower().removeprefix("https://").rstrip("/")
+    if not host:
+        sys.exit("mcp_server: --http needs mcp_public_host (the service's public domain, e.g. x.up.railway.app)")
+    found = HOST.fullmatch(host)
+    port = found and found["port"]
+    if not found or port and not 0 < int(port) < 65536:
+        sys.exit("mcp_server: mcp_public_host must be a domain alone (x.up.railway.app), or with a port "
+                 "(127.0.0.1:8000): no http://, path or user")
+    if port and int(port) == (443 if web.origin(host).startswith("https:") else 80):
+        sys.exit(f"mcp_server: mcp_public_host must not name port {port}, which browsers leave out: remove it")
+    return host
 
 
 def http_settings():
     """(tokens, public host) for --http, from the secrets mcp_tokens and mcp_public_host. Exits when the host is
-    missing, a token is malformed, or there are neither tokens nor accounts: the hosted server never runs open."""
+    missing or malformed, a token is malformed, or there are neither tokens nor accounts: the hosted server never
+    runs open."""
     try:
         tokens = server.parse_tokens(config.secret("mcp_tokens"))
     except ValueError as e:
         sys.exit(f"mcp_server: {e}")
-    host = (config.secret("mcp_public_host") or "").strip().removeprefix("https://").rstrip("/")
     if not tokens and not accounts.on():
         sys.exit("mcp_server: --http needs mcp_tokens (name:token,...) or accounts_database_url: the server never runs "
                  "without either")
-    if not host:
-        sys.exit("mcp_server: --http needs mcp_public_host (the service's public domain, e.g. x.up.railway.app)")
-    return tokens, host
+    return tokens, public_host(config.secret("mcp_public_host"))
 
 
 def serve_http(tokens, host):
@@ -153,15 +194,13 @@ def http_app(tokens, host, connect=db.connect_readonly):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--role-sql", nargs="?", const="", metavar="NAME",
-                    help="print the SQL for the read-only role and NAME's login; without NAME, for the read-only role "
-                         "and the accounts' role with its login; then exit")
+                    help="print the SQL for the read-only role (and NAME's login role), or with the name "
+                         "`accounts` for the accounts' role and its login, then exit")
     ap.add_argument("--http", action="store_true", help="serve over streamable HTTP (the hosted service)")
     ap.add_argument("--check", action="store_true", help="run the start-up checks, then exit")
     args = ap.parse_args()
     if args.role_sql is not None:
-        print(role_sql(args.role_sql or None), end="")
-        if not args.role_sql:
-            print("\n" + accounts.role_sql(), end="")
+        print(accounts.role_sql() if args.role_sql == "accounts" else role_sql(args.role_sql or None), end="")
         return
     check(http=args.http)
     settings = http_settings() if args.http else None

@@ -123,8 +123,9 @@ Who may do what is enforced twice, by the code and by the database.
   changed role or a removal counts at once. The code asks `accounts.roles.allows(role, permission)`, never which role
   someone has; a test fails on a role's name outside `accounts/roles.py`.
 - **What reads runs on a database role that can only read. What writes has its own role,** limited to the tables it
-  needs: the MCP tools on `geo_mcp`, the accounts on `geo_accounts` ([mcp.md](mcp.md#the-database-roles)). The service
-  refuses to start when either can write more.
+  needs: the MCP tools on `geo_mcp`, the accounts on `geo_accounts` ([mcp.md](mcp.md#the-database-roles)). At its
+  start the service refuses the admin URL on either (a superuser, or a role that may add prompts or create in the
+  database); it doesn't look for every grant too many, so the roles are made with `--role-sql` only.
 - **A new kind of write means a new grant,** reviewed in the same change.
 
 The MCP tools are all reads, open to whoever has a named token.

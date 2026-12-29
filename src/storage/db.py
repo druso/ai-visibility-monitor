@@ -56,6 +56,22 @@ def location():
     return f"SQLite {config.DB_PATH}"
 
 
+def valid_url(url):
+    """Whether this is a Postgres URL that says what its writer meant. The driver's errors quote parts of a mistyped
+    one, the password too; so would location() when a / or an @ in the password moves its end into the host or the
+    database."""
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+    try:
+        urlsplit(url)
+        parts = conninfo_to_dict(url)
+    except (ValueError, psycopg.Error):
+        return False
+    return (url.startswith(("postgresql://", "postgres://"))
+            and "@" not in str(parts.get("host", "")) + str(parts.get("dbname", ""))
+            and all(p.isdigit() for p in str(parts.get("port") or 0).split(",")))
+
+
 def connect(path=None):
     """A connection to the app's database; with `path`, to that SQLite file instead."""
     if path is None and is_postgres():
@@ -353,9 +369,9 @@ def pipeline(con):
 
 
 def copy(src, dst, tables=None, convert=None):
-    """Copy tables (default: every one of TABLES, so none of PRIVATE) from one database to another, keeping ids and the columns both have.
-    Every table of dst must be empty. `convert` maps (table, column) to a function applied to that column's values.
-    Returns {table: rows}."""
+    """Copy tables (default: every one of TABLES, so none of PRIVATE) from one database to another, keeping ids and the
+    columns both have. Every table of dst must be empty. `convert` maps (table, column) to a function applied to
+    that column's values. Returns {table: rows}."""
     counts, convert = {}, convert or {}
     for table in TABLES:
         if dst.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:

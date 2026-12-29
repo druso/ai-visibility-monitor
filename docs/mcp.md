@@ -136,9 +136,10 @@ with empty results in its usual shape. Anything else returns "internal error (<t
   `ok` without a token and touches no database (for the platform's health check).
 - **Why `mcp_public_host`:** the MCP SDK's DNS-rebinding guard answers 421 to any `Host` it doesn't know, so the
   server must be told its public name. The web app takes its own address from it: https, or http on this computer
-  (`127.0.0.1`, `localhost`), where it needs the port.
+  (`127.0.0.1`, `localhost`), where it needs the port. It is a domain alone, or with a port that isn't the usual one:
+  the service refuses to start on `http://`, a path, a user or `:443`.
 - **Logs:** one JSON line per call on stdout (the service's log stream): time, `who` (the token's name), tool,
-  parameters, duration, size, outcome. Never a token or a database URL. The web app adds a line per request it refuses
+  parameters, duration, size, outcome. Never a token or a database URL. The web app adds lines of its own
   ([accounts.md](accounts.md#logs)). The start-up lines and the SDK's own go to stderr, which some platforms show as
   errors: `Terminating session: None` after each request is the SDK's stateless mode, not an error.
 - **Add a person:** a token (`python -c "import secrets; print(secrets.token_urlsafe(32))"`), add `name:token` to
@@ -185,26 +186,33 @@ with a 15 s statement timeout on Postgres, `mode=ro` on SQLite. A Postgres conne
 it (a laptop's sleep, a NAT drop) fails its call within about 30 s instead of holding one of the 3 places. The server
 refuses to start on a role that can write (an admin URL put in `mcp_database_url` by mistake).
 
-`python src/mcp_server.py --role-sql [NAME] > role.sql` writes the SQL: without a name the group and its grants, and the
-accounts' role (below) (re-run it with the admin URL when a tool starts reading a new table, before deploying the core
-that needs it: the running one isn't affected; `tests/test_mcp.py` fails until the table is in `GRANTED`), with a name
-also the login `geo_mcp_<NAME>` with a generated password (its URL in a comment at the end, `<database>` to fill in).
+`python src/mcp_server.py --role-sql [NAME] > role.sql` writes the SQL: without a name the group and its grants
+(re-run it with the admin URL when a tool starts reading a new table, before deploying the core that needs it: the
+running one isn't affected; `tests/test_mcp.py` fails until the table is in `GRANTED`), with a name also the login
+`geo_mcp_<NAME>` with a generated password (its URL in a comment at the end, `<database>` to fill in).
 The hosted service's login is `--role-sql service` (`geo_mcp_service`); a developer's is `--role-sql <name>`. The SQL
-grants `CONNECT` on the database it is run on, whatever its name. Run it with the admin URL, loaded from the instance's
-`.env` first ([deployment.md](deployment.md#services), "Database URLs"): `psql "${RAILWAY_DB:?}" -f role.sql`, or
-without `psql`:
+grants `CONNECT` on the database it is run on, whatever its name. Run it with the admin URL, loaded from the
+instance's `.env` first
+([deployment.md](deployment.md#services), "Database URLs"): `psql "${RAILWAY_DB:?}" -f role.sql`, or without `psql`:
 `.venv/bin/python -c "import psycopg,sys; psycopg.connect(sys.argv[1], autocommit=True).execute(open('role.sql').read())" "${RAILWAY_DB:?}"`.
-The file holds a password: delete it once run.
-Remove a login with `DROP ROLE geo_mcp_<name>;`. The view `source_details` is dropped and recreated whenever the schema
-is applied, which a new schema version does ([development.md](development.md#database-code)); `schema_pg.sql` grants it
-to `geo_mcp` again each time. What only the view reads (`domain_types`) needs no grant.
+The file holds a password: delete it once run. Remove a login with `DROP ROLE geo_mcp_<name>;`. The view
+`source_details` is dropped and recreated whenever the schema is applied, which a new schema version does
+([development.md](development.md#database-code)); `schema_pg.sql` grants it to `geo_mcp` again each time. What
+only the view reads (`domain_types`) needs no grant.
 
 **The accounts' role, which writes them.** Group `geo_accounts` reads and writes the account tables (`db.PRIVATE`), adds
-lines to `config_changes` without reading them, reads `schema_version`, and can do nothing else. Its one login,
-`geo_accounts_service`, is the hosted service's (`accounts_database_url`): 15 s statement timeout, 60 s
-idle-in-transaction timeout, at most 10 connections; a process opens at most 3 at once, apart from the tools' 3. The
-tools' role can't read these tables: they are never added to `GRANTED`.
+lines to `config_changes` (every column but the id, and without reading them), reads `schema_version`, and can do
+nothing else. Its one login, `geo_accounts_service`, is the hosted service's (`accounts_database_url`): 15 s statement
+timeout, 60 s idle-in-transaction timeout, at most 10 connections; a process opens at most 3 at once, apart from the
+tools' 3. The tools' role can't read the account tables: they are never added to `GRANTED`.
 
-`--role-sql` without a name writes both groups and that login, whose URL is in a comment at the end, once the database
-has the account tables: apply the release's schema first. Run again, it leaves an existing login and its password as
-they are. Remove it with `DROP ROLE geo_accounts_service;`; to change its password, run the SQL again after that.
+`python src/mcp_server.py --role-sql accounts > role.sql` writes its SQL, to run the same way, once the database has the
+account tables: apply the release's schema first. `accounts` is therefore no name for a developer's login. Run again, it
+leaves an existing login and its password as they are. Remove the login with `DROP ROLE geo_accounts_service;`; to
+change its password, run the SQL again after that.
+
+**If this login leaks,** whoever has it and reaches the database can make themselves an admin of the instance, or change
+and remove anyone. They can also add false lines to the change log, under any name. Some figures read that log: a
+brand's former names, and since when an analysis is on for a prompt. They can't read or change the collected data, the
+configuration itself, or the log's existing lines. Drop the login, create it again, and check the People page and the
+change log.

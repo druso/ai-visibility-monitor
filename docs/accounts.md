@@ -39,7 +39,8 @@ The **People** page (`/people`, for admins) lists everyone with their role, how 
 - **Add:** a username, a role, and a temporary password, a Google email or both.
   - The username is the person's name in the change log and can't be changed. 2 to 32 characters: a letter, then
     lowercase letters, digits and `_ . -`. `local`, `cli`, `tick` and the names of the MCP tokens are taken: the logs
-    use them for something else. So don't name a new token after a person either.
+    use them for something else. So don't name a new token after a person either: the
+    service then warns at its start.
 - **Change:** the role and the Google email. With another email, the Google account used so far no longer works. An
   account always keeps one way to sign in.
 - **Reset the password:** makes a new temporary one; the old one stops working.
@@ -85,6 +86,12 @@ a restore holds a row of them. After a restore or a copy, make the first admin a
 
 ## Logs
 
-The web app writes one JSON line on stdout per request it refuses or fails: the time, the username, the route, the
-status and the reason. Never what a form held, a cookie, an email address or an error's own message, which could quote
-them: for an error, its type and the line of code.
+The web app writes one JSON line on stdout, with the time, the username, the route, the status and the reason, for:
+
+- a page or form refused because the role doesn't allow it, or because the form comes from another site or an earlier
+  session, is too long or can't be read (403, 413, 400);
+- an error (500).
+
+It writes none for a page opened without a session (401), an address that doesn't exist (404), a wrong method (405) or a
+change that a rule forbids, which the page itself explains. A line never holds what a form held, a cookie, an email
+address or an error's own message, which could quote them: for an error, its type and the line of code.
