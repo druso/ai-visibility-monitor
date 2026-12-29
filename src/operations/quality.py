@@ -1,16 +1,12 @@
 """Data quality (Operations): what may skew the figures. Scraping by domain, how far the LLM analyses are and their
-rejections, false matches per brand, brand candidates per week, answers without sources or brands per engine, engine
+rejections, false matches per brand, answers without sources or brands per engine, engine
 quotes found on the cited page, agreement with the hand-checked set (the eval cases). No Streamlit."""
 import json
 
 import pandas as pd
 
-from common import brands as cb
-from dashboard import stats
-from dashboard.queries import frame
-from dashboard.queries import metrics as m
-from dashboard.queries import ops
-from dashboard.queries.configuration import missed_brands
+from figures import basis, frame
+from operations import status as ops
 from storage import config_tables
 
 
@@ -55,7 +51,7 @@ def false_matches(con, f):
     """Per brand, the window's answered answers our text search found it in (all prompts), how many an LLM analysis
     flagged as a false match (an alert) and how many were confirmed by hand (only those change the figures: they are in
     no mention): brand, kind (today's), found, flagged, confirmed, rate (flagged of found)."""
-    sql, params = m.base_sql(f, None)
+    sql, params = basis.base_sql(f, None)
     found = frame(con, "SELECT b.name AS brand, b.kind, m.answer_id, 0 AS confirmed FROM mentions m "
                        f"JOIN brands b ON b.id = m.brand_id WHERE m.answer_id IN (SELECT answer_id FROM ({sql}) x) "
                        "UNION ALL SELECT b.name, b.kind, a.answer_id, 1 FROM false_matches c "
@@ -64,7 +60,7 @@ def false_matches(con, f):
                   params + params)
     if found.empty:
         return pd.DataFrame(columns=["brand", "kind", "found", "flagged", "confirmed", "rate"])
-    flagged = m.flagged_false_matches(con, f)
+    flagged = basis.flagged_false_matches(con, f)
     found["flagged"] = [p in flagged for p in zip(found["answer_id"], found["brand"])]
     out = found.groupby(["brand", "kind"]).agg(found=("answer_id", "nunique"), flagged=("flagged", "sum"),
                                                confirmed=("confirmed", "sum")).reset_index()
@@ -76,9 +72,9 @@ def false_match_flags(con, f):
     """Every false-match flag to review: the window's answers (all prompts) and the page texts their citations were read
     with, with the flagged brand and whether it is confirmed: item_type, item_id, item (engine #prompt, or the page
     URL), brand (its name today), analysis, confirmed, by. The main analysis's flags only
-    (metrics.false_match_source())."""
-    sql, params = m.base_sql(f, None)
-    source = m.false_match_source(con)
+    (basis.false_match_source())."""
+    sql, params = basis.base_sql(f, None)
+    source = basis.false_match_source(con)
     cols = ["item_type", "item_id", "item", "brand", "analysis", "confirmed", "by"]
     if not source:
         return pd.DataFrame(columns=cols)
@@ -92,7 +88,7 @@ def false_match_flags(con, f):
         LEFT JOIN current_answers r ON r.answer_id = o.answer_id LEFT JOIN prompts pr ON pr.id = r.prompt_id
         LEFT JOIN page_texts v ON v.id = o.text_id LEFT JOIN pages p ON p.id = v.page_id
         WHERE o.analysis = ? AND af.record = ? AND (o.answer_id IN (SELECT answer_id FROM ({sql}) x)
-             OR o.text_id IN ({m.CITED_TEXTS.format(answers=sql)}))
+             OR o.text_id IN ({basis.CITED_TEXTS.format(answers=sql)}))
         ORDER BY 1, item""", [*source, *params, *params])
     by = {(r[0], r[1], r[2]): r[3] for r in con.execute(
         "SELECT c.reply_id, c.text_id, b.name, c.editor FROM false_matches c JOIN brands b ON b.id = c.brand_id")}
@@ -103,33 +99,12 @@ def false_match_flags(con, f):
     return df[cols]
 
 
-def candidates_by_week(con, f, top=10):
-    """Brand names the main analysis listed as missed that no tracked brand matches (now), per ISO week of the
-    answers' collections (window and earlier): week, name, answers. The top names over the period only."""
-    sql, params = m.base_sql(f, None, start="2000-01-01")
-    analysis, field = missed_brands(con)
-    df = frame(con, "SELECT b.collected_on, af.value AS name FROM analysis_fields af JOIN current_outputs o "
-                    "ON o.output_id = af.output_id JOIN (" + sql + ") b ON b.answer_id = o.answer_id "
-                    "WHERE af.record = ? AND o.analysis = ?",
-               [*params, field, analysis])
-    if df.empty:
-        return pd.DataFrame(columns=["week", "name", "answers"])
-    tracked = cb.load_brands(con)
-    df["name"] = df["name"].str.strip()
-    df = df[[not cb.brand_mentions(n, tracked) for n in df["name"]]]   # tracked since (as in candidates())
-    if df.empty:
-        return pd.DataFrame(columns=["week", "name", "answers"])
-    df["week"] = [stats.week_start(d).isoformat() for d in df["collected_on"]]
-    names = df["name"].value_counts().head(top).index
-    return df[df["name"].isin(names)].groupby(["week", "name"]).size().rename("answers").reset_index()
-
-
 def answers_by_engine(con, f):
     """Per engine, what became of the window's questions (all prompts, ended collections): answered, no_answer (no AI
     Overview shown), unreadable, failed; and of the answered: without any cited source
-    (those whose reply doesn't tell left out), without any tracked brand (metrics.hits()), and short (under 40 words:
+    (those whose reply doesn't tell left out), without any tracked brand (basis.hits()), and short (under 40 words:
     e.g. an AI Overview cut to its first sentence)."""
-    sql, params = m.questions_sql(f)
+    sql, params = basis.questions_sql(f)
     df = frame(con, "SELECT b.answer_id, b.number, b.engine, b.outcome, b.not_told, a.n_cited, a.words "
                     f"FROM ({sql}) b LEFT JOIN answer_light a ON a.answer_id = b.answer_id "
                     "WHERE b.ended_at IS NOT NULL", params)
@@ -139,7 +114,7 @@ def answers_by_engine(con, f):
     done = df[df["outcome"] == "answered"]
     told = ~done["not_told"].fillna("").str.contains('"cited"')
     out["no source"] = done[told & (done["n_cited"].fillna(0) == 0)].groupby("engine").size()
-    named = done["answer_id"].isin(m.hits(con, f, None)["answer_id"])
+    named = done["answer_id"].isin(basis.hits(con, f, None)["answer_id"])
     out["no tracked brand"] = done[~named].groupby("engine").size()
     out["under 40 words"] = done[done["words"].fillna(0) < 40].groupby("engine").size()
     return out.fillna(0).astype(int).reset_index()
@@ -148,7 +123,7 @@ def answers_by_engine(con, f):
 def page_quotes(con, f):
     """Per engine, the quotes the engine gives from a cited page (Gemini, AI Mode) checked against the page version the
     citation was read with, and how many were found on it: engine, quotes, checked, found, rate."""
-    sql, params = m.base_sql(f, None)
+    sql, params = basis.base_sql(f, None)
     df = frame(con, "SELECT b.engine, q.id, k.found FROM quotes q "
                     "JOIN sources s ON s.id = q.source_id JOIN (" + sql + ") b ON b.answer_id = s.answer_id "
                     "JOIN source_light l ON l.source_id = s.id LEFT JOIN quote_checks k ON k.quote_id = q.id "

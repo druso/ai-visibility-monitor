@@ -1,13 +1,12 @@
 """What Claude reads to choose a tool and explain a figure: the server's instructions and each tool's description.
-The metric and term texts come from dashboard/definitions.py, so they are the dashboard's."""
+The metric and term texts come from figures/definitions.py, so they are the dashboard's."""
 import config
-from dashboard import definitions
-from dashboard.queries import metrics as m
+from figures import definitions, metrics
 
 
 def _metrics():
     return "\n".join(f"- {k}: {d.short} (numerator: {d.numerator}; denominator: {d.denominator}; prompts: "
-                     f"{d.prompts})" for k, d in sorted(definitions.METRICS.items()) if k in m.METRICS)
+                     f"{d.prompts})" for k, d in sorted(definitions.METRICS.items()) if k in metrics.METRICS)
 
 
 INSTRUCTIONS = f"""Read-only access to this instance's AI visibility tracking data: AI answers

@@ -14,9 +14,9 @@ from test_mcp import call
 import config
 import instance
 import worlds
-from dashboard import definitions
-from dashboard.queries import analyses as qa
 from dashboard.views import common
+from figures import definitions
+from figures import analyses as qa
 from llm import flatten
 from storage import config_tables as ct
 from storage import db
@@ -64,9 +64,9 @@ def page(world, tmp_path, monkeypatch):
     def run(view, perspective=None, **state):
         script = tmp_path / f"{view}.py"
         script.write_text(
-            "from storage import db\nfrom dashboard.queries import metrics as m\n"
+            "from storage import db\nfrom figures import basis, metrics, windows\n"
             f"from dashboard.views import {view}\ncon = db.connect_readonly()\n"
-            f"f = m.with_perspective(con, m.Filters('oxylabs', {END!r}, 4), {perspective!r})\ncon.close()\n"
+            f"f = basis.with_perspective(con, basis.Filters('oxylabs', {END!r}, 4), {perspective!r})\ncon.close()\n"
             f"{view}.render(f)\n")
         at = AppTest.from_file(str(script), default_timeout=60)
         for k, v in state.items():
@@ -145,19 +145,18 @@ def test_the_tools_read_either_analysis(world):
         call(config.DB_PATH, "get_analysis", end=END, field=field["name"])
 
 
-# ---- Brand candidates, Data quality ---------------------------------------------------------------------------------
+# ---- Brand candidates ------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("view", ["configuration", "quality"])
-def test_no_missed_brands_is_said_apart_from_none_yet(world, page, view):
+def test_no_missed_brands_is_said_apart_from_none_yet(world, page):
     reason = f"The analysis `{world.analysis}` lists no missed brands (`missed_brands_field` in its report settings)."
     report = stored(world)
-    captions = [x.value for x in page(view, editor="Tester").caption]
+    captions = [x.value for x in page("configuration", editor="Tester").caption]
     declared = "missed_brands_field" in report
     assert declared == (world is worlds.HALL)
     assert ("None yet." in captions, reason in captions) == (declared, not declared)
     if declared:
         store(f"report.{world.analysis}", without(report, "missed_brands_field"))
-        captions = [x.value for x in page(view, editor="Tester").caption]
+        captions = [x.value for x in page("configuration", editor="Tester").caption]
         assert "None yet." not in captions and reason in captions
 
 

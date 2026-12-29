@@ -5,12 +5,11 @@ import pandas as pd
 import streamlit as st
 
 import config
-from dashboard import definitions
-from dashboard.queries import metrics as m
-from dashboard.queries import sources as qs
-from dashboard.queries.answers import ROLES
 from dashboard.views import common as c
 from dashboard.views.overview import headline_analysis
+from figures import basis, definitions
+from figures import sources as qs
+from figures.answers import ROLES
 
 ROLES_HELP = "Cited: a source mark or a link in the answer. Listed: a page the engine shows or found, but doesn't cite."
 SHARE_HELP = {"cited": "Share of the answers citing any source",
@@ -97,7 +96,7 @@ def page_texts(ctx):
 def gap_table(f, gap):
     """The gap matrix as a grid, page × brand, the columns of the brands that are us highlighted."""
     brand_order = gap.dropna(subset=["first_pos"]).groupby("brand").size().sort_values(ascending=False).index
-    ours = set(gap.loc[m.is_ours(f, gap["brand"], gap["kind"]), "brand"])
+    ours = set(gap.loc[basis.is_ours(f, gap["brand"], gap["kind"]), "brand"])
     grid = gap.pivot_table(index=["url", "answers"], columns="brand", values="first_pos", aggfunc="first")
     grid = grid.reindex(columns=[b for b in brand_order]).sort_index(level="answers", ascending=False)
     return grid.style.format("{:.0f}", na_rep="").apply(

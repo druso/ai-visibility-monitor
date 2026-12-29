@@ -1,14 +1,12 @@
-"""Data quality: what may skew the figures (queries/quality.py). Scraping, LLM jobs and rejections, false matches,
-brand candidates, answers without sources or brands, engine quotes found on the page, the hand-checked agreement."""
-import altair as alt
+"""Data quality: what may skew the figures (operations/quality.py). Scraping, LLM jobs and rejections, false matches,
+answers without sources or brands, engine quotes found on the page, the hand-checked agreement."""
 import streamlit as st
 
 from storage import config_tables, db, false_matches
 
-from dashboard import definitions
-from dashboard.queries import configuration as qc
-from dashboard.queries import quality as qq
 from dashboard.views import common as c
+from figures import definitions
+from operations import quality as qq
 
 
 def render(f):
@@ -33,20 +31,6 @@ def render(f):
                                 "rate": st.column_config.ProgressColumn("flagged rate", format="percent",
                                                                         min_value=0, max_value=1)})
     _review_flags(f)
-
-    st.subheader("Brands the text search missed")
-    w = c.q(qq.candidates_by_week, f)
-    st.caption("Names the main LLM analysis lists as brands our search didn't find, per week (the top 10). Add the "
-               "real ones in Configuration › Brands › Brand candidates.")
-    if off := c.q(qc.candidates_off):
-        st.caption(off)
-    elif w.empty:
-        st.caption("None yet.")
-    else:
-        st.altair_chart(alt.Chart(w).mark_bar().encode(
-            x=alt.X("answers:Q", title="answers", axis=alt.Axis(tickMinStep=1, format="d")), y=alt.Y("name:N", sort="-x", title=None),
-            color=alt.Color("week:N", title="week"), tooltip=["week", "name", "answers"]
-        ).properties(height=alt.Step(22)), width="stretch")
 
     st.subheader("Engine quotes found on the cited page")
     st.caption("Some engines (Gemini) give the passage of the page behind each claim. Share found on the page "

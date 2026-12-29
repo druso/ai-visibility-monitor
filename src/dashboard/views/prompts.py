@@ -6,10 +6,9 @@ import pandas as pd
 import streamlit as st
 
 import config
-from dashboard import definitions
-from dashboard.queries import answers as qa
-from dashboard.queries import metrics as m
 from dashboard.views import common as c
+from figures import basis, definitions
+from figures import answers as qa
 from storage import config_tables
 
 
@@ -35,7 +34,7 @@ def highlight(f, md, false_names=()):
     out, pos = [], 0
     for start, end, name, kind in sorted(keep):
         style = ("text-decoration: line-through; opacity: .6" if name in false_names else
-                 "font-weight: 600" if m.is_ours(f, name, kind) else "")
+                 "font-weight: 600" if basis.is_ours(f, name, kind) else "")
         out += [html.escape(md[pos:start]),
                 f'<mark style="{style}" title="{html.escape(name)}">{html.escape(md[start:end])}</mark>']
         pos = end

@@ -1,6 +1,6 @@
 # Asking Claude Code about the data (MCP server)
 
-`geo` is a read-only MCP server that gives Claude Code the tracking data: 12 tools on the dashboard's own queries
+`geo` is a read-only MCP server that gives Claude Code the tracking data: 12 tools on the dashboard's own figures
 (`src/mcpserver/`, entry `src/mcp_server.py`), so its figures and definitions are the dashboard's. Claude can answer
 "how visible is our brand on Gemini this month, and is that a change?" and show the answers behind it. It can't
 change anything: no configuration, no collection, no free SQL.

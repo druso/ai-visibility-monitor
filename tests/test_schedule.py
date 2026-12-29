@@ -20,9 +20,11 @@ import tick
 from collection import reading, redirects, replies
 from conftest import DATABASES, database, external, needs_postgres
 from connectors import retry
-from dashboard.queries import actions, answers, configuration, evidence, metrics, ops, sources
 from extraction import store
+from figures import actions, answers, basis, evidence, sources
 from mcpserver import tools
+from operations import setup as configuration
+from operations import status as ops
 from storage import alerts, config_tables, db, health, retries, schedule
 from test_extract import BASE, gemini
 
@@ -483,7 +485,7 @@ def test_days_of_ticks_give_one_collection_per_slot(world, monkeypatch, every, d
 
 # ---- What is shown --------------------------------------------------------------------------------------------------
 
-F = metrics.Filters("oxylabs", "2026-11-08", 1)
+F = basis.Filters("oxylabs", "2026-11-08", 1)
 
 
 @pytest.fixture(params=DATABASES)
@@ -513,7 +515,7 @@ def test_lists_show_the_time_when_the_rhythm_is_under_a_day(shown, every, times)
     schedule.save(con, "tester", every)
     both = [ids[18], ids[6]]
     by_time = [actions.evidence(con, both), answers.prompt_answers(con, F, 1)]             # the latest first, always
-    as_shown = [evidence.brand_answers(con, F, metrics.US), evidence.citations(con, F, "page", shown.page)]
+    as_shown = [evidence.brand_answers(con, F, basis.US), evidence.citations(con, F, "page", shown.page)]
     for df in by_time + (as_shown if len(set(times)) == 2 else []):
         assert (df["answer_id"].tolist(), df["collected_on"].tolist()) == (both, times)
     for df in [*as_shown, answers.search(con, F, "lovely")]:                               # a search: by match
@@ -526,7 +528,7 @@ def test_lists_show_the_time_when_the_rhythm_is_under_a_day(shown, every, times)
                 (ids[18], config_tables.OWN_KINDS[0]))
     assert answers.prompt_grid(con, F)["branded"].tolist() == [1]                        # as the latest one was asked
     assert [s["collected_on"] for s in sources.page(con, F, shown.page)["context"]["sources"]] == times[::-1]
-    assert metrics.answers(con, F, None)["collected_on"].tolist() == ["2026-11-02"] * 2   # what figures group by
+    assert basis.answers(con, F, None)["collected_on"].tolist() == ["2026-11-02"] * 2   # what figures group by
 
 
 def test_a_site_is_as_the_latest_answer_of_the_day_had_it(shown):
@@ -534,7 +536,7 @@ def test_a_site_is_as_the_latest_answer_of_the_day_had_it(shown):
     for hour, type_, role in ((18, config.UNCLASSIFIED, "reseller"), (6, "guide", None)):
         con.execute("UPDATE answer_sites SET site_type = ?, site_role = ? WHERE answer_id = ?",
                     (type_, role, ids[hour]))
-    assert metrics.page_sites(con, F)["domain_role"].tolist() == ["reseller"]
+    assert basis.page_sites(con, F)["domain_role"].tolist() == ["reseller"]
     assert sources._sources(con, F)["answer_id"].tolist() == [ids[18], ids[6]]
     assert configuration.unlabelled(con)["domain"].tolist() == ["guide.example"]
 

@@ -11,10 +11,10 @@ import extraction
 from extraction import store
 import config
 import connectors
-from storage import db
-from dashboard.queries import metrics, sources
-from tasks import fetch_page
 from common import urls
+from figures import basis, sources
+from storage import db
+from tasks import fetch_page
 
 A = "https://www.a.eu/gardens?utm_source=chatgpt.com#:~:text=rose%20walk"
 A2 = "https://a.eu/gardens/#:~:text=open%20all%20year"
@@ -117,7 +117,7 @@ def test_scraper_finds_sources_by_page_and_checks_quotes(con, monkeypatch):
     con.execute("UPDATE pages SET status = 'alias', alias_of = ? WHERE id = ?", (target, page))
     vid = builders.version(con, target, "A **rose** walk by the river.", fetched_at="2026-11-11T00:00:00+00:00")
     assert quotes.check_quotes(con) == 0                                    # checked with the text, each pair once
-    pc = sources.page_context(con, metrics.Filters("oxylabs", "2026-11-15"), vid)
+    pc = sources.page_context(con, basis.Filters("oxylabs", "2026-11-15"), vid)
     cit = [c for c in pc["sources"] if c["role"] == "cited"][0]
     assert cit["url"] == A
     assert {q["quote"]: q["found_at_answer"] for q in cit["page_quotes"]} == {"rose walk": True, "open all year": False}

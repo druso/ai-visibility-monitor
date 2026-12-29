@@ -1,4 +1,4 @@
-"""The dashboard's statistics (dashboard/stats.py) and metrics (dashboard/queries/metrics.py) on the hand-made
+"""The dashboard's statistics (figures/stats.py) and metrics (figures/metrics.py) on the hand-made
 database of tests/metrics_db.py, whose every numerator and denominator is counted there; and the definitions'
 coverage. Run with: .venv/bin/pytest"""
 import json
@@ -9,8 +9,7 @@ from storage import db, false_matches
 from conftest import DATABASES, database
 import pytest
 
-from dashboard import definitions, stats
-from dashboard.queries import metrics as m
+from figures import basis, definitions, metrics, stats, windows
 
 # ---- stats ---------------------------------------------------------------------------------------------------------
 
@@ -59,7 +58,7 @@ def con(request, tmp_path_factory):
         yield pg
 
 
-F = m.Filters("oxylabs", "2026-11-08", 4)
+F = basis.Filters("oxylabs", "2026-11-08", 4)
 
 
 def row(df, **match):
@@ -74,16 +73,16 @@ def kn(r):
 
 
 def test_ai_answer_rate_counts_done_of_done_and_no_answer_all_prompts(con):
-    assert kn(m.ai_answer_rate(con, F).iloc[0]) == (5, 6)      # A1 A2 A3 A6 B1 of those + A4; A5 failed, X1 outside
+    assert kn(metrics.ai_answer_rate(con, F).iloc[0]) == (5, 6)      # A1 A2 A3 A6 B1 of those + A4; A5 failed, X1 outside
 
 
 def test_visibility_excludes_branded_prompts_and_false_matches(con):
-    v = m.visibility(con, F)
-    assert kn(row(v, brand=m.US)) == (2, 4)                     # A1 A2 of A1 A2 A3 A6
+    v = metrics.visibility(con, F)
+    assert kn(row(v, brand=basis.US)) == (2, 4)                     # A1 A2 of A1 A2 A3 A6
     assert kn(row(v, brand="Orchard Hall")) == (2, 4)            # A6 is a false match
     assert kn(row(v, brand="Rosewood Gardens")) == (2, 4)
     assert kn(row(v, brand="Hidden Garden")) == (1, 4)
-    by = m.visibility(con, F, by=("engine",), brands=[m.US])
+    by = metrics.visibility(con, F, by=("engine",), brands=[basis.US])
     assert kn(row(by, engine="chatgpt")) == (1, 2) and kn(row(by, engine="gemini")) == (1, 2)
 
 
@@ -91,52 +90,52 @@ def test_an_unconfirmed_flag_changes_no_figure(con):
     a6 = response(con, "The Orchard Hall Nightclub")
     assert false_matches.confirm(con, "test", "answer", a6, "Orchard Hall", confirmed_=False)
     try:
-        assert kn(row(m.visibility(con, F), brand="Orchard Hall")) == (3, 4)     # A6 counts: the flag is an alert
-        assert m.flagged_false_matches(con, F)
+        assert kn(row(metrics.visibility(con, F), brand="Orchard Hall")) == (3, 4)     # A6 counts: the flag is an alert
+        assert basis.flagged_false_matches(con, F)
     finally:   # the fixture is shared
         false_matches.confirm(con, "test", "answer", a6, "Orchard Hall")
 
 
 def test_filters_narrow_the_base_set(con):
-    f = m.Filters("oxylabs", "2026-11-08", 4, engines=("gemini",))
-    assert kn(row(m.visibility(con, f), brand=m.US)) == (1, 2)
-    assert m.visibility(con, m.Filters("brightdata", "2026-11-08", 4), brands=[m.US])["n"].sum() == 0
-    nxt = m.Filters("oxylabs", "2026-11-15", 1)                 # the week of X1 only
-    assert kn(row(m.visibility(con, nxt), brand=m.US)) == (1, 1)
+    f = basis.Filters("oxylabs", "2026-11-08", 4, engines=("gemini",))
+    assert kn(row(metrics.visibility(con, f), brand=basis.US)) == (1, 2)
+    assert metrics.visibility(con, basis.Filters("brightdata", "2026-11-08", 4), brands=[basis.US])["n"].sum() == 0
+    nxt = basis.Filters("oxylabs", "2026-11-15", 1)                 # the week of X1 only
+    assert kn(row(metrics.visibility(con, nxt), brand=basis.US)) == (1, 1)
 
 
 def test_first_mention(con):
-    fm = m.first_mention(con, F)
-    assert kn(row(fm, brand=m.US)) == (1, 4)                    # A1 (A6's first brand is a false match)
+    fm = metrics.first_mention(con, F)
+    assert kn(row(fm, brand=basis.US)) == (1, 4)                    # A1 (A6's first brand is a false match)
     assert kn(row(fm, brand="Rosewood Gardens")) == (1, 4)            # A2
 
 
 def test_share_of_voice_counts_us_once(con):
-    sov = m.share_of_voice(con, F)
-    assert kn(row(sov, brand=m.US)) == (2, 5)                   # units: us A1 A2, Rosewood A1 A2, Hidden A3
+    sov = metrics.share_of_voice(con, F)
+    assert kn(row(sov, brand=basis.US)) == (2, 5)                   # units: us A1 A2, Rosewood A1 A2, Hidden A3
     assert kn(row(sov, brand="Rosewood Gardens")) == (2, 5)
 
 
 def test_headline_rate_and_coverage(con):
-    assert kn(m.headline_rate(con, F, "orchard_hall").iloc[0]) == (1, 2)    # A1 key, of A1 A2 (A6 not ok)
-    assert m.coverage(con, F, "orchard_hall") == {
+    assert kn(metrics.headline_rate(con, F, "orchard_hall").iloc[0]) == (1, 2)    # A1 key, of A1 A2 (A6 not ok)
+    assert metrics.coverage(con, F, "orchard_hall") == {
         "answers": 4, "needed": 2, "analysed": 2, "states": {"done": 2}, "declined_on": {},   # A1 A2 A3 A6 answered
         "other_version": 0, "out_of_step": 0}                                         # A6: confirmed false
     with pytest.raises(ValueError):
-        m.headline_rate(con, F, "nope")
+        metrics.headline_rate(con, F, "nope")
 
 
 def test_citation_metrics(con):
-    assert kn(m.domain_citation_rate(con, F).iloc[0]) == (1, 2)            # A1, of A1 A2
-    assert kn(m.citation_share(con, F).iloc[0]) == (1, 3)                  # orchardhall.com of 3 sites
-    assert kn(m.brand_supporting_citation_rate(con, F).iloc[0]) == (1, 2)  # A2's guide page names us
+    assert kn(metrics.domain_citation_rate(con, F).iloc[0]) == (1, 2)            # A1, of A1 A2
+    assert kn(metrics.citation_share(con, F).iloc[0]) == (1, 3)                  # orchardhall.com of 3 sites
+    assert kn(metrics.brand_supporting_citation_rate(con, F).iloc[0]) == (1, 2)  # A2's guide page names us
 
 
 def test_compare_and_trend(con):
-    c = m.compare(m.visibility, con, F, key_cols=["brand"], brands=[m.US])
-    r = row(c, brand=m.US)
+    c = windows.compare(metrics.visibility, con, F, key_cols=["brand"], brands=[basis.US])
+    r = row(c, brand=basis.US)
     assert kn(r) == (2, 4) and r["prev_n"] == 0 and r["change"] is None and r["small"]
-    t = m.trend(m.visibility, con, m.Filters("oxylabs", "2026-11-15", 2), brands=[m.US])
+    t = windows.trend(metrics.visibility, con, basis.Filters("oxylabs", "2026-11-15", 2), brands=[basis.US])
     assert t[["week", "k", "n"]].values.tolist() == [["2026-11-02", 2, 4], ["2026-11-09", 3, 5]]
 
 
@@ -144,19 +143,19 @@ def test_the_trend_of_a_share_has_a_zero_for_a_brand_not_named_in_a_week(con):
     """Nor in a week without answers: Rosewood Gardens is named in the second of these three only. In the third it is 0
     of the brands named then."""
     weeks = ["2026-10-26", "2026-11-02", "2026-11-09"]
-    t = m.trend(m.share_of_voice, con, m.Filters("oxylabs", "2026-11-15", 1), since=weeks[0])
-    for brand, counts in (("Rosewood Gardens", [(0, 0), (2, 5), (0, 1)]), (m.US, [(0, 0), (2, 5), (1, 1)])):
+    t = windows.trend(metrics.share_of_voice, con, basis.Filters("oxylabs", "2026-11-15", 1), since=weeks[0])
+    for brand, counts in (("Rosewood Gardens", [(0, 0), (2, 5), (0, 1)]), (basis.US, [(0, 0), (2, 5), (1, 1)])):
         assert t[t["brand"] == brand][["week", "k", "n"]].values.tolist() == [[w, *c] for w, c in zip(weeks, counts)]
 
 
 def test_annotations_include_analysis_versions(con):
     con.execute("INSERT INTO annotations (date, engine, text) VALUES ('2026-11-04', 'chatgpt', 'model change')")
-    a = m.annotations(con)
+    a = windows.annotations(con)
     assert set(a["kind"]) == {"note", "analysis"} and "model change" in set(a["text"])
 
 
 def test_every_metric_has_a_definition():
-    assert set(m.METRICS) == set(definitions.METRICS)
+    assert set(metrics.METRICS) == set(definitions.METRICS)
     for d in definitions.METRICS.values():
         assert d.short and d.full and d.numerator and d.denominator and d.prompts
     assert definitions.tooltip("wilson")
@@ -164,12 +163,13 @@ def test_every_metric_has_a_definition():
         definitions.tooltip("nope")
 
 
-# ---- The page queries (dashboard/queries/answers, analyses, sources, seo) on the same fixture ----------------------
+# ---- The page queries (figures/answers, analyses, sources, seo) on the same fixture ----------------------
 
-from dashboard.queries import analyses as qa   # noqa: E402
-from dashboard.queries import answers as qans  # noqa: E402
-from dashboard.queries import quality, seo, sources as qs   # noqa: E402
+from figures import analyses as qa   # noqa: E402
+from figures import answers as qans  # noqa: E402
 from llm import flatten   # noqa: E402
+from figures import seo, sources as qs   # noqa: E402
+from operations import quality   # noqa: E402
 
 
 def response(con, text_start):
@@ -228,26 +228,27 @@ def test_sources_and_seo(con):
     assert len(s) == 1 and not s.iloc[0]["cited"] and not s.iloc[0]["in_top"]   # A4: no AI Overview
 
 
-# ---- Examples (dashboard/queries/evidence.py) on the same fixture -----------------------------------------------------
+# ---- Examples (figures/evidence.py) on the same fixture -----------------------------------------------------
 
-from dashboard.queries import evidence as ev   # noqa: E402
+from figures import evidence as ev   # noqa: E402
 
 
 def test_brand_examples_match_the_metric(con):
-    named = ev.brand_answers(con, F, m.US, "named")
+    named = ev.brand_answers(con, F, basis.US, "named")
     assert sorted(named["answer_id"]) == sorted([response(con, "Visit the Orchard Hall"),
                                                     response(con, "Rosewood Gardens is calmer")])
     assert row(named, answer_id=response(con, "Visit the Orchard Hall"))["brands"] == "Orchard Hall → Rosewood Gardens"
-    assert len(ev.brand_answers(con, F, m.US, "not_named")) == 2              # A3, and A6 (a false match)
+    assert len(ev.brand_answers(con, F, basis.US, "not_named")) == 2              # A3, and A6 (a false match)
     assert list(ev.brand_answers(con, F, "Rosewood Gardens", "first")["number"]) == [1]
-    assert kn(ev.brand_weekly(con, F, m.US, by=()).iloc[0]) == kn(row(m.visibility(con, F), brand=m.US))
-    assert kn(ev.brand_weekly(con, F, m.US, "first", by=()).iloc[0]) == (1, 4)
+    assert kn(metrics.brand_rate(con, F, basis.US, by=()).iloc[0]) == kn(row(metrics.visibility(con, F), brand=basis.US))
+    assert kn(metrics.brand_rate(con, F, basis.US, "first", by=()).iloc[0]) == (1, 4) == \
+        kn(row(metrics.first_mention(con, F), brand=basis.US))
 
 
 def test_field_examples_with_their_quotes(con):
     key = ev.field_items(con, F, "orchard_hall", "", "prominence", "key")
     assert list(key["answer_id"]) == [response(con, "Visit the Orchard Hall")]
-    assert kn(ev.field_weekly(con, F, "orchard_hall", "", "prominence", "key", by=()).iloc[0]) == (1, 2)
+    assert kn(metrics.field_rate(con, F, "orchard_hall", "", "prominence", "key", by=()).iloc[0]) == (1, 2)
     a1 = con.execute("SELECT output_id FROM current_outputs WHERE answer_id = ?",
                      (response(con, "Visit the Orchard Hall"),)).fetchone()[0]
     builders.fields(con, a1, [("risks", 1, "risk", 0, "crowds"), ("risks", 1, "quote", 0, "very busy"),
@@ -262,81 +263,83 @@ def test_an_answer_whose_roles_are_unknown_is_in_no_citation_figure(con):
     """Its pages count neither as cited nor as not cited: it leaves the numerator and the denominator."""
     from analysis import light
     rid = response(con, "Rosewood Gardens is calmer")   # A2: cites the guide that names us
-    assert kn(m.domain_citation_rate(con, F).iloc[0]) == (1, 2)
+    assert kn(metrics.domain_citation_rate(con, F).iloc[0]) == (1, 2)
     try:
         con.execute("UPDATE sources SET role = NULL WHERE answer_id = ?", (rid,))
         con.execute("UPDATE answers SET not_told = ? WHERE id = ?", ('["cited", "listed"]', rid))
         light.answers(con, [rid], light.load(con))
-        assert kn(m.domain_citation_rate(con, F).iloc[0]) == (1, 1) and kn(m.citation_share(con, F).iloc[0]) == (1, 2)
-        assert kn(m.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 1)
+        assert kn(metrics.domain_citation_rate(con, F).iloc[0]) == (1, 1) and kn(metrics.citation_share(con, F).iloc[0]) == (1, 2)
+        assert kn(metrics.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 1)
         assert "guide.example" not in set(qs.top_domains(con, F)["domain"]) and ev.citations(con, F, "supporting").empty
         q = quality.answers_by_engine(con, F).set_index("engine")["no source"]
         assert (q["gemini"], q["chatgpt"]) == (1, 2)   # A6 and A3, B1 really have none; A2 isn't counted
     finally:   # the fixture is shared
         con.rollback()
-    assert kn(m.domain_citation_rate(con, F).iloc[0]) == (1, 2)
+    assert kn(metrics.domain_citation_rate(con, F).iloc[0]) == (1, 2)
 
 
 def test_citation_examples(con):
     ours = ev.citations(con, F, "ours")
     assert list(ours["domain"]) == ["orchardhall.com"] and list(ours["number"]) == [1]
-    assert kn(ev.citation_weekly(con, F, "ours", role="cited", by=()).iloc[0]) == \
-           kn(m.domain_citation_rate(con, F).iloc[0])
+    assert kn(metrics.citation_rate(con, F, "ours", role="cited", by=()).iloc[0]) == \
+           kn(metrics.domain_citation_rate(con, F).iloc[0])
+    assert kn(metrics.citation_rate(con, F, "supporting").iloc[0]) == \
+        kn(metrics.brand_supporting_citation_rate(con, F).iloc[0])
     assert set(ev.citations(con, F, "supporting")["domain"]) == {"guide.example"}
     assert ev.citations(con, F, "domain", "example").empty                    # a subdomain is a site of its own
     assert len(ev.citations(con, F, "domain", "guide.example")) == 1
     page = int(ours["page_id"].iloc[0])
     assert len(ev.citations(con, F, "page", page)) == 1
-    t = m.trend(ev.citation_weekly, con, F, scope="ours")
+    t = windows.trend(metrics.citation_rate, con, F, scope="ours")
     assert t[["week", "k", "n"]].values.tolist()[-1] == ["2026-11-02", 1, 2]
 
 
 # ---- A brand's perspective -------------------------------------------------------------------------------------------
 
 def test_a_brands_perspective(con):
-    own = m.with_perspective(con, F, "Orchard Hall")
-    assert m.us(own) == "Orchard Hall" and m.us(F) == m.US
-    assert kn(row(m.visibility(con, own), brand="Orchard Hall")) == (2, 4)        # A6 still a false match
-    assert m.US not in set(m.visibility(con, own)["brand"])
+    own = basis.with_perspective(con, F, "Orchard Hall")
+    assert basis.us(own) == "Orchard Hall" and basis.us(F) == basis.US
+    assert kn(row(metrics.visibility(con, own), brand="Orchard Hall")) == (2, 4)        # A6 still a false match
+    assert basis.US not in set(metrics.visibility(con, own)["brand"])
     # The Gatehouse: named nowhere; the prompts naming it (none here) are its branded ones, so B1's prompt (naming
     # Orchard Hall) joins the base set; share of voice: it against the competitors only (Orchard Hall left out).
-    rt = m.with_perspective(con, F, "The Gatehouse")
-    assert kn(row(m.visibility(con, rt, brands=["The Gatehouse"]), brand="The Gatehouse")) == (0, 5)
-    sov = m.share_of_voice(con, rt)
+    rt = basis.with_perspective(con, F, "The Gatehouse")
+    assert kn(row(metrics.visibility(con, rt, brands=["The Gatehouse"]), brand="The Gatehouse")) == (0, 5)
+    sov = metrics.share_of_voice(con, rt)
     assert set(sov["n"]) == {3}                                                  # Rosewood A1 A2, Hidden A3
     # Our other brands get no share of voice from a perspective (Orchard Hall is named in 4 of these answers).
     assert "Orchard Hall" not in set(sov["brand"])
-    asked = m.share_of_voice(con, rt, brands=("The Gatehouse", "Orchard Hall", "Rosewood Gardens"))
+    asked = metrics.share_of_voice(con, rt, brands=("The Gatehouse", "Orchard Hall", "Rosewood Gardens"))
     assert list(asked["brand"]) == ["Rosewood Gardens", "The Gatehouse"] and (asked["k"] <= asked["n"]).all()
-    assert m.answers(con, rt, branded=1).empty
-    assert len(m.answers(con, own, branded=1)) == 1                               # B1
-    assert m.coverage(con, own, "orchard_hall")["needed"] == 2                    # A6: confirmed false
+    assert basis.answers(con, rt, branded=1).empty
+    assert len(basis.answers(con, own, branded=1)) == 1                               # B1
+    assert metrics.coverage(con, own, "orchard_hall")["needed"] == 2                    # A6: confirmed false
     with pytest.raises(ValueError):
-        m.with_perspective(con, F, "Nope")
+        basis.with_perspective(con, F, "Nope")
 
 
 def test_the_perspective_selector_opens_on_the_default(con, monkeypatch):
     import config
-    options, default = m.perspective_options(con)
+    options, default = basis.perspective_options(con)
     assert default is None and options[:3] == [None, "Orchard Hall", "Ember Restaurant"]   # own first, then by name
     monkeypatch.setattr(config, "PERSPECTIVE", "River Cabins")
-    options, default = m.perspective_options(con)
+    options, default = basis.perspective_options(con)
     assert default == "River Cabins" and options[:3] == ["River Cabins", None, "Orchard Hall"]
     assert len(options) == len(set(options)) == 9
     monkeypatch.setattr(config, "PERSPECTIVE", "Rosewood Gardens")
     with pytest.raises(ValueError, match="settings.yaml"):
-        m.perspective_options(con)
+        basis.perspective_options(con)
 
 
 def test_the_landing_page_counts(con):
-    from dashboard.queries import ops
+    from operations import status as ops
     p = ops.project(con)
     assert p["ours"][0] == "Orchard Hall" and "Granary Restaurant" in p["ours"] and p["prompts"] == 20
     assert (p["collections"], p["answers"], p["fetched"]) == (2, 6, 1)
 
 
 def test_the_flags_to_review_list_each_flag_with_its_confirmation(con):
-    from dashboard.queries import quality
+    from operations import quality
     flags = quality.false_match_flags(con, F)
     assert list(flags[["item_type", "brand", "confirmed", "by"]].itertuples(index=False, name=None)) == \
         [("answer", "Orchard Hall", True, "test")]
@@ -346,7 +349,7 @@ def test_the_flags_to_review_list_each_flag_with_its_confirmation(con):
 
 # ---- Dashboard correctness: LLM figures per perspective, coverage ----------------------------------------------------
 
-NEXT = m.Filters("oxylabs", "2026-11-15", 1)   # the week of X1 ("The Orchard Hall."); previous: A1 A2 A3 A6's week
+NEXT = basis.Filters("oxylabs", "2026-11-15", 1)   # the week of X1 ("The Orchard Hall."); previous: A1 A2 A3 A6's week
 
 
 def test_a_significant_drop_reads_negative():
@@ -358,49 +361,49 @@ def test_a_significant_drop_reads_negative():
 
 
 def test_compare_keeps_brands_of_either_window(con):
-    v = m.compare(m.visibility, con, NEXT, key_cols=["brand"])
+    v = windows.compare(metrics.visibility, con, NEXT, key_cols=["brand"])
     rose = row(v, brand="Rosewood Gardens")                            # named last week only
     assert kn(rose) == (0, 1) and (rose["prev_k"], rose["prev_n"]) == (2, 4)
-    assert set(v["brand"]) == {m.US, "Orchard Hall", "Rosewood Gardens", "Hidden Garden"}
-    prev = m.Filters("oxylabs", "2026-11-08", 1)
-    assert row(m.compare(m.visibility, con, prev, key_cols=["brand"]), brand="Rosewood Gardens")["prev_n"] == 0
-    sov = m.compare(m.share_of_voice, con, NEXT, key_cols=["brand"])
+    assert set(v["brand"]) == {basis.US, "Orchard Hall", "Rosewood Gardens", "Hidden Garden"}
+    prev = basis.Filters("oxylabs", "2026-11-08", 1)
+    assert row(windows.compare(metrics.visibility, con, prev, key_cols=["brand"]), brand="Rosewood Gardens")["prev_n"] == 0
+    sov = windows.compare(metrics.share_of_voice, con, NEXT, key_cols=["brand"])
     assert kn(row(sov, brand="Rosewood Gardens")) == (0, 1) and row(sov, brand="Rosewood Gardens")["prev_k"] == 2
 
 
 def test_share_metrics_have_no_interval_nor_arrow(con):
-    sov = m.share_of_voice(con, F)
+    sov = metrics.share_of_voice(con, F)
     assert sov["lo"].isna().all() and sov["hi"].isna().all()
-    assert m.citation_share(con, F)["lo"].isna().all()
-    assert m.compare(m.share_of_voice, con, NEXT, key_cols=["brand"])["change"].isna().all()
-    assert m.trend(m.citation_share, con, NEXT)["lo"].isna().all()
-    assert m.visibility(con, F)["lo"].notna().all()
+    assert metrics.citation_share(con, F)["lo"].isna().all()
+    assert windows.compare(metrics.share_of_voice, con, NEXT, key_cols=["brand"])["change"].isna().all()
+    assert windows.trend(metrics.citation_share, con, NEXT)["lo"].isna().all()
+    assert metrics.visibility(con, F)["lo"].notna().all()
 
 
 def test_share_of_voice_lists_every_brand_asked(con):
-    sov = m.share_of_voice(con, F, brands=("Rosewood Gardens", "Timber Maze"))
+    sov = metrics.share_of_voice(con, F, brands=("Rosewood Gardens", "Timber Maze"))
     assert kn(row(sov, brand="Timber Maze")) == (0, 5) and kn(row(sov, brand="Rosewood Gardens")) == (2, 5)
 
 
 def test_citation_figures_follow_the_perspective(con):
-    hb = m.with_perspective(con, F, "River Cabins")              # B1 is non-branded here; it cites nothing
-    assert kn(m.domain_citation_rate(con, hb).iloc[0]) == (0, 2)  # orchardhall.com is not River Cabins's site
-    assert kn(m.citation_share(con, hb).iloc[0]) == (0, 3)
-    assert kn(m.brand_supporting_citation_rate(con, hb).iloc[0]) == (0, 2)   # the guide names Orchard Hall only
-    own = m.with_perspective(con, F, "Orchard Hall")
-    assert kn(m.domain_citation_rate(con, own).iloc[0]) == (1, 2)
-    assert kn(m.brand_supporting_citation_rate(con, own).iloc[0]) == (1, 2)
+    hb = basis.with_perspective(con, F, "River Cabins")              # B1 is non-branded here; it cites nothing
+    assert kn(metrics.domain_citation_rate(con, hb).iloc[0]) == (0, 2)  # orchardhall.com is not River Cabins's site
+    assert kn(metrics.citation_share(con, hb).iloc[0]) == (0, 3)
+    assert kn(metrics.brand_supporting_citation_rate(con, hb).iloc[0]) == (0, 2)   # the guide names Orchard Hall only
+    own = basis.with_perspective(con, F, "Orchard Hall")
+    assert kn(metrics.domain_citation_rate(con, own).iloc[0]) == (1, 2)
+    assert kn(metrics.brand_supporting_citation_rate(con, own).iloc[0]) == (1, 2)
 
 
 def test_a_confirmed_false_match_on_a_page_counts_nowhere(con):
-    from dashboard.queries import evidence as ev
-    from dashboard.queries import sources as qs
+    from figures import evidence as ev
+    from figures import sources as qs
     vid = con.execute("SELECT current_text_id FROM pages WHERE url = 'https://guide.example/x'").fetchone()[0]
-    assert m.versions_naming_us(con, F, [vid]) == {vid}
+    assert basis.versions_naming_us(con, F, [vid]) == {vid}
     false_matches.confirm(con, "test", "page", vid, "Orchard Hall")
     try:
-        assert kn(m.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 2)
-        assert m.versions_naming_us(con, F, [vid]) == set() and m.page_mentions(con, [vid]).empty
+        assert kn(metrics.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 2)
+        assert basis.versions_naming_us(con, F, [vid]) == set() and basis.page_mentions(con, [vid]).empty
         assert ev.citations(con, F, "supporting").empty
         assert row(qs.top_pages(con, F), url="https://guide.example/x")["names_us"] == 0
     finally:   # the fixture is shared
@@ -409,10 +412,10 @@ def test_a_confirmed_false_match_on_a_page_counts_nowhere(con):
 
 
 def test_an_analysis_applies_only_under_a_perspective_it_is_about(con):
-    assert m.analysis_about(con, "orchard_hall") == ["Orchard Hall"]
-    assert m.analysis_applies(con, F, "orchard_hall")
-    assert m.analysis_applies(con, m.with_perspective(con, F, "Orchard Hall"), "orchard_hall")
-    assert not m.analysis_applies(con, m.with_perspective(con, F, "River Cabins"), "orchard_hall")
+    assert metrics.analysis_about(con, "orchard_hall") == ["Orchard Hall"]
+    assert metrics.analysis_applies(con, F, "orchard_hall")
+    assert metrics.analysis_applies(con, basis.with_perspective(con, F, "Orchard Hall"), "orchard_hall")
+    assert not metrics.analysis_applies(con, basis.with_perspective(con, F, "River Cabins"), "orchard_hall")
 
 
 def test_coverage_captions_say_what_is_read(monkeypatch):

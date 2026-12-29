@@ -18,9 +18,8 @@ import labels
 import worlds
 from analysis import domains, light, pages
 from conftest import DATABASES, database
-from dashboard.queries import actions as qa
-from dashboard.queries import metrics as m
-from dashboard.queries import seo, sources
+from figures import basis, seo, sources
+from figures import actions as qa
 from storage import config_tables as ct
 from storage import db
 
@@ -49,7 +48,7 @@ def con(request, bicycles, tmp_path):
         yield c
 
 
-F = m.Filters("oxylabs", "2026-11-08", 4)
+F = basis.Filters("oxylabs", "2026-11-08", 4)
 SITES = ["pedalwick.example", "cogsworthy.example", "sprocket.example", "pedalwick-sale.example", "wheels.example",
          "spokes.example", "ask.example", "clips.example", "federation.example", "nowhere.example", "town.gov"]
 
@@ -89,7 +88,7 @@ def test_the_figures_follow_the_declared_groups_and_roles(con):
     mix = sources.mix(con, F)
     assert set(mix["group"]) == {"ours", "competitor", "untracked brand site", "reseller", "commerce", "press",
                                  "community", "reference", "institution", "other"}
-    assert m.our_sites(con, F, SITES) == {"pedalwick.example"}
+    assert basis.our_sites(con, F, SITES) == {"pedalwick.example"}
 
 
 def test_the_view_and_the_code_have_the_same_owner_rule(con):
@@ -245,12 +244,12 @@ def test_the_core_alone_declares_only_the_roles_and_works(tmp_path):
     """The defaults of config.py, as a new instance with an empty configuration folder has them."""
     (tmp_path / "config").mkdir()
     code = ("import json, config\nfrom analysis import domains, pages\n"
-            "from dashboard.queries import metrics as m\nfrom storage import config_tables as ct, db\n"
+            "from figures import basis, metrics, windows\nfrom storage import config_tables as ct, db\n"
             "con = db.connect()\ndb.seed(con)\nct.save_brand(con, 'x', 'Pedalwick', 'own', ['pedalwick'])\n"
             "ct.save_label(con, 'x', 'pedalwick.example', 'official', 'Pedalwick')\n"
             "types = [r[0] for r in con.execute('SELECT type FROM domain_types')]\n"
             "print(json.dumps([sorted(config.DOMAIN_TYPES), sorted(types), sorted(config.ROLES), config.PAGE_WORDS, "
-            "config.type_groups(), sorted(m.our_sites(con, m.Filters('oxylabs', '2026-11-08'), "
+            "config.type_groups(), sorted(basis.our_sites(con, basis.Filters('oxylabs', '2026-11-08'), "
             "['pedalwick.example', 'other.example'])), "
             "domains.classify('town.gov', {}, [])[0], "
             "pages.page_type('https://a.example/products/x', None), pages.page_type('https://a.example/tours/x', None), "

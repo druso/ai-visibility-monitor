@@ -9,8 +9,8 @@ import pytest
 import config
 import tick
 from conftest import DATABASES, database, mcp_reader, needs_postgres, postgres
-from dashboard.queries import ops
 from mcpserver import tools
+from operations import status as ops
 from storage import db, health
 from tasks import fetch_page
 
@@ -262,9 +262,9 @@ def test_the_pages_show_a_flagged_engine(view, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", str(path))
     monkeypatch.setattr(config, "DATABASE_URL", None)
     script = tmp_path / "page.py"
-    script.write_text("from dashboard.queries import metrics as m\n"
+    script.write_text("from figures import basis, metrics, windows\n"
                       f"from dashboard.views import {view}\n"
-                      f"{view}.render(m.Filters('oxylabs', {DATES[3]!r}, 4))\n")
+                      f"{view}.render(basis.Filters('oxylabs', {DATES[3]!r}, 4))\n")
     st.cache_data.clear()
     try:
         at = AppTest.from_file(str(script), default_timeout=60).run()

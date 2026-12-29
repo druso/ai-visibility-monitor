@@ -9,7 +9,7 @@ import pytest
 import streamlit as st
 from mcp.client.client import Client
 
-from dashboard.queries import metrics as m
+from figures import basis, metrics, windows
 from mcpserver import server
 from storage import db
 from tasks import analyse
@@ -48,10 +48,10 @@ def test_every_page_renders(path, view, perspective, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATABASE_URL", None)
     script = tmp_path / "page.py"
     script.write_text(
-        "from storage import db\nfrom dashboard.queries import metrics as m\n"
+        "from storage import db\nfrom figures import basis, metrics, windows\n"
         f"from dashboard.views import {view}\n"
-        f"f = m.Filters('oxylabs', {END!r}, 4)\n"
-        f"con = db.connect_readonly(); f = m.with_perspective(con, f, {perspective!r}); con.close()\n"
+        f"f = basis.Filters('oxylabs', {END!r}, 4)\n"
+        f"con = db.connect_readonly(); f = basis.with_perspective(con, f, {perspective!r}); con.close()\n"
         f"{view}.render(f)\n")
     st.cache_data.clear()   # the pages' cache is per process: neither read another test's database nor leave this one's
     try:
@@ -67,7 +67,7 @@ def calls():
            ("get_answer", {"answer_id": 1})]
     for p in PERSPECTIVES:
         extra = {"perspective": p} if p else {}
-        out += [("get_metric", {"metric": k, "mode": mode, **extra}) for k in m.METRICS for mode in ("window", "trend")]
+        out += [("get_metric", {"metric": k, "mode": mode, **extra}) for k in metrics.METRICS for mode in ("window", "trend")]
         out += [("get_sources", {"view": v, **extra}) for v in ("top_domains", "top_pages", "mix", "gap_matrix")]
         out += [("get_actions", extra), ("get_examples", {"kind": "brand", **extra}),
                 ("get_examples", {"kind": "citation", **extra})]
@@ -100,10 +100,10 @@ def test_every_mcp_tool_answers(path, tmp_path, monkeypatch):
 
 
 def test_overview_trend_and_gap_matrix_are_empty_frames(path):
-    from dashboard.queries import sources
+    from figures import sources
     con = db.connect_readonly(path)
-    f = m.Filters("oxylabs", END, 4)
-    t = m.trend(m.visibility, con, f)
+    f = basis.Filters("oxylabs", END, 4)
+    t = windows.trend(metrics.visibility, con, f)
     assert t.empty and {"brand", "week", "k", "n", "rate", "lo", "hi"} <= set(t.columns)
     g = sources.gap_matrix(con, f)
     assert g.empty and list(g.columns) == ["page_id", "url", "answers", "brand", "kind", "first_pos"]
