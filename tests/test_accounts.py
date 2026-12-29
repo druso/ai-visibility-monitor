@@ -1,6 +1,7 @@
 """Accounts (docs/accounts.md): who is added, changed, reset and removed, what the change log says of it, the last one
 who manages people, passwords, sessions, the accounts' database role, what an export leaves out, and src/people.py.
 Run with: .venv/bin/pytest"""
+import base64
 import io
 import json
 import re
@@ -173,7 +174,7 @@ def test_a_password_is_hashed_with_its_parameters():
     assert passwords.matches(password, stored) and not passwords.matches(password + "x", stored)
     assert stored != passwords.hashed(password) and password != passwords.temporary()
     weaker = "$".join(["scrypt", "1024", "8", "1", "c2FsdA==",
-                       passwords._text(passwords._key("orchard", b"salt", 1024, 8, 1))])
+                       base64.b64encode(passwords._key("orchard", b"salt", 1024, 8, 1)).decode()])
     assert passwords.matches("orchard", weaker)   # made with other parameters
 
 
@@ -348,7 +349,7 @@ def test_an_export_holds_no_account(con, tmp_path):
     for i in range(50):   # more than a page of them
         people.add(con, people.CLI, f"person{i}", roles.ADMIN, f"scrypt$known-hash-{i}", f"p{i}@orchardhall.example")
     value = signed_in(con, "bea", "reader")
-    secret = [b"known-hash", b"orchardhall.example", sessions._hash(value).encode()]
+    secret = [b"known-hash", b"orchardhall.example", sessions.hash_of(value).encode()]
     if not db.is_postgres():
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         assert all(s in (tmp_path / "t.db").read_bytes() for s in secret)
@@ -357,7 +358,7 @@ def test_an_export_holds_no_account(con, tmp_path):
         z.extract("geo.db", tmp_path / "out")
     assert not [s for s in secret if s in data]
     snapshot = sqlite3.connect(tmp_path / "out" / "geo.db")
-    assert [snapshot.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in db.PRIVATE] == [0, 0]
+    assert [snapshot.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in db.PRIVATE] == [0] * 4
     assert snapshot.execute("SELECT COUNT(*) FROM config_changes").fetchone()[0] == 50
     snapshot.close()
     assert len(people.everyone(con)) == 51   # still in the database itself

@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent          # the code's root: src/, 
 # come from the environment or the instance's .env only, never from the core's .env (docs/configuration.md, "Several
 # instances on one checkout").
 INSTANCE_ONLY = ["DATABASE_URL", "RAILWAY_DB", "mcp_database_url", "mcp_service_database_url", "mcp_tokens",
-                 "mcp_public_host", "accounts_database_url", "app_password", "admin_password"]
+                 "mcp_public_host", "accounts_database_url", "google_client_id", "google_client_secret",
+                 "app_password", "admin_password"]
 OFF = "off"   # a setting with this value is off: the lookup stops there (docs/configuration.md, "Secrets")
 
 

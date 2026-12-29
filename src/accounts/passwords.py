@@ -3,14 +3,17 @@ import base64
 import hashlib
 import hmac
 import secrets
-import threading
+
+from accounts.line import Line
 
 N, R, P = 2 ** 15, 8, 3           # about 32 MB and a third of a second each
 MAX_MEMORY = 64 * 1024 * 1024     # with Python's own limit, scrypt refuses these parameters
 SALT_BYTES, KEY_BYTES = 16, 32
 ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"   # without the ones that look alike
+MIN_LENGTH = 12                   # of a password that a person chooses
 
-_one_at_a_time = threading.Lock()   # so that hashing never takes more than one CPU and 32 MB
+# Where the service hashes: one at a time, so never more than one CPU and 32 MB, however many people sign in at once.
+line = Line(at_once=1, waiting=10)
 
 
 def temporary():
@@ -21,7 +24,12 @@ def temporary():
 def hashed(password):
     """What to store: scrypt$n$r$p$salt$key. The parameters stay with it, so they can be raised for new ones."""
     salt = secrets.token_bytes(SALT_BYTES)
-    return "$".join(["scrypt", str(N), str(R), str(P), _text(salt), _text(_key(password, salt, N, R, P))])
+    return _stored(salt, _key(password, salt, N, R, P))
+
+
+def nobodys():
+    """What hashed() gives, of no password: comparing with it takes as long as with a person's, and never matches."""
+    return _stored(secrets.token_bytes(SALT_BYTES), secrets.token_bytes(KEY_BYTES))
 
 
 def matches(password, stored):
@@ -31,9 +39,8 @@ def matches(password, stored):
 
 
 def _key(password, salt, n, r, p):
-    with _one_at_a_time:
-        return hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, maxmem=MAX_MEMORY, dklen=KEY_BYTES)
+    return hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, maxmem=MAX_MEMORY, dklen=KEY_BYTES)
 
 
-def _text(raw):
-    return base64.b64encode(raw).decode()
+def _stored(salt, key):
+    return "$".join(["scrypt", str(N), str(R), str(P), base64.b64encode(salt).decode(), base64.b64encode(key).decode()])

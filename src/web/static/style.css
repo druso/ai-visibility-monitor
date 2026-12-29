@@ -22,3 +22,7 @@ button { margin-top: .75rem; padding: .5rem 1rem; font: inherit; color: #fff; ba
   border-radius: .25rem; cursor: pointer; }
 button.danger { background: var(--danger); }
 .refused { padding: .75rem; border-left: .25rem solid var(--danger); }
+.done { padding: .75rem; border-left: .25rem solid var(--accent); }
+.or { margin: 1.5rem 0 0; opacity: .75; }
+header form { margin: 0; }
+header button { margin: 0; padding: 0; color: inherit; background: none; text-decoration: underline; }

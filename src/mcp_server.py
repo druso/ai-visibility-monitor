@@ -22,7 +22,7 @@ import subprocess
 import sys
 
 import config
-from accounts import database as accounts, people
+from accounts import database as accounts, google, people
 from mcpserver import role_sql, server
 from storage import db
 from web import app as web
@@ -159,10 +159,19 @@ def public_host(value):
     return host
 
 
+def google_client(host):
+    """This instance's Google client, or None when it has none. Exits when only one of its two settings is there."""
+    client_id, secret = config.secret("google_client_id"), config.secret("google_client_secret")
+    if bool(client_id) != bool(secret):
+        given, lacks = ("google_client_id", "google_client_secret")[::1 if client_id else -1]
+        sys.exit(f"mcp_server: {given} is set without {lacks}: set both, or neither for no sign-in with Google")
+    return google.Client(client_id, secret, web.origin(host) + web.GOOGLE_CALLBACK) if client_id else None
+
+
 def http_settings():
-    """(tokens, public host) for --http, from the secrets mcp_tokens and mcp_public_host. Exits when the host is
-    missing or malformed, a token is malformed, or there are neither tokens nor accounts: the hosted server never
-    runs open."""
+    """(tokens, public host, Google client) for --http, from the secrets mcp_tokens, mcp_public_host and
+    google_client_*. Exits when the host is missing or malformed, a token is malformed, only one of the Google settings
+    is there, or there are neither tokens nor accounts: the hosted server never runs open."""
     try:
         tokens = server.parse_tokens(config.secret("mcp_tokens"))
     except ValueError as e:
@@ -170,23 +179,25 @@ def http_settings():
     if not tokens and not accounts.on():
         sys.exit("mcp_server: --http needs mcp_tokens (name:token,...) or accounts_database_url: the server never runs "
                  "without either")
-    return tokens, public_host(config.secret("mcp_public_host"))
+    host = public_host(config.secret("mcp_public_host"))
+    return tokens, host, google_client(host)
 
 
-def serve_http(tokens, host):
+def serve_http(tokens, host, client):
     import uvicorn
     server.LOG_STREAM, server.CALL_LOG = sys.stdout, None   # Railway's logs; the container's disk is temporary
     port = int(os.environ.get("PORT") or 8000)
     pages = accounts.on()
-    say(f"serving /mcp{' and the web app' if pages else ''} on port {port} for {host}; "
+    app = f" and the web app (sign-in with Google {'on' if client else 'off'})" if pages else ""
+    say(f"serving /mcp{app} on port {port} for {host}; "
         f"callers: {', '.join(sorted(tokens)) or 'none'}")
-    uvicorn.run(http_app(tokens, host) if pages else server.http_app(tokens, [host]), host="0.0.0.0", port=port,
+    uvicorn.run(http_app(tokens, host, client) if pages else server.http_app(tokens, [host]), host="0.0.0.0", port=port,
                 proxy_headers=True, forwarded_allow_ips="*", access_log=False, log_level="warning")
 
 
-def http_app(tokens, host, connect=db.connect_readonly):
+def http_app(tokens, host, client=None, connect=db.connect_readonly):
     """The hosted service of an instance with accounts: the MCP server and the web app at one address."""
-    site = web.Site(web.origin(host), tuple(sorted(tokens)))
+    site = web.Site(web.origin(host), tuple(sorted(tokens)), client)
     return web.Headers(server.http_app(tokens, [host], connect, web.endpoints(site)),
                        https=site.origin.startswith("https:"))
 

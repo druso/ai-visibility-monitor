@@ -1,8 +1,9 @@
 """The web app's routes, the guard in front of them, and the headers of every reply.
 
-ROUTES is every page and the permission it needs, or PUBLIC. The guard reads the session and its account on each
-request and checks that permission before the page's function runs, and that a form comes from our own page
-(docs/development.md, "Access"). A page's function takes a Visit and returns a Response."""
+ROUTES is every page and the permission it needs, or SIGNED_IN, or PUBLIC. The guard reads the session and its account
+on each request and checks that permission before the page's function runs, and that a form comes from our own page
+(docs/development.md, "Access"). Without a session it sends the browser to the login page, and while the person's
+password is a temporary one, to their account. A page's function takes a Visit and returns a Response."""
 import hmac
 import json
 import traceback
@@ -18,19 +19,17 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse
 
 from accounts import database, roles, sessions
-from web import home, people
+from accounts.google import Client
+from web import account, browser, home, people, signin
 
 HERE = Path(__file__).parent
-PUBLIC = "public"                  # what a route declares that anyone may open
-COOKIE = "__Host-geo_session"      # the session's value; browsers take a __Host- cookie from this host only
+PUBLIC = "public"         # what a route declares that anyone may open
+SIGNED_IN = "signed in"   # ... and one for everyone with an account, whatever their role
 MAX_FORM, MAX_FIELDS = 16 * 1024, 30
 LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
-# No script, no inline style, nothing from elsewhere, in nobody's frame.
-CONTENT_POLICY = ("default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; "
-                  "frame-ancestors 'none'")
 HEADERS = {
-    "content-security-policy": CONTENT_POLICY,
+    "content-security-policy": browser.content_policy(),
     "x-frame-options": "DENY",
     "x-content-type-options": "nosniff",
     "referrer-policy": "same-origin",   # not no-referrer: browsers would then send `Origin: null` with our own forms
@@ -48,12 +47,14 @@ class Site:
     """This service as its visitors see it."""
     origin: str               # https://<host>, or http:// on a loopback address
     token_names: tuple = ()   # of the MCP tokens: no person may have one of these names
+    google: Client | None = None   # None: this instance has no sign-in with Google
 
 
 @dataclass
 class Visit:
     """One request, as the guard hands it to a page's function."""
     site: Site
+    page: "Page"
     request: Request
     session: sessions.Session | None = None   # None on a public page
     form: dict = field(default_factory=dict)  # a POST's fields
@@ -66,16 +67,38 @@ class Visit:
     def may(self, permission):
         return self.session is not None and roles.allows(self.session.role, permission)
 
+    async def signed_in(self):
+        """The session of the browser's cookie as it is now, or None. The guard has asked already, but on a public
+        page."""
+        value = self.request.cookies.get(browser.SESSION)
+        self.session = await database.run(sessions.find, value) if value else None
+        return self.session
+
+    def refuse(self, status, text):
+        self.log(status, text)
+        return self.render("message.html", status, title="Not possible", text=text)
+
+    def not_found(self, text="There is no such page."):
+        return self.render("message.html", 404, title="Not found", text=text)
+
+    def log(self, status, reason):
+        """One JSON line on stdout for a request that was refused or failed: the route as declared, never the address
+        asked for, the form or the cookie."""
+        print(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                          "who": self.session.username if self.session else None, "page": self.page.path,
+                          "method": self.page.method, "status": status, "reason": reason}, ensure_ascii=False),
+              flush=True)
 
 @dataclass(frozen=True)
 class Page:
     path: str
     show: Callable    # async, Visit -> Response
-    needs: str        # a permission of accounts/roles.py, or PUBLIC
+    needs: str        # a permission of accounts/roles.py, SIGNED_IN or PUBLIC
     method: str = "GET"
+    with_temporary: bool = False   # opens while the person has yet to choose their password
 
     def __post_init__(self):
-        if self.needs != PUBLIC and self.needs not in roles.PERMISSIONS:
+        if self.needs not in (PUBLIC, SIGNED_IN) and self.needs not in roles.PERMISSIONS:
             raise ValueError(f"{self.path} needs {self.needs!r}, which is no permission")
 
 
@@ -83,8 +106,16 @@ async def stylesheet(visit):
     return FileResponse(HERE / "static" / "style.css", media_type="text/css")
 
 
+GOOGLE_CALLBACK = "/login/google/callback"
 ROUTES = (
     Page("/static/style.css", stylesheet, PUBLIC),
+    Page("/login", signin.show, PUBLIC),
+    Page("/login", signin.password, PUBLIC, "POST"),
+    Page("/login/google", signin.to_google, PUBLIC, "POST"),
+    Page(GOOGLE_CALLBACK, signin.from_google, PUBLIC),
+    Page("/logout", signin.out, SIGNED_IN, "POST", with_temporary=True),
+    Page("/account", account.show, SIGNED_IN, with_temporary=True),
+    Page("/account", account.change_password, SIGNED_IN, "POST", with_temporary=True),
     Page("/", home.show, roles.READ),
     Page("/people", people.show, roles.PEOPLE),
     Page("/people", people.add, roles.PEOPLE, "POST"),
@@ -109,35 +140,36 @@ def endpoints(site, routes=ROUTES):
 
 def _guarded(site, page):
     async def endpoint(request):
-        visit = Visit(site, request)
+        visit = Visit(site, page, request)
         try:
-            return await _answer(visit, page)
+            return await _answer(visit)
         except HTTPException as e:   # a form that can't be read
-            return _refused(visit, page, e.status_code, "This form can't be read. Go back and try again.")
+            return visit.refuse(e.status_code, "This form can't be read. Go back and try again.")
         except Exception as e:   # noqa: BLE001: the message could hold what was typed, so it is never shown nor logged
-            log(page, visit, 500, f"{type(e).__name__} at {_where(e)}")
+            visit.log(500, f"{type(e).__name__} at {_where(e)}")
             return visit.render("message.html", 500, title="Something went wrong",
                                 text="The error was logged. Try again in a moment.")
     endpoint.needs = page.needs
     return endpoint
 
 
-async def _answer(visit, page):
-    request = visit.request
+async def _answer(visit):
+    request, page = visit.request, visit.page
     if page.method == "POST" and request.headers.get("origin") != visit.site.origin:
-        return _refused(visit, page, 403, "This form was not sent from this site. Open the page again and retry.")
+        return visit.refuse(403, "This form was not sent from this site. Open the page again and retry.")
     if page.needs != PUBLIC:
-        value = request.cookies.get(COOKIE)
-        visit.session = await database.run(sessions.find, value) if value else None
-        if visit.session is None:
-            return visit.render("message.html", 401, title="Sign in", text="You are not signed in.")
-        if not visit.may(page.needs):
-            return _refused(visit, page, 403, f"Your role, {visit.session.role}, doesn't allow this. Ask an admin.")
+        back = browser.safe_next(browser.here(request)) if page.method == "GET" else "/"
+        if not await visit.signed_in():
+            return browser.to(browser.with_next("/login", back))
+        if visit.session.must_choose and not page.with_temporary:
+            return browser.to(browser.with_next("/account", back))
+        if page.needs != SIGNED_IN and not visit.may(page.needs):
+            return visit.refuse(403, f"Your role, {visit.session.role}, doesn't allow this. Ask an admin.")
     if page.method == "POST":
         visit.form = await _form(request)
         if visit.session and not hmac.compare_digest(visit.form.get("csrf", "").encode(),
                                                      visit.session.csrf.encode()):
-            return _refused(visit, page, 403, "This form is from an earlier session. Open the page again and retry.")
+            return visit.refuse(403, "This form is from an earlier session. Open the page again and retry.")
     return await page.show(visit)
 
 
@@ -154,19 +186,6 @@ async def _form(request):
         return message
     sent = await Request(request.scope, receive).form(max_files=0, max_fields=MAX_FIELDS)
     return {name: value for name, value in sent.items() if isinstance(value, str)}
-
-
-def _refused(visit, page, status, text):
-    log(page, visit, status, text)
-    return visit.render("message.html", status, title="Not possible", text=text)
-
-
-def log(page, visit, status, reason):
-    """One JSON line on stdout for a request that was refused or failed: the route as declared, never the address
-    asked for, the form or the cookie."""
-    print(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                      "who": visit.session.username if visit.session else None, "page": page.path,
-                      "method": page.method, "status": status, "reason": reason}, ensure_ascii=False), flush=True)
 
 
 def _where(e):

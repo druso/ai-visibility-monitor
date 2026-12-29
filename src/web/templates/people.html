@@ -36,7 +36,8 @@
   <label>Google email
     <input type="email" name="google_email" value="{{ form.get('google_email', '') }}" autocomplete="off">
   </label>
-  <p class="hint">A password, a Google email, or both.</p>
+  <p class="hint">A password, a Google email, or both.{% if not site.google %} Sign-in with Google is off here: with an
+    email alone they can't sign in until whoever runs the service turns it on.{% endif %}</p>
   <button>Add</button>
 </form>
 {% endblock %}
