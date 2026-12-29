@@ -2,6 +2,7 @@
 site; the base of the citation shares; a page under its main address. The rules: figures/metrics.py. Run with:
 DATABASE_URL= .venv/bin/pytest"""
 import re
+from dataclasses import replace
 
 import builders
 import pandas as pd
@@ -154,11 +155,11 @@ def test_our_sites(con):
 @pytest.mark.parametrize("brand, named", [(None, {6}), (HALL, set()), (RIVER, {6}), (GATE, set())])
 def test_the_branded_column_is_the_branded_filter(con, brand, named):
     f = by(con, brand)
-    every = basis.answers(con, f, branded=None)
+    every = basis.answers(con, replace(f, branded=None))
     assert set(every.loc[every["branded"] == 1, "answer_id"]) == named
-    assert set(basis.answers(con, f, branded=1)["answer_id"]) == named
-    assert set(basis.answers(con, f, branded=0)["answer_id"]) == set(range(1, 11)) - named
-    assert set(basis.answers(con, f, branded=1)["branded"]) <= {1} and set(basis.answers(con, f)["branded"]) == {0}
+    assert set(basis.answers(con, replace(f, branded=1))["answer_id"]) == named
+    assert set(basis.answers(con, replace(f, branded=0))["answer_id"]) == set(range(1, 11)) - named
+    assert set(basis.answers(con, replace(f, branded=1))["branded"]) <= {1} and set(basis.answers(con, f)["branded"]) == {0}
 
 
 def test_the_base_of_a_citation_share(con):

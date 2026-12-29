@@ -1,4 +1,6 @@
 """Analysis explorer: any analysis, field by field, rendered from its schema."""
+from dataclasses import replace
+
 import streamlit as st
 
 from dashboard.views import common as c
@@ -27,10 +29,11 @@ def render(f):
     item_type = cols[2].radio("Items", mine["applies_to"].iloc[-1], horizontal=True, key="ex_items",
                               format_func={"answer": "AI answers", "page": "cited pages"}.get)
     branded = c.prompts_radio(cols[2], "ex_prompts") if item_type == "answer" else 0
-    n = c.q(qa.analysed, f, name, item_type, version=version, branded=branded)
+    f = replace(f, branded=branded)
+    n = c.q(qa.analysed, f, name, item_type, version=version)
     chosen = f" · {n} with an output of `{version}`" if version else ""
     if item_type == "answer":
-        cov = c.q(metrics.coverage, f, name, branded=branded)
+        cov = c.q(metrics.coverage, f, name)
         st.caption(f"{f.window.label} · {c.coverage_caption(name, cov, branded)}{chosen}",
                    help=definitions.tooltip("coverage"))
     else:
@@ -39,7 +42,7 @@ def render(f):
     if not n:
         st.info("No analysed items for these filters.")
         return
-    kw = {"item_type": item_type, "version": version, "branded": branded}
+    kw = {"item_type": item_type, "version": version}
     for fld in c.q(qa.fields, name, version):
         st.divider()
         st.subheader(fld["name"])

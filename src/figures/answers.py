@@ -14,11 +14,12 @@ ROLE_UNKNOWN = "Cited or only listed: the reply doesn't tell"   # role NULL
 def prompt_grid(con, f):
     """One row per prompt × engine in the window (branded prompts too, flagged): answers (n), answers naming us
     (k), the brand most often named first, and the share."""
-    ans = basis.answers(con, f, branded=None)
+    f = basis.every_prompt(f)
+    ans = basis.answers(con, f)
     if ans.empty:
         return pd.DataFrame(columns=["prompt_id", "number", "text", "group_code", "branded", "engine", "n", "k",
                                      "share", "first_brand"])
-    h = basis.hits(con, f, branded=None)
+    h = basis.hits(con, f)
     us = set(h.loc[h["brand"] == basis.us(f), "answer_id"])
     first = h[(h["first_pos"] == 1) & (h["brand"] != basis.US)][["answer_id", "brand"]]
     ans = ans.assign(named=ans["answer_id"].isin(us)).merge(first, on="answer_id", how="left")
@@ -128,7 +129,7 @@ def search(con, f, q, advanced=False):
                "FROM answers_fts WHERE answers_fts MATCH ? ORDER BY rank")
         match = q if advanced else '"' + q.replace('"', '""') + '"'
     hits = frame(con, sql, [match])
-    base_sql, params = basis.base_sql(f, None)
+    base_sql, params = basis.base_sql(basis.every_prompt(f))
     base = frame(con, f"SELECT b.answer_id, b.due_at AS collected_on, b.engine, b.number, p.text AS prompt "
                       f"FROM ({base_sql}) b JOIN prompts p ON p.id = b.prompt_id", params)
     base["collected_on"] = base["collected_on"].map(schedule.shown(con))

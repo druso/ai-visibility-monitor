@@ -14,7 +14,7 @@ from dataclasses import replace
 import pandas as pd
 
 import config
-from figures import frame
+from figures import basis, frame
 from figures import analyses as qa
 from storage import marks
 
@@ -34,7 +34,7 @@ def common_items(con, f, a, b, item_type="answer", engine=None):
         f = replace(f, engines=(engine,))
     outs = []
     for name in (a, b):
-        sql, params = qa.items_sql(f, name, item_type, _current(con, name), None)
+        sql, params = qa.items_sql(basis.every_prompt(f), name, item_type, _current(con, name))
         outs.append(frame(con, f"SELECT i.item_id, o.output FROM ({sql}) i JOIN outputs o "
                                "ON o.id = i.output_id", params).set_index("item_id")["output"])
     both = pd.DataFrame({"out_a": outs[0], "out_b": outs[1]}).dropna()

@@ -35,13 +35,24 @@ class Filters:
     """The sidebar's filters. engines / groups None = all. The window is `weeks` ISO weeks ending with `end`'s week.
     perspective: whose figures "us" are: None = our brands as one (US), or one brand's name (with_perspective()):
     "us" is then that brand, the non-branded prompts are those not naming it, and share of voice sets it against the
-    competitors only."""
+    competitors only.
+
+    branded: the answers to the prompts that name us (1), to those that don't (0) or both (None): lists and counts read
+    both, a rate one or the other. prompts: prompt ids. brand, sites, pages, fields: only the answers that name the brand
+    (US: any of ours), cite one of these sites (as cited) or pages (whichever address), and have what the analysis
+    fields ask (figures/fields.py, conditions()). Different filters must all hold; of one filter's values, any."""
     provider: str
     end: str
     weeks: int = 4
     engines: tuple = None
     groups: tuple = None
     perspective: str = None
+    branded: int = 0
+    prompts: tuple = None
+    brand: str = None
+    sites: tuple = None
+    pages: tuple = None
+    fields: tuple = None
     window: stats.Window = field(init=False, compare=False)
 
     def __post_init__(self):
@@ -55,6 +66,11 @@ class Filters:
 
 def _in(values):
     return ",".join("?" * len(values))
+
+
+def every_prompt(f):
+    """The same filters over the branded prompts and the others together."""
+    return replace(f, branded=None)
 
 
 def us(f):
@@ -93,24 +109,47 @@ def branded_sql(f, answer="a.answer_id"):
            "THEN 1 ELSE 0 END", params
 
 
-def base_sql(f, branded=None, answered=True, start=None):
+def base_sql(f, answered=True, start=None):
     """(sql, params) selecting the base set's answers: answer_id, collection_id, due_at, collected_on, engine,
-    has_answer, prompt columns (branded: its question names us, branded_sql()). branded: 0, 1 or None (both); answered
+    has_answer, prompt columns (branded: its question names us, branded_sql()). answered
     False: also the searches Google showed no AI Overview for; start overrides the window's start (trends read earlier weeks)."""
     names_us, us_ = branded_sql(f)
     sql, params = _window_sql(
         f, "current_answers", "a.answer_id, a.collection_id, a.due_at, a.collected_on, a.engine, a.has_answer, "
                               f"a.prompt_id, {names_us} AS branded", start)
     sql += " AND a.ended_at IS NOT NULL" + (" AND a.has_answer = 1" if answered else "")
-    if branded is not None:
+    if f.branded is not None:
         sql += f" AND {names_us} = ?"
-        params += [*us_, branded]
+        params += [*us_, f.branded]
+    for condition, values in _conditions(f):
+        sql += f" AND {condition}"
+        params += values
     return sql, [*us_, *params]
 
 
+def _conditions(f):
+    """The filters on what an answer (a.answer_id) says, as [(SQL condition, params)]."""
+    out = []
+    if f.brand:
+        ours = f.brand == US
+        out.append(("EXISTS (SELECT 1 FROM mentions m JOIN brands mb ON mb.id = m.brand_id WHERE m.answer_id = a.answer_id "
+                    f"AND {f'm.kind IN ({_in(config_tables.OWN_KINDS)})' if ours else 'mb.name = ?'})",
+                    list(config_tables.OWN_KINDS) if ours else [f.brand]))
+    cites = ("a.answer_id IN (SELECT fs.answer_id FROM sources fs JOIN pages fp ON fp.id = fs.page_id "
+             "WHERE fs.role = 'cited' AND {})")
+    if f.sites is not None:
+        out.append((cites.format(f"fp.domain IN ({_in(f.sites) or 'NULL'})"), list(f.sites)))
+    if f.pages is not None:
+        out.append((cites.format("COALESCE(fp.alias_of, fp.id) IN (SELECT COALESCE(alias_of, id) FROM pages "
+                                 f"WHERE id IN ({_in(f.pages) or 'NULL'}))"), [int(p) for p in f.pages]))
+    out += [c.sql("a.answer_id", "answer") for c in f.fields or ()]
+    return out
+
+
 def questions_sql(f, start=None):
-    """(sql, params) selecting every question asked in the window, whatever came back, collections under way included:
-    the columns of health.QUESTIONS and base_sql()'s prompt columns, but branded."""
+    """(sql, params) selecting every question asked in the window, whatever came back, collections under way included
+    and whatever the filters on prompts naming us and on what an answer says: the columns of health.QUESTIONS and
+    base_sql()'s prompt columns, but branded."""
     return _window_sql(f, f"({health.QUESTIONS})", "a.*", start)
 
 
@@ -124,12 +163,15 @@ def _window_sql(f, table, columns, start):
     if f.groups is not None:
         sql += f" AND p.group_code IN ({_in(f.groups) or 'NULL'})"
         params += list(f.groups)
+    if f.prompts is not None:
+        sql += f" AND p.id IN ({_in(f.prompts) or 'NULL'})"
+        params += [int(p) for p in f.prompts]
     return sql, params
 
 
-def answers(con, f, branded=0, answered=True, start=None):
+def answers(con, f, answered=True, start=None):
     """The base set as a DataFrame, with its ISO `week` (the Monday, as an ISO date)."""
-    sql, params = base_sql(f, branded, answered, start)
+    sql, params = base_sql(f, answered, start)
     df = frame(con, sql, params)
     df["week"] = [stats.week_start(d).isoformat() for d in df["collected_on"]] if len(df) else pd.Series(dtype=str)
     return df
@@ -138,7 +180,7 @@ def answers(con, f, branded=0, answered=True, start=None):
 def answers_citing(con, f, roles=("cited",)):
     """The base set's answers (answers()) with at least one source in one of these roles: what every share of answers
     citing something is out of."""
-    sql, params = base_sql(f, 0)
+    sql, params = base_sql(f)
     citing = {r[0] for r in con.execute(f"SELECT DISTINCT answer_id FROM sources WHERE role IN ({_in(roles)}) "
                                         f"AND answer_id IN (SELECT answer_id FROM ({sql}) b)", [*roles, *params])}
     ans = answers(con, f)
@@ -159,7 +201,7 @@ def count(df, flag, by, n_col=None):
 def light_versions(con, f):
     """How many versions of the light analysis the window's answers, their citations and the page texts these were read
     with have (docs/database.md, "Light analysis"): with more than one, brands, labels or rules changed in between."""
-    sql, params = base_sql(f, None, answered=False)
+    sql, params = base_sql(every_prompt(f), answered=False)
     return con.execute(
         f"WITH b AS (SELECT answer_id FROM ({sql}) x), cited AS (SELECT DISTINCT l.light_version, l.text_id FROM b "
         "JOIN sources s ON s.answer_id = b.answer_id JOIN source_light l ON l.source_id = s.id WHERE s.role = 'cited') "
@@ -186,7 +228,7 @@ def flagged_false_matches(con, f, start=None):
     source = false_match_source(con)
     if not source:
         return set()
-    sql, params = base_sql(f, None, start=start)
+    sql, params = base_sql(every_prompt(f), start=start)
     rows = con.execute(
         "SELECT o.answer_id, af.value FROM mark_outputs o JOIN analysis_fields af ON af.output_id = o.output_id "
         f"WHERE o.analysis = ? AND af.record = ? AND o.answer_id IN (SELECT answer_id FROM ({sql}) b)",
@@ -252,11 +294,11 @@ def with_owner(f, sites):
 
 
 def page_sites(con, f, roles=("cited",)):
-    """The pages the window's answered non-branded answers use in these roles, each once, under its main address:
+    """The pages the window's answers use in these roles, each once, under its main address:
     page_id, url, domain, domain_role, domain_brand, brand_kind, type_group, owner (with_owner()), as the main address's
     site was for the latest of these answers; and text_id, page_type: as the latest answer with a text read the page. A
     test holds the sites to source_details'."""
-    sql, params = base_sql(f, 0)
+    sql, params = base_sql(f)
     df = frame(con, f"SELECT t.id AS page_id, t.url, t.domain, {SITE}, l.text_id, l.page_type FROM ({sql}) a "
                     "JOIN sources s ON s.answer_id = a.answer_id JOIN pages p ON p.id = s.page_id "
                     "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) JOIN source_light l ON l.source_id = s.id "
@@ -282,10 +324,10 @@ def versions_naming_us(con, f, text_ids):
 
 
 def sources_in(con, f, scope, value=None, role="cited"):
-    """The sources in this role and scope (evidence.CITATION_SCOPES) of the window's answered non-branded answers, with
+    """The sources in this role and scope (evidence.CITATION_SCOPES) of the window's answers, with
     the page each resolves to (`page_id`: an alias's target; url and domain stay as cited) and its owner
     (site_owner())."""
-    sql, params = base_sql(f, 0)
+    sql, params = base_sql(f)
     src = frame(con, "SELECT d.source_id, d.answer_id, COALESCE(p.alias_of, p.id) AS page_id, d.url, d.domain, "
                      "d.owner, d.domain_brand, d.type_group, d.role, d.linked, d.rank, d.text_id "
                      "FROM source_details d JOIN pages p ON p.id = d.page_id "
@@ -303,11 +345,11 @@ def sources_in(con, f, scope, value=None, role="cited"):
     raise ValueError(f"unknown citation scope {scope!r}")
 
 
-def hits(con, f, branded=0, start=None):
+def hits(con, f, start=None):
     """Tracked brands named in the base set's answered answers: answer_id, brand, kind, first_pos; plus
     one row per answer naming any of our brands, brand = US (first_pos: the first of ours). From a brand's perspective
     there are no US rows: that brand's rows get kind `us` (share of voice counts it and the competitors)."""
-    sql, params = base_sql(f, branded, start=start)
+    sql, params = base_sql(f, start=start)
     df = frame(con, "SELECT m.answer_id, b.name AS brand, m.kind, m.first_pos FROM mentions m "
                     f"JOIN brands b ON b.id = m.brand_id WHERE m.answer_id IN (SELECT answer_id FROM ({sql}) b)",
                params)

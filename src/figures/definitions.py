@@ -52,6 +52,12 @@ METRICS = {
         "Order matters in AI answers: the first brand named is the one readers see first. Positions come from the "
         "text search (first match in the answer), confirmed false matches left out.",
         "answered answers whose first tracked brand is the brand", "answered answers", NON_BRANDED),
+    "visibility_all_searches": Definition(
+        "Visibility over all searches",
+        "Share of non-branded searches whose AI answer names the brand, those without an AI answer counted as a miss.",
+        "Visibility asks how often an AI answer names the brand; this one, how often someone who searched saw it named. "
+        "The two differ where Google often shows no AI Overview. Replies that failed or can't be read are not counted.",
+        "answered answers naming the brand", "replies read: with an answer or without", NON_BRANDED),
     "share_of_voice": Definition(
         "Share of voice",
         "The brand's share of all brand mentions in non-branded answers (each brand counted once per answer).",
@@ -94,6 +100,36 @@ METRICS = {
         "figure reads low until the scraper has fetched the cited pages.",
         "answers citing a page that names one of our brands",
         "answers citing any page", NON_BRANDED),
+    "site_citation_rate": Definition(
+        "Site citation rate",
+        "Share of AI answers citing sources that cite a given site.",
+        "How much the engines rely on one site, whoever owns it. A site counts as it is cited, its subdomains apart, once "
+        "per answer.",
+        "answers citing the site", "answers citing any site", NON_BRANDED),
+    "page_citation_rate": Definition(
+        "Page citation rate",
+        "Share of AI answers citing sources that cite a given page.",
+        "As the site citation rate, for one page. A page counts under its main address, whichever of its addresses is "
+        "cited.",
+        "answers citing the page", "answers citing any page", NON_BRANDED),
+    "organic_top_rate": Definition(
+        "Organic top rate",
+        "Share of Google searches with one of our sites in the first organic results.",
+        "How often our site (from a perspective: that brand's) ranks in Google's organic top N (action setting "
+        "`organic_top`) for the searches the AI Overview engine makes. Organic results only, never added to citations.",
+        "searches with our site in the organic top N", "searches read, with an AI Overview or without", NON_BRANDED),
+    "cited_when_ranking": Definition(
+        "Cited when ranking",
+        "Where our site is in Google's first organic results: the share of AI Overviews citing it.",
+        "Whether ranking brings the citation. Read it beside **Cited when not ranking**: close figures mean that the AI "
+        "Overview picks its sources without much regard to the ranking.",
+        "AI Overviews citing one of our sites", "AI Overviews of searches with our site in the organic top N", NON_BRANDED),
+    "cited_when_not_ranking": Definition(
+        "Cited when not ranking",
+        "Where our site is not in Google's first organic results: the share of AI Overviews citing it.",
+        "Citations that ranking doesn't explain. The counterpart of **Cited when ranking**.",
+        "AI Overviews citing one of our sites", "AI Overviews of searches without our site in the organic top N",
+        NON_BRANDED),
 }
 
 TERMS = {
