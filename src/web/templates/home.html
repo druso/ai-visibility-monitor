@@ -10,7 +10,14 @@
 </ul>
 
 <h2>Connect an assistant</h2>
-<p>An assistant connected to this address can answer questions about the data. In a terminal, for Claude Code:</p>
-<pre>claude mcp add --transport http --scope user geo {{ site.origin }}/mcp --header "Authorization: Bearer &lt;your token&gt;"</pre>
-<p>Whoever runs this service gives you the token. It is a password: keep it out of chats and files you share.</p>
+<p>A connected assistant answers questions about the data as you: it can do what your role allows.</p>
+<h3>Claude Code</h3>
+<p>In a terminal:</p>
+<pre>claude mcp add --transport http --scope user geo {{ site.origin }}/mcp</pre>
+<p>Then, in Claude Code, <code>/mcp</code>, choose <code>geo</code> and sign in: this site opens and asks whether you
+  allow it.</p>
+<h3>Claude on the web, desktop and phone</h3>
+<p>On claude.ai, add a custom connector in the settings, with this address, and connect it:</p>
+<pre>{{ site.origin }}/mcp</pre>
+<p>The assistants you connected are on <a href="/account">your account</a>, where you can disconnect them.</p>
 {% endblock %}

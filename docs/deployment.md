@@ -148,7 +148,8 @@ itself for a moment, so on Postgres:
    `python src/mcp_server.py --role-sql accounts` with the admin URL, set `accounts_database_url` on the MCP service and
    redeploy it, then make the first admin with `src/people.py`, from a checkout of the deployed version. For the button
    "Sign in with Google", create the instance's Google client and set its two variables
-   ([accounts.md](accounts.md#google)).
+   ([accounts.md](accounts.md#google)). Assistants sign in at the same address and need no setting
+   ([mcp.md](mcp.md#signing-in)): `mcp_public_host` must be the one people use.
 6. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
 
 **Locally**, `docker compose up -d --build` runs the image as two containers: the dashboard and a tick every 15
@@ -182,7 +183,9 @@ doesn't set (never committed;
 - **The MCP service** gets no provider, Azure or admin keys, and reads the database through a read-only role, never the
   admin URL ([mcp.md](mcp.md)). With `accounts_database_url` it has a second one, which writes the accounts and adds to
   the change log. It never applies the schema: after a release that changes the account tables, it starts once the
-  dashboard or the ticker has.
+  dashboard or the ticker has and, when a table is new, once the SQL of `--role-sql accounts` was run again
+  ([mcp.md](mcp.md#the-database-roles)). It must be reachable from the internet for assistants that run elsewhere, such
+  as Claude on the web.
 - **One ticker per set of keys.** Only one tick service (or `docker compose` tick) may run against a given set of
   provider keys, or the spend doubles: two ticks on two databases don't see each other's jobs.
 
@@ -419,7 +422,8 @@ texts, the LLM results, the configuration and its change log.
    `DATABASE_URL=<new url> python src/export.py to-postgres --from <path>/geo.db` (it refuses a non-empty database).
 3. Point `DATABASE_URL` of the dashboard and the ticker at it (the private URL if it is on the same platform), recreate
    the MCP and accounts roles ([mcp.md](mcp.md#the-database-roles)), redeploy, and check the Pipeline page. With
-   accounts, make the first admin again ([accounts.md](accounts.md#the-first-admin)) and add the people.
+   accounts, make the first admin again ([accounts.md](accounts.md#the-first-admin)) and add the people, who connect
+   their assistants again.
 
 `export.py restore <zip>` overwrites a local SQLite database instead (the current one archived to `data/archive/`) and
 needs an export with today's schema; an older one: [Upgrading the schema](#upgrading-the-schema).

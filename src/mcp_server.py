@@ -1,9 +1,10 @@
 """The read-only MCP server: the dashboard's figures as tools for Claude Code; hosted, also the web app (web/).
 
-Hosted (`--http`, e.g. a Railway service of its own): streamable HTTP at /mcp, with `Authorization: Bearer <token>`
-from the secret `mcp_tokens` ("name:token,..."), and, once the instance has accounts (docs/accounts.md), the web app's
-pages at /; `mcp_public_host` is the public domain; logs to stdout. Local (no argument, a developer's machine): stdio,
-started by Claude Code from .mcp.json (`geo`); logs to stderr (stdout is the protocol) and data/mcp_calls.jsonl.
+Hosted (`--http`, e.g. a Railway service of its own): streamable HTTP at /mcp, for the named tokens of the secret
+`mcp_tokens` ("name:token,...") and, once the instance has accounts (docs/accounts.md), for the assistants that people
+connect by signing in, next to the web app's pages at /; `mcp_public_host` is the public domain; logs to stdout. Local
+(no argument, a developer's machine): stdio, started by Claude Code from .mcp.json (`geo`); logs to stderr (stdout is
+the protocol) and data/mcp_calls.jsonl.
 
 It reads `mcp_database_url` when set (a read-only role geo_mcp_<name>, see docs/mcp.md), else the app's
 usual database (DATABASE_URL, or SQLite data/geo.db), and refuses to start on a Postgres role that can write. The
@@ -23,7 +24,7 @@ import sys
 
 import config
 from accounts import database as accounts, google, people
-from mcpserver import role_sql, server
+from mcpserver import oauth, role_sql, server
 from storage import db
 from web import app as web
 
@@ -189,16 +190,16 @@ def serve_http(tokens, host, client):
     port = int(os.environ.get("PORT") or 8000)
     pages = accounts.on()
     app = f" and the web app (sign-in with Google {'on' if client else 'off'})" if pages else ""
-    say(f"serving /mcp{app} on port {port} for {host}; "
-        f"callers: {', '.join(sorted(tokens)) or 'none'}")
-    uvicorn.run(http_app(tokens, host, client) if pages else server.http_app(tokens, [host]), host="0.0.0.0", port=port,
-                proxy_headers=True, forwarded_allow_ips="*", access_log=False, log_level="warning")
+    say(f"serving /mcp{app} on port {port} for {host}; named tokens: {', '.join(sorted(tokens)) or 'none'}")
+    uvicorn.run(http_app(tokens, host, client) if pages else server.http_app(oauth.NamedTokens(tokens), [host]),
+                host="0.0.0.0", port=port, proxy_headers=True, forwarded_allow_ips="*", access_log=False,
+                log_level="warning")
 
 
-def http_app(tokens, host, client=None, connect=db.connect_readonly):
-    """The hosted service of an instance with accounts: the MCP server and the web app at one address."""
+def http_app(tokens, host, client=None, connections=server.CONNECTIONS):
+    """The hosted service of an instance with accounts: the MCP server, its sign-in and the web app at one address."""
     site = web.Site(web.origin(host), tuple(sorted(tokens)), client)
-    return web.Headers(server.http_app(tokens, [host], connect, web.endpoints(site)),
+    return web.Headers(server.http_app(oauth.SignIn(tokens, site.origin), [host], connections, web.endpoints(site)),
                        https=site.origin.startswith("https:"))
 
 

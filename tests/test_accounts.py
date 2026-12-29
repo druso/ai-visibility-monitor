@@ -358,7 +358,7 @@ def test_an_export_holds_no_account(con, tmp_path):
         z.extract("geo.db", tmp_path / "out")
     assert not [s for s in secret if s in data]
     snapshot = sqlite3.connect(tmp_path / "out" / "geo.db")
-    assert [snapshot.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in db.PRIVATE] == [0] * 4
+    assert [snapshot.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in db.PRIVATE] == [0] * len(db.PRIVATE)
     assert snapshot.execute("SELECT COUNT(*) FROM config_changes").fetchone()[0] == 50
     snapshot.close()
     assert len(people.everyone(con)) == 51   # still in the database itself

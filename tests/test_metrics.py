@@ -2,6 +2,7 @@
 database of tests/metrics_db.py, whose every numerator and denominator is counted there; and the definitions'
 coverage. Run with: .venv/bin/pytest"""
 import json
+from dataclasses import replace
 
 import builders
 import metrics_db
@@ -312,8 +313,8 @@ def test_a_brands_perspective(con):
     assert "Orchard Hall" not in set(sov["brand"])
     asked = metrics.share_of_voice(con, rt, brands=("The Gatehouse", "Orchard Hall", "Rosewood Gardens"))
     assert list(asked["brand"]) == ["Rosewood Gardens", "The Gatehouse"] and (asked["k"] <= asked["n"]).all()
-    assert basis.answers(con, rt, branded=1).empty
-    assert len(basis.answers(con, own, branded=1)) == 1                               # B1
+    assert basis.answers(con, replace(rt, branded=1)).empty
+    assert len(basis.answers(con, replace(own, branded=1))) == 1                      # B1
     assert metrics.coverage(con, own, "orchard_hall")["needed"] == 2                    # A6: confirmed false
     with pytest.raises(ValueError):
         basis.with_perspective(con, F, "Nope")

@@ -27,11 +27,11 @@ the maintainer's tools, which are not in the image: `release_check.py`
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, test case scoring. |
 | `storage/` | Connection and schemas (`db.py`), configuration tables (`config_tables.py`), their files (`config_files.py`: reading them, and a start's; `config_exchange.py`: export, compare, import), when the next collection opens (`schedule.py`), what failed and trying it again (`retries.py`), requests about the past (`redo_requests.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
 | `common/` | URL normalisation (`url_key`), brand matching, the site types and their rules (`site_types.py`), the light analysis's version (`light_rules.py`), helpers several layers share. |
-| `figures/` | Every figure, for the dashboard and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), what each figure means (`definitions.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `evidence`, `compare`. |
+| `figures/` | Every figure, for the dashboard and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `evidence`, `compare`. |
 | `operations/` | How the instance runs and is set up, no Streamlit: readiness, collections, costs and queue (`status.py`), what the Configuration page shows (`setup.py`), what may skew the figures (`quality.py`). |
 | `dashboard/` | The Streamlit pages (`views/`). |
-| `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the figures as tools, their descriptions, the role's tables. |
-| `accounts/` | Who may sign in ([accounts.md](accounts.md)): `people.py` (add, change, reset, remove, a new password, and the rules), `roles.py`, `passwords.py`, `signin.py` (the steps of a sign-in on the database), `google.py`, `sessions.py`, `line.py` (the waiting line of slow work), `database.py` (their own connection and database role). |
+| `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the figures as tools (`tools.py`), their descriptions and permissions (`descriptions.py`), the role's tables, who calls and how an assistant signs a person in (`oauth.py`). |
+| `accounts/` | Who may sign in ([accounts.md](accounts.md)): `people.py` (add, change, reset, remove, a new password, and the rules), `roles.py`, `passwords.py`, `signin.py` (the steps of a sign-in on the database), `google.py`, `sessions.py`, `grants.py` (the assistants a person connected, their codes and tokens), `line.py` (the waiting line of slow work), `database.py` (their own connection and database role). |
 | `web/` | The server-rendered web app, served by the MCP service: `app.py` (routes, guard, headers), `browser.py` (cookies, the path to go on to, the content policy), one module per page, `templates/` (Jinja2), `static/`. |
 
 - **Imports are absolute** from `src/` (`from storage import db`), never relative. Package modules are imported,
@@ -60,7 +60,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
   | `dashboard` | `figures`, `operations`, `llm` (to validate an analysis edited in the app), `storage`, `common`, `config` |
   | `past` | `collection`, `tasks`, `analysis`, `storage` |
   | `instance` | `llm`, `storage`, `analysis`, `common`, `config` |
-  | `mcpserver` | `figures`, `operations`, `storage`, `config` |
+  | `mcpserver` | `figures`, `operations`, `accounts`, `storage`, `config` |
   | `accounts` | `storage`, `config` |
   | `web` | `accounts`, `storage`, `config` |
 
@@ -128,18 +128,25 @@ Who may do what is enforced twice, by the code and by the database.
 - **Every page declares the permission it needs** (`read`, `configure` or `people`), that it is for everyone signed in,
   or that it is public: its line in `web.app.ROUTES`. A route without one can't be written, and `tests/test_web.py`
   walks the service's whole route table for one added another way.
-- **The permission is checked on every request,** from the session and the account as they are then (`web/app.py`), so a
-  changed role or a removal counts at once. The code asks `accounts.roles.allows(role, permission)`, never which role
-  someone has; a test fails on a role's name outside `accounts/roles.py`.
+- **Every MCP tool declares one too,** beside its description: `mcpserver/descriptions.py`, `NEEDS`. A tool without one
+  stops the start, and fails `tests/test_mcp.py`.
+- **The permission is checked on every request,** from the account as it is then: a page's in the guard (`web/app.py`),
+  a tool's before it runs (`mcpserver.server.wrap()`), with the role read when the token was. So a changed role, a
+  removal or a disconnected assistant counts at once. A named token and the local server count as a reader. The code
+  asks `accounts.roles.allows(role, permission)`, never which role someone has; a test fails on a role's name outside
+  `accounts/roles.py`.
 - **Whoever signed in with a temporary password opens nothing** until they choose their own, but for the routes marked
   `with_temporary`: `/account` and `/logout`.
 - **What reads runs on a database role that can only read. What writes has its own role,** limited to the tables it
-  needs: the MCP tools on `geo_mcp`, the accounts on `geo_accounts` ([mcp.md](mcp.md#the-database-roles)). At its
+  needs: the MCP tools on `geo_mcp`, the accounts on `geo_accounts` ([mcp.md](mcp.md#the-database-roles)). A tool's
+  connection follows from the permission it declares and from nothing else (`server.CONNECTIONS`): one that says `read`
+  and tries to write is stopped by the database, whoever calls it. At its
   start the service refuses the admin URL on either (a superuser, or a role that may add prompts or create in the
   database); it doesn't look for every grant too many, so the roles are made with `--role-sql` only.
 - **A new kind of write means a new grant,** reviewed in the same change.
 
-The MCP tools are all reads, open to whoever has a named token.
+All the tools declare `read` today. One that needs another permission also needs its connection in
+`server.CONNECTIONS`, on a role of its own: without it the server doesn't start.
 
 **A page** is an async function that takes a `Visit` and returns a Starlette response, usually
 `visit.render("x.html", …)`, plus its line in `ROUTES`. The guard has run by then: `visit.session` says who it is,
@@ -155,7 +162,13 @@ The MCP tools are all reads, open to whoever has a named token.
   a password is hashed, and Google asked, between two of them, in the threads of a `Line` (`accounts/line.py`), which
   also limits how many may wait.
 - **What signs someone in or changes a password** locks `accounts` first and reads the account again, like a change to
-  people, then touches `sessions` and `signin_failures`, always in this order.
+  people, then touches `sessions` and `signin_failures`, always in this order. The assistants' tables come after:
+  `oauth_clients`, `oauth_requests`, `oauth_grants`, `oauth_tokens`.
+- **What an assistant sends** (`/register`, `/authorize`, `/token`, `/revoke`) is the SDK's to receive and
+  `mcpserver/oauth.py`'s to judge. Its database work waits in a `Line`, since anyone may send it: one for `/register` and
+  `/authorize`, one for `/token` and `/revoke`, one for the token of a call. Using a code or a refresh token
+  (`accounts/grants.py`, `swap()`) locks the connection's row first, so a second use at the same moment waits, then sees
+  the first. Only hashes are stored.
 - **A change to people** is a function of `accounts/people.py`, which locks `accounts`, checks again that whoever asks
   may still do it, then the rules (`Refused` carries what to tell them), and logs it.
 - **Headers** are added around the whole service (`web.app.Headers`), errors and redirects included: no script, no
@@ -567,7 +580,7 @@ MCP server too.
   Configuration (`views/configuration.py`) reads through `operations/setup.py` and writes only through
   `config_tables` (logged) after `common.editor_form()`.
 - **Reads** are in `figures/` and `operations/` (plain pandas, no Streamlit: a test checks). `basis.py` holds `Filters`
-  (the window) and what counts; `metrics.py` every metric; `stats.py` the statistics; `definitions.py` the tooltip and Methodology
+  (the window and every filter) and what counts; `metrics.py` every metric; `stats.py` the statistics; `definitions.py` the tooltip and Methodology
   texts (a metric without an entry fails a test); `analyses/<name>/explain.yaml` what an LLM field and its values
   mean (setting `explain.<name>`).
 - **Views call queries through `views.common.q()` / `q_compare()` / `q_trend()`:** a fresh connection per call (read
@@ -594,6 +607,16 @@ MCP server too.
 - **Pages and domains:** a page counts once, under its main address (`COALESCE(alias_of, id)`); a domain counts as
   cited, its subdomains apart. An action about a page takes its site from the main address too (`page_sites()`); a
   reseller, and whether answers cite our sites, go by the address cited, as the citation figures do.
+- **Filters** are all in `Filters`, and `basis.base_sql()` turns them into SQL conditions, so every function that starts from it
+  follows them: none takes a filter as an argument of its own. `branded` is 0 by default (the prompts that don't name
+  us); `replace(f, branded=1)` reads the others, `basis.every_prompt(f)` both, for lists and counts only.
+- **Any figure by any field** ([llm_analysis.md](llm_analysis.md#asking-for-a-field)): `ask.figures()` checks the question,
+  computes and writes the notes; `fields.py` reads the schemas (names, kinds, which versions could have given a value,
+  filters as SQL); `splits.py` puts answers and cited pages in groups. A question that can't be answered raises
+  `fields.CannotAnswer`, whose message goes to the reader.
+- **A new metric** is a function `(con, f, by=())` in `metrics.py` with `@metric(key)`, its text in `definitions.METRICS`. It
+  splits by anything if it takes its groups from `splits.grouped()`. `unit`: the column it has a row per, and the
+  argument naming which (`("site", "sites")`); `every_reply`: it also counts replies without an answer.
 - **Comparisons:** `windows.compare()` lists every brand of either window in both. Share of voice and citation share
   have no interval or arrow (`metrics.NO_INTERVAL`).
 - **What we changed between the two windows:** `windows.setup_changes(con, f, key, analysis)` gives the numbers,
@@ -647,8 +670,8 @@ MCP server too.
   table is in `mcpserver.GRANTED`; then the role's grants are re-run ([mcp.md](mcp.md#the-database-roles)).
 - Each call opens `db.connect_readonly()` (no schema step).
 - `mcp_server.py` never runs in `logs.capture()`: its tools' connection can't write.
-- Hosted, it also serves the web app ([Access](#access)): `mcp_server.http_app()` puts the two together, and the tokens
-  then guard the `/mcp` route only.
+- Hosted, it also serves the web app ([Access](#access)): `mcp_server.http_app()` puts the two together, with the
+  signing in of assistants. Without accounts, `server.http_app()` serves `/mcp` alone, for the named tokens.
 - `mcp` is pinned exactly (v2 API, `MCPServer`, not FastMCP).
 - Large results fill the caller's context: lower `tools.MAX_LIMIT` rather than add tools.
 

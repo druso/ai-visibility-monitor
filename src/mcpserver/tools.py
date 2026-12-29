@@ -3,7 +3,7 @@ dict. Every figure comes from the figures package (figures/), so it is the dashb
 parameter raises Invalid (shown to Claude as a tool error with the allowed values)."""
 import inspect
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date
 from typing import Annotated, Literal
 
@@ -23,7 +23,7 @@ from storage import config_tables, db, health
 
 LIMIT, MAX_LIMIT = 50, 500
 MAX_CHARS = 50_000
-BRAND_METRICS = ("visibility", "first_mention", "share_of_voice")
+BRAND_METRICS = tuple(k for k, fn in metrics.METRICS.items() if fn.unit == metrics.BRAND)
 BY = ("engine", "group_code", "prompt_id", "week")
 
 
@@ -119,12 +119,12 @@ def scope(f):
 
 
 def _prompts_scope(f, prompts, item_type="answer"):
-    """(branded, the reply's scope naming the prompts read). Pages have no branded reading, as on the dashboard."""
+    """(the filters reading these prompts, the reply's scope naming them). Pages have no branded reading, as on the dashboard."""
     if prompts == "branded" and item_type == "page":
         raise Invalid("prompts 'branded' reads answers only: cited pages are read over the non-branded prompts")
     out = scope(f)
     out["filters"]["prompts"] = prompts
-    return int(prompts == "branded"), out
+    return replace(f, branded=int(prompts == "branded")), out
 
 
 def _current_analyses(con):
@@ -276,7 +276,7 @@ def get_metric(con, metric: Annotated[str, Field(description="Metric key (see th
     elif mode == "compare":
         if "week" in by:
             raise Invalid("compare sets the window against the previous one: group by week in mode 'window'")
-        keys = (["brand"] if "brands" in params else []) + by
+        keys = ([fn.unit[0]] if fn.unit else []) + by
         df = windows.compare(fn, con, f, key_cols=keys, by=tuple(by), **kw)
     else:
         df = fn(con, f, by=tuple(by), **kw)
@@ -340,13 +340,13 @@ def get_analysis(con, analysis: Annotated[str | None, Field(description="Default
     f = filters(con, provider, end, weeks, engines, groups, perspective)
     _applies(con, f, analysis)
     version = con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()[0]
-    branded, out = _prompts_scope(f, prompts, item_type)
+    f, out = _prompts_scope(f, prompts, item_type)
     out.update(analysis=analysis, version=version, item_type=item_type)
     if by and (field is None or item_type == "page"):
         raise Invalid("by 'prompt_id' needs an enum `field`, on answers")
     if field is None:
         fields = qa.fields(con, analysis)
-        out["coverage"] = (metrics.coverage(con, f, analysis, branded) if item_type == "answer"
+        out["coverage"] = (metrics.coverage(con, f, analysis) if item_type == "answer"
                            else qa.page_coverage(con, f, analysis))
         out["report"] = metrics.report(con, analysis)
         out["fields"] = [{**{k: x.get(k) for k in ("name", "kind", "values", "keys")},
@@ -361,10 +361,9 @@ def get_analysis(con, analysis: Annotated[str | None, Field(description="Default
         if x["kind"] != "enum":
             enums = [e["name"] for e in qa.fields(con, analysis) if e["kind"] == "enum"]
             raise Invalid(f"by 'prompt_id' reads enum fields, and {field} is not one; enum fields: {enums}")
-        out["by_prompt"] = table(qa.by_prompt(con, f, analysis, x["record"], x["field"], branded=branded,
-                                              values=x["values"]), limit)
+        out["by_prompt"] = table(qa.by_prompt(con, f, analysis, x["record"], x["field"], values=x["values"]), limit)
         return out
-    kw = {"item_type": item_type, "branded": branded}
+    kw = {"item_type": item_type}
     if x["kind"] == "enum":
         out["rates"] = table(qa.distribution(con, f, analysis, x["record"], x["field"], values=x["values"], **kw),
                              limit)
@@ -405,11 +404,11 @@ def get_examples(con, kind: Literal["brand", "field", "citation"],
     if kind == "citation" and prompts == "branded":
         raise Invalid("kind citation reads the non-branded prompts only")
     f = filters(con, provider, end, weeks, engines, groups, perspective)
-    branded, out = _prompts_scope(f, prompts, item_type if kind == "field" else "answer")
+    f, out = _prompts_scope(f, prompts, item_type if kind == "field" else "answer")
     if kind == "brand":
         brand = brand or basis.us(f)
         _known_brands(con, f, [brand])
-        df = qev.brand_answers(con, f, brand, condition, branded)
+        df = qev.brand_answers(con, f, brand, condition)
     elif kind == "field":
         analysis = _analysis(con, analysis)
         _applies(con, f, analysis)
@@ -419,8 +418,7 @@ def get_examples(con, kind: Literal["brand", "field", "citation"],
         if x["kind"] == "stances":
             raise Invalid("stances: get_analysis with this field returns the quotes and their item ids")
         target = x["enum"] if x["kind"] == "occurrence" else x["field"]
-        df = qev.field_items(con, f, analysis, x["record"], target, value, quote=x.get("quote"), item_type=item_type,
-                             branded=branded)
+        df = qev.field_items(con, f, analysis, x["record"], target, value, quote=x.get("quote"), item_type=item_type)
     else:
         if citation_scope in ("domain", "page") and not value:
             raise Invalid(f"scope {citation_scope} needs `value` (the domain or page id)")

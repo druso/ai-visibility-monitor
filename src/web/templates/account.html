@@ -12,6 +12,34 @@
 {% if person.google_email %}<p>Your Google email: {{ person.google_email }}</p>{% endif %}
 {% endif %}
 
+{% if not session.must_choose %}
+<h2>Connected assistants</h2>
+{% if assistants %}
+<div class="wide">
+<table>
+  <thead><tr><th>Assistant</th><th>Since</th><th>Last used</th><th></th></tr></thead>
+  <tbody>
+  {% for a in assistants %}
+  <tr>
+    <td>{{ a.assistant }}</td>
+    <td>{{ a.since }}</td>
+    <td>{{ a.last_used }}</td>
+    <td><form method="post" action="/account/disconnect">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <input type="hidden" name="connection" value="{{ a.id }}">
+      <button class="danger">Disconnect</button>
+    </form></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="hint">Each can do what your role allows. The last use is written down at most once an hour.</p>
+{% else %}
+<p>None yet. <a href="/">How to connect one</a>.</p>
+{% endif %}
+{% endif %}
+
 {% if person.has_password %}
 {% if not session.must_choose %}<h2>Change your password</h2>{% endif %}
 <form method="post" action="/account">

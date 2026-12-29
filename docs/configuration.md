@@ -106,7 +106,7 @@ and the sites of our other brands are shown as "our other brands": label each of
 to. The code names no brand, site or place of any instance; an instance
 can check that against its own names (testing.md, [Test data](testing.md#test-data)).
 
-## `tracking.yaml`
+## tracking.yaml
 
 What we track and how it is read, beside the brands, prompts, labels and analyses. Every section is optional:
 
@@ -213,7 +213,7 @@ They are plain words, matched whole and in any case, not patterns: write the sin
 word YAML reads as something else (`on`, `no`) needs quotes. A change is read by new
 answers, as a type's role is.
 
-## `settings.yaml`
+## settings.yaml
 
 How the instance is deployed. It is read at every start of every service, never stored.
 

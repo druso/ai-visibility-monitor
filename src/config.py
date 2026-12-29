@@ -342,6 +342,19 @@ def llm_cost(model, input_tokens, output_tokens):
     return (input_tokens * p["input"] + output_tokens * p["output"]) / 1e6 if p else None
 
 
+# ---- Which assistants may sign people in ---------------------------------------------------------------------------
+
+# Where an assistant may have the answer to a sign-in sent (docs/mcp.md, "Which assistants"): one that asks for any
+# other address isn't registered. `:*`, for a local program: any port and path. `/*`: one more part of the path. Each
+# is its maker's own address or this computer's: another one here could receive a person's access.
+RETURN_ADDRESSES = (
+    "http://localhost:*", "http://127.0.0.1:*",              # Claude Code and other programs on the person's computer
+    "https://claude.ai/api/mcp/auth_callback",               # Claude on the web, desktop and phone
+    "https://claude.com/api/mcp/auth_callback",
+    "https://chatgpt.com/connector_platform_oauth_redirect",   # ChatGPT, for a server that names itself in the answer
+    "https://chatgpt.com/connector/oauth/*",                   # ... and for one that doesn't
+)
+
 # ---- The instance's overrides (CONFIG_DIR/settings.yaml) ---------------------------------------------------------
 # Each top-level key replaces or merges into the setting of the same name in capitals: a mapping merges key by key
 # (a nested mapping too), anything else replaces. A name the code doesn't have, or a value of another kind than the

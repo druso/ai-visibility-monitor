@@ -17,7 +17,7 @@ from storage import config_tables, db, false_matches
 
 
 def build(path):
-    """The fixture database at `path` (SQLite), committed; returns an open connection to it."""
+    """The fixture database at `path` (SQLite; None: the app's database), committed; returns an open connection to it."""
     c = db.connect(path)
     db.seed(c)
     naming = config_tables.prompts_naming(c)
@@ -58,7 +58,8 @@ def build(path):
     output(ids["A6"], "passing", ["Orchard Hall"])
     false_matches.confirm(c, "test", "answer", ids["A6"], "Orchard Hall")
     # The SQLite search index (extraction fills it in the app); Postgres derives answer_tsv itself.
-    c.execute("INSERT INTO answers_fts (answer_md, answer_id) SELECT answer_md, id FROM answers "
-              "WHERE answer_md != ''")
+    if path:
+        c.execute("INSERT INTO answers_fts (answer_md, answer_id) SELECT answer_md, id FROM answers "
+                  "WHERE answer_md != ''")
     c.commit()
     return c

@@ -319,6 +319,55 @@ page says so:
   report is read by its form only, so a schema edited later can't blank a page.
 - The action rules read the main analysis only, and only when it reads pages and is about the perspective's brand.
 
+## Asking for a field
+
+Any field of any analysis can be counted, split other figures and filter them, with no code of its own:
+`figures.ask.figures()` answers, `figures.ask.data_model()` lists what can be asked. Pages and MCP tools don't ask
+through them yet.
+
+**Names.** `<analysis>.<field>`, as the schema has it: `visits.verdict`, `visits.service.hours` inside an object,
+`visits.flaws.quote` in a list of objects. Two are shorter: a list of objects with one field of fixed values goes by the
+list's name (`visits.flaws` for `visits.flaws.flaw`), and an object inside an object by its own (`visits.care.roses` for
+`visits.care.roses.stance`). `=<value>` asks for one value; a number also takes `>=`, `<=`, `>`, `<`.
+
+| Kind, from the schema | Counted as | Splits a figure | Filters with |
+|---|---|---|---|
+| one of fixed values (`enum`) | the share of each value | yes | `=` |
+| yes/no | the share of yes | yes | `=true`, `=false` |
+| several of fixed values (a list) | the share of answers with each value | yes: an answer is in the group of each of its values, or in `(none)` | `=` |
+| stances (an object of objects that each have fixed values) | the share of each value, per item | by one item | `=`, on an item |
+| number | the average; with a threshold, the share past it | no | all five |
+| text, or a list of texts | the most frequent values | no | `=` |
+
+A field that may be null has the value `(not given)`; an average leaves those out.
+
+**What a share is out of.** The answers read by a version of the analysis that could have given that value: the version
+has the field, and the value is among its values. So a value or a field added later starts from the answers the new
+version read, and two values of one field can have a different `n`. A value that no version declares any more is out of
+all the answers read with the field. The pages of the dashboard count the same way.
+
+**Versions.** An answer counts with the output that counts for it ([Results](#results)). When the two windows compared
+were read by different versions, the answer says which and how many each read: part of a change can come from that. By
+week, a field starts in the first week with an answer whose version has it.
+
+**What can be asked together.**
+
+- Measures: metrics and fields, any number. Splits, up to two: engine, group, prompt, week, brand, site, site type, or a field.
+- Filters (`basis.Filters`): engines, groups, prompts, prompts that name us or don't, a brand named, sites or pages
+  cited, fields. Different filters must all hold; of one filter's values, any. A figure per brand, site or page takes
+  the filter of that name as whose figure it is.
+- A rate over prompts that name us and prompts that don't is refused (but the AI answer rate). So is an analysis's figure
+  under a perspective it isn't about, and a question about what an answer says for a figure that counts searches
+  without an answer. The message says what to ask instead.
+- `about="pages"`: the fields of the cited page texts, by engine, site, site type or a field. Filters on fields are then
+  about the page, the others about the answers citing it. No change is tested: the same page is often cited in both windows.
+
+**What comes with the figures.** Each says its change from the window before in words: `up`, `down`, `not significant`,
+`not tested` (too few answers, a figure without an interval, or one that can only be what it is: `by_construction`, such
+as our visibility among answers read because they name us) or `no earlier figure`. The significant ones are also listed
+apart, with how many were tested. The notes say how many figures rest on 30 answers or more, how many answers no
+analysis has read, and which splits put an answer in several groups. Two averages are compared with Welch's test.
+
 ## Analyses side by side
 
 Several analyses can read the same items: one folder each (e.g. `my_analysis` on gpt-4.1-mini and

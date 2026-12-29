@@ -84,7 +84,7 @@ def test_a_page_has_the_site_the_view_gives_it(fresh, brand):
     con.execute("UPDATE answer_sites SET site_type = 'bygone', site_role = NULL WHERE domain = 'odd.example'")
     f = by(con, brand)
     cols = ["domain", "domain_role", "domain_brand", "brand_kind", "owner", "type_group", "page_type", "text_id"]
-    sql, params = basis.base_sql(f, 0)
+    sql, params = basis.base_sql(f)
     view = frame(con, "SELECT DISTINCT d.page_id, d.domain, d.domain_role, d.domain_brand, d.brand_kind, d.owner, "
                       "d.type_group, d.page_type, d.text_id FROM source_details d JOIN pages p ON p.id = d.page_id "
                       "WHERE p.alias_of IS NULL AND d.role = 'cited' "

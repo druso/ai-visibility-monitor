@@ -383,7 +383,7 @@ by its form alone: one that fails that check reads as missing, and a section or 
 A brand rename changes its name everywhere at once, as records point at its id. Past LLM results keep the old name (in
 their false-match field); readers map old names to the current one through the brand renames in `config_changes`.
 
-**People.** Who may sign in to the web app ([accounts.md](accounts.md)); written by `accounts/`. No export or copy holds
+**People.** Who may sign in to the web app, and the assistants they connected ([accounts.md](accounts.md)); written by `accounts/`. No export or copy holds
 a row of these (`db.PRIVATE`).
 
 | Table | One row per | Main columns |
@@ -392,6 +392,10 @@ a row of these (`db.PRIVATE`).
 | `sessions` | signed-in browser | `id_hash` (SHA-256 of the cookie's value), `account_id` (deleted with the account), `csrf` (what its forms carry), `must_choose` (1 = signed in with a temporary password: nothing else opens until the person chooses one), `created_at`, `seen_at` (its last use, written at most once an hour), `expires_at` |
 | `signin_failures` | wrong password, or one being compared | `account_id` (deleted with the account), `at`. Those of the last 15 minutes count |
 | `pending_signins` | sign-in that Google hasn't answered yet | `state_hash` (SHA-256 of the `state` that comes back), `verifier`, `nonce`, `next` (the path to go on to), `expires_at` |
+| `oauth_clients` | assistant that registered | `id`, `registration` (JSON: its name, return addresses and secret), `created_at`, `last_used_at`. Without a connection, deleted after 30 days |
+| `oauth_requests` | request of an assistant that no person has answered yet | `id_hash` (SHA-256 of the id in the page's address), `client_id` (deleted with the assistant), `parameters` (JSON: where the answer goes and what the code is checked against), `expires_at` |
+| `oauth_grants` | connection of an assistant to a person | `account_id` (deleted with the account), `client_id`, `resource` (the address of this service it is for), `created_at`, `last_used_at` (written at most once an hour) |
+| `oauth_tokens` | one-time code or token of a connection | `token_hash` (SHA-256), `kind` (`code`, `access`, `refresh`), `grant_id` (deleted with the connection), `parameters` (a code's, JSON), `expires_at`, `used_at` (a code or refresh token that was used: a second use ends the connection) |
 
 **Collection.** Written by `collection/` (`src/collect.py`, or the tick).
 

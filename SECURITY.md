@@ -15,6 +15,8 @@ Only the latest tagged release gets security fixes.
 
 ## What is in scope
 
-The code in this repository and the Docker image built from it. A deployment's own configuration, hosting and
+The code in this repository and the Docker image built from it. That includes the hosted MCP service's own sign-in for
+people and their assistants: who may connect, for how long, and its known limits are in
+[docs/accounts.md](docs/accounts.md) and [docs/mcp.md](docs/mcp.md#signing-in). A deployment's own configuration, hosting and
 secrets (API keys, database passwords, MCP tokens) are its operator's responsibility: never commit them, and keep
 `.env` out of the image (the Dockerfile never copies it).

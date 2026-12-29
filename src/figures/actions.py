@@ -161,7 +161,7 @@ class Context:
         """Cited sources of the window's answers, with the page they resolve to (an alias's target): answer_id,
         engine, page_id, url, status, last_error, prompt_id, number; and the site as cited: domain,
         domain_role, domain_brand, owner (basis.site_owner()), our_reseller (a site reselling us)."""
-        sql, params = basis.base_sql(self.f, 0)
+        sql, params = basis.base_sql(self.f)
         u = frame(self.con,
                   "SELECT d.answer_id, d.engine, t.id AS page_id, t.url, d.domain, d.domain_role, d.domain_brand, "
                   "d.brand_kind, d.owner, t.status, t.last_error FROM source_details d "
@@ -408,7 +408,7 @@ def fix_broken_page(ctx):
 def seo_gap(ctx):
     if ctx.f.engines is not None and seo.ENGINE not in ctx.f.engines:
         return []
-    s = seo.searches(ctx.con, ctx.f, ctx.s["organic_top"])
+    s = seo.searches(ctx.con, basis.every_prompt(ctx.f), ctx.s["organic_top"])
     s = s[s["answer_id"].isin(ctx.answers["answer_id"])]   # answered, non-branded (the perspective's)
     out = []
     for pid, g in s.groupby("prompt_id"):

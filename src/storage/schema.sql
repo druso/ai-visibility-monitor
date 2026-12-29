@@ -111,6 +111,46 @@ CREATE TABLE IF NOT EXISTS pending_signins (
     expires_at  TEXT NOT NULL          -- UTC ISO 8601
 );
 
+-- An assistant that registered itself. Anyone may: one that connected nobody is deleted in the end (accounts/grants.py).
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    id           TEXT PRIMARY KEY,
+    registration TEXT NOT NULL,        -- JSON: what it sent, and the secret it was given if it wanted one
+    created_at   TEXT NOT NULL,        -- UTC ISO 8601, as the next one
+    last_used_at TEXT NOT NULL         -- by a sign-in or a new token
+);
+
+-- An assistant's request that waits for a person to allow or refuse it; it is deleted when they do.
+CREATE TABLE IF NOT EXISTS oauth_requests (
+    id_hash     TEXT PRIMARY KEY,      -- SHA-256 of the id in the address of the question
+    client_id   TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+    parameters  TEXT NOT NULL,         -- JSON: where the answer goes, and what it must be checked against
+    expires_at  TEXT NOT NULL          -- UTC ISO 8601
+);
+CREATE INDEX IF NOT EXISTS ix_oauth_requests_client ON oauth_requests(client_id);
+
+-- A connection: this person allowed this assistant. Without it, none of its tokens is left.
+CREATE TABLE IF NOT EXISTS oauth_grants (
+    id           INTEGER PRIMARY KEY,
+    account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    client_id    TEXT NOT NULL REFERENCES oauth_clients(id),
+    resource     TEXT NOT NULL,        -- the address of the server its tokens are for
+    created_at   TEXT NOT NULL,        -- UTC ISO 8601, as the next one
+    last_used_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_oauth_grants_account ON oauth_grants(account_id);
+CREATE INDEX IF NOT EXISTS ix_oauth_grants_client ON oauth_grants(client_id);
+
+-- A connection's one-time code, access tokens and refresh tokens. A used one stays until it expires, to know it again.
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+    token_hash  TEXT PRIMARY KEY,      -- SHA-256 of the token, which is stored nowhere
+    kind        TEXT NOT NULL CHECK (kind IN ('code', 'access', 'refresh')),
+    grant_id    INTEGER NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+    parameters  TEXT,                  -- of a code: those of its request, as JSON
+    expires_at  TEXT NOT NULL,         -- UTC ISO 8601, as the next one
+    used_at     TEXT                   -- NULL = not used; an access token never says so
+);
+CREATE INDEX IF NOT EXISTS ix_oauth_tokens_grant ON oauth_tokens(grant_id);
+
 -- Collected: what we bought -------------------------------------------------
 
 -- One provider asked every prompt x engine x location x sample. It ends when none of its replies is queued, pending or

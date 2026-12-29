@@ -22,9 +22,10 @@ from mcp.client.client import Client
 from mcp.client.stdio import StdioServerParameters
 
 import mcp_server
+from accounts import roles
 from conftest import mcp_reader, needs_postgres, postgres
 from figures import basis, metrics
-from mcpserver import GRANTED, descriptions, jsonify, role_sql, server, tools
+from mcpserver import GRANTED, descriptions, jsonify, oauth, role_sql, server, tools
 from storage import db, export
 
 ROOT = Path(__file__).parent.parent
@@ -58,7 +59,7 @@ def run(path, calls, reads=None):
         return con
 
     async def go():
-        async with Client(server.build(connect)) as c:
+        async with Client(server.build({roles.READ: connect})) as c:
             out = []
             for name, args in calls:
                 r = await c.call_tool(name, args)
@@ -313,6 +314,7 @@ def test_calls_are_logged(path, call_log):
     call(path, "list_brands")
     event = json.loads(call_log.read_text().splitlines()[-1])
     assert event["tool"] == "list_brands" and event["outcome"] == "ok" and event["chars"] > 0
+    assert (event["who"], event["via"]) == ("local", "local")
 
 
 # ---- Parallel calls ------------------------------------------------------------------------------------------------
@@ -350,7 +352,7 @@ def test_parallel_calls_wait_for_a_free_connection(call_log):
         con.hold()
         return {}
     connect, calls = _Limited(), 4 * server.MAX_OPEN
-    run_tool = server.wrap(tool, connect)
+    run_tool = server.wrap(tool, roles.READ, {roles.READ: connect})
     with ThreadPoolExecutor(calls) as pool:
         futures = [pool.submit(run_tool) for _ in range(calls)]
     assert [f.exception() for f in futures] == [None] * calls
@@ -371,14 +373,17 @@ def test_a_call_that_raises_frees_its_slot(path, fails):
 
     def connect():
         return db.connect_readonly(path)
-    failing = server.wrap(works, refuse) if fails == "connect" else server.wrap(broken, connect)
+
+    def wrap(fn, connect):
+        return server.wrap(fn, roles.READ, {roles.READ: connect})
+    failing = wrap(works, refuse) if fails == "connect" else wrap(broken, connect)
     results = []
 
     def calls():
         for _ in range(server.MAX_OPEN + 1):
             with pytest.raises(server.ToolError):
                 failing()
-        results.append(server.wrap(works, connect)())
+        results.append(wrap(works, connect)())
     thread = threading.Thread(target=calls, daemon=True)   # a slot never freed would block it for good
     thread.start()
     thread.join(10)
@@ -389,6 +394,8 @@ def test_a_call_that_raises_frees_its_slot(path, fails):
 
 def test_every_tool_and_metric_is_described():
     assert [f.__name__ for f in tools.TOOLS] == list(descriptions.TOOLS)
+    assert list(descriptions.NEEDS) == list(descriptions.TOOLS)   # and declares the permission it needs
+    assert set(descriptions.NEEDS.values()) == {roles.READ}
     assert all(f"- {k}:" in descriptions.TOOLS["get_metric"] for k in metrics.METRICS)
 
 
@@ -468,10 +475,10 @@ def test_tokens_are_named_long_and_unique():
             server.parse_tokens(bad)
 
 
-def test_who_matches_a_bearer_token():
-    assert server.who(f"Bearer {'c' * 40}", TOKENS) == "colleague"
-    for header in (None, "", f"Basic {'c' * 40}", f"Bearer {'c' * 39}", "Bearer ", f"{'c' * 40}"):
-        assert server.who(header, TOKENS) is None
+def test_a_named_token_is_known():
+    assert oauth.named("c" * 40, TOKENS) == oauth.named(f" {'c' * 40} ", TOKENS) == "colleague"
+    for token in ("", "c" * 39, "c" * 41, "colleague", "\xe9" * 40):
+        assert oauth.named(token, TOKENS) is None
 
 
 @pytest.fixture(scope="module")
@@ -482,7 +489,7 @@ def http_url(path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    app = server.http_app(TOKENS, ["127.0.0.1"], connect=lambda: db.connect_readonly(path))
+    app = server.http_app(oauth.NamedTokens(TOKENS), ["127.0.0.1"], {roles.READ: lambda: db.connect_readonly(path)})
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False))
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
@@ -512,14 +519,14 @@ def test_health_needs_no_token_and_mcp_needs_one(http_url):
     for headers in ({}, {"Authorization": f"Bearer {'x' * 40}"}, {"Authorization": "Bearer"},
                     {"Authorization": f"Basic {'c' * 40}"}):
         status, body = _get(f"{http_url}/mcp", {**headers, "Content-Type": "application/json"}, "POST", ping)
-        assert (status, body) == (401, b"unauthorized"), headers
+        assert (status, json.loads(body)["error"]) == (401, "invalid_token"), headers
 
 
 def test_a_session_over_http_names_the_caller(http_url, monkeypatch):
     from mcp.client.streamable_http import streamable_http_client
     from mcp.shared._httpx_utils import create_mcp_http_client
     lines = []
-    monkeypatch.setattr(server, "log", lambda event: lines.append({"who": server.caller.get(), **event}))
+    monkeypatch.setattr(server, "log", lambda event, caller: lines.append({"who": caller.who, "via": caller.via, **event}))
 
     async def go():
         http = create_mcp_http_client(headers={"Authorization": f"Bearer {TOKENS['colleague']}"})
@@ -529,7 +536,8 @@ def test_a_session_over_http_names_the_caller(http_url, monkeypatch):
     names, r = asyncio.run(go())
     assert names == list(descriptions.TOOLS) and not r.is_error
     assert json.loads(r.content[0].text)["window"]["end"] == "2026-11-08"
-    assert [(e["who"], e["tool"], e["outcome"]) for e in lines] == [("colleague", "get_metric", "ok")]
+    assert [(e["who"], e["via"], e["tool"], e["outcome"]) for e in lines] == [
+        ("colleague", "token", "get_metric", "ok")]
 
 
 def test_http_refuses_to_start_without_tokens_or_host(monkeypatch):

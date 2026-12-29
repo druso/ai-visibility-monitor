@@ -24,13 +24,15 @@ TABLES = ["prompts", "brands", "brand_notes", "domain_types", "domain_labels", "
           "product_brands", "ad_brands", "place_brands", "answer_sites", "source_light", "text_light", "page_mentions",
           "false_matches", "quote_checks", "domains", "jobs", "logs", "llm_batches",
           "marks", "outputs", "analysis_fields"]
-# Who may sign in (docs/accounts.md): never in an export or a copy, and written through a role of their own.
-PRIVATE = ["accounts", "sessions", "signin_failures", "pending_signins"]
+# Who may sign in, and the assistants they connected (docs/accounts.md): never in an export or a copy, and written
+# through a role of their own.
+PRIVATE = ["accounts", "sessions", "signin_failures", "pending_signins", "oauth_clients", "oauth_requests",
+           "oauth_grants", "oauth_tokens"]
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 13
-ACCOUNTS_VERSION = 12   # the one that last changed a PRIVATE table: what a service that signs people in needs at least
+SCHEMA_VERSION = 14
+ACCOUNTS_VERSION = 13   # the one that last changed a PRIVATE table: what a service that signs people in needs at least
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
 # lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.
@@ -85,13 +87,16 @@ def connect_readonly(path=None):
     """A read-only connection that never touches the schema (the MCP server): to the app's database
     (DATABASE_URL), or with `path` to that SQLite file. Postgres: every transaction
     read-only and statements cut at READONLY_TIMEOUT_S (the read-only role is the real guard); SQLite: opened in
-    mode=ro, so a write raises and a missing file is an error instead of a new empty database.
+    mode=ro, so a write raises and a missing file is an error instead of a new empty database, and with no way to
+    attach another file, or this one again, which could be written.
     A Postgres connection that the network lost without closing it (a laptop's sleep, a NAT drop) fails within about
     half a minute, waiting for a reply (keepalives) or sending a query (tcp_user_timeout), instead of holding its
     call, and the MCP server's slot, for hours."""
     if path is None and is_postgres():
         return _connect_service(config.DATABASE_URL, "-c default_transaction_read_only=on ")
-    return _open_sqlite(Path(path or config.DB_PATH), "ro")
+    con = _open_sqlite(Path(path or config.DB_PATH), "ro")
+    con.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+    return con
 
 
 def connect_accounts(url=None):

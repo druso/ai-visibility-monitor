@@ -1,5 +1,7 @@
 """The LLM analysis pipeline on the queue (tasks/analyse.py, tasks/llm.py) and its storage, with canned replies.
 On a temporary SQLite database. Run with:  .venv/bin/pytest"""
+from dataclasses import replace
+
 import pytest
 
 import builders
@@ -142,7 +144,7 @@ def test_marks_are_worked_while_their_collection_is_under_way_and_no_figure_has_
 
     def figures():
         f = basis.Filters("oxylabs", "2026-11-12", engines=("google_ai_overview",))
-        return [qa.analysed(con, f, "orchard_hall", t, branded=None) for t in ("answer", "page")]
+        return [qa.analysed(con, replace(f, branded=None), "orchard_hall", t) for t in ("answer", "page")]
     assert figures() == [0, 0]
     con.execute("UPDATE collections SET ended_at = '2026-11-12T02:00:00+00:00'")
     assert figures() == [1, 1]
