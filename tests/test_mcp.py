@@ -17,6 +17,7 @@ import metrics_db
 import numpy as np
 import pandas as pd
 import pytest
+import worlds
 from mcp.client.client import Client
 from mcp.client.stdio import StdioServerParameters
 
@@ -166,7 +167,7 @@ def test_defaults_are_the_sidebars(path):
 
 
 def test_a_default_perspective_is_used_when_none_is_passed(path, monkeypatch):
-    monkeypatch.setattr(tools.config, "PERSPECTIVE", "River Cabins")
+    worlds.opens_on(monkeypatch, "River Cabins")
     out = call(path, "get_metric", metric="visibility", end="2026-11-08")
     assert out["filters"]["us"] == "River Cabins"
     assert out == call(path, "get_metric", metric="visibility", end="2026-11-08", perspective="River Cabins")
@@ -177,16 +178,16 @@ def test_a_default_perspective_is_used_when_none_is_passed(path, monkeypatch):
     # An analysis about Orchard Hall is refused under the default, readable with 'Our brands'.
     assert "Use perspective 'Our brands'" in error(path, "get_metric", metric="headline_rate")
     call(path, "get_metric", metric="headline_rate", perspective=basis.US)
-    monkeypatch.setattr(tools.config, "PERSPECTIVE", None)
+    worlds.opens_on(monkeypatch, None)
     assert as_one == call(path, "get_metric", metric="visibility", end="2026-11-08")   # unset: as today
     assert call(path, "get_overview")["default_perspective"] is None
 
 
 @pytest.mark.parametrize("name", ["Nobody", "Rosewood Gardens"])
 def test_a_bad_default_perspective_is_a_tool_error(path, call_log, monkeypatch, name):
-    monkeypatch.setattr(tools.config, "PERSPECTIVE", name)
+    worlds.opens_on(monkeypatch, name)
     for tool, args in (("get_metric", {"metric": "visibility"}), ("get_overview", {})):
-        assert "settings.yaml sets perspective" in error(path, tool, **args)
+        assert "it must be one of our brands" in error(path, tool, **args)
         assert json.loads(call_log.read_text().splitlines()[-1])["outcome"] == "invalid"
 
 
@@ -254,7 +255,7 @@ def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
     call(path, tool, **args)                                                  # our brands as one: it answers
     said = error(path, tool, perspective="River Cabins", **args)
     assert "River Cabins" in said and 'perspective: "Our brands"' in said and "one by one" not in said
-    monkeypatch.setattr(tools.config, "PERSPECTIVE", "River Cabins")          # the instance opens on that brand
+    worlds.opens_on(monkeypatch, "River Cabins")          # the instance opens on that brand
     assert error(path, tool, **args) == said
     assert call(path, tool, perspective=basis.US, **args)["filters"]["us"] == basis.US
 
@@ -389,6 +390,11 @@ def test_a_call_that_raises_frees_its_slot(path, fails):
 def test_every_tool_and_metric_is_described():
     assert [f.__name__ for f in tools.TOOLS] == list(descriptions.TOOLS)
     assert all(f"- {k}:" in descriptions.TOOLS["get_metric"] for k in metrics.METRICS)
+
+
+def test_the_role_cant_read_test_cases():
+    """They hold what is expected of the model, and texts written for it."""
+    assert "eval_cases" in db.TABLES and "eval_cases" not in GRANTED
 
 
 def test_role_sql_grants_select_only():

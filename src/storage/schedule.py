@@ -1,6 +1,6 @@
-"""The rhythm of the scheduled collections, and when each provider's next one opens. The rhythm is config.SCHEDULE, or
-the setting `schedule` (Configuration › Schedule), which wins: `every`, whole hours or days, and `start`, the time it
-counts from. All times are UTC. Nothing here opens a collection: tick.py does.
+"""The rhythm of the scheduled collections, and when each provider's next one opens. The rhythm is the
+setting `schedule` (Configuration › Schedule): `every`, whole hours or days, and `start`, the time it counts from; what
+it lacks, config.SCHEDULE. All times are UTC. Nothing here opens a collection: tick.py does.
 
 Each provider counts from the later of `start` and the time its last scheduled collection stands for (its due_at). Its
 slot is the latest whole interval after that, not later than now + SLACK, and is due while the provider has no
@@ -70,7 +70,7 @@ def iso(when):
 # ---- Changing it ----------------------------------------------------------------------------------------------------
 
 def save(con, editor, every, start=None):
-    """Set the rhythm, from the texts settings.yaml takes. Logged and committed. Raises config_tables.ConfigError."""
+    """Set the rhythm, from the texts tracking.yaml takes. Logged and committed. Raises config_tables.ConfigError."""
     r = parse(every, start)
     config_tables.set_setting(con, editor, "schedule", {"every": text(r.every), "start": r.start and iso(r.start)})
 

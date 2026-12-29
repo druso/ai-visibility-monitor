@@ -137,7 +137,7 @@ def top_values(con, f, analysis, record, field="", item_type="answer", version=N
 
 
 def evaluated(con, analysis, field):
-    """The pass rate for a field on the eval cases (setting `eval.<analysis>`, written by `llm_analysis.py
+    """The pass rate for a field on the test cases (setting `eval.<analysis>`, written by `llm_analysis.py
     --eval ... --publish`), or None: not evaluated, or evaluated on another version than the current one."""
     s = config_tables.setting(con, f"eval.{analysis}") or {}
     row = con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()

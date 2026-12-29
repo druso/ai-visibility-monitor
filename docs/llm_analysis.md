@@ -4,27 +4,27 @@ Any number of **analyses** run on the collected answers and on the web pages the
 one is a folder of the configuration's `analyses/` ([configuration.md](configuration.md)): when it runs (its trigger), what it asks (a prompt and a message
 template), what it must return (a JSON schema), with which models. A typical main analysis asks how the content presents your brand: whether it is the key thing or
 one of many, the tone, soft risks, how the content carries your brand's values (each with a quote), and whether the
-text search's brand matches are real, tuned on its [eval cases](#evaluation). Analyses are optional: with none (no `analyses/` folder, or none switched on),
+text search's brand matches are real, tuned on its [test cases](#test-cases). Analyses are optional: with none, or none switched on,
 the pipeline collects and the dashboard shows the text-search figures, and the Pipeline page only warns. How to write one:
 [`templates/analysis/README.md`](../templates/analysis/README.md). How the code is organised:
 [development.md](development.md#llm-analyses).
 
 ## What runs on what
 
-- **Definitions.** Each tick (a paused one too) and each `llm_analysis.py` run (`--list` calls no API) loads every folder of `analyses/` (not `_…`) into the `analyses` table, after validating it (`llm/definitions.py`): known
-  keys, trigger kinds and brands, placeholders, strict-mode schema, the shape rule, quote paths. A folder whose
-  content is not yet a version becomes a new, current version (version = hash of the parsed YAML, prompt and schema,
-  so YAML comments don't count). A prompt saved in the app (Configuration › Analyses) is hashed the same way: content
-  already known as a version (even an old one) only becomes current again. A bad folder is reported and the previous
-  versions stay in use.
+- **Definitions** live in the database (`analyses`, one row per version). A new `analyses/<name>/` folder (not `_…`) is
+  read in at the next start, tick or `llm_analysis.py` run, after validating it (`llm/definitions.py`): known keys,
+  trigger kinds and brands, placeholders, strict-mode schema, the shape rule, quote paths. A bad folder is reported. From
+  then on the folder isn't read again: a change comes from the app (Configuration › Analyses) or an import
+  (`configuration.py import analyses --changed`, [configuration.md](configuration.md#importing-and-exporting)). Either
+  way, content that isn't yet a version becomes a new, current version (version = hash of the parsed YAML, prompt and
+  schema, so YAML comments don't count); content already known as a version, even an old one, becomes current again.
 - **Trigger and stopper** (`llm/triggers.py`): `trigger: always`, or conditions that must all hold; an optional
   `stopper`, of which any one condition vetoes it. One condition kind exists: `brands` (any of these tracked brand
   names, from the `brands` table, found by the text search, in `mentions` / `page_mentions`); a new kind is one
   function pair there.
 - **Switches per prompt** (`prompt_analyses`): an analysis is asked only of what comes in for the prompts that have it
-  on. A switch acts forward only: it adds and removes no mark. `prompts.csv`'s `analyses` column seeds the switches only
-  of prompts inserted for the first time; after that the table is edited in the app (Configuration) or with
-  `llm_analysis.py --switch`. The change log says when each was switched on.
+  on. A switch acts forward only: it adds and removes no mark. The switches are edited in
+  the app (Configuration), with `llm_analysis.py --switch`, or by an import of `prompts.csv` (its `analyses` column). The change log says when each was switched on.
 - **Marks** (`storage/marks.py`, table `marks`: one per analysis × answer or page text). `mark()` is the only place that
   evaluates a trigger and a stopper. It runs right after the light analysis of the records it is given, in the same
   transaction, and writes on each mark whether the analysis is **needed** and which version is **wanted**. The queue,
@@ -278,8 +278,7 @@ of that version. Logged in the change log.
   the setting the page says that the analysis lists none.
 - `analysis_fields`: the output flattened, one row per value: `record` (top-level list or object; `''` for a scalar),
   `position` (1… in a list of objects), `field` (path inside), `n` (1… in a list of scalars), `value`.
-  Read figures from here, joined to `current_outputs` and filtered on analysis and field; JSON is not queried in SQL. An
-  analysis folder may ship `views.sql` (created on load) for a wide view. Example in [database.md](database.md).
+  Read figures from here, joined to `current_outputs` and filtered on analysis and field; JSON is not queried in SQL. Example in [database.md](database.md).
 - **In the dashboard and the MCP server**, an analysis's rates are out of the items it read (those naming its trigger
   brands: a Key rate is out of the answers naming the brand it is about), and the coverage line says how many need it
   and how far they are ("181 answers need this analysis: 178 done, 2 under way, 1 failed. 12 were made with an earlier
@@ -298,8 +297,8 @@ of that version. Logged in the change log.
 
 ## What the core reads in an analysis
 
-The core knows no field or value of an analysis by name. The report settings (`report.<analysis>`, seeded from the
-folder's `report.yaml`, edited in Configuration › Analyses) name those it uses; what they don't name is off, and the
+The core knows no field or value of an analysis by name. The report settings (`report.<analysis>`, the folder's
+`report.yaml`, edited in Configuration › Analyses) name those it uses; what they don't name is off, and the
 page says so:
 
 | Key | What it is for | Without it |
@@ -354,8 +353,12 @@ items with both.
 
 ## Evaluation
 
-Each analysis can have **eval cases** in `analyses/<name>/eval/` (not part of its version: a change there
-re-analyses nothing). [`templates/analysis/eval/`](../templates/analysis/eval/README.md) is the starting point: an
+### Test cases
+
+Each analysis can have **test cases**, kept in the database (`eval_cases`) and written as files, `analyses/<name>/eval/`
+(not part of its version: a change there re-analyses nothing). They are read in with a new folder; after that,
+`configuration.py import analyses` adds new ones and, with `--changed`, takes a changed one's new content. The MCP
+server can't read them. [`templates/analysis/eval/`](../templates/analysis/eval/README.md) is the starting point: an
 example case with its control, and the principles.
 
 - `cases.yaml`: one entry per case: `id`, `problem` (the class of error it tests, e.g. `P1`; the report groups by
@@ -366,7 +369,7 @@ example case with its control, and the principles.
   variables: question and engine, or URL, title and date; neutral defaults for the ones left out) and
   `brands_found` (what the text search found in it).
 - `variants/` (optional): prompt drafts, each a folder validated like an analysis (so its name is
-  `[a-z][a-z0-9_]*`).
+  `[a-z][a-z0-9_]*`). They are read from the files only, by `--variant`.
 
 **Expectations go by the kind of the field**, read from each variant's schema (`llm/flatten.py`, `fields()`: the rule the
 dashboard shows fields by), never by its name, so any analysis can be scored:
@@ -395,8 +398,10 @@ first reply) and `not_quoted: [...]` (no quote contains one of these phrases; ro
   of objects raises, each key of an object, and lists of strings with fixed values. Free text, open lists of names and
   quotes are left out.
 
+### Running them
+
 **Building cases** is done by hand (the case's text written or pasted into `cases/<id>.md`) or with an instance's own
-script that reads the texts from production read-only. The dashboard's Examples page lists the items behind any
+script that reads the texts from production read-only and writes the files; an import brings them in. The dashboard's Examples page lists the items behind any
 figure or field value, with their ids: the place to find material. **Controls:** for each label a case says must not
 fire, another case (`control: true`) says it must, so a prompt can't pass by never firing.
 
@@ -410,13 +415,16 @@ sync, 4 at a time; a rate-limit refusal waits without using an attempt) 3 times,
 `data/eval/<name>/<time>/`: `results.jsonl` (per variant × case × run: the accepted reply, attempts, errors, the last
 rejected reply, tokens, the scored expectations), `variants.json`, and `report.md`: pass rate per problem, per field
 and per case, the failed expectations with what the model gave, consistency, quote failures, tokens and cost (at
-`config.LLM_PRICES`). It never touches the database. Flags: `--variant <folder>` (repeatable; default the analysis's
-own folder) scores prompt folders side by side; `--runs N` (default 3); `--cases p2-,p7-` (only cases whose id starts
+`config.LLM_PRICES`). It reads the cases and the current version from the database
+and writes nothing there. Flags: `--variant <folder>` (repeatable; default: the current version) scores prompt folders
+side by side; `--runs N` (default 3); `--cases p2-,p7-` (only cases whose id starts
 so); `--model <deployment>` (every attempt to that deployment, to score another model).
 
-**A prompt change** (in the folder or in the app): run the eval with the current folder and the draft as variants;
+**A prompt change:** export the analysis (Configuration › Files, or `configuration.py export analyses --to <folder>`),
+edit a copy, and run the eval with both folders as variants;
 the draft goes live only if no problem's pass rate falls below the current one's and it improves what it targets
-(keep the report's table with the change). Then publish the run of the version that went live:
+(keep the report's table with the change). It goes live from the app or by an import. Then publish the run of
+that version:
 `llm_analysis.py --eval <name> --publish data/eval/<name>/<time>` (with `DATABASE_URL` set to the target database;
 `--editor` names the change, as for `--switch` and `--pin`) writes the setting `eval.<name>` (logged): its
 pass rate per field, for that version.
@@ -429,10 +437,7 @@ current version.
 
 The dashboard labels an LLM figure "not yet evaluated" until its field has a pass rate for the analysis's *current*
 version, so a new version needs a new published run. A prompt saved in the app is current at once and shows "not yet
-evaluated" until then: download its folder (Configuration › Downloads) and score it as a variant.
-
-**Never run `--item` against production:** every `llm_analysis.py` run loads the `analyses/` folder into the database
-it runs against, so a draft in the folder would become the current version there. Try drafts with `--eval --variant`.
+evaluated" until then: `--eval <name>` scores it.
 
 **A new error seen in production:** add a case for it (and a control, so a fix can't pass by never firing); fix the
 prompt only for a class of errors, not for one item.
@@ -451,7 +456,7 @@ python src/llm_analysis.py --analysis my_analysis --item 3087       # one reques
 python src/llm_analysis.py --analysis my_analysis --switch on --prompts 1-25
 python src/llm_analysis.py --analysis my_analysis --pin 3087 --version <v>   # this version's output counts for it
 python src/llm_analysis.py --analysis my_analysis --unpin 3087               # the one of the version current last again
-python src/llm_analysis.py --eval my_analysis [--variant <folder> ...]   # score prompts on the eval cases
+python src/llm_analysis.py --eval my_analysis [--variant <folder> ...]   # score prompts on the test cases
 python src/llm_analysis.py --eval my_analysis --publish data/eval/my_analysis/<time>   # its pass rates go live
 
 python src/redo.py extraction --dry-run                 # what today's parsers would read otherwise; without it: read

@@ -1,11 +1,9 @@
 """Page type and URL facts of a page: pure rules, no database (analysis/light.py feeds them). The rules and their
 order are in docs/database.md ("Light analysis"); the first that matches wins. The words here hold for any industry; an
-instance adds those of its own (config.PAGE_WORDS)."""
+instance adds those of its own (storage/config_tables.page_words())."""
 import re
 from functools import lru_cache
 from urllib.parse import urlsplit
-
-import config
 
 PAGE_TYPES = ("video", "social_post", "thread", "home", "product", "listing", "article", "other", "unknown")
 
@@ -46,12 +44,11 @@ def is_home(url):
     return p == "/" or bool(LANG_ROOT.match(p))
 
 
-def page_type(url, domain_type, version=None):
-    """(page_type, rule). `version`: None when the page has no content, else a dict with title, meta_types (list),
-    published, words and heading_brands (tracked brands named in its headings)."""
-    words = config.PAGE_WORDS
+def page_type(url, role, words, version=None):
+    """(page_type, rule). role: that of the page's site; words: the instance's, by list. `version`: None when the page has
+    no content, else a dict with title, meta_types (list), published, words and heading_brands (tracked brands named in
+    its headings)."""
     segment, listing_title = _patterns(*(tuple(words[k]) for k in ("product_paths", "listing_nouns", "listing_verbs")))
-    role = config.role(domain_type)
     home = is_home(url)
     if role == "social":
         return ("video", "social:video") if VIDEO.search(url) else ("social_post", "social")

@@ -1,12 +1,12 @@
-"""Analysis definitions: read a folder of analyses/ (analysis.yaml, prompt.md, schema.json, optional views.sql),
-validate it, and give it a version.
+"""Analysis definitions: read a folder of analyses/ (analysis.yaml, prompt.md, schema.json), validate it, and give it a
+version.
 
-A definition is a dict: name, config (the YAML, parsed), prompt, schema, views (SQL or None), version. The same
-validation runs on a definition read back from the `analyses` table (from_parts()), so a version saved by the app
-passes the same rules. A bad definition raises DefinitionError naming the file and the problem.
+A definition is a dict: name, config (the YAML, parsed), prompt, schema, version. The same validation runs on a
+definition read back from the `analyses` table (from_parts()), so a version saved by the app passes the same rules. A bad
+definition raises DefinitionError naming the file and the problem.
 
-The version is a hash of the parsed config, the prompt and the schema (not views.sql: a view doesn't change a
-reply): a comment-only YAML edit doesn't make a new version, and the app's save of the same content hashes the same.
+The version is a hash of the parsed config, the prompt and the schema: a comment-only YAML edit doesn't make a new
+version, and the app's save of the same content hashes the same.
 """
 import hashlib
 import json
@@ -19,7 +19,6 @@ import yaml
 import config
 from llm import templates, triggers
 
-ROOT = config.ANALYSES_DIR
 ITEM_TYPES = ("answer", "page")
 KEYS = {"description", "applies_to", "trigger", "stopper", "models", "quote_fields", "false_match_field", "message"}
 REQUIRED = {"applies_to", "trigger", "message"}
@@ -37,7 +36,7 @@ def version(cfg, prompt, schema):
 
 
 def read_folder(path):
-    """The raw parts of a folder: name, config, prompt, schema, views. Raises DefinitionError."""
+    """The raw parts of a folder: name, config, prompt, schema. Raises DefinitionError."""
     path = Path(path)
 
     def read(file, parse=str):
@@ -50,8 +49,7 @@ def read_folder(path):
             raise DefinitionError(f"{path / file}: {e}") from None
 
     return {"name": path.name, "config": read("analysis.yaml", yaml.safe_load), "prompt": read("prompt.md"),
-            "schema": read("schema.json", json.loads),
-            "views": read("views.sql") if config.present(path / "views.sql") else None}
+            "schema": read("schema.json", json.loads)}
 
 
 def load(path, brand_names=None):
@@ -59,18 +57,7 @@ def load(path, brand_names=None):
     return from_parts(**read_folder(path), where=Path(path), brand_names=brand_names)
 
 
-def load_all(root=ROOT, brand_names=None):
-    """Every analysis folder under root (folders starting with `_` are skipped), as {name: definition}."""
-    if not Path(root).is_dir():      # a configuration without analyses
-        return {}
-    try:
-        folders = [p for p in sorted(Path(root).iterdir()) if p.is_dir() and not p.name.startswith(("_", "."))]
-    except OSError as e:
-        raise DefinitionError(f"{root}: {e}") from None
-    return {p.name: load(p, brand_names) for p in folders}
-
-
-def from_parts(name, config, prompt, schema, views=None, where=None, brand_names=None):
+def from_parts(name, config, prompt, schema, where=None, brand_names=None):
     """Validate the parts and return the definition. `where` names the source in errors (a folder; default
     `analysis <name>`). brand_names: the tracked brands a trigger may name (from the database; None = not checked)."""
     where = Path(where) if where else None
@@ -153,7 +140,7 @@ def from_parts(name, config, prompt, schema, views=None, where=None, brand_names
         hash_ = version(cfg, prompt, schema)
     except ValueError as e:   # half of a character pair (\ud83d), which UTF-8 can't write
         err("", f"holds a text that can't be stored: {e}")
-    return {"name": name, "config": cfg, "prompt": prompt, "schema": schema, "views": views, "version": hash_}
+    return {"name": name, "config": cfg, "prompt": prompt, "schema": schema, "version": hash_}
 
 
 def _check_models(models, err):

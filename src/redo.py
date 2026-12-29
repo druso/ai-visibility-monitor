@@ -201,7 +201,6 @@ def run(con, args):
     if args.cmd == "decline":
         n = redo_requests.decline(con, args.editor, args.id)
         return print(f"Request {args.id}: declined, {analyses(n)} won't run.")
-    analyse.load_definitions(con)
     about = redo_requests.scope(args.date_from, args.date_to, args.prompts and config_tables.prompt_ids(
         con, args.prompts, active=False))
     return {"extraction": extraction, "light": light_analysis, "llm": llm}[args.cmd](con, args, about)

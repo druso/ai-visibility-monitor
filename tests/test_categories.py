@@ -1,4 +1,4 @@
-"""The core holds no category of any industry: an instance declares its site types and words in settings.yaml
+"""The core holds no category of any industry: an instance declares its site types and words
 (docs/configuration.md, "Site types" and "Page-type words"), and the code asks for a type's role. Tried on a second
 industry, a maker of bicycles with types and words of its own; on the core alone, with nothing declared; and on the
 code itself. Run with:  .venv/bin/pytest"""
@@ -14,25 +14,17 @@ import builders
 import pytest
 
 import config
-import labels
 import worlds
 from analysis import domains, light, pages
+from common.site_types import Types
 from conftest import DATABASES, database
 from figures import basis, seo, sources
 from figures import actions as qa
 from storage import config_tables as ct
-from storage import db
+from storage import config_files, db
 
 ROOT = Path(__file__).parent.parent
 ED = "Tester"
-BICYCLES = (worlds.BICYCLES.folder / "settings.yaml").read_text(encoding="utf-8")
-
-
-def declare(monkeypatch, tmp_path, text):
-    """The settings with this settings.yaml, for the test."""
-    path = tmp_path / "settings.yaml"
-    path.write_text(text, encoding="utf-8")
-    worlds.declare(monkeypatch, path)
 
 
 @pytest.fixture
@@ -93,9 +85,9 @@ def test_the_figures_follow_the_declared_groups_and_roles(con):
 
 def test_the_view_and_the_code_have_the_same_owner_rule(con):
     cited(con)
-    rows = con.execute("SELECT d.domain_type, b.kind, d.owner FROM source_details d "
+    rows = con.execute("SELECT d.domain_role, b.kind, d.owner FROM source_details d "
                        "LEFT JOIN brands b ON b.name = d.domain_brand").fetchall()
-    assert rows and all(domains.owner(r["domain_type"], r["kind"]) == r["owner"] for r in rows)
+    assert rows and all(domains.owner(r["domain_role"], r["kind"]) == r["owner"] for r in rows)
 
 
 def test_the_actions_ask_for_roles(con):
@@ -124,9 +116,10 @@ def test_a_brand_goes_with_the_types_that_have_an_owner(con):
         ct.save_label(con, ED, "x.example", "booking")
 
 
-def test_groups_keep_the_declared_order(bicycles):
-    assert config.type_groups() == ["commerce", "press", "community", "reference",          # as declared
-                                    "forum", "social", "institution", "other"]              # the roles' own types
+def test_groups_keep_the_declared_order(con):
+    assert ct.site_types(con).groups() == ["commerce", "press", "community", "reference",    # as declared
+                                           "forum", "social", "institution", "other"]        # the roles' own types
+
 
 @pytest.mark.parametrize("url, version, expected", [
     ("https://a.example/bikes/north", None, ("product", "product:path")),
@@ -143,15 +136,15 @@ def test_groups_keep_the_declared_order(bicycles):
     ("https://a.example/x", {"title": "The most charming gardens"}, ("other", "other")),
 ])
 def test_page_types_read_the_declared_words(bicycles, url, version, expected):
-    assert pages.page_type(url, None, version) == expected
+    assert pages.page_type(url, None, config_files.read_tracking_file()["page_words"], version) == expected
 
 
-def test_a_changed_declaration_is_a_new_version_and_a_redo_applies_it(con, monkeypatch, tmp_path):
+def test_a_changed_declaration_is_a_new_version_and_a_redo_applies_it(con):
     cited(con)
     before = light.version(con)
-    declare(monkeypatch, tmp_path, BICYCLES.replace("dealer: {group: commerce}", "dealer: {group: shops, role: social}")
-            .replace("[bikes, frame-sets]", "[bikes, x]"))
-    db.seed(con)                          # every start
+    ct.save_type(con, ED, "dealer", "shops", "social")
+    ct.set_setting(con, ED, "page_words", {**ct.page_words(con), "product_paths": ["bikes", "x"]})
+    db.seed(con)                          # a start leaves them
     assert light.version(con) != before
     builders.light_again(con)
     got = {r["domain"]: (r["type_group"], r["page_type"]) for r in con.execute("SELECT * FROM source_details")}
@@ -160,13 +153,14 @@ def test_a_changed_declaration_is_a_new_version_and_a_redo_applies_it(con, monke
 
 # ---- A type that isn't declared -------------------------------------------------------------------------------------
 
-def test_stored_labels_of_an_undeclared_type_stay_and_are_named(con, monkeypatch, tmp_path, capsys):
+def test_stored_labels_of_an_undeclared_type_stay_and_are_named(con, capsys):
+    """No edit leaves one: a database can have it from before."""
     cited(con)
     before = ct.labels(con)
-    declare(monkeypatch, tmp_path, BICYCLES.replace("dealer:", "shop:"))
+    con.execute("UPDATE domain_types SET type = 'shop' WHERE type = 'dealer'")
     capsys.readouterr()
     db.seed(con)
-    assert "doesn't declare" in (out := capsys.readouterr().out) and "dealer (1)" in out
+    assert "isn't declared" in (out := capsys.readouterr().out) and "dealer (1)" in out
     builders.light_again(con)
     assert ct.labels(con) == before and ct.undeclared_types(con) == {"dealer": 1}
     assert con.execute("SELECT DISTINCT domain_type, type_group, domain_role, owner FROM source_details "
@@ -180,62 +174,9 @@ def test_stored_labels_of_an_undeclared_type_stay_and_are_named(con, monkeypatch
 def test_an_undeclared_type_in_the_file_is_refused(bicycles, tmp_path):
     path = tmp_path / "l.csv"
     path.write_text("domain,type,brand,source,note\na.example,booking,,hand,\n")
+    types = Types(config_files.read_tracking_file()["domain_types"])
     with pytest.raises(ValueError, match="line 2: unknown type 'booking'"):
-        ct.read_labels_file(path)
-
-
-# ---- Applying the labels file to a running database (src/labels.py) -------------------------------------------------
-
-@pytest.fixture
-def run_labels(con, monkeypatch, capsys):
-    """run(*args): its output, on the test's database."""
-    if not db.is_postgres():
-        monkeypatch.setattr(config, "DB_PATH", Path(con.execute("PRAGMA database_list").fetchone()[2]))
-
-    def run(*args):
-        monkeypatch.setattr(sys, "argv", ["labels.py", *args])
-        con.commit()
-        capsys.readouterr()
-        labels.main()
-        return capsys.readouterr().out
-    return run
-
-
-def test_the_labels_file_is_applied_to_a_running_database(con, run_labels):
-    ct.save_label(con, ED, "here.example", "dealer")
-    changes = con.execute("SELECT COUNT(*) FROM config_changes").fetchone()[0]
-    text = config.DOMAIN_TYPES_FILE.read_text().replace("wheels.example,dealer,,hand,", "wheels.example,magazine,,desk,moved")
-    config.DOMAIN_TYPES_FILE.write_text(text + "new.example,dealer,,desk,a new one\n")
-
-    out = run_labels("--dry-run", "--changed")
-    assert "Would add 1, would change 1; 1 only in the database" in out
-    assert "wheels.example: dealer -> magazine (moved)" in out
-    assert con.execute("SELECT COUNT(*) FROM config_changes").fetchone()[0] == changes
-
-    assert "Added 1, changed 0; 1 differ" in run_labels("--editor", "Data team")
-    assert ct.labels(con)["new.example"] == ("dealer", None) and ct.labels(con)["wheels.example"] == ("dealer", None)
-
-    assert "Added 0, changed 1" in run_labels("--editor", "Data team", "--changed")
-    assert ct.labels(con)["wheels.example"] == ("magazine", None) and "here.example" in ct.labels(con)
-    log = con.execute("SELECT editor, key, old, new FROM config_changes ORDER BY id DESC LIMIT 2").fetchall()
-    assert [(r["editor"], r["key"]) for r in log] == [("Data team", "wheels.example"), ("Data team", "new.example")]
-    assert json.loads(log[0]["old"])["type"] == "dealer" and json.loads(log[0]["new"])["type"] == "magazine"
-    assert con.execute("SELECT source FROM domain_labels WHERE domain = 'new.example'").fetchone()[0] == "desk"
-    assert "Added 0, changed 0; 1 only" in run_labels("--editor", "Data team", "--changed")
-
-
-def test_a_bad_labels_file_changes_nothing(con, run_labels):
-    with config.DOMAIN_TYPES_FILE.open("a") as f:
-        f.write("new.example,dealer,,hand,\nbad.example,booking,,hand,\n")
-    with pytest.raises(SystemExit, match="Nothing changed: .*unknown type 'booking'"):
-        run_labels("--editor", ED)
-    assert "new.example" not in ct.labels(con)
-
-
-def test_applying_labels_needs_an_editor(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["labels.py"])
-    with pytest.raises(SystemExit):
-        labels.main()
+        config_files.read_labels_file(path, types=types)
 
 
 # ---- The core alone, and the code itself ----------------------------------------------------------------------------
@@ -248,12 +189,14 @@ def test_the_core_alone_declares_only_the_roles_and_works(tmp_path):
             "con = db.connect()\ndb.seed(con)\nct.save_brand(con, 'x', 'Pedalwick', 'own', ['pedalwick'])\n"
             "ct.save_label(con, 'x', 'pedalwick.example', 'official', 'Pedalwick')\n"
             "types = [r[0] for r in con.execute('SELECT type FROM domain_types')]\n"
-            "print(json.dumps([sorted(config.DOMAIN_TYPES), sorted(types), sorted(config.ROLES), config.PAGE_WORDS, "
-            "config.type_groups(), sorted(basis.our_sites(con, basis.Filters('oxylabs', '2026-11-08'), "
+            "declared, words = ct.site_types(con), ct.page_words(con)\n"
+            "print(json.dumps([sorted(declared), sorted(types), sorted(config.ROLES), words, "
+            "declared.groups(), sorted(basis.our_sites(con, basis.Filters('oxylabs', '2026-11-08'), "
             "['pedalwick.example', 'other.example'])), "
             "domains.classify('town.gov', {}, [])[0], "
-            "pages.page_type('https://a.example/products/x', None), pages.page_type('https://a.example/tours/x', None), "
-            "pages.page_type('https://a.example/x', 'forum')]))")
+            "pages.page_type('https://a.example/products/x', None, words), "
+            "pages.page_type('https://a.example/tours/x', None, words), "
+            "pages.page_type('https://a.example/x', 'forum', words)]))")
     env = {**os.environ, "GEO_CONFIG_DIR": str(tmp_path / "config"), "GEO_DATA_DIR": str(tmp_path / "data"),
            "DATABASE_URL": "", "PYTHONPATH": str(ROOT / "src")}
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
@@ -265,7 +208,7 @@ def test_the_core_alone_declares_only_the_roles_and_works(tmp_path):
     assert (product[0], tour[0], thread[0]) == ("product", "unknown", "thread")
 
 
-# A type or a word of one industry in the code: declare it in an instance's settings.yaml instead. The two readers of
+# A type or a word of one industry in the code: declare it in an instance's tracking.yaml instead. The two readers of
 # provider replies are left out: `hotels` and the like are names of the providers' fields.
 INDUSTRY = re.compile(r"travel|touris|\btours?\b|tour_|hotel|lodging|(?<!round )(?<!round-)\btrips?\b|\bspas?\b|"
                       r"\btickets?\b|booking|resort|museum|airline|local_guide|retailer|skincare|cosmetic|restaurant|\bbeauty\b", re.I)

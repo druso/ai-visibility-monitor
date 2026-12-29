@@ -56,8 +56,8 @@ text (with full-text search), the **sources** of each answer, for Google searche
 with its own id, so analyses can point at them, and never changes. After a parser fix the stored replies can be read
 again, on request: each gives a new answer, which counts from then on, and the earlier one stays. Then `analysis/` runs
 the **light analysis** (`analysis/light.py`, no LLM): the **brand mentions** in order of appearance (your own brands and
-your competitors, as name patterns in the `brands` table, which `brands.json` only seeds), each source's domain type and
-owner (yours, a competitor's, a third party's; from the `domain_labels` table, seeded from `domain_types.csv`, plus
+your competitors, as name patterns in the `brands` table), each source's domain type and
+owner (yours, a competitor's, a third party's; from the `domain_labels` table, plus
 rules), each page's type (home, product, listing, article, …), and a few counts per answer and page (words, question
 headings, pages cited, page age). A page that is fetched gets its own then. Each record keeps the light analysis it got:
 after adding a brand or labelling a domain, new answers are read with the change and past ones stay as they are, unless
@@ -118,7 +118,7 @@ engine was in only some of the two windows' collections, a line on the Overview 
 a change can come from our own set-up. It hides and corrects nothing. The sidebar picks the
 provider (one at a time: providers are never mixed in a figure), engines, prompt groups and window, and sets the
 **perspective**: your own brands as one, or one of them; it opens on the instance's default perspective
-(`settings.yaml`, `perspective`; our brands as one when unset: [configuration.md](configuration.md), "The default perspective"), and
+(our brands as one when unset: [configuration.md](configuration.md#default-perspective)), and
 the MCP server uses the same default. Under one brand's perspective "us" is that brand, in every figure and on every
 page (Sources, SEO, Actions and the details of a page or an answer included): its own visibility and first mention;
 share of voice against the competitors only (your other brands get none); its own branded prompts (those naming it, so
@@ -149,8 +149,8 @@ subdomains apart; a page counts once, under its main address, when several addre
   item) and **Configuration**: brands (new or changed patterns are tested on the latest 500 answers and 500 page texts
   before saving, showing every text that gains or loses a match), brand candidates (brands the main LLM analysis found
   that no tracked brand matches, with a button to add one), prompts, analyses (and which one is the main analysis),
-  domain labels, action settings, the collection schedule (Configuration › Schedule), annotations, downloads of the seed
-  files and the change log. Editing needs a name and `admin_password`.
+  domain labels, site types and page-type words, action settings, the collection schedule, annotations, the files
+  (downloads, and where they and the database differ) and the change log. Editing needs a name and `admin_password`.
 - **About:** **Methodology**, every definition (the same texts as the tooltips). The metric definitions live in one
   place, `src/figures/definitions.py`, which feeds both: read them on the Methodology page.
 

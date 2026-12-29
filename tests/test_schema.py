@@ -100,12 +100,12 @@ def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", s) for s in (LITE, PG))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (12, "ae17d02dc314")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (13, "69502d800863")
 
 
-def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():
+def test_a_copy_takes_every_table_but_the_private_ones():
     assert not set(db.TABLES) & set(db.PRIVATE)
-    assert {*db.TABLES, *db.PRIVATE} == set(parse(LITE)[0]) - {"schema_version", "domain_types"}
+    assert {*db.TABLES, *db.PRIVATE} == set(parse(LITE)[0]) - {"schema_version"}
 
 
 def test_changed_account_tables_have_a_new_version():
@@ -139,7 +139,7 @@ def test_the_schema_can_be_applied_again(con):
     db.ensure_schema(con, "test")
     assert db.schema_version(con) == db.SCHEMA_VERSION
     assert {r["type"]: {"group": r["type_group"], "role": r["role"]}
-            for r in con.execute("SELECT * FROM domain_types")} == config.DOMAIN_TYPES
+            for r in con.execute("SELECT * FROM domain_types")} == config.ROLE_TYPES
     con.execute("SELECT domain_role, owner FROM source_details").fetchall()
     assert con.execute("SELECT COUNT(*) FROM prompts").fetchone()[0] == prompts > 0
 

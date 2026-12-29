@@ -12,10 +12,10 @@ import pytest
 
 import config
 import instance
+import worlds
 from conftest import DATABASES, database
 from storage import config_tables as ct
 from storage import db
-from tasks import analyse
 
 SCRIPT = Path(__file__).parent.parent / "src" / "check_config.py"
 ED = "Tester"
@@ -104,8 +104,12 @@ PROBLEMS = [
     # settings.yaml (tests/test_configuration.py has every rule)
     (put("settings.yaml", "locations: ["), "settings.yaml: "),
     (add("settings.yaml", "engines: [gemni]"), "settings.yaml: unknown engine 'gemni' (known: "),
-    (add("settings.yaml", "perspective: Rosewood Gardens"), "settings.yaml: perspective: 'Rosewood Gardens' is a "),
-    (add("settings.yaml", "perspective: Nobody"), "settings.yaml: perspective: 'Nobody' is no brand"),
+    # tracking.yaml (tests/test_config_files.py has every rule)
+    (put("tracking.yaml", "schedule: ["), "tracking.yaml: can't be read"),
+    (add("tracking.yaml", "engines: [chatgpt]"), "tracking.yaml: unknown setting 'engines' (known: schedule, "),
+    (add("tracking.yaml", "perspective: Rosewood Gardens"), "tracking.yaml: perspective: 'Rosewood Gardens' is a "),
+    (add("tracking.yaml", "perspective: Nobody"), "tracking.yaml: perspective: 'Nobody' is no tracked brand"),
+    (add("tracking.yaml", "main_analysis: gone"), "tracking.yaml: main_analysis: there is no analysis 'gone'"),
     # an analysis folder
     (put(f"{HALL}/report.yaml", ""), f"{HALL}/report.yaml: "),
     (swap(f"{HALL}/report.yaml", "field: sentiment", "field: mood"), "'mood'"),
@@ -134,7 +138,6 @@ PROBLEMS = [
     (add(f"{HALL}/analysis.yaml", "stopper: 2026-13-45"), f"{HALL}/analysis.yaml: "),
     (swap(f"{HALL}/analysis.yaml", "description: ", "description: 2026-01-01 #"), "`description` must be a text"),
     (add(f"{HALL}/analysis.yaml", "on: 1\nfoo: 2"), "unknown keys [True, 'foo']"),
-    (lambda folder: (folder / HALL / "views.sql").write_bytes(b"\xff"), f"{HALL}/views.sql: "),
     (lambda folder: (folder / HALL).chmod(0), f"{HALL}: can't be read"),
     (lambda folder: (folder / "analyses").chmod(0), "analyses: can't be read"),
     # its eval
@@ -156,6 +159,7 @@ def test_one_fault_is_one_problem(folder, spoil, message):
     (add(f"{HALL}/report.yaml", "future: {field: x}"), f"{HALL}/report.yaml: unknown section 'future', ignored"),
     (put("prompt.csv", ""), "prompt.csv: not a name the core reads, ignored"),
     (put(f"{HALL}/reports.yaml", ""), f"{HALL}/reports.yaml: not a name the core reads, ignored"),
+    (put(f"{HALL}/views.sql", ""), f"{HALL}/views.sql: not a name the core reads, ignored"),
     (swap(CASES, "absent: [booking]", "absent: [bookings]"), f"{CASES}: case "),
 ])
 def test_what_the_core_ignores_is_a_warning(folder, change, message):
@@ -164,19 +168,15 @@ def test_what_the_core_ignores_is_a_warning(folder, change, message):
     assert not problems and len(warnings) == 1 and message in warnings[0], warnings
 
 
-NOT_LOADED = [   # valid, yet the tick can't load the analysis, and says so: what the check can't know
-    drop("brands.json"),                                              # a brand its trigger names isn't tracked yet
-    put(f"{HALL}/views.sql", "CREATE VIEW broken AS SELECT FROM;"),   # its SQL isn't run
-]
+NOT_LOADED = drop("brands.json")   # valid, yet the start leaves the analysis: the brand its trigger names isn't tracked
 VALID = [   # odd, and fine
-    *NOT_LOADED, drop("domain_types.csv"), drop("prompts.csv"), drop(f"{HALL}/report.yaml"),
+    NOT_LOADED, drop("domain_types.csv"), drop("prompts.csv"), drop(f"{HALL}/report.yaml"),
     add(f"{HALL}/report.yaml", "future: {since: '2026-01-01', on_top: [1, 2.5, null, yes]}"),
     swap(f"{HALL}/report.yaml", "weak: [passing]", "weak: []"),
     swap(f"{HALL}/report.yaml", "missed_brands_field: missed_brands", ""),
     swap(f"{HALL}/report.yaml", "  quote: quote\n", ""),
     put(f"{HALL}/explain.yaml", "prominence: {values: {'yes': good, 'no': bad, unclear: u}}"),
-    put(f"{HALL}/views.sql", "CREATE VIEW hall_wide AS SELECT id FROM outputs"),
-    put(f"{HALL}/views.sql", "-- none yet"),
+    add("tracking.yaml", "perspective: null"),
     add("prompts.csv", "1000000000,A,G,Which garden?,,,,1000"),
     swap(f"{HALL}/analysis.yaml", "description: ", "description: # "),
     swap(f"{HALL}/prompt.md", "a", "a\u2028\U0001f33f"),
@@ -186,46 +186,20 @@ VALID = [   # odd, and fine
 @pytest.mark.parametrize("kind", DATABASES)
 @pytest.mark.parametrize("change", [*VALID, *(spoil for spoil, _ in PROBLEMS)], ids=range(len(VALID) + len(PROBLEMS)))
 def test_a_folder_the_check_calls_valid_is_loaded(folder, tmp_path, monkeypatch, capsys, kind, change):
-    """And one it doesn't is refused in words: neither the seed nor the load raises anything else."""
+    """And one it doesn't is refused in words: the seed raises nothing else."""
     change(folder)
     problems, _ = instance.check(folder)
     assert not (change in VALID and problems), problems
-    for name in ("BRANDS_FILE", "PROMPTS_FILE", "DOMAIN_TYPES_FILE", "ANALYSES_DIR"):
-        monkeypatch.setattr(config, name, folder / getattr(config, name).name)
-    monkeypatch.setattr(analyse.sync_definitions, "__defaults__", (config.ANALYSES_DIR,))
+    worlds.configure(monkeypatch, folder)
     with database(kind, tmp_path / "t.db") as con:
         try:
             db.seed(con)
         except ct.ConfigError:
             assert problems
-        analyse.load_definitions(con)
         loaded = con.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]
     said = capsys.readouterr().out
     if not problems:
-        assert "Not loaded" not in said
-        assert (loaded == 0) == ("Bad analysis" in said) == (change in NOT_LOADED), said
-
-
-@pytest.mark.parametrize("kind", DATABASES)
-def test_a_load_that_fails_half_way_writes_nothing(folder, tmp_path, monkeypatch, capsys, kind):
-    """The first folder is good and new, the second's views.sql fails at its second statement."""
-    with database(kind, tmp_path / "t.db") as con:
-        db.seed(con)
-        analyse.sync_definitions(con, folder / "analyses")
-        before = [tuple(r) for r in con.execute("SELECT name, version, current_since FROM analyses")]
-        edit(folder, f"{HALL}/prompt.md", "a", "aa")
-        shutil.copytree(folder / HALL, folder / "analyses" / "zz_later")
-        views = "analyses/zz_later/views.sql"
-        put(views, "CREATE VIEW half AS SELECT 1 AS x; CREATE VIEW broken AS SELECT FROM;")(folder)
-        monkeypatch.setattr(analyse.sync_definitions, "__defaults__", (folder / "analyses",))
-        analyse.load_definitions(con)
-        assert "Bad analysis" in capsys.readouterr().out
-        assert [tuple(r) for r in con.execute("SELECT name, version, current_since FROM analyses")] == before
-        con.execute("CREATE VIEW half AS SELECT 2 AS x")   # it isn't there
-        put(views, "CREATE VIEW later AS SELECT ';' AS x; CREATE VIEW again AS SELECT 1 AS x")(folder)
-        analyse.load_definitions(con)
-        assert con.execute("SELECT COUNT(*) FROM current_analyses").fetchone()[0] == 2
-        assert con.execute("SELECT x FROM later").fetchone()[0] == ";" and con.execute("SELECT x FROM again").fetchone()
+        assert (loaded == 0) == ("Not loaded" in said) == (change is NOT_LOADED), said
 
 
 def test_without_brands_the_names_are_not_checked(folder):
@@ -236,9 +210,9 @@ def test_without_brands_the_names_are_not_checked(folder):
 
 def test_what_depends_on_an_unreadable_file_is_not_checked(folder):
     put("brands.json", "{")(folder)
-    put("settings.yaml", "domain_types: [dealer]\nperspective: Nobody\n")(folder)
+    put("tracking.yaml", "domain_types: [dealer]\nperspective: Nobody\n")(folder)
     problems, _ = instance.check(folder)
-    assert [p.partition(":")[0] for p in problems] == ["settings.yaml", "brands.json"], problems
+    assert [p.partition(":")[0] for p in problems] == ["brands.json", "tracking.yaml"], problems
 
 
 def test_the_check_leaves_the_settings_as_they_were(folder):

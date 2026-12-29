@@ -29,6 +29,8 @@ class Setup:
     kinds: dict               # {brand id: kind}
     ids: dict                 # {brand name: id}
     labels: dict              # {domain: (type, brand name or None)}
+    roles: dict               # {site type: role or None}
+    words: dict               # config_tables.page_words()
     sites: dict = field(default_factory=dict)       # {domain: site()}
     contents: dict = field(default_factory=dict)    # {page text id: what pages.page_type() reads of it}
     texts_read: int = 0       # page texts analysed in this pass
@@ -38,19 +40,19 @@ class Setup:
         if domain not in self.sites:
             type_, brand, _ = domains.classify(domain, self.labels, self.ids)
             brand_id = self.ids.get(brand)
-            self.sites[domain] = (type_, config.role(type_), brand_id, self.kinds.get(brand_id))
+            self.sites[domain] = (type_, self.roles.get(type_), brand_id, self.kinds.get(brand_id))
         return self.sites[domain]
 
 
 def load(con):
     """The Setup of today's rules and configuration."""
-    brands, labels = config_tables.light_tables(con)
-    settings = config_tables.light_settings(brands, labels)
+    brands, labels, roles, words = config_tables.light_tables(con)
+    settings = config_tables.light_settings(brands, labels, roles, words)
     names = {id_: name for id_, name, _, _ in brands}
     return Setup(light_rules.version(settings), light_rules.rules(), settings,
                  compiled((id_, name, patterns) for id_, name, _, patterns in brands),
                  {id_: kind for id_, _, kind, _ in brands}, {name: id_ for id_, name in names.items()},
-                 {domain: (type_, names.get(brand_id)) for domain, type_, brand_id in labels})
+                 {domain: (type_, names.get(brand_id)) for domain, type_, brand_id in labels}, roles, words)
 
 
 def version(con):
@@ -97,7 +99,7 @@ def texts(con, text_ids, setup, request=None):
         setup.texts_read += len(ids)
 
 
-def _load_contents(con, text_ids, setup):
+def load_contents(con, text_ids, setup):
     """setup.contents of these texts."""
     for ids in _batches(set(text_ids) - setup.contents.keys()):
         for v in con.execute(f"SELECT id, title, meta_types, published, text_md FROM page_texts WHERE id IN ({_in(ids)})",
@@ -261,12 +263,12 @@ def _citations(con, column, ids, setup, new=False, request=None, wait=True):
         f"SELECT text_id, light_version FROM text_light WHERE text_id IN ({_in(text_ids)})", text_ids)}
     texts(con, [t for t in text_ids if t not in made
                 or (request is not None or t in cited) and made[t] != setup.version], setup, request)
-    _load_contents(con, text_ids, setup)
+    load_contents(con, text_ids, setup)
     out = []
     for r in rows:
         content = setup.contents.get(read_with[r["id"]])
         out.append((r["id"], setup.version, read_with[r["id"]],
-                    pages.page_type(r["url"], setup.site(r["domain"])[0], content)[0],
+                    pages.page_type(r["url"], setup.site(r["domain"])[1], setup.words, content)[0],
                     _days(r["collected_on"], content and content["published"])))
     _upsert(con, "source_light", "source_id", ("light_version", "text_id", "page_type", "age_days"), out)
     took = defaultdict(dict)   # {the request they are for, or None: {citation: its text}}

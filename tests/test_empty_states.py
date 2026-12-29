@@ -12,7 +12,6 @@ from mcp.client.client import Client
 from figures import basis, metrics, windows
 from mcpserver import server
 from storage import db
-from tasks import analyse
 
 END = "2026-11-08"
 VIEWS = ["home", "overview", "compare", "explorer", "sources", "seo", "perception", "actions", "prompts", "examples",
@@ -27,8 +26,9 @@ def path(tmp_path_factory, request):
     p = tmp_path_factory.mktemp("empty") / "empty.db"
     con = db.connect(p)
     db.seed(con)
-    if request.param == "analysis":
-        analyse.sync_definitions(con)
+    if request.param == "no analysis":
+        for table in ("analyses", "eval_cases"):
+            con.execute(f"DELETE FROM {table}")
     run = builders.collection(con)
     for (number,) in con.execute("SELECT number FROM prompts").fetchall():
         builders.reply(con, run, number, status="failed", attempts=5)

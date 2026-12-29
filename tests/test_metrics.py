@@ -8,6 +8,7 @@ import metrics_db
 from storage import db, false_matches
 from conftest import DATABASES, database
 import pytest
+import worlds
 
 from figures import basis, definitions, metrics, stats, windows
 
@@ -186,8 +187,8 @@ def test_fields_follow_the_schema_shape():
 
 
 def definitions_root():
-    from llm import definitions as d
-    return d.ROOT
+    import config
+    return config.ANALYSES_DIR
 
 
 def test_distribution_counts_ok_results_only(con):
@@ -319,15 +320,14 @@ def test_a_brands_perspective(con):
 
 
 def test_the_perspective_selector_opens_on_the_default(con, monkeypatch):
-    import config
     options, default = basis.perspective_options(con)
     assert default is None and options[:3] == [None, "Orchard Hall", "Ember Restaurant"]   # own first, then by name
-    monkeypatch.setattr(config, "PERSPECTIVE", "River Cabins")
+    worlds.opens_on(monkeypatch, "River Cabins")
     options, default = basis.perspective_options(con)
     assert default == "River Cabins" and options[:3] == ["River Cabins", None, "Orchard Hall"]
     assert len(options) == len(set(options)) == 9
-    monkeypatch.setattr(config, "PERSPECTIVE", "Rosewood Gardens")
-    with pytest.raises(ValueError, match="settings.yaml"):
+    worlds.opens_on(monkeypatch, "Rosewood Gardens")
+    with pytest.raises(ValueError, match="the default perspective 'Rosewood Gardens' is a competitor"):
         basis.perspective_options(con)
 
 

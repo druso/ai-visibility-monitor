@@ -16,7 +16,8 @@ from conftest import external
 from analysis import light
 from collection import reading
 from common import urls
-from storage import config_tables, marks
+from llm import definitions
+from storage import config_files, config_tables, marks
 
 DATE = "2026-11-02"      # a Monday: the collection's day, when a test names none
 FETCHED = "2026-11-03"
@@ -25,6 +26,21 @@ FETCHED = "2026-11-03"
 def _insert(con, table, row):
     return con.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))}) RETURNING id",
                        list(row.values())).fetchone()[0]
+
+
+def setting(con, key, value):
+    """A stored setting, unchecked and not logged."""
+    con.execute("DELETE FROM settings WHERE key = ?", (key,))
+    con.execute("INSERT INTO settings (key, value) VALUES (?,?)", (key, json.dumps(value)))
+
+
+def load_analyses(con, root):
+    """Make the analyses of this folder the current versions, not logged."""
+    for name in config_files.analysis_folders(root):
+        d = definitions.load(root / name)
+        con.execute("DELETE FROM analyses WHERE name = ? AND version = ?", (name, d["version"]))
+        config_tables.add_version(con, name, d["version"], d["config"], d["prompt"], d["schema"])
+    con.commit()
 
 
 def collection(con, date=DATE, **more):

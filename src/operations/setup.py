@@ -1,14 +1,16 @@
 """Reads behind the Configuration page: the tables as they are, a brand's patterns tested on stored answers and pages
 before saving, brand candidates from the LLM analyses, the most used unlabelled domains, the change log. Writes go
 through storage/config_tables.py. No Streamlit."""
+import dataclasses
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import pandas as pd
 import yaml
 
 import config
+from analysis import light, pages
 from common import brands as cb
 from common import light_rules, urls
 from figures import frame
@@ -118,6 +120,44 @@ def earlier_settings(con, date_from=None):
     return redo_requests.light_preview(con, redo_requests.scope(date_from), today)
 
 
+def read_otherwise(con, roles, words):
+    """The stored listings (each source of an answer) that would be read otherwise with these roles of the site types,
+    {type: role}, and these page words than with today's: {'listings', 'pages', 'answers', 'changes': the kinds of
+    change with their listings, most first}. A listing reads otherwise when its page's type or its site's role does."""
+    setup = light.load(con)
+    draft = dataclasses.replace(setup, roles=roles, words=words, sites={})
+    rows = con.execute(
+        "SELECT s.answer_id, t.id AS page_id, t.url, t.domain, l.text_id, v.title, v.meta_types, v.published, "
+        "x.words FROM current_answers a JOIN sources s ON s.answer_id = a.answer_id "
+        "JOIN source_light l ON l.source_id = s.id JOIN pages p ON p.id = s.page_id "
+        "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) LEFT JOIN page_texts v ON v.id = l.text_id "
+        "LEFT JOIN text_light x ON x.text_id = l.text_id").fetchall()
+
+    def content(r):
+        return r["text_id"] and {"title": r["title"], "meta_types": json.loads(r["meta_types"] or "[]"),
+                                 "published": r["published"], "words": r["words"], "heading_brands": 0}
+
+    def said(by, r, content_):
+        role = by.site(r["domain"])[1]
+        return pages.page_type(r["url"], role, by.words, content_)[0], role
+    # How many brands a page's headings name takes its whole text: read only for one whose type hangs on it.
+    unsure, first = {}, {}
+    for r in rows:
+        if (k := (r["page_id"], r["text_id"])) not in first:
+            first[k] = before, after = said(setup, r, content(r)), said(draft, r, content(r))
+            if r["text_id"] and before != after:
+                unsure[k] = r
+    light.load_contents(con, [r["text_id"] for r in unsure.values()], setup)
+    for k, r in unsure.items():
+        first[k] = said(setup, r, setup.contents[r["text_id"]]), said(draft, r, setup.contents[r["text_id"]])
+    hit = [(r, *first[r["page_id"], r["text_id"]]) for r in rows]
+    hit = [(r, before, after) for r, before, after in hit if before != after]
+    kinds = Counter(f"{a[0]} → {b[0]}" if a[0] != b[0] else f"role {a[1] or 'none'} → {b[1] or 'none'}"
+                    for _, a, b in hit)
+    return {"listings": len(hit), "pages": len({r["page_id"] for r, *_ in hit}),
+            "answers": len({r["answer_id"] for r, *_ in hit}), "changes": kinds.most_common()}
+
+
 def versions(con, name):
     """The versions of an analysis, the one made current last first: [(version, the day it became current)]."""
     return [(r[0], r[1][:10]) for r in con.execute("SELECT version, current_since FROM analyses WHERE name = ? "
@@ -136,6 +176,11 @@ def labels(con):
                       " ON a.answer_id = s.answer_id JOIN pages p ON p.id = s.page_id "
                       " WHERE s.role = 'cited' AND p.domain = l.domain) AS answers "
                       "FROM domain_labels l LEFT JOIN brands b ON b.id = l.brand_id ORDER BY answers DESC, l.domain")
+
+
+def labels_by_type(con):
+    """{site type: the domain labels that have it}."""
+    return dict(con.execute("SELECT type, COUNT(*) FROM domain_labels GROUP BY type").fetchall())
 
 
 def unlabelled(con, limit=50):

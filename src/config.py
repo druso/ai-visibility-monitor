@@ -1,6 +1,7 @@
-"""Settings we choose (facts about each service live in its connector, src/connectors/). Brands, prompts and domain
-labels live in the database (storage/config_tables.py): the files of the configuration folder only seed empty tables.
-An instance overrides the settings below in its configuration folder's settings.yaml (docs/configuration.md)."""
+"""The settings of a deployment (facts about each service live in its connector, src/connectors/), which an instance
+overrides in its configuration folder's settings.yaml. What editors change lives in the database
+(storage/config_tables.py); the folder's other files are read into it once and by an import
+(storage/config_files.py). docs/configuration.md."""
 
 import os
 import re
@@ -39,12 +40,13 @@ def locate(environ, root):
 
 
 # CONFIG_DIR: the instance's configuration folder, what it tracks and how (docs/configuration.md). Every file in it is
-# optional: without seeds the tables start empty and are filled in the dashboard's Configuration page.
+# optional: without them the tables start empty and are filled in the dashboard's Configuration page.
 # DATA_DIR (git-ignored): database, logs. ENV_FILES: the .env files secret() reads, in order.
 CONFIG_DIR, INSTANCE_DIR, DATA_DIR, DB_PATH, ENV_FILES = locate(os.environ, ROOT)
-PROMPTS_FILE = CONFIG_DIR / "prompts.csv"              # seed of prompts
-DOMAIN_TYPES_FILE = CONFIG_DIR / "domain_types.csv"    # seed of domain_labels: domain types and owners
-BRANDS_FILE = CONFIG_DIR / "brands.json"               # seed of brands
+PROMPTS_FILE = CONFIG_DIR / "prompts.csv"
+DOMAIN_TYPES_FILE = CONFIG_DIR / "domain_types.csv"    # the domain labels: types and owners
+BRANDS_FILE = CONFIG_DIR / "brands.json"
+TRACKING_FILE = CONFIG_DIR / "tracking.yaml"           # schedule, default perspective, site types, page words, …
 ANALYSES_DIR = CONFIG_DIR / "analyses"                 # the LLM analyses, one folder each (docs/llm_analysis.md)
 SETTINGS_FILE = CONFIG_DIR / "settings.yaml"           # overrides of the settings in this file
 
@@ -120,11 +122,6 @@ REPLY_WAIT_S = 24 * 3600        # so does one the provider hasn't given by then,
 
 ENGINES = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode"]   # Perplexity isn't collected: docs/providers.md
 
-# The perspective the dashboard and the MCP server open on: one of our brands' names (kind own or own_property), or
-# None = our brands as one. Readers can still switch. Checked when read (config_tables.default_perspective()): a name
-# that isn't one of our brands stops the dashboard's pages and the MCP tools. docs/configuration.md, "settings.yaml".
-PERSPECTIVE = None
-
 # Scraping providers that collect the answers. Collection (collect.py, the tick) runs every provider here whose key is
 # set, each its own collection, so the dashboard can switch between them. What they spend is recorded, never
 # limited: a used-up account waits for a new key (storage/alerts.py). Endpoints and datasets: connectors/<provider>.py.
@@ -140,26 +137,15 @@ PROVIDER_PRICES = {
     "brightdata": {"chatgpt": 1, "gemini": 1, "google_ai_overview": 1, "google_ai_mode": 1},   # per record
 }
 
-# ---- What the instance declares: its site types and its industry's words ------------------------------------------
-# The core has no list of categories. A site's type (domain_labels.type) is one the instance declares in settings.yaml,
-# `domain_types`: {type: {"group": the group the figures show it under, "role": optional}}. The code asks only for a
-# type's role, and there is one per behaviour that needs it:
-#   official      the business's own site: with a brand of ours it is "ours", with a competitor's "competitor"
-#   reseller      sells a tracked brand (its brand column): not a page to get onto; the action "Reseller cited"
-#   forum         its pages are threads
-#   social        its pages are posts and videos
-#   institution   given to government and education suffixes; not a page a brand gets onto
-#   unclassified  no label and no rule: the labelling worklist
-# Each role is also a type, of the same name, that is always there: the rules of analysis/domains.py assign some of
-# them, and an instance that declares nothing has these. docs/configuration.md, "Site types".
+# ---- Site types and page words ---------------------------------------------------------------------------------------
+# An instance's own are in the database; these are what the core fixes. common/site_types.py says what each role does.
 UNCLASSIFIED = "unclassified"
 ROLES = ("official", "reseller", "forum", "social", "institution", UNCLASSIFIED)
 OTHER_GROUP = "other"         # the group of what has no declared type
-ROLE_TYPES = {r: {"group": OTHER_GROUP if r == UNCLASSIFIED else r, "role": r} for r in ROLES}
-DOMAIN_TYPES = ROLE_TYPES
+ROLE_TYPES = {r: {"group": OTHER_GROUP if r == UNCLASSIFIED else r, "role": r} for r in ROLES}   # always there
 
 # Words of the instance's industry, added to the page-type rules true of any site (analysis/pages.py). Plain words, not
-# patterns. docs/configuration.md, "Page-type words".
+# patterns: these are the lists an instance fills. docs/configuration.md, "Page-type words".
 PAGE_WORDS = {
     "product_paths": [],      # a path segment that is one, or starts with it and "-", makes a page a product page
     "product_schemas": [],    # schema.org types of what the industry sells, next to Product and Offer
@@ -168,31 +154,13 @@ PAGE_WORDS = {
 }
 
 
-def role(type_):
-    """The role of a domain type, or None: a type without one, one that isn't declared, no type."""
-    return DOMAIN_TYPES.get(type_, {}).get("role")
-
-
-def types_with(*roles):
-    """The domain types that have one of these roles."""
-    return [t for t, d in DOMAIN_TYPES.items() if d["role"] in roles]
-
-
-def type_groups():
-    """The groups the figures split third-party sites into, in the order the types are declared, `other` last. Not
-    those of official and reseller sites, which are shown by owner."""
-    by_owner = types_with("official", "reseller")
-    groups = dict.fromkeys(d["group"] for t, d in DOMAIN_TYPES.items() if t not in by_owner)
-    return [g for g in groups if g != OTHER_GROUP] + [OTHER_GROUP]
-
-
 # ---- Tick (src/tick.py, a cron service every 15 minutes) ---------------------------------------------------------------
 # The on/off switch is in the database (setting `scheduler`, storage/config_tables.py), started and paused from the
 # dashboard's Pipeline page. Off (the seed), a tick records its heartbeat and brings what a code change moved up to date
 # (page keys, costs), nothing else: no collection, no queue work, no API spend. `tick.py --force` ignores it.
 
-# When a tick opens a collection (storage/schedule.py; docs/deployment.md, "The tick"). The app's setting `schedule`
-# (Configuration › Schedule) wins over it. What failed is sent again by the next tick, up to MAX_ATTEMPTS.
+# When a tick opens a collection, until the database has a schedule (setting `schedule`: storage/schedule.py;
+# docs/deployment.md, "The tick"). What failed is sent again by the next tick, up to MAX_ATTEMPTS.
 SCHEDULE = {
     "every": "7 days",   # "<n> hours" or "<n> days" (interval()), at least 1 hour
     "start": None,       # the time the intervals count from (moment()); None: the first collection opens at once, and
@@ -378,9 +346,9 @@ def llm_cost(model, input_tokens, output_tokens):
 # Each top-level key replaces or merges into the setting of the same name in capitals: a mapping merges key by key
 # (a nested mapping too), anything else replaces. A name the code doesn't have, or a value of another kind than the
 # core's own, stops the start, so a typo can't be ignored silently. docs/configuration.md, "settings.yaml".
-OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PERSPECTIVE", "PROVIDER_PRICES",
-               "SCHEDULE", "TICK", "TASKS", "SCRAPER", "REDIRECTS", "LLM_MODELS", "LLM_BATCH", "LLM_SYNC",
-               "LLM_PRICES", "LLM_MONTHLY_LIMIT_USD", "DOMAIN_TYPES", "PAGE_WORDS"]
+OVERRIDABLE = ["LOCATIONS", "SAMPLES_PER_PROMPT", "MAX_ATTEMPTS", "ENGINES", "PROVIDER_PRICES", "TICK", "TASKS",
+               "SCRAPER", "REDIRECTS", "LLM_MODELS", "LLM_BATCH", "LLM_SYNC", "LLM_PRICES", "LLM_MONTHLY_LIMIT_USD"]
+IN_TRACKING = ("schedule", "perspective", "domain_types", "page_words")   # editors own them: tracking.yaml's
 CORE_SETTINGS = {name: globals()[name] for name in OVERRIDABLE}   # as set above, before any settings.yaml
 
 
@@ -399,8 +367,7 @@ ONE_OR_MORE = {"samples_per_prompt", "max_attempts", "batch_size", "limit", "wor
                "chars_per_token", "enqueued_tokens", "default_enqueued_tokens", "max_bytes"}
 ABOVE_ZERO = {"timeout_s", "oxylabs_timeout_s", "lease_s", "llm_poll_s"}   # seconds that can't be 0, but can be 0.5
 NOT_EMPTY = {"engines", "batch_models", "sync_models", "user_agents"}   # lists the code takes an entry from
-NOT_A_SETTING = {"budget": "use llm_monthly_limit_usd", "routes": "use scraper.proxy",
-                 "collect_every_s": "use schedule.every, a number of hours or days (every: 7 days)"}
+NOT_A_SETTING = {"budget": "use llm_monthly_limit_usd", "routes": "use scraper.proxy"}
 
 
 def interval(value):
@@ -439,12 +406,11 @@ def _check_since(where, value):
     return [] if ok else [f"{where} must be a date in quotes (\"2026-01-15\")"]
 
 
-def _check_with(read, optional=False):
-    """The rule of a value that this function can read; optional: null will do too."""
+def _check_with(read):
+    """The rule of a value that this function can read."""
     def check(where, value):
         try:
-            if not (optional and value is None):
-                read(value)
+            read(value)
         except ValueError as e:
             return [f"{where} {e}"]
         return []
@@ -494,7 +460,6 @@ def _check_refetch_domains(where, value):
 
 # A typo here must not switch robots.txt off or spend money. By the setting's name, wherever it is.
 RULES = {"proxy": _one_of(PROXY), "mode": _one_of(("sync", "batch")), "since": _check_since,
-         "every": _check_with(interval), "start": _check_with(moment, optional=True),
          "site_methods": _check_site_methods, "domain_routes": _check_routes,
          "refetch_days": _check_with(refetch_after), "refetch_domains": _check_refetch_domains}
 
@@ -557,11 +522,6 @@ def _check_engines(value):
         if e not in CORE_SETTINGS["ENGINES"]]
 
 
-def _check_perspective(value):   # whose brand it is: instance.check() and config_tables.default_perspective()
-    ok = value is None or isinstance(value, str) and value.strip()
-    return [] if ok else ["perspective must be one of our brands' names, or null"]
-
-
 def _check_limit(value):
     ok = value is None or _amount(value)
     return [] if ok else ["llm_monthly_limit_usd must be an amount in USD, or null for no limit"]
@@ -596,77 +556,8 @@ def _check_tasks(value):
                         {t: {**TASK_DEFAULTS, **rules} for t, rules in CORE_SETTINGS["TASKS"].items()})
 
 
-# Names the figures give to sites shown by owner (and the dashboard's label of the last one): a group of the same name
-# would be added to them.
-OWNER_GROUPS = ("ours", "competitor", "third_party", "untracked brand site", "our_other_brands", "our other brands")
-TYPE_NAME = re.compile(r"[a-z][a-z0-9_]*")
-WORDS = {   # what an entry of each `page_words` list looks like
-    "product_paths": (re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*"), "a word of an address, lower case (garden-tools)"),
-    "product_schemas": (re.compile(r"[A-Z][A-Za-z0-9]*"), "a schema.org type (Book)"),
-    "listing_nouns": (re.compile(r"[^\W\d_]+(?:[ '’-][^\W\d_]+)*"), "a word or two (garden tools)"),
-    "listing_verbs": (re.compile(r"[^\W\d_]+(?:[ '’-][^\W\d_]+)*"), "a word or two (look at)"),
-}
-
-
-def _check_type(name, d):
-    """What is wrong with one declared domain type, or None."""
-    where = f"domain_types.{name}"
-    if not isinstance(name, str) or not TYPE_NAME.fullmatch(name):
-        return f"{where}: a type is a lower-case word (letters, digits, _)"
-    if name == UNCLASSIFIED:
-        return f"{where} is the core's: what has no type yet"
-    if not isinstance(d, dict) or set(d) - {"group", "role"}:
-        return f"{where} must be a mapping of group and, where it has one, role"
-    declared = _declared(name, d)
-    if name in ROLES and declared["role"] != name:
-        return f"{where}: the role of this type is its name"
-    if declared["role"] is not None and declared["role"] not in ROLES[:-1]:   # the last is unclassified
-        return f"{where}.role must be one of {', '.join(ROLES[:-1])}"
-    if not isinstance(declared["group"], str) or not declared["group"]:
-        return f"{where} needs a group, a text"
-    if declared["group"] in OWNER_GROUPS:
-        return f"{where}: {declared['group']!r} is no group: figures use it for sites shown by owner"
-    return None
-
-
-def _declared(name, d):
-    """A declared type's group and role; those of a type named after a role default to its name."""
-    own = name if name in ROLES else None
-    group = d.get("group", own)
-    return {"group": group.strip() if isinstance(group, str) else group, "role": d.get("role", own)}
-
-
-def _check_types(value):
-    if not isinstance(value, dict):
-        return ["domain_types must be a mapping of types"]
-    return [p for name, d in value.items() if (p := _check_type(name, d))]
-
-
-def _domain_types(value):
-    """DOMAIN_TYPES from `domain_types`: the declared types in their order (the figures' order of groups), then the
-    roles' own types that are not among them."""
-    return {**{t: _declared(t, d) for t, d in value.items()}, **{t: d for t, d in ROLE_TYPES.items() if t not in value}}
-
-
-def _check_words(value):
-    if not isinstance(value, dict):
-        return ["page_words must be a mapping"]
-    out = []
-    for name, words in value.items():
-        if name not in WORDS:
-            out.append(f"unknown page_words entry {name!r} (known: {', '.join(WORDS)})")
-        elif not isinstance(words, list):
-            out.append(f"page_words.{name} must be a list")
-        else:   # YAML reads a bare yes, no, on, off as true/false
-            pattern, what = WORDS[name]
-            out += [f"page_words.{name}: {w!r} is not {what}" for w in words
-                    if not isinstance(w, str) or not pattern.fullmatch(w)]
-    return out
-
-
-CHECKS = {"locations": _check_locations, "engines": _check_engines, "perspective": _check_perspective,
-          "llm_monthly_limit_usd": _check_limit, "tasks": _check_tasks, "llm_models": _check_models,
-          "domain_types": _check_types, "page_words": _check_words,
+CHECKS = {"locations": _check_locations, "engines": _check_engines, "llm_monthly_limit_usd": _check_limit,
+          "tasks": _check_tasks, "llm_models": _check_models,
           "provider_prices": lambda v: _check_prices("provider_prices", v),
           "llm_prices": lambda v: _check_prices("llm_prices", v)}   # the others: _check_value()
 
@@ -693,14 +584,17 @@ def apply_settings(path=SETTINGS_FILE, target=None):
     for key, value in data.items():
         key = str(key).lower()
         name = key.upper()
-        if name not in OVERRIDABLE:
+        if key in IN_TRACKING:
+            found = [f"{key} is no setting of the deployment any more: move it, as it is, to {TRACKING_FILE.name}, which "
+                     "is read into the database (docs/configuration.md)"]
+        elif name not in OVERRIDABLE:
             found = [f"unknown setting {key!r} (known: {', '.join(n.lower() for n in OVERRIDABLE)})"]
         else:
             found = CHECKS[key](value) if key in CHECKS else _check_value(key, key, value, CORE_SETTINGS[name])
         if found:
             problems[key] = found
         else:
-            target[name] = _domain_types(value) if name == "DOMAIN_TYPES" else _merge(target[name], value)
+            target[name] = _merge(target[name], value)
     if "llm_models" not in problems:
         families = tuple(target["LLM_MODELS"])
         if unknown := [f"tasks.{task}.{kind}: {m} matches no key of llm_models ({', '.join(families)})"

@@ -9,8 +9,9 @@ from trafilatura.utils import load_html
 
 from analysis import light, pages
 from scraping.extract import meta_types
-from storage import config_tables, db
+from storage import config_files, db
 
+WORDS = config_files.read_tracking_file()["page_words"]
 V = {"title": "", "meta_types": [], "published": None, "words": 100, "heading_brands": 0}
 
 
@@ -20,7 +21,7 @@ def v(**kw):
 
 # ---- Rules, one per rule, then the order ------------------------------------------------------------------------
 
-@pytest.mark.parametrize("url, domain_type, version, expected", [
+@pytest.mark.parametrize("url, role, version, expected", [
     ("https://youtube.com/watch?v=abc", "social", None, ("video", "social:video")),
     ("https://tiktok.com/@valdoria/video/123", "social", None, ("video", "social:video")),
     ("https://instagram.com/p/xyz", "social", None, ("social_post", "social")),
@@ -60,13 +61,13 @@ def v(**kw):
     ("https://a.eu/visit", None, v(title="Our visit", published="2026-05-01", words=299), ("other", "other")),
     ("https://a.eu/faq", None, v(title="Best time to visit Orchard Hall"), ("other", "other")),
 ])
-def test_page_type(url, domain_type, version, expected):
-    assert pages.page_type(url, domain_type, version) == expected
+def test_page_type(url, role, version, expected):
+    assert pages.page_type(url, role, WORDS, version) == expected
 
 
 def test_rule_order_product_path_beats_a_listing_title():
     # A ranking on a tour operator's /tours/ path is a product page: the path rule comes first.
-    assert pages.page_type("https://valdoriabus.example/tours/best-gardens", None, v(title="Top 5 gardens")) == \
+    assert pages.page_type("https://valdoriabus.example/tours/best-gardens", None, WORDS, v(title="Top 5 gardens")) == \
         ("product", "product:path")
 
 
@@ -143,17 +144,17 @@ def test_a_listing_page():
     f = text_facts(md)
     assert f["question_headings"] == 6
     brands = [(i, n, [re.compile(p, re.I) for p in pats])
-              for i, (n, (_, pats)) in enumerate(config_tables.read_brands_file().items())]
+              for i, (n, (_, pats)) in enumerate(config_files.read_brands_file().items())]
     in_headings = [h["brand"] for h in brand_mentions(heading_text(md), brands)]
     assert len(in_headings) == 12 and in_headings[0] == "Oak Pavilion" and in_headings[-1] == "Orchard Hall"   # #12 to #1
-    assert pages.page_type(meta["url"], None, {**meta, "words": f["words"], "heading_brands": len(in_headings)}) == \
+    assert pages.page_type(meta["url"], None, WORDS, {**meta, "words": f["words"], "heading_brands": len(in_headings)}) == \
         ("listing", "listing:title")
-    assert pages.page_type(meta["url"], None, {**meta, "title": "Gardens", "words": f["words"],
-                                               "heading_brands": len(in_headings)}) == ("listing", "listing:brands")
+    assert pages.page_type(meta["url"], None, WORDS, {**meta, "title": "Gardens", "words": f["words"],
+                                                      "heading_brands": len(in_headings)}) == ("listing", "listing:brands")
 
 
 def test_a_product_page():
     from analysis.text import text_facts
     md, meta = stored_page("product_harboursuites")
     assert meta["meta_types"][:2] == ["og:website", "Hotel"]
-    assert pages.page_type(meta["url"], None, {**meta, "words": text_facts(md)["words"]}) == ("product", "product:meta")
+    assert pages.page_type(meta["url"], None, WORDS, {**meta, "words": text_facts(md)["words"]}) == ("product", "product:meta")

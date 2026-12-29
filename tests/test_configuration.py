@@ -9,10 +9,9 @@ from pathlib import Path
 import pytest
 
 import config
-from llm import definitions
+import worlds
 from storage import config_tables as ct
 from storage import db
-from tasks import analyse
 
 SRC = Path(__file__).parent.parent / "src"
 
@@ -83,29 +82,6 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("scraper:\n  refetch_domains: 7\n", "scraper.refetch_domains must map each domain"),
     *[(f"scraper:\n  refetch_domains: {{{d}: 7}}\n", "is not a domain in small letters, without www.") for d in
       ("www.news.example", "News.example", "'https://news.example/'", "news")],
-    ("domain_types: [dealer]\n", "domain_types must be a mapping"),
-    ("domain_types:\n  dealer: commerce\n", "domain_types.dealer must be a mapping of group"),
-    ("domain_types:\n  dealer: {groups: commerce}\n", "domain_types.dealer must be a mapping of group"),
-    ("domain_types:\n  dealer: {role: reseller}\n", "domain_types.dealer needs a group"),
-    ("domain_types:\n  dealer: {group: commerce, role: shop}\n", "domain_types.dealer.role must be one of official"),
-    ("domain_types:\n  dealer: {group: ours}\n", "'ours' is no group"),
-    ("domain_types:\n  dealer: {group: our_other_brands}\n", "'our_other_brands' is no group"),
-    ("domain_types:\n  dealer: {group: our other brands}\n", "'our other brands' is no group"),
-    ("domain_types:\n  Bike Shop: {group: commerce}\n", "a type is a lower-case word"),
-    ("domain_types:\n  forum: {group: talk, role: social}\n", "the role of this type is its name"),
-    ("domain_types:\n  unclassified: {group: rest}\n", "unclassified is the core's"),
-    ("page_words:\n  product_words: [bikes]\n", "unknown page_words entry 'product_words'"),
-    ("page_words:\n  product_paths: bikes\n", "page_words.product_paths must be a list"),
-    ("page_words:\n  product_paths: ['bikes?']\n", "is not a word of an address"),
-    ("page_words:\n  product_schemas: [vehicle]\n", "is not a schema.org type"),
-    ("page_words:\n  listing_nouns: [on]\n", "True is not a word or two"),
-    ("schedule: 7\n", "schedule must be a mapping"),
-    *[(f"schedule:\n  every: {v}\n", "schedule.every must be a whole number of hours or days, at least 1 hour, with its "
-                                      "unit: 6 hours, 7 days") for v in ("30 minutes", 0, 7, "0 days", "weekly", "null")],
-    *[(f"schedule:\n  start: {v}\n", "schedule.start must be a date and time, UTC unless it says otherwise: 2027-01-04T")
-      for v in ("2027-01-04", "monday", 5)],
-    ("schedule:\n  collect_every_s: 604800\n", "schedule.collect_every_s is not a setting: use schedule.every, a number "
-                                               "of hours or days (every: 7 days)"),
     ("scraper:\n  site_methods: {youtube: oxylab}\n", "scraper.site_methods.youtube must be one of oxylabs, off"),
     ("locations: [GB, DE]\n", "locations takes one country: the figures would add up several"),
     ("locations: US\n", "locations"),
@@ -120,7 +96,6 @@ def test_mappings_merge_and_others_replace(tmp_path):
     ("tick:\n  llm_drain_s: -1\n", "tick.llm_drain_s must be a number, 0 or more"),
     ("tasks:\n  analyse_page:\n    priority: 1\n", "unknown tasks.analyse_page entry 'priority'"),
     ("scraper:\n  workers: many\n", "scraper.workers"),
-    ("schedule:\n  weekday: monday\n", "unknown schedule entry 'weekday'"),
     ("scraper:\n  since: last week\n", "scraper.since"),
     ("tasks:\n  analyse_page:\n    mode: slow\n", "tasks.analyse_page.mode"),
     ("tasks:\n  analyse_page:\n    max_attempts: 0\n", "tasks.analyse_page.max_attempts"),
@@ -173,17 +148,6 @@ def test_a_service_stops_at_its_start_naming_every_problem(tmp_path, script):
     assert "unknown setting 'location'" in error and "unknown engine 'gemni'" in error
 
 
-@pytest.mark.parametrize("start", ["2027-01-04T17:45:00+00:00", "2027-01-04 17:45:00", "'2027-01-04 17:45'",
-                                   "2027-01-04T18:45:00+01:00"])
-def test_the_schedule_takes_an_interval_and_a_start(tmp_path, start):
-    target = settings()
-    assert not problems(tmp_path, "schedule:\n  every: 36 hours\n", target)
-    assert target["SCHEDULE"] == {"every": "36 hours", "start": None}
-    assert not problems(tmp_path, f"schedule:\n  start: {start}\n", target)
-    assert config.moment(target["SCHEDULE"]["start"]).isoformat() == "2027-01-04T17:45:00+00:00"
-    assert not problems(tmp_path, "schedule:\n  start: null\n", target)
-
-
 def test_site_methods_merge_site_by_site(tmp_path):
     target = settings()
     assert target["SCRAPER"]["site_methods"] == {"youtube": "oxylabs", "reddit": "off"}
@@ -202,30 +166,22 @@ def test_the_azure_limit_is_an_amount_or_none(tmp_path):
     assert target["LLM_MONTHLY_LIMIT_USD"] is None
 
 
-def test_the_default_perspective_is_a_name_or_null(tmp_path):
-    target = settings()
-    config.apply_settings(write(tmp_path, "perspective: River Cabins\n"), target)
-    assert target["PERSPECTIVE"] == "River Cabins"
-    config.apply_settings(write(tmp_path, "perspective: null\n"), target)
-    assert target["PERSPECTIVE"] is None
-    assert settings()["PERSPECTIVE"] is None                     # unset: our brands as one
-    for text in ("perspective: [River Cabins]\n", "perspective: 3\n", "perspective: ''\n"):
-        assert "perspective must be one of our brands" in problems(tmp_path, text)[0]
+@pytest.mark.parametrize("text", ["schedule: {every: 1 day}", "perspective: River Cabins", "domain_types: {}",
+                                  "page_words: {}"])
+def test_a_setting_that_moved_is_refused_naming_its_new_place(tmp_path, text):
+    [said] = problems(tmp_path, text + "\n")
+    assert said.startswith(text.partition(":")[0]) and "tracking.yaml" in said and "docs/configuration.md" in said
 
 
 def test_an_empty_config_folder_gives_empty_tables(tmp_path, monkeypatch):
     empty = tmp_path / "config"
     empty.mkdir()
-    for name, file in [("BRANDS_FILE", "brands.json"), ("PROMPTS_FILE", "prompts.csv"),
-                       ("DOMAIN_TYPES_FILE", "domain_types.csv")]:
-        monkeypatch.setattr(config, name, empty / file)
-    monkeypatch.setattr(config, "ANALYSES_DIR", empty / "analyses")
+    worlds.configure(monkeypatch, empty)
     con = db.connect(tmp_path / "t.db")
     db.seed(con)
-    assert analyse.sync_definitions(con, config.ANALYSES_DIR) == {}
-    for table in ("brands", "prompts", "domain_labels", "analyses"):
+    for table in ("brands", "prompts", "domain_labels", "analyses", "eval_cases", "annotations"):
         assert con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
     assert ct.setting(con, "scheduler") == {"enabled": False}
     assert ct.setting(con, "main_analysis") is None
-    assert definitions.load_all(empty / "analyses") == {}
+    assert ct.default_perspective(con) is None and set(ct.site_types(con)) == set(config.ROLES)
     con.close()

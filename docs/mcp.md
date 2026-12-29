@@ -107,7 +107,7 @@ pages, and a page keeps its row for every brand. Long texts come only from `get_
 Large results fill Claude's context fast: ask for fewer rows rather than more.
 
 **Errors.** A bad parameter (an unknown metric, brand, engine, analysis, field, page or answer id; a malformed date or
-search query; a default perspective in `settings.yaml` that isn't one of your brands) returns a tool error with a
+search query) returns a tool error with a
 one-line reason, and the allowed values where there is a list; never a traceback. On an instance with no analysis, the
 analysis tools and figures say that no analysis is configured. On a database with no answers yet, every tool answers
 with empty results in its usual shape. Anything else returns "internal error (<type>); the call was logged".

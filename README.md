@@ -62,7 +62,7 @@ from a folder of its own with `config/`, `.env` and `data/`: `GEO_CONFIG_DIR=<in
 dashboard's **Configuration** page, add your brands (your own as kind `own` or `own_property`, then your
 competitors, each with its name patterns), your prompts, your domain labels (which sites are yours), and switch the
 LLM analyses on for the prompts they should read; a new analysis is a folder written from
-[templates/analysis/](templates/analysis/README.md), loaded by the next tick, or at once with
+[templates/analysis/](templates/analysis/README.md), read in by the next tick, or at once with
 `python src/llm_analysis.py --list` (no API calls). Then check the
 **Pipeline** page: Start needs Postgres, the keys, brands and prompts
 ([deployment.md](docs/deployment.md#the-tick)). A complete configuration folder to read as an example is the
@@ -70,9 +70,9 @@ test suite's own, for a fictional estate with gardens: [tests/config/](tests/con
 
 ## Configuration folder
 
-Everything that makes an instance yours (brands, prompts, domain labels, LLM analyses, overrides of the settings)
-lives in one folder apart from the code, `GEO_CONFIG_DIR`: seeds for the empty tables, analysis folders and a
-`settings.yaml`, every file optional. Keep it in its own repository and point `GEO_CONFIG_DIR` at it, or build an
+What an instance tracks (brands, prompts, site types and labels, LLM analyses, the schedule) lives in its database,
+edited on the Configuration page. Files bring it in and take it out: they are in one folder apart from the code,
+`GEO_CONFIG_DIR`, with `settings.yaml`, the overrides of the deployment's settings; every file is optional. Keep it in its own repository and point `GEO_CONFIG_DIR` at it, or build an
 image `FROM` this one that copies it to `/app/config`: [configuration.md](docs/configuration.md).
 
 ## Commands
@@ -83,7 +83,7 @@ image `FROM` this one that copies it to `/app/config`: [configuration.md](docs/c
 .venv/bin/python src/collect.py --dry-run      # what a collection would do and cost; without it, collect now
 .venv/bin/python src/redo.py light --dry-run   # the past read again with today's brands and labels (llm_analysis.md)
 .venv/bin/python src/check_config.py           # is the configuration folder valid? every problem (configuration.md)
-.venv/bin/python src/labels.py --dry-run       # what domain_types.csv would add to the labels (configuration.md)
+.venv/bin/python src/configuration.py compare  # where the files and the database differ; import, export (configuration.md)
 .venv/bin/python src/llm_analysis.py --status  # LLM analyses: queue, tokens, batches (llm_analysis.md)
 .venv/bin/python src/scraper.py --status       # cited pages: fetch progress (development.md, "Page scraper")
 .venv/bin/python src/mcp_server.py --check     # the MCP server's start-up checks (mcp.md)
@@ -109,7 +109,7 @@ tick, spending, deploy checks, logs and backups, with Railway as a worked exampl
 | | |
 |---|---|
 | [overview.md](docs/overview.md) | What it measures, the pipeline step by step, the dashboard |
-| [configuration.md](docs/configuration.md) | The configuration folder: seeds, analyses, `settings.yaml` |
+| [configuration.md](docs/configuration.md) | What an instance tracks: files and database, importing and exporting, `settings.yaml` |
 | [database.md](docs/database.md) | What every object is, tables and columns, light analysis, example queries |
 | [llm_analysis.md](docs/llm_analysis.md) | LLM analyses: definitions, the queue, Azure batches and the sync pool, evaluation |
 | [providers.md](docs/providers.md) | Oxylabs, Bright Data and Azure OpenAI: APIs, payloads, quirks |

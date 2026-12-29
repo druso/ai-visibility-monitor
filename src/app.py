@@ -36,7 +36,7 @@ def require_password():
 
 @st.cache_resource
 def seed_once():
-    """Fill empty configuration tables from the seed files and bring `coverage` up to date with the parsers, once per
+    """Read in what the database lacks of the configuration folder and bring `coverage` up to date with the parsers, once per
     process (a few reads when there is nothing to do), so a fresh database shows its prompts and brands before the
     first tick. Nothing is rebuilt here (start.sh). Raises
     ConfigError when the files of a fresh database have problems: tried again at the next page load."""

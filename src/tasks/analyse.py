@@ -1,8 +1,7 @@
 """Queue tasks `analyse_answer` and `analyse_page`: the LLM analyses (analyses/<name>/, src/llm/) on answers and
 cited pages, one job per mark and version. docs/llm_analysis.md has the whole picture.
 
-- Definitions: sync_definitions() loads analyses/ into the `analyses` table (a folder whose content is not yet a
-  version becomes the current one); the jobs read the table, so a version saved by the app is used too.
+- Definitions: the jobs read the `analyses` table, which the app and an import write (storage/config_files.py).
 - Sweep: the marks that are due (storage/marks.py says which record needs which analysis; view mark_states). A job's key
   is its mark's id, its version the one the mark wants; once the mark is no longer needed, or wants another, the job is
   skipped. Those of new records are worked before those of a request.
@@ -14,53 +13,13 @@ cited pages, one job per mark and version. docs/llm_analysis.md has the whole pi
 import json
 
 from llm import checks, definitions, flatten, templates
-from storage import config_tables, db, false_matches, marks
+from storage import false_matches, marks
 from tasks import llm
 
 LIGHT = {"answer": "answer_light WHERE answer_id", "page": "text_light WHERE text_id"}
 
 
 # ---- Definitions -------------------------------------------------------------------------------------------------
-
-def sync_definitions(con, root=definitions.ROOT):
-    """Load every folder of analyses/ into `analyses`: a new content becomes a new, current version; a content that
-    is already a version (even an older one, or one the app replaced) changes nothing. Creates each folder's
-    views.sql. Returns {name: "new" | "unchanged" | "older" (a known version that isn't the current one)}. Raises
-    DefinitionError on a bad folder, the database's error on a bad views.sql; nothing is loaded then."""
-    out = {}
-    with db.savepoint(con):
-        for name, d in definitions.load_all(root, config_tables.brand_names(con)).items():
-            current = con.execute("SELECT version FROM current_analyses WHERE name = ?", (name,)).fetchone()
-            if current and current[0] == d["version"]:
-                out[name] = "unchanged"
-            elif con.execute("SELECT 1 FROM analyses WHERE name = ? AND version = ?", (name, d["version"])).fetchone():
-                out[name] = "older"
-            else:
-                config_tables.add_version(con, name, d["version"], d["config"], d["prompt"], d["schema"])
-                out[name] = "new"
-            if d["views"]:
-                db.script(con, d["views"])
-    con.commit()
-    return out
-
-
-def load_definitions(con):
-    """Load analyses/<name>/: a folder edited since the last deploy is a new version. Says which analyses in use are not
-    what the folder holds. Queues nothing."""
-    try:
-        loaded = sync_definitions(con)
-    except Exception as e:   # a bad folder, or a views.sql the database refuses: the run has other work
-        con.rollback()
-        what = "" if isinstance(e, definitions.DefinitionError) else f"{type(e).__name__}: "
-        print(f"Bad analysis, definitions not loaded (the previous ones stay in use): {what}{e}")
-        return
-    current = [r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")]
-    con.commit()
-    differ = [f"{n} (its folder holds an earlier version)" for n, state in loaded.items() if state == "older"]
-    differ += [f"{n} (no folder)" for n in current if n not in loaded]
-    if differ:
-        print(f"Analyses in use that differ from the configuration folder: {', '.join(differ)}.")
-
 
 _cache = {}   # (name, version) -> definition: validated once per process
 

@@ -24,10 +24,7 @@ ENGINE_SCALE = alt.Scale(domain=list(ENGINE_COLORS), range=list(ENGINE_COLORS.va
 PALETTE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 OTHER = "#8a8984"
 OWNER_LABELS = {basis.OUR_OTHER_BRANDS: "our other brands"}   # the owners shown under another name than their value
-# A site's owner, then the groups the instance declares, in its order; beyond the palette, and for `other`, grey. Our
-# other brands' sites take a lighter tint of ours, no slot of the palette.
-GROUP_COLORS = {"ours": PALETTE[0], basis.OUR_OTHER_BRANDS: "#a9c9ef", **dict(zip(
-    ["competitor", *(g for g in config.type_groups() if g != config.OTHER_GROUP)], PALETTE[1:]))}
+SISTER = "#a9c9ef"   # our other brands' sites: a lighter tint of ours, no slot of the palette
 
 
 # ---- Cached queries ------------------------------------------------------------------------------------------------
@@ -45,6 +42,13 @@ def _call(module, name, args, kwargs):
 def q(fn, *args, **kwargs):
     """fn(con, *args, **kwargs) on a fresh connection, cached for 10 minutes."""
     return _call(fn.__module__, fn.__name__, args, tuple(sorted(kwargs.items())))
+
+
+def group_colors():
+    """{group: colour}: a site's owner, then the groups the instance declares, in its order; beyond the palette, and for
+    `other`, grey."""
+    groups = [g for g in q(config_tables.site_types).groups() if g != config.OTHER_GROUP]
+    return {"ours": PALETTE[0], basis.OUR_OTHER_BRANDS: SISTER, **dict(zip(["competitor", *groups], PALETTE[1:]))}
 
 
 @st.cache_data(ttl=TTL, show_spinner=False)
@@ -94,7 +98,7 @@ def _brand_slots(con, f):
         out[name] = PALETTE[i]
     for r in rows:
         out.setdefault(r[0], PALETTE[0] if basis.is_ours(f, r[0], r[1]) else
-                       OTHER if r[1] == "competitor" else GROUP_COLORS[basis.OUR_OTHER_BRANDS])
+                       OTHER if r[1] == "competitor" else SISTER)
     return out
 
 
@@ -332,7 +336,7 @@ def q_trend_of(fn, f, **kwargs):
 
 
 def explain(analysis):
-    """The analysis's explanations (setting `explain.<analysis>`, seeded from analyses/<name>/explain.yaml): {field:
+    """The analysis's explanations (setting `explain.<analysis>`): {field:
     {text, values: {value: text}, keys: {key: text}}}; {} when there are none."""
     return q(config_tables.checked_setting, f"explain.{analysis}") or {}
 

@@ -148,7 +148,7 @@ TERMS = {
         "perspective their analysis is about (an analysis of how content presents our main brand: our brands as one, "
         "or that brand): under another brand, its non-branded prompts would include those naming the main brand, "
         "where it is the main recommendation by construction. An instance can set the perspective the dashboard and "
-        "the MCP server open on (settings.yaml, `perspective`); readers can still switch, to our brands as one too."),
+        "the MCP server open on (Configuration › Brands); readers can still switch, to our brands as one too."),
     "us": Definition(
         "Our brands",
         "All brands of kind own or own_property counted as one: an answer naming two of ours counts once.",
@@ -190,8 +190,8 @@ TERMS = {
         "is now."),
     "not_evaluated": Definition(
         "Not yet evaluated",
-        "This LLM field hasn't been checked on the eval cases for the analysis's current version: read with care.",
-        "Each analysis has eval cases (analyses/<name>/eval/: known edge cases with the outcome we expect). "
+        "This LLM field hasn't been checked on the test cases for the analysis's current version: read with care.",
+        "Each analysis has test cases (analyses/<name>/eval/: known edge cases with the outcome we expect). "
         "`llm_analysis.py --eval` scores a prompt on them, and a published run (setting eval.<analysis>) gives each "
         "field its pass rate (Data quality). A new version of the analysis (a prompt change) needs a new run."),
     "provider": Definition(
@@ -219,9 +219,9 @@ TERMS = {
         "The kind of work an action asks for, to route it to the right team."),
     "type_group": Definition(
         "Domain type group",
-        f"The kind of site: {', '.join(config.type_groups())}; official and reseller sites are shown by owner.",
-        "Groups of the domain types (Configuration › Domain labels). Types and groups are declared in settings.yaml, "
-        "`domain_types`."),
+        "The kind of site, in the groups this instance declares; official and reseller sites are shown by owner.",
+        "Groups of the site types that domains are labelled with. The types and their groups are the instance's own "
+        "(Configuration › Site types)."),
 }
 
 RULES = {
