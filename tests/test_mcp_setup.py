@@ -7,10 +7,11 @@ import metrics_db
 import pytest
 import test_ask
 from conftest import DATABASES, database
+from tool_calls import call
 
 import config
 from figures import basis, compare
-from mcpserver import health as health_, reply, setup as setup_
+from mcpserver import setup as setup_
 from mcpserver.reply import Invalid
 from operations import collection, setup
 from storage import config_tables as ct, db, health
@@ -51,13 +52,6 @@ def world(request, tmp_path_factory):
 @pytest.fixture
 def con(world):
     return world[0]
-
-
-def call(con, tool, **given):
-    module = setup_ if hasattr(setup_, tool) else health_
-    text, web = reply.render(getattr(module, tool)(con, **given))
-    assert len(text) <= reply.MAX_CHARS
-    return {**json.loads(text), "web": web}
 
 
 def config_(con, *section, **given):
@@ -109,7 +103,7 @@ def test_what_only_a_deploy_changes_is_shown_without_a_key(con, monkeypatch):
 def test_to_review_gives_the_list_behind_a_line(con):
     out = config_(con, "sites", show="to_review")
     assert out["web"] and "guide.example" in {r["site"] for r in out["rows"]}
-    assert config_(con, "schedule", show="to_review")["web"] is False
+    assert config_(con, "schedule", show="to_review").get("web") is None
 
 
 @pytest.mark.parametrize("given, said", [
@@ -164,7 +158,7 @@ def test_two_versions_are_compared_on_what_both_read(con, world):
     out = call(con, "compare_analyses", first="visits@old", second="visits", end=END)
     assert (out["first"], out["second"], out["read_by_both"], out["prompts"]) == ("visits old", "visits new", 1, "both")
     assert [(r["field"], r["kind"], r["agreement"]) for r in out["rows"]] == [("verdict", "one of a list", 0)]
-    assert "worth" in out["not_compared"] and not out["web"]
+    assert "worth" in out["not_compared"] and "web" not in out
     out = call(con, "compare_analyses", first="visits@old", second="visits", field="verdict", end=END)
     assert [(r["answer_id"], r["first"], r["second"]) for r in out["rows"]] == [(world[1]["a1"], "good", "mixed")]
     assert {r["value"]: (r["first"], r["second"]) for r in out["values"]["rows"]} == {"good": (1, 0), "bad": (0, 0), "mixed": (0, 1)}
@@ -285,7 +279,8 @@ def test_a_wrong_question_about_health_says_what_to_ask(con, given, said):
 # ---- Unusually low, from the first collection on ------------------------------------------------------------------------
 
 @pytest.mark.parametrize("cited, low", [(0, True), (4, True), (5, False), (10, False)])
-def test_a_first_collection_whose_answers_cite_too_little_is_unusually_low(tmp_path, cited, low):
+def test_a_first_collection_whose_answers_cite_too_little_is_unusually_low(tmp_path, monkeypatch, cited, low):
+    monkeypatch.setattr(config, "DATABASE_URL", None)   # the shared Postgres fixture may be open
     c = db.connect(tmp_path / "low.db")
     db.seed(c)
     run, page = builders.collection(c), builders.page(c, "gardens.example/visit")
@@ -302,7 +297,8 @@ def test_a_first_collection_whose_answers_cite_too_little_is_unusually_low(tmp_p
     c.close()
 
 
-def test_every_view_answers_on_an_empty_database(tmp_path):
+def test_every_view_answers_on_an_empty_database(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_URL", None)
     c = db.connect(tmp_path / "empty.db")
     for view in ("status", "failures", "analyses", "costs"):
         call(c, "get_health", view=view)

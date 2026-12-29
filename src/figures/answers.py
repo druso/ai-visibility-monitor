@@ -1,10 +1,11 @@
 """Answers: the prompt × engine grid, one answer with everything about it (the answer inspector), full-text search.
 No Streamlit."""
 import json
+from dataclasses import replace
 
 import pandas as pd
 
-from common.words import parse
+from common.words import BadSearch, parse   # noqa: F401: BadSearch, for the callers of search()
 from figures import basis, frame
 from storage import config_tables, db, marks, schedule
 
@@ -149,6 +150,17 @@ def listed(con, f, words=None, oldest=False):
     ans = ans.sort_values(["due_at", "answer_id"], ascending=oldest, ignore_index=True)
     ans["collected_on"] = ans["due_at"].map(schedule.shown(con))
     return ans[["answer_id", "collected_on", "engine", "prompt_id", "branded", "names_us", *(["snippet"] if words else [])]]
+
+
+def comparing(con, f, brands=None):
+    """The prompts of the window that name both us and a competitor (one of `brands`, if given), so that ask which is
+    better: their ids. No figure of the prompts that don't name us has them."""
+    ids = basis.answers(con, replace(f, branded=1, brands=None, fields=None))[["answer_id", "prompt_id"]]
+    named = frame(con, "SELECT q.answer_id, b.name FROM question_brands q JOIN brands b ON b.id = q.brand_id "
+                       "WHERE q.kind = 'competitor'")
+    if brands:
+        named = named[named["name"].isin(brands)]
+    return sorted(ids.loc[ids["answer_id"].isin(named["answer_id"]), "prompt_id"].unique().tolist())
 
 
 CARDS = ("ads", "products", "places")

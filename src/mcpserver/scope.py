@@ -73,6 +73,11 @@ def filters(con, weeks=4, end=None, provider=None, perspective=None, engines=Non
                    fields=fields_.conditions(con, fields) if fields else None)
 
 
+def field_names(fields):
+    """The analysis fields that the `fields` input filters on, without their values."""
+    return [x.split("=")[0].rstrip("<>") for x in fields or []]
+
+
 def seen_from(con, f, perspective=None):
     """The filters as this brand of ours sees them, basis.US for ours as one, or None for the project's default."""
     if perspective is None:

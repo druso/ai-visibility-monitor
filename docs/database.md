@@ -807,7 +807,7 @@ brand, the dashboard and the MCP server show the `ours` sites of your other bran
   counts as an answer naming no brand.
 - **An ad card inside an answer can count as a mention** (a marketplace's "<Brand> offers" card in
   ChatGPT's answer text). The ads ChatGPT gives apart (`ads`) never do.
-- **Products, offers, ads and places are stored and in no figure yet:** no dashboard page or MCP tool reads them.
+- **Products, offers, ads and places are in no figure yet:** the MCP server's `get_answer` shows those of one answer.
 - **An offer's or ad's `domain` can be a tracker's:** some links go through an ad network, and the shop behind isn't
   known. AI Mode's ads have none: they link to Google's redirect and show no site.
 - **The offers under one ChatGPT product card** can be for other products than the card's.

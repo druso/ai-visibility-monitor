@@ -1,12 +1,13 @@
 """The tools for findings: what is tracked, what can be asked, and any figure. Each takes a read-only connection, then its
 inputs (scope.py), and returns what reply.render() writes out. The figures are those of the figures package."""
+from dataclasses import replace
 from typing import Annotated, Literal
 
 import pandas as pd
 from pydantic import Field
 
 import config
-from figures import actions as actions_, ask, basis, columns as columns_, definitions, fields as fields_, metrics
+from figures import actions as actions_, answers as answers_, ask, basis, columns as columns_, definitions, fields as fields_, metrics
 from figures import sources as sources_, windows
 from mcpserver import jsonify, scope
 from mcpserver.reply import Invalid, carries_web_text, head, rows
@@ -14,6 +15,8 @@ from operations import status as ops
 from storage import config_tables, health
 
 MAIN = ("visibility", "share_of_voice", "domain_citation_rate", "ai_answer_rate")   # what get_overview opens with
+SHOWN_PROMPTS = 5     # that a note names
+NOT_ANALYSED = "(not analysed)"
 EVERY_PROMPT = ("ai_answer_rate",)       # metrics that read every prompt, whatever `branded` says
 SHOWN_CHANGES = 30
 SHOWN_ANSWERS = 10     # behind an action
@@ -196,6 +199,12 @@ def _notes(con, f, found, measures, by=()):
         notes += [f"{m} starts in the week of {week}: no earlier answer was read for it." for m, week in found["starts"].items()]
     if f.branded == 1 and any(metrics.METRICS[m].unit == metrics.BRAND for m in measures if m in metrics.METRICS):
         notes.append(f"These prompts name {basis.us(f)}, so their answers name it by construction.")
+    if f.branded == 0 and ("brand" in by or f.brands):
+        if both := answers_.comparing(con, f, [b for b in f.brands or () if b != basis.us(f)]):
+            names = scope.prompt_names(con)
+            notes.append("Not in these figures: the prompts that ask to compare us with a competitor. For who is preferred, read "
+                         f"their answers too (find_answers, prompts): {'; '.join(names[i] for i in both[:SHOWN_PROMPTS])}"
+                         + (f"; and {len(both) - SHOWN_PROMPTS} more" if len(both) > SHOWN_PROMPTS else ""))
     if "change" in found["rows"]:
         if len(found["rows"]) and (found["rows"]["change"] == ask.NOTHING_EARLIER).all():
             notes.append("The window before has no answers to compare with.")
@@ -258,18 +267,38 @@ def get_sources(con, view: Annotated[Literal["sites", "pages", "mix", "gaps"], F
         df = with_columns(con, df, columns, "text_id", "page").drop(columns="text_id", errors="ignore")
     out = {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),
            "view": view, "answers_citing_a_source": len(basis.answers_citing(con, f)),
+           **notes_of(unread_notes(con, scope.field_names(fields), basis.answers(con, replace(f, fields=None))["answer_id"],
+                                   "answer")),
            "rows": rows(df, start=from_row, total=total)}
     return carries_web_text(out) if columns else out
 
 
 def with_columns(con, df, columns, item, item_type):
     """The frame with a column per analysis field (figures/columns.py) of the answers or page texts its column `item`
-    names."""
+    names; NOT_ANALYSED where the analysis hasn't read one, which is something else than finding nothing."""
     df = df.copy()
     for name in dict.fromkeys(columns or []):
-        said = columns_.column(con, fields_.ask(con, name), df[item].dropna(), item_type)
-        df[name] = pd.Series([None if pd.isna(i) else said.get(int(i)) for i in df[item]], index=df.index, dtype=object)
+        asked = fields_.ask(con, name)
+        said = columns_.column(con, asked, df[item].dropna(), item_type)
+        read = columns_.read_by(con, asked.field.analysis, df[item].dropna(), item_type)
+        df[name] = pd.Series([None if pd.isna(i) else said.get(int(i), None if int(i) in read else NOT_ANALYSED)
+                              for i in df[item]], index=df.index, dtype=object)
     return df
+
+
+def notes_of(notes):
+    return {"notes": notes} if notes else {}
+
+
+def unread_notes(con, columns, ids, item_type):
+    """A sentence per analysis filtered on that hasn't read all of these answers or page texts, the ones the filter chose
+    from."""
+    ids, notes = {int(i) for i in ids if not pd.isna(i)}, []
+    for analysis in dict.fromkeys(fields_.ask(con, name).field.analysis for name in columns or []):
+        if left := len(ids) - len(columns_.read_by(con, analysis, ids, item_type)):
+            notes.append(f"{analysis} hasn't read {left} of the {len(ids)} {item_type}s this was looked for in: one that isn't "
+                         "here may just not have been read.")
+    return notes
 
 
 # ---- get_actions -----------------------------------------------------------------------------------------------------
@@ -292,9 +321,10 @@ def get_actions(con, type: Annotated[str | None, Field(description=f"one of {', 
                "step": actions_.STEPS[a["rule"]][0], "score": a["score"], "prompts": a["prompts"], "engines": a["engines"],
                "answers": a["answers"], "answer_ids": list(a["answer_ids"])[:SHOWN_ANSWERS], "page_id": a["page_id"],
                "url": a["url"]} for a in jsonify.records(df)[0]]
-    return {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),
-            "not_in_this_list": [f"{x['rule']} ({definitions.RULES[x['rule']].short}): {x['plain']}" for x in off],
-            "actions_per_rule": by_rule, "rows": rows(listed, limit, from_row)}
+    out = {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),
+           "not_in_this_list": [f"{x['rule']} ({definitions.RULES[x['rule']].short}): {x['plain']}" for x in off],
+           "actions_per_rule": by_rule, "rows": rows(listed, limit, from_row)}
+    return carries_web_text(out) if any(a["rule"] == "counter_risk" for a in out["rows"].rows) else out   # quotes the risk
 
 
 TOOLS = [get_overview, get_data_model, get_figures, get_sources, get_actions]

@@ -20,10 +20,10 @@ import config
 import tick
 from collection import reading, redirects, replies
 from conftest import DATABASES, database, external, needs_postgres
+from tool_calls import call
 from connectors import retry
 from extraction import store
 from figures import actions, answers, basis, evidence, sources
-from mcpserver import tools
 from operations import setup as configuration
 from operations import status as ops
 from storage import alerts, config_tables, db, health, retries, schedule
@@ -598,12 +598,13 @@ def heard(world, monkeypatch):
     tick.heartbeat(world.con, True)
 
 
-def test_the_overview_tool_says_the_rhythm_and_the_next_collection(world, heard):
+def test_the_tools_say_the_rhythm_and_the_next_collection(world, heard):
     world.rhythm("6 hours")
-    out = tools.get_overview(world.con)
-    assert (out["collect_every"], out["last_collection"], out["next_collection"]) == ("6 hours", None, "at once")
+    out = call(world.con, "get_overview")
+    assert (out["collects_every"], out["next_collection"]) == ("6 hours", "at once")
     world.tick()
-    out = tools.get_overview(world.con)
+    assert call(world.con, "get_overview")["next_collection"] == schedule.iso(START + 6 * HOUR)
+    out = call(world.con, "get_health")
     assert (out["last_collection"], out["next_collection"]) == (schedule.iso(START), schedule.iso(START + 6 * HOUR))
 
 

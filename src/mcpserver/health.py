@@ -93,7 +93,9 @@ def _failures(con, since, limit, from_row):
         "trying_all_again": f"{retries.total(found)}" if found else "nothing failed for good",
         "what_trying_again_does": {k: v for k, v in retries.KINDS.items() if any(r["what"] == k for r in found)},
         "rows": rows(listed, limit, from_row),
-        "next": "An editor has them tried again on the Pipeline page. What still retries by itself isn't listed."})
+        "latest_errors": rows(ops.job_errors(con, limit).drop(columns="model")),
+        "next": "An editor has them tried again on the Pipeline page. What still retries by itself is only in "
+                "latest_errors, which also has errors of work done since."})
 
 
 def _analyses(con, since, limit, from_row):
@@ -113,7 +115,7 @@ def _quality(con, _since, limit, from_row):
     return {**head(f), "engines": rows(quality.answers_by_engine(con, f)),
             "quotes_found_on_the_page": rows(quality.page_quotes(con, f)),
             "false_matches": rows(false[(false["flagged"] > 0) | (false["confirmed"] > 0)], limit),
-            "sites_hard_to_read": rows(quality.scraping(con, limit)),
+            "pages_by_state": ops.pages(con), "sites_hard_to_read": rows(quality.scraping(con, limit)),
             "rows": rows(thin, limit, from_row),
             "rows_are": f"pages read with under {config.SCRAPER['min_words']} words, which no page analysis reads"}
 

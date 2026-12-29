@@ -168,7 +168,7 @@ def listed(con, f, words=None, status=None):
     text_id (as the latest citation read it), answers, non_branded, branded (the answers by whether their prompt names us)
     and, for one without a text, state and error. Here the filters say something else of a page: sites are its own, and
     fields what an analysis found on the page itself. words: those its title and text have (with_words()). status: only
-    those with a text (READ) or without (NOT_READ)."""
+    those with a text (READ) or without (NOT_READ). attrs["looked_in"]: the texts the fields were looked for in."""
     asked, f = f, replace(f, fields=None)
     pages = _pages(con, f).rename(columns={"group": "site_type"})
     for name, branded in (("non_branded", 0), ("branded", 1)):
@@ -183,17 +183,20 @@ def listed(con, f, words=None, status=None):
         pages = pages[pages["page_id"].isin(main)]
     if status:
         pages = pages[pages["text_id"].notna() == (status == READ)]
+    if words:
+        pages = pages[pages["text_id"].isin(with_words(con, pages["text_id"].dropna(), words))]
+    texts = pages["text_id"].dropna().tolist()
     for c in asked.fields or ():
         said, params = c.sql("t.id", "page")
         pages = pages[pages["text_id"].isin({r[0] for r in con.execute(f"SELECT t.id FROM page_texts t WHERE {said}", params)})]
-    if words:
-        pages = pages[pages["text_id"].isin(with_words(con, pages["text_id"].dropna(), words))]
     states = {r[0]: (r[1], r[2]) for r in con.execute("SELECT id, status, last_error FROM pages WHERE current_text_id IS NULL")}
     unread = pages["text_id"].isna()
     pages["state"] = [(states.get(i, (None,))[0] or "not fetched") if u else None for i, u in zip(pages["page_id"], unread)]
     pages["error"] = [states.get(i, (None, None))[1] if u else None for i, u in zip(pages["page_id"], unread)]
-    return pages[["page_id", "url", "domain", "owner", "site_type", "text_id", "answers", "non_branded", "branded", "state",
-                  "error"]].reset_index(drop=True)
+    pages = pages[["page_id", "url", "domain", "owner", "site_type", "text_id", "answers", "non_branded", "branded", "state",
+                   "error"]].reset_index(drop=True)
+    pages.attrs["looked_in"] = texts
+    return pages
 
 
 def with_words(con, text_ids, words):
@@ -276,6 +279,12 @@ def page_context(con, f, text_id):
                 "JOIN brands b ON b.id = m.brand_id WHERE m.text_id = ? ORDER BY m.first_pos", (text_id,))],
             "links_to_us": [l for l, d in links if d in ours],
             "sources": sources}
+
+
+def page_id(con, url):
+    """The id of the page with this address, however it is written, or None."""
+    row = con.execute("SELECT id FROM pages WHERE url_key = ?", (urls.url_key(url),)).fetchone()
+    return row and row[0]
 
 
 def page(con, f, page_id, text_id=None):

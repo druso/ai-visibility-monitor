@@ -17,6 +17,13 @@ def quote_of(con, field):
     return next((p for p in texts if "quote" in p.rpartition(".")[2]), next(iter(texts), None))
 
 
+def read_by(con, analysis, ids, item_type="answer"):
+    """Those of these answers or page texts that the analysis has read: about the others it says nothing."""
+    ids, key = sorted({int(i) for i in ids}), marks.COLUMN[item_type]
+    return {r[0] for r in con.execute(f"SELECT {key} FROM current_outputs WHERE analysis = ? AND {key} IN "
+                                      f"({','.join('?' * len(ids))})", [analysis, *ids])} if ids else set()
+
+
 def column(con, asked, ids, item_type="answer"):
     """{item id: what the output that counts for it says of a field (fields.Asked; with a value, only that)}: a text, or
     a list of texts for a field that can have several, `value — "quote"`, a stance's as `item: value — "quote"`. An item

@@ -102,6 +102,8 @@ SQL_NAME = r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE|REFERENCES|ON|EXISTS)\s+{}\b"
 WRITE = {"collection/replies.py", "collection/reading.py", "collection/redirects.py", "extraction/store.py"}
 READ = {"operations/status.py": "the Pipeline page's collections and costs",
         "figures/answers.py": "any answer by its id, a replaced one too",
+        "figures/raw.py": "a reply as it came, whatever became of it",
+        "operations/collection.py": "every question of a collection, those without an answer too",
         "analysis/light.py": "the light analysis of an answer as it is stored",
         "storage/false_matches.py": "a confirmation belongs to the reply",
         "storage/marks.py": "what an output was made from, whichever answer counts now",
@@ -165,7 +167,8 @@ def test_one_module_says_which_record_needs_which_analysis():
 
 # Whose edits a table says, in the column `editor`: not the role.
 EDITOR_COLUMN = {"accounts/database.py", "dashboard/views/common.py", "dashboard/views/configuration.py",
-                 "dashboard/views/pipeline.py", "redo.py", "storage/redo_requests.py"}
+                 "dashboard/views/pipeline.py", "mcpserver/setup.py", "operations/setup.py", "redo.py",
+                 "storage/redo_requests.py"}
 
 
 def test_a_role_is_named_in_one_module():

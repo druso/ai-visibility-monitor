@@ -171,7 +171,7 @@ that used up its attempts is listed on the Pipeline page and tried again only by
 rejected key or a used-up quota leaves the work for a later tick (the Pipeline page shows the last two as alerts, and
 Azure out of reach). An engine whose answers keep arriving without their sources, or can't be read, is flagged by
 **source health** against its own earlier collections, on the Pipeline, Overview and Sources pages and in the MCP
-server's `get_overview` ([deployment.md](deployment.md#the-tick)). The rules:
+server's `get_overview` and `get_health` ([deployment.md](deployment.md#the-tick)). The rules:
 [development.md](development.md#collection), [development.md](development.md#job-queue).
 
 ## Code layout

@@ -54,10 +54,10 @@ def _engines(con, id_, asked):
 def _brands(con, f, id_):
     """Per brand, the answers naming it, to prompts that name us and to the others."""
     names_us, params = basis.branded_sql(f)
-    df = frame(con, f"SELECT b.name AS brand, b.kind, x.branded, COUNT(*) AS n FROM (SELECT a.answer_id, {names_us} AS branded "
+    df = frame(con, f"SELECT b.name AS brand, m.kind, x.branded, COUNT(*) AS n FROM (SELECT a.answer_id, {names_us} AS branded "
                     "FROM current_answers a WHERE a.collection_id = ? AND a.has_answer = 1) x "
                     "JOIN mentions m ON m.answer_id = x.answer_id JOIN brands b ON b.id = m.brand_id "
-                    "GROUP BY b.name, b.kind, x.branded", [*params, id_])
+                    "GROUP BY b.name, m.kind, x.branded", [*params, id_])
     out = {}
     for r in df.to_dict("records"):
         row = out.setdefault(r["brand"], {"brand": r["brand"], "kind": r["kind"], "non_branded": 0, "branded": 0})

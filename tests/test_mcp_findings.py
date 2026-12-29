@@ -1,13 +1,11 @@
 """The MCP tools for findings (mcpserver/findings.py): their figures are figures.ask's, and a reply says what a reader must
 know beside them."""
-import json
-
 import metrics_db
 import pytest
 from conftest import DATABASES, database
+from tool_calls import call
 
 from figures import ask, basis, definitions, fields, metrics
-from mcpserver import findings, reply
 from mcpserver.reply import Invalid
 from storage import db
 
@@ -20,12 +18,6 @@ def con(tmp_path_factory):
     c = metrics_db.build(tmp_path_factory.mktemp("findings") / "t.db")
     yield c
     c.close()
-
-
-def call(con, tool, **given):
-    text, web = reply.render(getattr(findings, tool)(con, **given))
-    assert len(text) <= reply.MAX_CHARS
-    return {**json.loads(text), **({"web": True} if web else {})}
 
 
 def figures(con, *measures, **given):
@@ -151,3 +143,19 @@ def test_a_new_project_has_an_overview_without_figures(fresh):
     out = call(fresh, "get_overview")
     assert "figures" not in out and "no figures" in out["be_careful"][0]
     assert call(fresh, "get_data_model")["metrics"]
+
+
+def test_a_comparison_of_brands_names_the_prompts_that_ask_for_one(tmp_path):
+    con = metrics_db.build(tmp_path / "t.db")
+    given = {"measures": ["visibility"], "end": END}
+    assert "Not in these figures" not in " ".join(call(con, "get_figures", by=["brand"], **given)["notes"])
+    answer, number = con.execute("SELECT a.answer_id, p.number FROM current_answers a JOIN prompts p ON p.id = a.prompt_id "
+                                 "JOIN question_brands q ON q.answer_id = a.answer_id ORDER BY a.due_at DESC").fetchone()
+    con.execute("INSERT INTO question_brands (answer_id, brand_id, kind) SELECT ?, id, kind FROM brands "
+                "WHERE name = 'Rosewood Gardens'", (answer,))
+    said = f"compare us with a competitor. For who is preferred, read their answers too (find_answers, prompts): {number}: "
+    assert said in " ".join(call(con, "get_figures", by=["brand"], **given)["notes"])
+    assert said in " ".join(call(con, "get_figures", brand=["Rosewood Gardens"], **given)["notes"])
+    for more in ({"brand": ["Hidden Garden"]}, {"by": ["engine"]}, {"by": ["brand"], "branded": "branded"}):
+        assert "Not in these figures" not in " ".join(call(con, "get_figures", **more, **given)["notes"])
+    con.close()

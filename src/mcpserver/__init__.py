@@ -1,9 +1,12 @@
-"""The read-only MCP server: the dashboard's reads as tools for Claude Code, over stdio. Entry script
-src/mcp_server.py; tools in tools.py, their texts in descriptions.py, the server in server.py.
+"""The read-only MCP server: everything worth reading in the database as tools for an assistant. Entry script
+src/mcp_server.py. The tools, by group: findings.py, content.py, setup.py, health.py, listed in tools.py. What they share:
+their inputs in scope.py, the form of a reply in reply.py. What an assistant reads of them: descriptions.py. The server:
+server.py.
 
 GRANTED is every table and view the tools read: the read-only Postgres role gets SELECT on these and nothing else
-(role_sql()). A test runs every tool on SQLite recording the tables read and fails on one outside this list: add it
-here, then re-run the grant on production."""
+(role_sql()), and the server doesn't start without one of them (missing_grants()). A test runs every tool on SQLite
+recording the tables read and fails on one outside this list: add it here, then run the role's SQL again on production
+before the release that needs it."""
 import secrets
 
 GRANTED = (
@@ -12,10 +15,18 @@ GRANTED = (
     "sources", "quotes", "quote_checks", "organic_results", "mentions", "false_matches",
     "answer_light", "question_brands", "answer_sites", "source_light", "text_light", "domain_types",
     "analysis_fields", "current_answers", "source_details", "current_analyses", "current_outputs",
-    "mark_outputs", "mark_states", "marks", "outputs",
-    "config_changes",   # brand renames: get_answer flags false matches under a brand's current name
+    "mark_outputs", "mark_states", "marks", "outputs", "eval_cases", "brand_notes", "config_changes",
+    "jobs", "redo_requests", "light_versions",
+    "ads", "ad_brands", "products", "product_brands", "offers", "places", "place_brands", "search_queries",
 )
 GROUP = "geo_mcp"   # holds the grants; each person logs in with their own role in it
+
+
+def missing_grants(con):
+    """The tables of GRANTED that a Postgres connection's role can't read, those that aren't there included."""
+    return [r[0] for r in con.execute(
+        "SELECT t FROM unnest(?::text[]) AS t WHERE to_regclass(t) IS NULL OR NOT has_table_privilege(to_regclass(t), "
+        "'SELECT') ORDER BY t", (list(GRANTED),))]
 
 
 def role_sql(name=None):

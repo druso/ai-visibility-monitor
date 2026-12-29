@@ -288,11 +288,11 @@ of that version. Logged in the change log.
   recommendation by construction. With a default perspective (configuration.md), an analysis must trigger on that brand
   (or `always`) to show by default.
 - **Branded prompts** (those naming your brand) are read apart, never pooled with the others: Perception has a block for
-  them, the Analysis explorer and Examples a "Prompts" choice, the MCP server's `get_analysis` and `get_examples` a
-  `prompts` parameter. The default is non-branded everywhere.
+  them, the Analysis explorer and Examples a "Prompts" choice, the MCP server's tools a
+  `branded` input. The default is non-branded in every figure.
 - **Per prompt:** a pooled rate mostly reflects which prompts were asked, so Perception also shows the report's headline
-  field per prompt (an enum; answers with each value, of the prompt's analysed answers), and `get_analysis` gives any
-  enum field so (`by: "prompt_id"`). Counts, not percentages: a prompt has few answers.
+  field per prompt (an enum; answers with each value, of the prompt's analysed answers), and `get_figures` gives any
+  field so (`by: ["prompt"]`). Counts, not percentages: a prompt has few answers.
 - **Perception's layout** follows `applies_to`: an analysis that reads only answers has no "Cited pages" column.
 
 ## What the core reads in an analysis
@@ -377,7 +377,7 @@ items with both.
 
 - **The main analysis** (setting `main_analysis`, Configuration › Analyses; `config_tables.main_analysis()`) is the one
   Overview (its headline), Sources (the top pages' headline column), the Actions page's page rules and the MCP server
-  (every `analysis` parameter's default; `get_overview` names it) report, and the one whose missed brands (Brand
+  (`get_overview` names it; `get_analysis_setup` opens it by default) report, and the one whose missed brands (Brand
   candidates) and false-match flags (Data quality, the answer's struck-through brands) are read, so a second analysis of
   the same items doubles none of them. Seeded with the first folder that has a `report.yaml`; a setting naming no
   current analysis falls back to the first by name with report settings (Configuration warns). The other analyses show
@@ -406,8 +406,8 @@ items with both.
 
 Each analysis can have **test cases**, kept in the database (`eval_cases`) and written as files, `analyses/<name>/eval/`
 (not part of its version: a change there re-analyses nothing). They are read in with a new folder; after that,
-`configuration.py import analyses` adds new ones and, with `--changed`, takes a changed one's new content. The MCP
-server can't read them. [`templates/analysis/eval/`](../templates/analysis/eval/README.md) is the starting point: an
+`configuration.py import analyses` adds new ones and, with `--changed`, takes a changed one's new content. Whoever
+may read the data can read them through the MCP server (`get_analysis_setup`). [`templates/analysis/eval/`](../templates/analysis/eval/README.md) is the starting point: an
 example case with its control, and the principles.
 
 - `cases.yaml`: one entry per case: `id`, `problem` (the class of error it tests, e.g. `P1`; the report groups by

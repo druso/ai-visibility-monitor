@@ -1,5 +1,6 @@
 """The MCP server: the tools of tools.py. Each call is checked against the caller's role, runs on a fresh connection of
-the kind its tool declares, and is logged with who made it.
+the kind its tool declares, is written out by reply.render() and logged with who made it, and whether the reply carried
+words from outside.
 
 Two transports: stdio (local, started by Claude Code from .mcp.json; logs to stderr and data/mcp_calls.jsonl) and
 streamable HTTP (the hosted service; logs to stdout, i.e. Railway's logs), where /mcp needs a token: a named one of the
@@ -23,7 +24,9 @@ from starlette.responses import PlainTextResponse
 
 import config
 from accounts import roles
+from figures.fields import CannotAnswer
 from mcpserver import descriptions, oauth, tools
+from mcpserver.reply import Invalid, Rows, render
 from storage import db
 
 CALL_LOG = config.DATA_DIR / "mcp_calls.jsonl"   # stdio only; None over HTTP (the container's disk is temporary)
@@ -72,12 +75,15 @@ def log(event, caller):
 
 
 def _rows(result):
-    return result.get("total") if isinstance(result, dict) else None
+    """How many rows the reply gives in its main list, once written out."""
+    found = result.get("rows")
+    return len(found.rows) if isinstance(found, Rows) else None
 
 
-def wrap(fn, needs, connections=CONNECTIONS, calling=local):
+def wrap(fn, needs, web=descriptions.NEVER, connections=CONNECTIONS, calling=local):
     """The tool as MCP sees it: fn's parameters without `con`. `needs`: the permission it declares, which the role of
-    `calling()` must have and which gives the connection it runs on. At most MAX_OPEN calls run at once in the process;
+    `calling()` must have and which gives the connection it runs on. `web`: whether its replies carry web text
+    (descriptions.WEB_TEXT), which the log says of each. At most MAX_OPEN calls run at once in the process;
     the others wait their turn (the logged ms include the wait)."""
     connect = connections[needs]
     sig = inspect.signature(fn)
@@ -98,16 +104,16 @@ def wrap(fn, needs, connections=CONNECTIONS, calling=local):
                 con = connect()
                 try:
                     result = fn(con, **kwargs)
+                    text, marked = render(result)
                 finally:
                     con.close()
-        except tools.Invalid as e:
+        except (Invalid, CannotAnswer) as e:
             ended("invalid", error=str(e))
             raise ToolError(str(e)) from e
         except Exception as e:
             ended("error", error=f"{type(e).__name__}: {e}")
             raise ToolError(f"internal error ({type(e).__name__}); the call was logged") from e
-        text = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)   # compact: fewer tokens
-        ended("ok", rows=_rows(result), chars=len(text))
+        ended("ok", rows=_rows(result), chars=len(text), web_text=marked or web == descriptions.ALWAYS)
         return text
 
     del run.__wrapped__   # MCP must read the public signature, not fn's
@@ -123,7 +129,8 @@ def build(connections=CONNECTIONS, calling=local, **settings):
         needs = descriptions.NEEDS[fn.__name__]
         server.tool(name=fn.__name__, description=descriptions.TOOLS[fn.__name__],
                     annotations=ToolAnnotations(readOnlyHint=needs == roles.READ, openWorldHint=False),
-                    structured_output=False)(wrap(fn, needs, connections, calling))
+                    structured_output=False)(
+            wrap(fn, needs, descriptions.WEB_TEXT[fn.__name__], connections, calling))
     return server
 
 

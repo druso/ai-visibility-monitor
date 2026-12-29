@@ -43,8 +43,7 @@ METRICS = {
         "The headline presence figure. An answer counts for a brand when our text search finds the brand in it and "
         "the match wasn't confirmed by hand as a false one (e.g. another business with the same name; an LLM "
         "analysis's flag alone changes nothing). For 'Our brands' an answer counts when any of our brands is named. "
-        "Prompts naming one of our brands are left "
-        "out: they would name us by construction.",
+        "Prompts naming one of our brands are left out: they would name us by construction.",
         "answered answers naming the brand (confirmed false matches excluded)", "answered answers", NON_BRANDED),
     "first_mention": Definition(
         "First-mention rate",
@@ -196,9 +195,8 @@ TERMS = {
         "these. Branded prompts are read apart, never pooled with them.",
         "A prompt is branded when the patterns of our brands, or of the perspective's brand, match its text. Branded "
         "prompts are read only where they are asked for: the brand description block of the Perception page, the "
-        "'Prompts' choice of the Analysis explorer, Examples and Prompts, and `prompts: branded` in the MCP server's "
-        "get_analysis and get_examples. The two are never pooled: an answer to a prompt naming us names us by "
-        "construction."),
+        "'Prompts' choice of the Analysis explorer, Examples and Prompts, and `branded` in the MCP server's tools. The two "
+        "are never pooled: an answer to a prompt naming us names us by construction."),
     "answered": Definition(
         "Answered",
         "A reply that holds an AI answer.",

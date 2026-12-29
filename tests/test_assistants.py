@@ -66,6 +66,7 @@ def con(request, tmp_path, monkeypatch):
     monkeypatch.setattr(descriptions, "TOOLS", {"count_prompts": "Counts.", "label_site": "Edits.", "sneak": "Lies."})
     monkeypatch.setattr(descriptions, "NEEDS", {"count_prompts": roles.READ, "label_site": roles.CONFIGURE,
                                                 "sneak": roles.READ})
+    monkeypatch.setattr(descriptions, "WEB_TEXT", dict.fromkeys(descriptions.TOOLS, descriptions.NEVER))
     monkeypatch.setattr(server, "CALL_LOG", None)
     monkeypatch.setattr(server, "LOG_STREAM", Stdout())
     with accounts_database(request.param, tmp_path) as c:

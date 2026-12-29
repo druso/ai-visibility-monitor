@@ -12,6 +12,7 @@ from mcpserver.reply import MAX_PART, Invalid, carries_web_text, head, part, row
 from operations import quality, setup, status as ops
 from storage import config_tables, redo_requests
 
+QUOTING = ("jobs",)  # tables whose changes can quote an answer or a page: why a reply of the model was refused
 SHORT = 160          # characters of a value in a list of changes
 NOTHING = "Nothing needs attention here."
 KINDS = {"enum": "one of a list", "occurrence": "several from a list", "stances": "a stance per item",
@@ -344,8 +345,9 @@ def get_history(con, section: Annotated[Literal["brands", "prompts", "sites", "a
         if row is None:
             raise Invalid(f"no change {change}: without it, the changes are listed")
         before, after = setup.before_and_after(con, [change])[change]
-        return {**_said(row), "text": part(json.dumps({"before": before, "after": after}, ensure_ascii=False, indent=1),
-                                           from_char, max_chars), "text_is": "the values before and after, as JSON"}
+        out = {**_said(row), "text": part(json.dumps({"before": before, "after": after}, ensure_ascii=False, indent=1),
+                                          from_char, max_chars), "text_is": "the values before and after, as JSON"}
+        return carries_web_text(out) if row["table"] in QUOTING else out
     if not found and (section or item or editor or since):
         return {"rows": rows([]), "note": "No change like this in the log. Editors in it: "
                 + (", ".join(sorted({r["editor"] for r in setup.history(con)})) or "none")}
@@ -353,8 +355,9 @@ def get_history(con, section: Annotated[Literal["brands", "prompts", "sites", "a
         raise Invalid(f"from_row {from_row} is past the end: there are {len(found)} rows, counted from 0")
     shown = found[from_row:from_row + limit]
     values = setup.before_and_after(con, [r["id"] for r in shown])
-    return {"rows": rows([{**_said(r), "changed": _changed(*values[r["id"]])} for r in shown], start=from_row, total=len(found)),
-            "next": "with change: one in full"}
+    out = {"rows": rows([{**_said(r), "changed": _changed(*values[r["id"]])} for r in shown], start=from_row, total=len(found)),
+           "next": "with change: one in full"}
+    return carries_web_text(out) if any(r["table"] in QUOTING for r in shown) else out
 
 
 def _said(row):
@@ -374,6 +377,3 @@ def _changed(before, after):
 def _short(value):
     text = "none" if value is None else value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return text if len(text) <= SHORT else text[:SHORT] + " […]"
-
-
-TOOLS = [get_config, get_analysis_setup, compare_analyses, get_history]

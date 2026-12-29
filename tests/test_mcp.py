@@ -1,6 +1,6 @@
-"""The read-only MCP server: the read-only connection, JSON conversion, every tool on the hand-made
-database of tests/metrics_db.py (the figures are the dashboard's, the tables read are all granted), bad parameters,
-the descriptions, the role SQL, the start-up refusal of a writable role, and one session over stdio.
+"""The read-only MCP server: the read-only connection, JSON conversion, every tool through the server (the tables read are
+all granted, the log), the descriptions, the role SQL, the start-up refusals, and a session over stdio and over HTTP. What
+the tools answer: test_mcp_findings.py, test_mcp_content.py, test_mcp_setup.py; what no tool reads: test_mcp_coverage.py.
 Run with: .venv/bin/pytest"""
 import asyncio
 import json
@@ -17,6 +17,7 @@ import metrics_db
 import numpy as np
 import pandas as pd
 import pytest
+import test_mcp_content
 import worlds
 from mcp.client.client import Client
 from mcp.client.stdio import StdioServerParameters
@@ -24,9 +25,10 @@ from mcp.client.stdio import StdioServerParameters
 import mcp_server
 from accounts import roles
 from conftest import mcp_reader, needs_postgres, postgres
-from figures import basis, metrics
-from mcpserver import GRANTED, descriptions, jsonify, oauth, role_sql, server, tools
-from storage import db, export
+from figures import basis
+from llm import evaluate
+from mcpserver import GRANTED, descriptions, jsonify, missing_grants, oauth, role_sql, server, setup, tools
+from storage import config_tables, db, export
 
 ROOT = Path(__file__).parent.parent
 
@@ -45,7 +47,7 @@ def call_log(tmp_path, monkeypatch):
     return log
 
 
-def run(path, calls, reads=None):
+def run(path, calls, reads=None, connections=None):
     """[(is_error, text)] of the calls [(tool, args)] through an in-process client. `reads`, a set, collects the
     tables the queries read (SQLite authorizer), less those a view reads for them: on Postgres that needs no grant."""
     def connect():
@@ -59,7 +61,7 @@ def run(path, calls, reads=None):
         return con
 
     async def go():
-        async with Client(server.build({roles.READ: connect})) as c:
+        async with Client(server.build(connections or {roles.READ: connect})) as c:
             out = []
             for name, args in calls:
                 r = await c.call_tool(name, args)
@@ -120,200 +122,132 @@ def test_jsonify_plain_values():
 
 # ---- Tools ---------------------------------------------------------------------------------------------------------
 
-EVERY_CALL = [
-    ("get_overview", {}), ("list_prompts", {}), ("list_brands", {}),
-    *[("get_metric", {"metric": k}) for k in metrics.METRICS],
-    ("get_metric", {"metric": "visibility", "mode": "window", "by": ["week", "engine"]}),
-    ("get_metric", {"metric": "share_of_voice", "mode": "trend", "brands": [basis.US]}),
-    *[("get_sources", {"view": v}) for v in ("top_domains", "top_pages", "mix", "gap_matrix")],
-    ("get_page", {"page_id": 3}), ("get_page", {"page_id": 1}),
-    ("get_analysis", {}), ("get_analysis", {"field": "prominence"}), ("get_analysis", {"item_type": "page"}),
-    ("get_examples", {"kind": "brand", "condition": "not_named"}),
-    ("get_examples", {"kind": "field", "field": "prominence", "value": "key"}),
-    ("get_examples", {"kind": "citation", "citation_scope": "ours"}),
-    ("search_answers", {"query": "Rosewood Gardens"}), ("get_answer", {"answer_id": 1}),
-    ("get_actions", {}), ("get_definitions", {}), ("get_definitions", {"key": "visibility"}),
-]
-SQLITE_ONLY = {"answers_fts"}   # full-text search; on Postgres answers.answer_tsv
-
-
-def test_every_tool_answers_and_reads_only_granted_tables(path):
-    reads = set()
-    results = run(path, [(t, {**a, "end": "2026-11-08"} if t not in NO_WINDOW else a) for t, a in EVERY_CALL], reads)
-    failed = [(c, text) for c, (err, text) in zip(EVERY_CALL, results) if err]
-    assert not failed
-    tables = {t for t in reads if not t.startswith("sqlite_") and not t.startswith(tuple(SQLITE_ONLY))}
-    assert tables <= set(GRANTED), f"read but not granted: {sorted(tables - set(GRANTED))}"
-
-
-NO_WINDOW = {"get_overview", "list_prompts", "list_brands", "get_page", "get_answer", "get_definitions"}
-
-
-def test_metric_is_the_dashboards(path):
-    out = call(path, "get_metric", metric="visibility", mode="window", end="2026-11-08", brands=[basis.US])
-    con = db.connect_readonly(path)
-    want = metrics.visibility(con, basis.Filters("oxylabs", "2026-11-08", 4), brands=[basis.US])
-    con.close()
-    assert [(r["brand"], r["k"], r["n"]) for r in out["rows"]] == \
-           [(b, int(k), int(n)) for b, k, n in zip(want["brand"], want["k"], want["n"])]
-    assert out["window"] == {"start": "2026-10-12", "end": "2026-11-08", "previous_start": "2026-09-14",
-                             "previous_end": "2026-10-11"}
-    assert out["definition"]["denominator"] and out["filters"]["us"] == basis.US
-
-
-def test_defaults_are_the_sidebars(path):
-    out = call(path, "get_metric", metric="ai_answer_rate")
-    assert out["window"]["end"] == "2026-11-15"          # the week of the latest run (2026-11-09)
-    assert out["filters"]["provider"] == "oxylabs" and out["filters"]["weeks"] == 4 and out["mode"] == "compare"
-
-
-def test_a_default_perspective_is_used_when_none_is_passed(path, monkeypatch):
-    worlds.opens_on(monkeypatch, "River Cabins")
-    out = call(path, "get_metric", metric="visibility", end="2026-11-08")
-    assert out["filters"]["us"] == "River Cabins"
-    assert out == call(path, "get_metric", metric="visibility", end="2026-11-08", perspective="River Cabins")
-    as_one = call(path, "get_metric", metric="visibility", end="2026-11-08", perspective=basis.US)
-    assert as_one["filters"]["us"] == basis.US
-    assert call(path, "get_overview")["default_perspective"] == "River Cabins"
-    assert call(path, "list_brands")["default_perspective"] == "River Cabins"
-    # An analysis about Orchard Hall is refused under the default, readable with 'Our brands'.
-    assert "Use perspective 'Our brands'" in error(path, "get_metric", metric="headline_rate")
-    call(path, "get_metric", metric="headline_rate", perspective=basis.US)
-    worlds.opens_on(monkeypatch, None)
-    assert as_one == call(path, "get_metric", metric="visibility", end="2026-11-08")   # unset: as today
-    assert call(path, "get_overview")["default_perspective"] is None
-
-
-@pytest.mark.parametrize("name", ["Nobody", "Rosewood Gardens"])
-def test_a_bad_default_perspective_is_a_tool_error(path, call_log, monkeypatch, name):
-    worlds.opens_on(monkeypatch, name)
-    for tool, args in (("get_metric", {"metric": "visibility"}), ("get_overview", {})):
-        assert "it must be one of our brands" in error(path, tool, **args)
-        assert json.loads(call_log.read_text().splitlines()[-1])["outcome"] == "invalid"
-
-
-def test_compare_by_engine_and_the_cap(path):
-    out = call(path, "get_metric", metric="visibility", by=["engine"], end="2026-11-08", limit=1)
-    assert out["truncated"] and out["total"] > 1 and len(out["rows"]) == 1
-    assert {"prev_k", "change", "small", "engine", "brand"} <= set(out["rows"][0])
-
-
 @pytest.fixture(scope="module")
-def cut_path(tmp_path_factory):
-    """metrics_db plus two third-party pages, b.example (2 answers; names Orchard Hall and Rosewood Gardens) and
-    h.example (1 answer; names Rosewood Gardens), and three values of a list field of the analysis."""
-    p = tmp_path_factory.mktemp("cut") / "t.db"
+def full(tmp_path_factory):
+    """The world of test_mcp_content.py (analyses, cards, a page never read) with a test case, a brand's note, a failed
+    analysis and a request about the past: something in every table that a tool reads."""
+    p = tmp_path_factory.mktemp("full") / "t.db"
     con = metrics_db.build(p)
-    ids = {text: con.execute("SELECT id FROM answers WHERE answer_md LIKE ?", (text + "%",)).fetchone()[0]
-           for text in ("Visit the Orchard", "The Hidden Garden")}
-    for url, text, cited_by in (("b.example/", "The Orchard Hall, then Rosewood Gardens.", ids.values()),
-                                 ("h.example/", "Rosewood Gardens in spring.", [ids["Visit the Orchard"]])):
-        page = builders.page(con, url, text)
-        for r in cited_by:
-            builders.source(con, r, page)
-    output = con.execute("SELECT output_id FROM current_outputs WHERE answer_id = ?",
-                         (ids["Visit the Orchard"],)).fetchone()[0]
-    builders.fields(con, output, [("missed_brands", 0, "", i, b) for i, b in enumerate(
-        ("Bramble Hollow", "Garden Zeta", "Oak Pavilion"), 1)])
+    test_mcp_content.fill(con)
+    config_tables.put_case(con, "ann", "visits", evaluate.case("p1", {"problem": "P1", "expect": {"verdict": "good"}},
+                                                               {"item_type": "answer"}, "Roses."))
+    config_tables.put_brand(con, "ann", "Elm Court", "competitor", [r"\belm court\b"], note="Beside the park.")
+    builders.request(con, requested_at="2026-11-10T00:00:00+00:00")
+    con.execute("UPDATE jobs SET last_error = 'reply rejected', rejected = '{}' WHERE id = (SELECT MIN(id) FROM jobs)")
     con.commit()
     con.close()
     return p
 
 
-@pytest.mark.parametrize("view, total", [("top_domains", 5), ("top_pages", 5)])
-def test_the_total_of_sources_is_counted_before_the_cut(cut_path, view, total):
-    out = call(cut_path, "get_sources", view=view, end="2026-11-08", limit=2)
-    assert (len(out["rows"]), out["total"], out["truncated"]) == (2, total, True)
-    out = call(cut_path, "get_sources", view=view, end="2026-11-08", limit=5)
-    assert (len(out["rows"]), out["total"], out["truncated"]) == (5, total, False)
+ALL_OF = {"include": ["sources", "google_results", "cards", "analyses"]}
+END = {"end": "2026-11-08"}
+EVERY_CALL = [
+    ("get_overview", {}), ("get_data_model", {}), ("get_data_model", {"item": "visits.flaws"}),
+    ("get_figures", {"measures": ["visibility", "share_of_voice", "domain_citation_rate", "ai_answer_rate"], **END}),
+    ("get_figures", {"measures": ["visits.verdict"], "by": ["engine", "visits.worth"], **END}),
+    ("get_figures", {"measures": ["visits.verdict"], "about": "pages", "by": ["site"], **END}),
+    ("get_figures", {"measures": ["visits.flaws.quote"], **END}),
+    *[("get_sources", {"view": v, **END}) for v in ("sites", "pages", "mix", "gaps")],
+    ("get_sources", {"view": "pages", "columns": ["visits.flaws"], **END}), ("get_actions", END),
+    ("find_answers", {"words": "Rosewood Gardens", "columns": ["visits.verdict"], **END}),
+    ("find_answers", {"fields": ["visits.verdict=good"], "brand": ["Orchard Hall"], "site": ["guide.example"], **END}),
+    ("get_answer", {"answer": 1, **ALL_OF}), ("find_pages", {"words": "gardens", "columns": ["visits.flaws"], **END}),
+    ("find_pages", {"status": "not_read", **END}),
+    ("get_page", {"page": 3, "include": ["cited_by", "links", "versions", "analyses"]}),
+    ("get_page", {"url": "https://wall.example/roses"}), ("get_raw", {"kind": "reply", "id": 1}),
+    ("get_raw", {"kind": "page_html", "id": 5, "find": "Wall"}),
+    ("get_config", {}), *[("get_config", {"section": s, "show": show}) for s in setup.VALUES for show in ("values", "to_review")],
+    ("get_analysis_setup", {"analysis": "visits"}), ("get_analysis_setup", {"analysis": "visits", "compare_to": "old"}),
+    ("get_analysis_setup", {"analysis": "visits", "include": ["test_cases", "schema"]}),
+    ("compare_analyses", {"first": "visits", "second": "orchard_hall", **END}),
+    ("compare_analyses", {"first": "visits@old", "second": "visits", "field": "verdict", "about": "pages", **END}),
+    *[("get_health", {"view": v}) for v in ("status", "collection", "failures", "analyses", "quality", "costs")],
+    ("get_history", {}), ("get_history", {"change": 1}),
+]
+SQLITE_ONLY = {"answers_fts"}   # full-text search; on Postgres answers.answer_tsv
 
 
-def test_the_total_of_values_is_counted_before_the_cut(cut_path):
-    args = {"field": "missed_brands", "end": "2026-11-08"}
-    rates = call(cut_path, "get_analysis", limit=2, **args)["rates"]
-    assert (len(rates["rows"]), rates["total"], rates["truncated"]) == (2, 3, True)
-    rates = call(cut_path, "get_analysis", **args)["rates"]
-    assert (len(rates["rows"]), rates["total"], rates["truncated"]) == (3, 3, False)
-
-
-def test_gap_matrix_counts_pages_and_never_cuts_a_pages_brands(cut_path):
-    args = {"view": "gap_matrix", "end": "2026-11-08"}
-    out = call(cut_path, "get_sources", limit=2, **args)
-    assert (out["total"], out["truncated"]) == (3, True)                    # pages, not rows
-    assert [(r["url"], r["brand"], r["first_pos"]) for r in out["rows"]] == [
-        ("https://b.example/", "Orchard Hall", 1), ("https://b.example/", "Rosewood Gardens", 2),
-        ("https://guide.example/x", "Orchard Hall", 1), ("https://guide.example/x", "Rosewood Gardens", None)]
-    out = call(cut_path, "get_sources", limit=3, **args)
-    assert (len(out["rows"]), out["total"], out["truncated"]) == (6, 3, False)
-
-
-@pytest.mark.parametrize("tool, args", [
-    ("get_metric", {"metric": "visibility", "brands": ["Orchard Hall", basis.US]}),
-    ("get_metric", {"metric": "share_of_voice", "brands": [basis.US], "mode": "trend"}),
-    ("get_examples", {"kind": "brand", "brand": basis.US}),
-])
-def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
-    call(path, tool, **args)                                                  # our brands as one: it answers
-    said = error(path, tool, perspective="River Cabins", **args)
-    assert "River Cabins" in said and 'perspective: "Our brands"' in said and "one by one" not in said
-    worlds.opens_on(monkeypatch, "River Cabins")          # the instance opens on that brand
-    assert error(path, tool, **args) == said
-    assert call(path, tool, perspective=basis.US, **args)["filters"]["us"] == basis.US
+def test_every_tool_answers_and_reads_only_granted_tables(full):
+    assert {t for t, _ in EVERY_CALL} == {fn.__name__ for fn in tools.TOOLS}
+    reads = set()
+    results = run(full, EVERY_CALL, reads)
+    assert [(c, text) for c, (err, text) in zip(EVERY_CALL, results) if err] == []
+    tables = {t for t in reads if not t.startswith("sqlite_") and not t.startswith(tuple(SQLITE_ONLY))}
+    assert tables <= set(GRANTED), f"read but not granted: {sorted(tables - set(GRANTED))}"
 
 
 @needs_postgres
-def test_the_mcp_role_reads_every_tool(path, monkeypatch):
+def test_the_mcp_role_reads_every_tool(full, monkeypatch):
     with postgres() as url:
-        export.to_postgres(path)
-        with mcp_reader(url) as (login_url, _), monkeypatch.context() as mp:
+        export.to_postgres(full)
+        with mcp_reader(url) as (login_url, group), monkeypatch.context() as mp:
             mp.setattr(db.config, "DATABASE_URL", login_url)
-            results = run(None, [(t, {**a, "end": "2026-11-08"} if t not in NO_WINDOW else a) for t, a in EVERY_CALL])
+            results = run(None, EVERY_CALL)
             assert [(c, text) for c, (err, text) in zip(EVERY_CALL, results) if err] == []
+            con = db.connect_readonly()
+            assert missing_grants(con) == []
+            con.close()
+            admin = db.connect_postgres(url)
+            admin.execute(f"REVOKE SELECT ON jobs, ads FROM {group}")
+            admin.commit()
+            admin.close()
+            con = db.connect_readonly()
+            assert missing_grants(con) == ["ads", "jobs"]
+            con.close()
+            mp.setattr(mcp_server, "use_mcp_database", lambda: True)
+            with pytest.raises(SystemExit, match="can't read ads, jobs: apply this release's schema"):
+                mcp_server.check(http=True)   # names them instead of failing at the first call
 
 
-def test_a_pages_facts_are_named(path):
-    con = db.connect(path)
-    fetched = con.execute("SELECT id FROM pages WHERE current_text_id IS NOT NULL").fetchone()[0]
-    con.close()
-    facts = call(path, "get_page", page_id=fetched)["facts"]
-    assert set(facts) == {"text_id", "page_type", "words", "question_headings",
-                          "tracked_brands", "names_us", "us_first"}
+def test_a_default_perspective_is_used_when_none_is_passed(path, monkeypatch):
+    ask = {"measures": ["visibility"], **END}
+    worlds.opens_on(monkeypatch, "River Cabins")
+    out = call(path, "get_figures", **ask)
+    assert out["us"] == "River Cabins" and out == call(path, "get_figures", perspective="River Cabins", **ask)
+    as_one = call(path, "get_figures", perspective=basis.US, **ask)
+    assert as_one["us"] == basis.US and call(path, "get_overview")["us"] == "River Cabins"
+    assert call(path, "get_config", section="brands")["default_perspective"] == "River Cabins"
+    # An analysis about Orchard Hall is refused under the default, readable with 'Our brands'.
+    field = {"measures": ["orchard_hall.prominence"], **END}
+    assert "Our brands" in error(path, "get_figures", **field)
+    call(path, "get_figures", perspective=basis.US, **field)
+    worlds.opens_on(monkeypatch, None)
+    assert as_one == call(path, "get_figures", **ask)   # unset: as today
 
 
-def test_answer_text_is_cut(path):
-    out = call(path, "get_answer", answer_id=1, max_chars=100)
-    assert out["answer"]["answer_length"] == len("Visit the Orchard Hall, then Rosewood Gardens.")
-    assert "Orchard Hall" in out["answer"]["answer_md"]
+@pytest.mark.parametrize("name", ["Nobody", "Rosewood Gardens"])
+def test_a_bad_default_perspective_is_a_tool_error(path, call_log, monkeypatch, name):
+    worlds.opens_on(monkeypatch, name)
+    for tool, args in (("get_figures", {"measures": ["visibility"]}), ("get_overview", {})):
+        assert "it must be one of our brands" in error(path, tool, **args)
+        assert json.loads(call_log.read_text().splitlines()[-1])["outcome"] == "invalid"
 
 
 @pytest.mark.parametrize("tool, args, says", [
-    ("get_metric", {"metric": "nope"}, "visibility"),
-    ("get_metric", {"metric": "visibility", "engines": ["bing"]}, "chatgpt"),
-    ("get_metric", {"metric": "visibility", "brands": ["Nobody"]}, "list_brands"),
-    ("get_metric", {"metric": "ai_answer_rate", "brands": ["Orchard Hall"]}, "not per brand"),
-    ("get_metric", {"metric": "visibility", "mode": "trend", "by": ["engine"]}, "per week"),
-    ("get_metric", {"metric": "visibility", "end": "last week"}, "ISO date"),
-    ("get_metric", {"metric": "visibility", "perspective": "Rosewood Gardens"}, "our brands"),
-    ("get_page", {"page_id": 999}, "no page"),
-    ("get_answer", {"answer_id": 999}, "no answer"),
-    ("get_analysis", {"analysis": "nope"}, "orchard_hall"),
-    ("get_analysis", {"field": "nope"}, "prominence"),
-    ("get_examples", {"kind": "field"}, "needs"),
-    ("get_analysis", {"perspective": "River Cabins"}, "reads how content presents Orchard Hall"),
-    ("get_metric", {"metric": "headline_rate", "perspective": "River Cabins"}, "Use perspective 'Our brands'"),
-    ("get_examples", {"kind": "field", "field": "prominence", "value": "key", "perspective": "River Cabins"},
-     "Orchard Hall"),
-    ("get_definitions", {"key": "nope"}, "visibility"),
+    ("get_figures", {"measures": ["nope"]}, "visibility"), ("get_figures", {"measures": ["orchard_hall.nope"]}, "prominence"),
+    ("get_page", {"page": 999}, "find_pages"), ("get_history", {"since": "last week"}, "YYYY-MM-DD"),
 ])
-def test_bad_parameters_say_what_is_allowed(path, call_log, tool, args, says):
-    assert says in error(path, tool, **args)
+def test_a_question_that_cant_be_answered_is_an_error_that_says_what_to_ask(path, call_log, tool, args, says):
+    said = error(path, tool, **args)
+    assert says in said and "internal error" not in said
     assert json.loads(call_log.read_text().splitlines()[-1])["outcome"] == "invalid"
 
 
+@pytest.mark.parametrize("tool, args, web", [
+    ("get_overview", {}, False), ("find_answers", END, True), ("get_raw", {"kind": "page_html", "id": 5}, True),
+    ("get_figures", {"measures": ["visits.verdict"], **END}, False),
+    ("get_figures", {"measures": ["visits.flaws.quote"], **END}, True),
+    ("get_config", {"section": "sites"}, False), ("get_config", {"section": "sites", "show": "to_review"}, True),
+])
+def test_the_log_says_which_replies_carried_web_text(full, call_log, tool, args, web):
+    assert "web_text" not in call(full, tool, **args)   # the reply itself doesn't
+    assert json.loads(call_log.read_text().splitlines()[-1])["web_text"] is web
+
+
 def test_calls_are_logged(path, call_log):
-    call(path, "list_brands")
+    call(path, "get_config", section="brands", limit=2)
     event = json.loads(call_log.read_text().splitlines()[-1])
-    assert event["tool"] == "list_brands" and event["outcome"] == "ok" and event["chars"] > 0
+    assert (event["tool"], event["outcome"], event["rows"]) == ("get_config", "ok", 2) and event["chars"] > 0
     assert (event["who"], event["via"]) == ("local", "local")
 
 
@@ -352,7 +286,7 @@ def test_parallel_calls_wait_for_a_free_connection(call_log):
         con.hold()
         return {}
     connect, calls = _Limited(), 4 * server.MAX_OPEN
-    run_tool = server.wrap(tool, roles.READ, {roles.READ: connect})
+    run_tool = server.wrap(tool, roles.READ, connections={roles.READ: connect})
     with ThreadPoolExecutor(calls) as pool:
         futures = [pool.submit(run_tool) for _ in range(calls)]
     assert [f.exception() for f in futures] == [None] * calls
@@ -375,7 +309,7 @@ def test_a_call_that_raises_frees_its_slot(path, fails):
         return db.connect_readonly(path)
 
     def wrap(fn, connect):
-        return server.wrap(fn, roles.READ, {roles.READ: connect})
+        return server.wrap(fn, roles.READ, connections={roles.READ: connect})
     failing = wrap(works, refuse) if fails == "connect" else wrap(broken, connect)
     results = []
 
@@ -392,16 +326,23 @@ def test_a_call_that_raises_frees_its_slot(path, fails):
 
 # ---- Descriptions, role, layout ------------------------------------------------------------------------------------
 
-def test_every_tool_and_metric_is_described():
-    assert [f.__name__ for f in tools.TOOLS] == list(descriptions.TOOLS)
-    assert list(descriptions.NEEDS) == list(descriptions.TOOLS)   # and declares the permission it needs
+def test_every_tool_is_described_and_declares_itself():
+    names = [f.__name__ for f in tools.TOOLS]
+    assert names == list(descriptions.TOOLS) == list(descriptions.NEEDS) == list(descriptions.WEB_TEXT)
     assert set(descriptions.NEEDS.values()) == {roles.READ}
-    assert all(f"- {k}:" in descriptions.TOOLS["get_metric"] for k in metrics.METRICS)
+    assert set(descriptions.WEB_TEXT.values()) <= {descriptions.NEVER, descriptions.SOMETIMES, descriptions.ALWAYS}
 
 
-def test_the_role_cant_read_test_cases():
-    """They hold what is expected of the model, and texts written for it."""
-    assert "eval_cases" in db.TABLES and "eval_cases" not in GRANTED
+def test_the_texts_name_only_tools_that_exist():
+    """In the instructions, the descriptions, the inputs' descriptions and the refusals."""
+    source = "".join(p.read_text() for p in (ROOT / "src").rglob("*.py") if p.parent.name in ("mcpserver", "figures", "operations"))
+    named = set(re.findall(r"\b(?:get|find|list|search|compare)_(?:overview|data_model|figures|sources|actions|answers?|pages?|raw|config|"
+                           r"analysis\w*|analyses|health|history|metric|examples|definitions|brands|prompts)\b", source))
+    assert named - set(descriptions.TOOLS) <= {"find_answers", "list_values"}, named - set(descriptions.TOOLS)
+
+
+def test_the_role_never_reads_people_or_logs():
+    assert not {*db.PRIVATE, "logs", "llm_batches"} & set(GRANTED)
 
 
 def test_role_sql_grants_select_only():
@@ -453,11 +394,11 @@ def test_a_session_over_stdio(path, tmp_path):
     async def go():
         async with Client(params) as c:
             names = [t.name for t in (await c.list_tools()).tools]
-            r = await c.call_tool("get_metric", {"metric": "visibility", "end": "2026-11-08"})
+            r = await c.call_tool("get_figures", {"measures": ["visibility"], "end": "2026-11-08"})
             return names, r
     names, r = asyncio.run(go())
     assert names == list(descriptions.TOOLS) and not r.is_error
-    assert json.loads(r.content[0].text)["window"]["end"] == "2026-11-08"
+    assert json.loads(r.content[0].text)["window"] == "2026-10-12 to 2026-11-08"
     assert (tmp_path / "mcp_calls.jsonl").exists()
 
 
@@ -532,12 +473,12 @@ def test_a_session_over_http_names_the_caller(http_url, monkeypatch):
         http = create_mcp_http_client(headers={"Authorization": f"Bearer {TOKENS['colleague']}"})
         async with http, Client(streamable_http_client(f"{http_url}/mcp", http_client=http)) as c:
             names = [t.name for t in (await c.list_tools()).tools]
-            return names, await c.call_tool("get_metric", {"metric": "visibility", "end": "2026-11-08"})
+            return names, await c.call_tool("get_figures", {"measures": ["visibility"], "end": "2026-11-08"})
     names, r = asyncio.run(go())
     assert names == list(descriptions.TOOLS) and not r.is_error
-    assert json.loads(r.content[0].text)["window"]["end"] == "2026-11-08"
+    assert json.loads(r.content[0].text)["window"] == "2026-10-12 to 2026-11-08"
     assert [(e["who"], e["via"], e["tool"], e["outcome"]) for e in lines] == [
-        ("colleague", "token", "get_metric", "ok")]
+        ("colleague", "token", "get_figures", "ok")]
 
 
 def test_http_refuses_to_start_without_tokens_or_host(monkeypatch):

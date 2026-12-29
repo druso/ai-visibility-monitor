@@ -8,10 +8,10 @@ import metrics_db
 import pytest
 import test_ask
 from conftest import DATABASES, database
+from tool_calls import call
 
 from common.words import BadSearch, Term, parse
 from figures import actions, columns, fields, raw, sources
-from mcpserver import content, findings, reply
 from mcpserver.reply import Invalid
 
 END = "2026-11-08"
@@ -59,13 +59,6 @@ def con(world):
 @pytest.fixture
 def ids(world):
     return world[1]
-
-
-def call(con, tool, **given):
-    module = content if hasattr(content, tool) else findings
-    text, _ = reply.render(getattr(module, tool)(con, **given))
-    assert len(text) <= reply.MAX_CHARS
-    return json.loads(text)
 
 
 def found(con, tool, **given):
@@ -274,3 +267,32 @@ def test_actions_say_what_is_switched_off(con, monkeypatch):
     for given, says in (({"type": "nope"}, "earned"), ({"rule": "nope"}, "get_onto_page")):
         with pytest.raises(Invalid, match=says):
             found(con, "get_actions", **given)
+
+
+# ---- What an answer to the question needs besides the rows --------------------------------------------------------------
+
+def test_what_an_analysis_hasnt_read_is_told_from_what_it_hasnt_found(con, ids):
+    read = {r[0] for r in con.execute("SELECT text_id FROM current_outputs WHERE analysis = 'visits' AND text_id IS NOT NULL")}
+    texts = {r[0] for r in con.execute("SELECT p.current_text_id FROM sources s JOIN pages p ON p.id = s.page_id "
+                                       "WHERE s.role = 'cited' AND p.current_text_id IS NOT NULL")}
+    left = len(texts - read)
+    assert left and columns.read_by(con, "visits", texts, "page") == texts & read
+    out = found(con, "find_pages", fields=["visits.flaws=price"])
+    assert f"visits hasn't read {left} of the {len(texts)} pages" in " ".join(out["notes"])
+    rows = found(con, "find_pages", columns=["visits.flaws"])["rows"]
+    assert [r["page_id"] for r in rows if r.get("visits.flaws") == "(not analysed)"] == [
+        r["page_id"] for r in rows if con.execute("SELECT current_text_id FROM pages WHERE id = ?", (r["page_id"],)).fetchone()[0]
+        not in read]
+
+
+def test_the_lists_of_answers_say_it_too(con):
+    answers = [r["answer"] for r in found(con, "find_answers")["rows"]]
+    left = len(answers) - len(columns.read_by(con, "visits", answers))
+    said = f"visits hasn't read {left} of the {len(answers)} answers"
+    assert left and said in found(con, "find_answers", fields=["visits.verdict=good"])["notes"][0]
+    assert "visits hasn't read" in found(con, "get_sources", fields=["visits.verdict=good"])["notes"][0]
+
+
+def test_a_search_by_words_says_where_the_share_is(con):
+    assert "get_figures" in " ".join(found(con, "find_answers", words="roses")["notes"])
+    assert "notes" not in found(con, "find_answers")
