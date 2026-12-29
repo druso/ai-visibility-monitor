@@ -18,7 +18,6 @@ from storage import db
 
 F = basis.Filters("oxylabs", "2026-11-08", 4)
 NAME = "visit_verdict"
-END = {"analysis": NAME, "end": "2026-11-08"}
 
 
 def _listed(enum, values):
@@ -88,54 +87,28 @@ def test_by_prompt_counts_each_value_over_the_prompts_analysed_answers(con):
 
 # ---- MCP -----------------------------------------------------------------------------------------------------------
 
-def test_mcp_analysis_reads_the_prompts_asked_for(path):
-    default = call(path, "get_analysis", field="verdict", **END)
-    assert default["filters"]["prompts"] == "non-branded"
-    assert [(r["value"], r["k"], r["n"]) for r in default["rates"]["rows"]][0] == ("recommended", 1, 1)
-    out = call(path, "get_analysis", field="verdict", prompts="branded", **END)
-    assert out["filters"]["prompts"] == "branded"
-    assert {r["value"]: (r["k"], r["n"]) for r in out["rates"]["rows"]} == {
+def verdicts(path, branded, **given):
+    return call(path, "get_figures", measures=[f"{NAME}.verdict"], branded=branded, end=F.end, **given)
+
+
+def test_the_tools_read_the_prompts_asked_for(path):
+    out = verdicts(path, "non-branded")
+    assert out["prompts"] == "non-branded"
+    assert {r["value"]: (r["k"], r["n"]) for r in out["rows"]}["recommended"] == (1, 1)
+    out = verdicts(path, "branded")
+    assert out["prompts"] == "branded" and {r["value"]: (r["k"], r["n"]) for r in out["rows"]} == {
         "recommended": (1, 3), "mixed": (2, 3), "advised_against": (0, 3)}
-    strengths = call(path, "get_analysis", field="strengths", prompts="branded", **END)
-    assert {q["quote"] for q in strengths["quotes"]["rows"]} == {"the roses are a joy", "lovely"}
-    themes = call(path, "get_analysis", field="themes", prompts="branded", **END)
-    assert {r["value"]: r["k"] for r in themes["rates"]["rows"]} == {"visits": 2, "families": 1}
-    fields = call(path, "get_analysis", prompts="branded", **END)
-    assert fields["coverage"] == {"answers": 3, "needed": 3, "analysed": 3, "states": {"done": 3},
-                                  "declined_on": {}, "other_version": 0, "out_of_step": 0}
-    assert fields["report"]["strengths"] == REPORT["strengths"]
+    per_prompt = {(r["prompt"].split(":")[0], r["value"]): (r["k"], r["n"]) for r in verdicts(path, "branded", by=["prompt"])["rows"]}
+    assert per_prompt["7", "mixed"] == (1, 2) and per_prompt["8", "mixed"] == (1, 1)
+    assert "never pooled" in error(path, "get_figures", measures=[f"{NAME}.verdict"], branded="both", end=F.end)
 
 
-def test_mcp_analysis_per_prompt(path):
-    out = call(path, "get_analysis", field="verdict", by="prompt_id", prompts="branded", **END)
-    assert [(r["number"], r["n"], r["counts"]["mixed"]) for r in out["by_prompt"]["rows"]] == [(7, 2, 1), (8, 1, 1)]
-    assert "rates" not in out
-    assert [r["number"] for r in call(path, "get_analysis", field="verdict", by="prompt_id", **END)["by_prompt"]["rows"]
-            ] == [1]
-
-
-def test_mcp_examples_read_the_prompts_asked_for(path):
-    field = {"kind": "field", "field": "verdict", "value": "mixed", **END}
-    assert call(path, "get_examples", **field)["total"] == 0
-    out = call(path, "get_examples", prompts="branded", **field)
-    assert out["filters"]["prompts"] == "branded" and sorted(r["number"] for r in out["rows"]) == [7, 8]
-    brand = {"kind": "brand", "brand": "Orchard Hall", "end": "2026-11-08"}
-    assert {r["number"] for r in call(path, "get_examples", **brand)["rows"]} == {1}
-    assert {r["number"] for r in call(path, "get_examples", prompts="branded", **brand)["rows"]} == {7, 8}
-    assert call(path, "get_examples", kind="citation", end="2026-11-08")["filters"]["prompts"] == "non-branded"
-
-
-@pytest.mark.parametrize("tool, args, says", [
-    ("get_examples", {"kind": "citation", "prompts": "branded"}, "non-branded prompts only"),
-    ("get_examples", {"kind": "field", "field": "prominence", "value": "key", "item_type": "page",
-                      "prompts": "branded"}, "answers only"),
-    ("get_analysis", {"item_type": "page", "prompts": "branded"}, "answers only"),
-    ("get_analysis", {"by": "prompt_id"}, "needs an enum"),
-    ("get_analysis", {"by": "prompt_id", "field": "prominence", "item_type": "page"}, "on answers"),
-    ("get_analysis", {"by": "prompt_id", "field": "risks"}, "enum fields: ['prominence', 'sentiment']"),
-])
-def test_mcp_refuses_what_has_no_such_reading(path, tool, args, says):
-    assert says in error(path, tool, **args)
+def test_the_answers_behind_a_value_say_whether_their_prompt_names_us(path):
+    given = {"fields": [f"{NAME}.verdict=mixed"], "columns": [f"{NAME}.strengths"], "end": F.end}
+    assert call(path, "find_answers", branded="non-branded", **given)["total"] == 0
+    out = call(path, "find_answers", **given)
+    assert out["prompts"] == "both" and sorted(r["prompt"].split(":")[0] for r in out["rows"]) == ["7", "8"]
+    assert "lovely" in str(out["rows"])
 
 
 # ---- The report settings -------------------------------------------------------------------------------------------

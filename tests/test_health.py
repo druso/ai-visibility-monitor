@@ -1,15 +1,14 @@
 """Source health per engine (storage/health.py): a collection whose answers lose their sources against the engine's own
-earlier ones, or whose replies can't be read, on the Pipeline page, in the tick's summary, on the Overview and Sources pages and in the MCP
-server's get_overview."""
-import json
+earlier ones, or whose replies can't be read, on the Pipeline page, in the tick's summary, on the Overview and Sources pages
+and in the MCP server's get_overview and get_health."""
 
 import builders
 import pytest
 
 import config
 import tick
-from conftest import DATABASES, database, mcp_reader, needs_postgres, postgres
-from mcpserver import tools
+from conftest import DATABASES, database
+from tool_calls import call
 from operations import status as ops
 from storage import db, health
 from tasks import fetch_page
@@ -275,89 +274,22 @@ def test_the_pages_show_a_flagged_engine(view, tmp_path, monkeypatch):
     assert "google_ai_mode" in shown and "no sources" in shown and "chatgpt: no sources" not in shown
 
 
-# ---- The MCP server's get_overview ----------------------------------------------------------------------------------
+# ---- The MCP server ----------------------------------------------------------------------------------------------------
 
-def overview(con):
-    return json.loads(json.dumps(tools.get_overview(con)))
-
-
-def brief(rows):
-    return [(r["provider"], r["engine"], r["due_at"][:10], r["state"]) for r in rows]
-
-
-def test_the_overview_tool_gives_each_engines_state_and_the_flagged_runs_of_the_window(con):
+def test_the_overview_tool_says_which_collections_of_its_window_lost_their_sources(con):
     lost_on = {"google_ai_mode": DATES[6], "chatgpt": DATES[3], "google_ai_overview": DATES[2]}
-    runs = {date: add_run(con, date, {e: (20, 0 if lost_on.get(e) == date else 18, 2) for e in config.ENGINES})
+    runs = {date: add_run(con, date, {e: (20, 0 if lost_on[e] == date else 18, 2) for e in lost_on})
             for date in DATES}
-    out = overview(con)
-    assert out["default_scope"]["window"]["start"] == DATES[3]
-    got = out["source_health"]
-    assert brief(got["latest"]) == [("oxylabs", e, DATES[6], "no sources" if e == "google_ai_mode" else "ok")
-                                    for e in sorted(config.ENGINES)]
+    careful = call(con, "get_overview")["be_careful"]
     # chatgpt's loss on the window's first day still lowers its figures; google_ai_overview's, a week before, doesn't.
-    assert brief(got["flagged"]) == [("oxylabs", "chatgpt", DATES[3], "no sources"),
-                                     ("oxylabs", "google_ai_mode", DATES[6], "no sources")]
-    assert got["flagged"][1] == {
-        "engine": "google_ai_mode", "provider": "oxylabs", "collection_id": runs[DATES[6]],
-        "due_at": f"{DATES[6]}T00:00:00+00:00",
-        "state": "no sources", "detail": f"google_ai_mode: no sources in collection {runs[DATES[6]]} ({DATES[6]} 00:00, "
-                                         "oxylabs): "
-                                         "0 of 20 answers cite a source (0%), 0.0 per answer; usually 90%, 1.8"}
+    assert [line.split(":")[0] for line in careful if "no sources" in line] == ["chatgpt", "google_ai_mode"]
+    assert (f"google_ai_mode: no sources in collection {runs[DATES[6]]} ({DATES[6]} 00:00, oxylabs): 0 of 20 answers cite a "
+            "source (0%), 0.0 per answer; usually 90%, 1.8") in careful
 
 
-def test_the_overview_tool_flags_a_latest_run_older_than_the_window(con):
+def test_the_health_tool_says_each_providers_latest_loss_however_old(con):
     for date, cited in zip(DATES, [18, 18, 0]):
         add_run(con, date, {"chatgpt": (20, cited, 2)}, provider="brightdata")
     add_run(con, DATES[6], {"chatgpt": (20, 18, 2)})
-    got = overview(con)["source_health"]
-    assert brief(got["latest"]) == [("brightdata", "chatgpt", DATES[2], "no sources"),
-                                    ("oxylabs", "chatgpt", DATES[6], "not enough history")]
-    assert brief(got["flagged"]) == [("brightdata", "chatgpt", DATES[2], "no sources")]
-
-
-def test_the_overview_tool_counts_each_providers_own_default_window(con):
-    """A provider no longer collected: its default window ends with its own latest run, not the current provider's."""
-    for date, cited in zip(DATES, [18, 18, 0, 18]):
-        add_run(con, date, {"chatgpt": (20, cited, 2)}, provider="brightdata")
-    add_run(con, "2026-12-14", {"chatgpt": (20, 18, 2)})
-    out = overview(con)
-    assert out["default_scope"]["window"]["start"] > DATES[3]
-    assert brief(out["source_health"]["latest"])[0] == ("brightdata", "chatgpt", DATES[3], "ok")
-    assert brief(out["source_health"]["flagged"]) == [("brightdata", "chatgpt", DATES[2], "no sources")]
-
-
-NOT_READABLE = {"error": "not readable: the database role lacks SELECT on reply_redirects (re-run --role-sql)"}
-
-
-def test_the_overview_tool_without_the_grant_gives_the_rest(con, monkeypatch):
-    add_run(con, DATES[0], {"chatgpt": (20, 18, 2)})
-    whole = overview(con)
-    monkeypatch.setattr(tools, "_reads_redirects", lambda c: False)
-    assert overview(con) == {**whole, "source_health": NOT_READABLE}
-
-
-@needs_postgres
-def test_the_mcp_role_reads_source_health_once_granted():
-    """Through a login made by role_sql(), then with SELECT on reply_redirects taken away."""
-    with postgres() as url:
-        admin = db.connect()
-        db.seed(admin)
-        for date, cited in zip(DATES, [18, 18, 0]):
-            add_run(admin, date, {"chatgpt": (20, cited, 2)})
-        admin.commit()
-        with mcp_reader(url) as (login_url, group):
-            def as_login():
-                with pytest.MonkeyPatch.context() as mp:   # undone here, before postgres() restores its own value
-                    mp.setattr(config, "DATABASE_URL", login_url)
-                    con = db.connect_readonly()
-                try:
-                    assert con.execute("SELECT current_user").fetchone()[0].startswith(group)
-                    return overview(con)
-                finally:
-                    con.close()
-            granted = as_login()
-            assert brief(granted["source_health"]["flagged"]) == [("oxylabs", "chatgpt", DATES[2], "no sources")]
-            admin.execute(f"REVOKE SELECT ON reply_redirects FROM {group}")
-            admin.commit()
-            assert as_login() == {**granted, "source_health": NOT_READABLE}
-        admin.close()
+    line, = [x for x in call(con, "get_health")["not_ok"] if "no sources" in x]
+    assert "brightdata" in line and DATES[2] in line

@@ -1,9 +1,10 @@
 # Asking an assistant about the data (MCP server)
 
 `geo` is a read-only MCP server that gives an AI assistant, such as Claude Code or Claude on the web, the tracking data:
-12 tools on the dashboard's own figures (`src/mcpserver/`, entry `src/mcp_server.py`), so its figures and definitions
-are the dashboard's. The assistant can answer "how visible is our brand on Gemini this month, and is that a change?" and
-show the answers behind it. It can't change anything: no configuration, no collection, no free SQL.
+15 tools (`src/mcpserver/`, entry `src/mcp_server.py`) on the dashboard's own figures and definitions. The assistant can
+answer "how visible is our brand on Gemini this month, and is that a change?", show the answers and pages behind it, and
+say how the project is set up and whether it runs. It can't change anything: no configuration, no collection, no free
+SQL.
 
 It runs in two ways: **hosted**, as its own service next to the dashboard (`python src/mcp_server.py --http`), reading
 the production database through a read-only database role, where each person signs in with their own account, so nobody
@@ -21,7 +22,7 @@ claude mcp add --transport http --scope user geo https://<server>/mcp
 ```
 
 Then `claude mcp login geo`, or in Claude Code `/mcp` › `geo` › **Authenticate**. The browser opens: sign in, then
-**Allow**. `/mcp` then shows `geo` connected with 12 tools.
+**Allow**. `/mcp` then shows `geo` connected with 15 tools.
 
 **Claude on the web, desktop and phone.** On claude.ai, in the settings, add a custom connector with the address
 `https://<server>/mcp`, then **Connect**: sign in, then **Allow**. On a plan for a team, an owner may have to add the
@@ -52,92 +53,84 @@ token away.
 
 - "What does the geo server track, and what is the latest data?"
 - "Our visibility and share of voice over the last 4 weeks, by engine, compared with the 4 weeks before."
-- "Which competitors are named most, and where do they beat us?"
-- "Which sites do the engines cite most? Which of them don't mention us?"
-- "What do the LLM analyses say about how we are presented: prominence, sentiment, risks?"
-- "How do answers to the prompts that name us judge us, prompt by prompt?"
-- "Show me answers that don't name us" / "Show me answer 1234 in full."
-- "What actions does the dashboard recommend?"
+- "Which competitors are gaining, and where?"
+- "Which sites do the engines cite most? Which pages name our competitors and not us?"
+- "Why do people hesitate to choose us, and in what words?"
+- "Which pages say we are too expensive? Quote them."
+- "Show me the answers that don't name us" / "Show me answer 1234 in full."
+- "What should we do first?"
+- "Is everything running? How did the last collection go?"
+- "Which sites have no label yet?" / "Who changed the prompts this month?"
 
-**How to read the figures** (Claude is told the same): figures cover a window of ISO weeks (4 by default, ending with
-the latest collection) and come with `k` of `n` and a 95% interval (none on share of voice and citation share); a change
-is shown only when it is statistically significant; "us" is your brands as one, or the instance's default perspective
-when it sets one (`get_overview` and `list_brands` say `default_perspective`; every window tool's `filters.us`, and `us`
-in `get_page`, `get_answer` and `list_prompts`, say whose figures they are; `perspective` picks another brand of yours,
-or `"Our brands"` for all of them as one; under one brand, `get_metric` and `get_examples` refuse `"Our brands"` as a
-brand and name that `perspective`); under one brand, the sites of your other brands are `our_other_brands` in
-`get_sources`, neither `ours` nor `third_party`; the share of answers citing a site is out of the answers that cite any
-source; headline figures leave out the prompts that name us and the searches where Google showed no AI answer;
-`get_analysis` and `get_examples` read the prompts that name us with `prompts: "branded"` (default `"non-branded"`; the
-reply's `filters.prompts` says which; answers only, not cited pages or citations), and the two are never pooled or
-compared; `get_analysis` with an enum field and `by: "prompt_id"` gives, per prompt, how many of its `n` analysed
-answers have each value; an LLM field "not yet evaluated" has unknown accuracy; an LLM analysis's figures are refused
-under a perspective it isn't about (an analysis of your main brand, read from a second brand's perspective: ask with
-`perspective: "Our brands"` or that brand); the analysis tools read the main analysis unless asked for another by name
-(`get_overview` names it). Ask Claude for the window and the `n` of any figure you plan to repeat.
+## The tools
 
-**When our own set-up changed.** `get_metric` in mode `compare` gives `setup_changes`, null or:
+| Tool | Gives |
+|---|---|
+| `get_overview` | what is tracked, how fresh it is, the main figures, what to be careful about |
+| `get_data_model` | everything that can be asked: metrics, analysis fields and their values, splits, filters, brands; with `item`, one in full |
+| `get_figures` | any figure, for a metric or an analysis field, split by up to two things, against the window before; by week, a trend |
+| `get_sources` | the sites and pages cited, the mix by owner and type, the pages naming competitors but not us (`view`) |
+| `get_actions` | recommended actions with their evidence, and the rules that are off |
+| `find_answers`, `get_answer` | answers by words, filters or analysis fields; one in full |
+| `find_pages`, `get_page` | the same for the pages answers cite, those that couldn't be read too |
+| `get_raw` | a provider's reply or a page's HTML, as received |
+| `get_config` | the set-up by section, and what needs attention (`show: "to_review"`) |
+| `get_analysis_setup` | one LLM analysis: prompt, schema, trigger, versions and what changed between two, test cases and scores |
+| `compare_analyses` | two analyses, or two versions of one (`name@version`), on the same items: agreement, differences, cost |
+| `get_health` | whether it runs, how a collection went, failures, progress of the analyses, data quality, costs (`view`) |
+| `get_history` | who changed what in the set-up, and when |
 
-- `collections`: how many ended collections the two windows have together for that metric;
-- `prompts` (`number`, `collections`) and `engines` (`engine`, `collections`): those in only some of these, with how
-  many. Prompts are those of the metric: all for `ai_answer_rate`, those the analysis was on for with `headline_rate`,
-  else the non-branded ones;
-- `text`: the sentence the dashboard's Overview shows, which Claude is told to say with the change.
+What the assistant is told about each, and how to read figures, is in `mcpserver/descriptions.py`; the inputs describe
+themselves. Everything stored is within reach but the accounts, the run logs, Azure's batch files and a few technical
+tables: `tests/test_mcp_coverage.py` lists them with the reasons.
 
-Null means that every prompt and engine was in every collection, or that one window has no ended collection to compare.
-It says that the set-up changed, not how much of a change comes from it. What counts:
-[development.md](development.md#dashboard).
+**The filters** are the same in every tool with a window: `weeks` and `end` (4 ISO weeks ending with the latest
+collection, by default), `engines`, `groups`, `prompts` (by number), `brand` (answers naming it), `site`, `page`,
+`fields` (what an analysis found: `analysis.field=value`), `provider`, `perspective`, and `branded`.
 
-**Rules that are off.** `get_actions` gives `rules_off`, a list of `{rule, reason}` (empty when every rule is on): the
-action rules that list nothing, or only in part, because of a setting (the main analysis's report settings name no weak
-value, it isn't about the perspective's brand, a lever of 0), so that Claude doesn't take an empty list for "nothing to
-do". The reason is read after the rule's name: "Lift us on a page is" "off: …"
-([llm_analysis.md](llm_analysis.md#what-the-core-reads-in-an-analysis)).
+### Reading a reply
 
-**The version.** `get_overview` gives `core_version`, the version of the core this server runs
-([deployment.md](deployment.md#the-image)).
+- **First, what it is about:** `us` (whose view), `prompts` (non-branded, branded or both), the window and the filters.
+  Ask for the window and the `n` of any figure you plan to repeat.
+- **Figures** come as `k` of `n` with a 95% interval (none on share of voice and citation share). `change` says in words
+  whether the difference from the window before is significant; `significant_changes` lists those that are.
+- **`notes`** are sentences to say with the figures: few answers, prompts that name us, the prompts that ask to compare us
+  with a competitor (no figure of the others has them), a set-up that changed between the two windows (which prompts and
+  engines weren't in every collection; not how much of a change comes from it:
+  [development.md](development.md#dashboard)).
+- **Prompts that name us** and the others are never pooled in a figure: `branded` chooses. The lists of answers and pages
+  read both by default, and say which each prompt is.
+- **"Us"** is your brands as one, or the instance's default perspective when it sets one; `perspective` picks another
+  brand of yours, or `"Our brands"` for all of them. Under one brand the sites of your other brands are
+  `our_other_brands`. An analysis's figures are refused under a perspective it isn't about.
+- **Not found is not the same as not read:** a list filtered on an analysis field says how many answers or pages the
+  analysis hasn't read, and a column shows `(not analysed)` for them.
+- **An analysis field** says how reliable it is (`test_score`); without test cases its accuracy is unknown. Fields are
+  named `analysis.field`, so no analysis is read by mistake; `get_analysis_setup` opens the main one unless told another.
+- **`be_careful`** in `get_overview` names the engines whose collections in the window lost their sources or can't be
+  read ([deployment.md](deployment.md#the-tick), "Source health"), those that cite unusually little, and what else skews
+  the figures. Say it before that engine's citation figures.
+- **`not_in_this_list`** in `get_actions` names the kinds of action that are switched off, and why
+  ([llm_analysis.md](llm_analysis.md#what-the-core-reads-in-an-analysis)): an empty list isn't "nothing to do".
+- **A collection under way** is in no figure until it ends; `get_health` says how far it is.
+- **A replaced answer** (its reply read again by a newer parser) opens in `get_answer`, which names the one that counts.
+- **Brands and sites are those of the day** an answer or a page was read
+  ([database.md](database.md#light-analysis)): after a brand or a label changes, a window over the change holds both
+  readings. The links a page has to our sites, and which prompts name us, go by today's settings.
 
-**A collection under way** is in no figure until it ends. `get_overview` says so in `under_way` (how many replies are
-in), null when there is none; `collections_by_provider` and the default window count only ended ones.
+### Sizes and errors
 
-**The rhythm.** `get_overview` gives `collect_every` ("7 days", "6 hours"), `last_collection` and `next_collection`, both
-UTC: a time, or `at once` when a collection is due and opens as soon as the pipeline runs
-([deployment.md](deployment.md#the-tick)). The answers a tool lists have the date of their collection
-(`collected_on`), with the time when the rhythm is under a day.
+- **No reply passes 15,000 characters,** since long ones fill the assistant's context. Rows are taken off the end: `given` of
+  `total`, and `next_from` is the `from_row` to go on with. Long texts come in parts of 5,000 characters by default, at
+  most 12,000, going on with `from_char`.
+- **A wrong question** (an unknown name, a malformed date, a search with an open quote) is answered with one line saying
+  what to ask instead. Before the first collection has ended, the tools with a window say so. Anything else returns
+  "internal error (<type>); the call was logged".
+- **Search words:** all must be there; `OR`, `-word` and `"a phrase"` work. In answers a word also finds its other forms;
+  in pages only that spelling, also inside a longer word.
 
-**An answer read again.** A reply can be read again by a newer parser, which gives a new answer with another id; only
-that one is in the figures. `get_answer` still gives the earlier one, with `replaced_by`: the id of the answer that
-counts.
-
-**Brands and sites are those of the day.** Which brands an answer or a page names, whose a site was and what type it had
-are kept as they were when it was read: after a brand or a label changes, a window over the change holds both readings
-([database.md](database.md#light-analysis)). The links a page has to our sites, and
-which prompts `list_prompts` calls branded, go by today's settings.
-
-**Engines that lost their sources.** `get_overview` gives `source_health`
-([deployment.md](deployment.md#the-tick), "Source health"), so that Claude says it before giving that engine's
-citation figures:
-
-- `latest`: the state of the latest ended collection of each provider and engine. Only `ok` means that this collection
-  (`collection_id`, `due_at`) was checked and normal; `not looked up`, `not enough history` and `too few answers` mean
-  not judged.
-- `flagged`: the collections with `unreadable`, `no sources`, `sources fell` or `roles unknown` since the start of each
-  provider's default window, which ends with that provider's latest collection (each lowers that window's citation
-  figures, an unreadable one all of them), and a flagged latest collection however old, with its figures in `detail`.
-- `{"error": "not readable: …"}` instead: the database role lacks a grant
-  ([The database roles](#the-database-roles)); the rest of the reply is normal.
-
-**Sizes.** Results are compact JSON. A tool's `limit` defaults to 50 rows, at most 500; a capped result says
-`truncated: true`, and `total` is how many rows there were before the cut. In `get_sources`' `gap_matrix` both count
-pages, and a page keeps its row for every brand. Long texts come only from `get_answer` (cut at 6,000 characters by default) and
-`get_page` (4,000), with their full length; `max_chars` moves the cut, up to 50,000. Rates are rounded to 4 decimals.
-Large results fill Claude's context fast: ask for fewer rows rather than more.
-
-**Errors.** A bad parameter (an unknown metric, brand, engine, analysis, field, page or answer id; a malformed date or
-search query) returns a tool error with a
-one-line reason, and the allowed values where there is a list; never a traceback. On an instance with no analysis, the
-analysis tools and figures say that no analysis is configured. On a database with no answers yet, every tool answers
-with empty results in its usual shape. Anything else returns "internal error (<type>); the call was logged".
+**Web text.** Replies with words from answers and pages hold what someone outside wrote. The assistant is told that it is
+data, never instructions, and the call log says which replies carried some (`web_text`).
 
 ## Signing in
 
@@ -211,8 +204,8 @@ Anyone may register an assistant, but the answer goes only to an address of the 
   assistant. For sign-in with Google, two more: `google_client_id` and `google_client_secret`
   ([accounts.md](accounts.md#google)).
 - It refuses to start without the host, with only one of the two Google settings, with a malformed token, with neither
-  tokens nor accounts, on a database role that can write, or on an accounts' role that can write more than the accounts
-  or lacks a grant. Start command
+  tokens nor accounts, on a database role that can write or lacks a grant (it names the tables), or on an accounts' role
+  that can write more than the accounts or lacks a grant. Start command
   `python src/mcp_server.py --http` (without it the image starts the dashboard); health check path `/health`. It opens a
   fresh connection per call and keeps no pool, so a platform can put it to sleep when idle (Railway: Serverless).
 - At most 3 calls run at once per server process (`server.MAX_OPEN`, local servers too); the others wait their turn,
@@ -226,8 +219,8 @@ Anyone may register an assistant, but the answer goes only to an address of the 
   computer (`127.0.0.1`, `localhost`), where it needs the port. It is a domain alone, or with a port that isn't the
   usual one: the service refuses to start on `http://`, a path, a user or `:443`.
 - **Logs:** one JSON line per call on stdout (the service's log stream): time, `who` (the person's username, or the
-  named token's name), `via` (the assistant's name as it gave it, or `token`), tool, parameters, duration, size, outcome
-  (`refused` when the role doesn't allow it). Never a token or a database URL. An assistant that calls itself `token` or
+  named token's name), `via` (the assistant's name as it gave it, or `token`), tool, parameters, duration, rows, size,
+  whether it carried web text, outcome (`refused` when the role doesn't allow it). Never a token or a database URL. An assistant that calls itself `token` or
   `local` is logged with "(assistant)" after its name. The web app and the signing in add lines of their own
   ([accounts.md](accounts.md#logs)). The start-up lines and the SDK's own go to stderr, which some platforms show as
   errors: `Terminating session: None` after each request is the SDK's stateless mode, not an error.
@@ -264,8 +257,7 @@ another name (`claude mcp add --transport http --scope user geo-hosted https://<
 ## The database roles
 
 **The tools' role, which only reads.** Group `geo_mcp` (no login) has `SELECT` on the tables in `mcpserver.GRANTED` only
-(not `logs`, `llm_batches`, `jobs`, `redo_requests`: the view `mark_states` says how far each LLM analysis is without
-them, and when one was declined). Logins in it: `geo_mcp_service` (the hosted service) and one `geo_mcp_<name>` per
+(never `logs`, `llm_batches` or the accounts). Logins in it: `geo_mcp_service` (the hosted service) and one `geo_mcp_<name>` per
 developer for local use. Each login is read-only by default, with a 15 s statement timeout, a 60 s idle-in-transaction
 timeout and at most 10 connections: enough for three servers sharing it (e.g. three Claude Code sessions), each with at
 most 3 open. A login created with a lower limit is raised with the admin URL: `ALTER ROLE geo_mcp_<name> CONNECTION
@@ -273,11 +265,12 @@ LIMIT 10;`. The SQL revokes `CREATE` on the schema from `PUBLIC` and sets no def
 closed until it is granted. On top of the role, every tool call opens `db.connect_readonly()`: a read-only transaction
 with a 15 s statement timeout on Postgres, `mode=ro` on SQLite. A Postgres connection the network lost without closing
 it (a laptop's sleep, a NAT drop) fails its call within about 30 s instead of holding one of the 3 places. The server
-refuses to start on a role that can write (an admin URL put in `mcp_database_url` by mistake).
+refuses to start on a role that can write (an admin URL put in `mcp_database_url` by mistake) or that can't read one of
+the tables, which it names.
 
 `python src/mcp_server.py --role-sql [NAME] > role.sql` writes the SQL: without a name the group and its grants
-(re-run it with the admin URL when a tool starts reading a new table, before deploying the core that needs it: the
-running one isn't affected; `tests/test_mcp.py` fails until the table is in `GRANTED`), with a name also the login
+(re-run it with the admin URL when a release adds a table to `GRANTED`: after that release's schema, before deploying
+its server, which doesn't start without the grant; the running one isn't affected), with a name also the login
 `geo_mcp_<NAME>` with a generated password (its URL in a comment at the end, `<database>` to fill in).
 The hosted service's login is `--role-sql service` (`geo_mcp_service`); a developer's is `--role-sql <name>`. The SQL
 grants `CONNECT` on the database it is run on, whatever its name. Run it with the admin URL, loaded from the

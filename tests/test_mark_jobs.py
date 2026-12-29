@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import builders
 import openai
 import pytest
+from tool_calls import call
 from test_analyse import (TEXT, add_answer, add_page, azure_refusal, con, fake, status_error, statuses,  # noqa: F401
                           swept, switch_on)
 from test_marks import STATES
@@ -19,7 +20,6 @@ from connectors import azure_openai
 from dashboard.views import common
 from figures import basis, metrics
 from figures import analyses as qa
-from mcpserver import tools
 from operations import quality
 from storage import alerts, config_tables, false_matches, marks, redo_requests, retries
 from tasks import analyse, llm
@@ -485,10 +485,11 @@ def test_the_queue_the_captions_and_the_figures_count_the_same_marks(con, item_t
     needed = {s: n for s, n in expected.items() if s != "not needed"}
     f = basis.Filters("oxylabs", "2026-11-12")
 
-    # The captions, on the pages and for the MCP server.
+    # The captions of the pages, and get_health.
     cov = metrics.coverage(con, f, "tone") if item_type == "answer" else qa.page_coverage(con, f, "tone")
     assert cov["states"] == needed and cov["needed"] == sum(needed.values())
-    assert tools.get_analysis(con, analysis="tone", item_type=item_type, end="2026-11-12")["coverage"] == cov
+    progress = call(con, "get_health", view="analyses")["progress"]["rows"]
+    assert {r["state"]: r["records"] for r in progress if r["items"] == f"{item_type}s"} == expected
     text = common._progress(cov, "the answer")
     said = {"waiting for OK": "2 more wait for an OK on the Pipeline page",
             "declined": f"3 were not analysed: declined on {redo_requests.day(config_tables.now())}"}

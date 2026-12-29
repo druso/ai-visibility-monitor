@@ -160,6 +160,9 @@ Some tests read files rather than run code, or hold every module of a kind to on
 - `tests/test_layout.py`: imports go one way between packages ([development.md](development.md#code-layout)); replies,
   answers and their parts are written by the few modules named there and read through `current_answers`
   ([development.md](development.md#database-code)); no statement names a table or a column that is gone.
+- `tests/test_mcp_coverage.py`: every table, setting and function that a page reads with is within reach of an MCP tool, or
+  listed there with the reason why not. Tests call a tool through `tests/tool_calls.py`, which also checks each reply's
+  length and what it declares about web text.
 - `tests/test_web.py`: every route of the MCP service declares the permission it needs, and each page is tried as
   nobody, as every role and as an unknown one. `conftest.signed_in(con, username, role)` makes a person and a session,
   and gives the cookie's value; `conftest.accounts_database()` a database whose accounts are reached through their own

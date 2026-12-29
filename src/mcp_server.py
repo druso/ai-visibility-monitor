@@ -1,4 +1,4 @@
-"""The read-only MCP server: the dashboard's figures as tools for Claude Code; hosted, also the web app (web/).
+"""The read-only MCP server: the tracking data as tools for an assistant; hosted, also the web app (web/).
 
 Hosted (`--http`, e.g. a Railway service of its own): streamable HTTP at /mcp, for the named tokens of the secret
 `mcp_tokens` ("name:token,...") and, once the instance has accounts (docs/accounts.md), for the assistants that people
@@ -7,8 +7,8 @@ connect by signing in, next to the web app's pages at /; `mcp_public_host` is th
 the protocol) and data/mcp_calls.jsonl.
 
 It reads `mcp_database_url` when set (a read-only role geo_mcp_<name>, see docs/mcp.md), else the app's
-usual database (DATABASE_URL, or SQLite data/geo.db), and refuses to start on a Postgres role that can write. The
-accounts have a connection of their own: `accounts_database_url`, or the same SQLite file.
+usual database (DATABASE_URL, or SQLite data/geo.db), and refuses to start on a Postgres role that can write, or that can't
+read a table of a tool. The accounts have a connection of their own: `accounts_database_url`, or the same SQLite file.
 
     python src/mcp_server.py                   # stdio (Claude Code does this)
     python src/mcp_server.py --http            # the hosted server on 0.0.0.0:$PORT (default 8000)
@@ -24,7 +24,7 @@ import sys
 
 import config
 from accounts import database as accounts, google, people
-from mcpserver import oauth, role_sql, server
+from mcpserver import missing_grants, oauth, role_sql, server
 from storage import db
 from web import app as web
 
@@ -80,7 +80,7 @@ def check_url(setting, url):
 
 def check(http=False):
     """The start-up checks: the database answers, and a production role can't write (over HTTP: no role that can
-    write at all). Exits on failure."""
+    write at all) and can read what every tool reads. Exits on failure."""
     production = use_mcp_database()
     if config.DATABASE_URL:
         check_url("mcp_database_url" if production else "DATABASE_URL", config.DATABASE_URL)
@@ -96,6 +96,9 @@ def check(http=False):
                 sys.exit("mcp_server: mcp_database_url's role can write to the database; it must be a read-only "
                          "geo_mcp_<name> role (python src/mcp_server.py --role-sql NAME), never the admin URL")
             say("warning: this database role can write; the server only reads, but use a read-only role")
+        if db.is_postgres() and (missing := missing_grants(con)):
+            sys.exit(f"mcp_server: the database role can't read {', '.join(missing)}: apply this release's schema, then run the "
+                     "SQL of `python src/mcp_server.py --role-sql` with the admin URL")
     finally:
         con.close()
     if http:

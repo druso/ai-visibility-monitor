@@ -1,16 +1,16 @@
 """What we changed ourselves between two compared windows (windows.setup_changes(), definitions.setup_text()): which
-collections count, which prompts and engines are reported, the sentence, the Overview page and the MCP server's get_metric.
+collections count, which prompts and engines are reported, the sentence, the Overview page and the MCP server's
+get_figures.
 Run with: .venv/bin/pytest"""
-import json
 
 import builders
 import pytest
 import streamlit as st
 from conftest import DATABASES, database
+from tool_calls import call
 
 from analysis import light
 from figures import basis, definitions, metrics, windows
-from mcpserver import tools
 from storage import config_tables, db
 
 # Windows of 2 weeks: previous 2026-10-12 .. 2026-10-25, current 2026-10-26 .. 2026-11-08; one collection a week.
@@ -207,18 +207,16 @@ def test_the_sentence_stops_after_five_groups():
 
 # ---- Where it shows --------------------------------------------------------------------------------------------------
 
-def test_get_metric_gives_it_in_mode_compare_only(con):
+def test_get_figures_says_it_only_beside_a_change(con):
     for date, prompts in zip(DATES, (STEADY, STEADY, STEADY, (*STEADY, 3))):
         collect(con, date, prompts)
-    ask = dict(end=F.end, weeks=2)
-    got = tools.get_metric(con, "visibility", **ask)["setup_changes"]
-    assert got == {**only_prompts(4, p3=1), "text": definitions.setup_text(changes(con), "visibility")}
-    assert json.loads(json.dumps(got)) == got
-    head = tools.get_metric(con, "headline_rate", **ask)["setup_changes"]
-    assert "prompt #3 was analysed in 1 of 4 collections" in head["text"]
-    for mode in ("window", "trend"):
-        assert "setup_changes" not in tools.get_metric(con, "visibility", mode=mode, **ask)
-    assert tools.get_metric(con, "visibility", end=DATES[1], weeks=1)["setup_changes"] is None
+
+    def notes(**given):
+        return " ".join(call(con, "get_figures", measures=["visibility"], **{"end": F.end, "weeks": 2, **given})["notes"])
+    sentence = definitions.setup_text(changes(con), "visibility").replace("**", "")
+    assert sentence in notes() and "prompt #3" in sentence
+    assert sentence not in notes(compare=False) and sentence not in notes(by=["week"])
+    assert "prompt #3" not in notes(end=DATES[1], weeks=1)
 
 
 def lines(tmp_path, monkeypatch, perspective=None):

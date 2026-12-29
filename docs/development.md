@@ -30,7 +30,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
 | `figures/` | Every figure, for the dashboard and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `evidence`, `compare`. |
 | `operations/` | How the instance runs and is set up, no Streamlit: readiness, collections, costs and queue (`status.py`), what the Configuration page shows (`setup.py`), what may skew the figures (`quality.py`). |
 | `dashboard/` | The Streamlit pages (`views/`). |
-| `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the figures as tools (`tools.py`), their descriptions and permissions (`descriptions.py`), the role's tables, who calls and how an assistant signs a person in (`oauth.py`). |
+| `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the tools by group (`findings.py`, `content.py`, `setup.py`, `health.py`; listed in `tools.py`), their inputs (`scope.py`), the form of a reply (`reply.py`), their descriptions and permissions (`descriptions.py`), the role's tables, who calls and how an assistant signs a person in (`oauth.py`). |
 | `accounts/` | Who may sign in ([accounts.md](accounts.md)): `people.py` (add, change, reset, remove, a new password, and the rules), `roles.py`, `passwords.py`, `signin.py` (the steps of a sign-in on the database), `google.py`, `sessions.py`, `grants.py` (the assistants a person connected, their codes and tokens), `line.py` (the waiting line of slow work), `database.py` (their own connection and database role). |
 | `web/` | The server-rendered web app, served by the MCP service: `app.py` (routes, guard, headers), `browser.py` (cookies, the path to go on to, the content policy), one module per page, `templates/` (Jinja2), `static/`. |
 
@@ -588,7 +588,7 @@ MCP server too.
   other threads.
 - **Perspective:** `Filters.perspective` and `basis.with_perspective()` make "us" one brand of ours with its own
   branded prompts. `Filters` are built in two places: the sidebar (`views.common.sidebar_filters()`, options from
-  `basis.perspective_options()`) and the MCP server (`tools.filters()`, and `tools.no_window()` for the tools without
+  `basis.perspective_options()`) and the MCP server (`mcpserver/scope.py`: `filters()`, and `no_window()` for the tools without
   a window); both start from the instance's default, `config_tables.default_perspective()`. Label "us" with `basis.us(f)`, never `basis.US`.
   LLM figures show only under a perspective the analysis is about (`metrics.analysis_applies()`).
 - **One function per rule**, all in `figures/basis.py`. Every reader asks it, the detail views too (they take `f`):
@@ -662,10 +662,21 @@ MCP server too.
 
 `src/mcp_server.py`, `mcpserver/`; usage and roles in [mcp.md](mcp.md).
 
-- Tools take their figures from `figures/` (source health: `storage/health.py`), never their own SQL;
-  results are compact JSON.
-- Tool descriptions are generated from `figures/definitions.py` (`mcpserver/descriptions.py`), so a new metric is
-  described automatically (a test checks).
+- **Tools read through `figures/` and `operations/`,** which the pages use too, and hold only what is about a reply:
+  inputs, wording, order. A new metric or analysis field needs nothing here: `get_figures` and `get_data_model` take it
+  from `figures/`.
+- **What every reply shares is in one place:** `reply.py` (whose view and which window first, rows that go on from
+  `next_from`, texts in parts, no reply over 15,000 characters) and `scope.py` (the filters, and errors that say what to
+  ask instead: raise `reply.Invalid`, or `figures.CannotAnswer` from below).
+- **Adding a tool:** the function in its group, a line in `tools.py`, and in `descriptions.py` its description, its
+  permission (`NEEDS`) and whether it can carry web text (`WEB_TEXT`); without one of the last two the server doesn't
+  start. The descriptions and the instructions were tested with fresh assistants on real questions: change them with
+  such a test. Its calls go in `EVERY_CALL` (`tests/test_mcp.py`).
+- **Web text:** a reply with words of an answer or a page, which could speak to the assistant. A tool that only sometimes
+  carries some marks the reply (`reply.carries_web_text()`); the call log records it, and `tests/tool_calls.py` fails a
+  reply that contradicts the declaration.
+- **Nothing stays out of reach unnoticed:** `tests/test_mcp_coverage.py` fails when a table, a setting or a function that
+  a page reads with is neither read by a tool nor listed there with its reason.
 - **A tool reading a new table** fails `tests/test_mcp.py` (an SQLite authorizer records the tables read) until the
   table is in `mcpserver.GRANTED`; then the role's grants are re-run ([mcp.md](mcp.md#the-database-roles)).
 - Each call opens `db.connect_readonly()` (no schema step).
@@ -673,7 +684,6 @@ MCP server too.
 - Hosted, it also serves the web app ([Access](#access)): `mcp_server.http_app()` puts the two together, with the
   signing in of assistants. Without accounts, `server.http_app()` serves `/mcp` alone, for the named tokens.
 - `mcp` is pinned exactly (v2 API, `MCPServer`, not FastMCP).
-- Large results fill the caller's context: lower `tools.MAX_LIMIT` rather than add tools.
 
 ## Documentation
 

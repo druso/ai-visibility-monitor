@@ -295,7 +295,7 @@ def test_a_full_line_refuses_logins_and_nothing_else(new, con, monkeypatch, stil
                 "authorization": f"Bearer {TOKENS['kiosk']}", "accept": "application/json, text/event-stream"})
             assert ping.status_code == 200
             called = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-                "name": "get_definitions", "arguments": {}}}, headers={
+                "name": "get_data_model", "arguments": {}}}, headers={
                 "authorization": f"Bearer {TOKENS['kiosk']}", "accept": "application/json, text/event-stream"})
             assert called.status_code == 200 and "result" in called.json()
             assert client.get("/people", headers=signed).status_code == 200

@@ -11,7 +11,7 @@ from mcp.client.client import Client
 
 from accounts import roles
 from figures import basis, metrics, windows
-from mcpserver import server
+from mcpserver import server, setup
 from storage import db
 
 END = "2026-11-08"
@@ -63,15 +63,17 @@ def test_every_page_renders(path, view, perspective, tmp_path, monkeypatch):
 
 
 def calls():
-    out = [("get_overview", {}), ("list_prompts", {}), ("list_brands", {}), ("get_definitions", {}),
-           ("get_analysis", {}), ("search_answers", {"query": "Orchard Hall"}), ("get_page", {"page_id": 1}),
-           ("get_answer", {"answer_id": 1})]
+    out = [("get_overview", {}), ("get_data_model", {}), ("get_raw", {"kind": "reply", "id": 1}), ("get_page", {"page": 1}),
+           ("get_answer", {"answer": 1}), ("get_analysis_setup", {}), ("compare_analyses", {"first": "a", "second": "b"}),
+           ("get_history", {}), ("get_config", {})]
+    out += [("get_config", {"section": s, "show": show}) for s in setup.VALUES for show in ("values", "to_review")]
+    out += [("get_health", {"view": v}) for v in ("status", "collection", "failures", "analyses", "quality", "costs")]
     for p in PERSPECTIVES:
         extra = {"perspective": p} if p else {}
-        out += [("get_metric", {"metric": k, "mode": mode, **extra}) for k in metrics.METRICS for mode in ("window", "trend")]
-        out += [("get_sources", {"view": v, **extra}) for v in ("top_domains", "top_pages", "mix", "gap_matrix")]
-        out += [("get_actions", extra), ("get_examples", {"kind": "brand", **extra}),
-                ("get_examples", {"kind": "citation", **extra})]
+        out += [("get_figures", {"measures": [k], **extra, **({"by": ["site"]} if m.unit and m.unit[0] == "site" else {})})
+                for k, m in metrics.METRICS.items() if k not in ("headline_rate", "page_citation_rate")]
+        out += [("get_sources", {"view": v, **extra}) for v in ("sites", "pages", "mix", "gaps")]
+        out += [("get_actions", extra), ("find_answers", extra), ("find_pages", {"words": "Orchard Hall", **extra})]
     return out
 
 
@@ -82,22 +84,24 @@ def run(path, calls_):
     return [(r.is_error, r.content[0].text if r.content else "") for r in asyncio.run(go())]
 
 
-def test_every_mcp_tool_answers(path, tmp_path, monkeypatch):
+def test_every_mcp_tool_answers_or_says_why_not(path, tmp_path, monkeypatch):
     monkeypatch.setattr(server, "CALL_LOG", tmp_path / "calls.jsonl")
     cs = calls()
-    results = run(path, cs)
-    # A page or answer that doesn't exist is a clear "not found"; the analysis figures say there is no analysis;
-    # everything else answers.
-    failed = [(c, text[:200]) for c, (err, text) in zip(cs, results)
-              if err and c[0] not in ("get_page", "get_answer") and "no analysis is configured" not in text]
-    assert not failed
-    said = {c[0] if c[0] != "get_metric" else c[1]["metric"]: text for c, (err, text) in zip(cs, results) if err}
+    refused = [(c[0], text) for c, (err, text) in zip(cs, run(path, cs)) if err]
+    assert not [x for x in refused if "internal error" in x[1]]
+    said_why = dict(refused)
     con = db.connect_readonly(path)
-    no_analysis = not con.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]
+    collected = con.execute("SELECT COUNT(*) FROM collections WHERE ended_at IS NOT NULL").fetchone()[0]
+    analyses = con.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]
     con.close()
-    assert ("get_analysis" in said) == no_analysis
-    if no_analysis:
-        assert "no analysis is configured" in said["get_analysis"] and "no analysis is configured" in said["headline_rate"]
+    always = {"get_overview", "get_data_model", "get_config", "get_history"}
+    assert not always & set(said_why)
+    assert ("no LLM analysis yet" in said_why.get("get_analysis_setup", "")) == (not analyses)
+    windowed = {"get_figures", "get_sources", "get_actions", "find_answers", "find_pages"}
+    if collected:
+        assert not windowed & set(said_why)
+    else:
+        assert all("no collection has ended" in said_why[t] for t in windowed)
 
 
 def test_overview_trend_and_gap_matrix_are_empty_frames(path):

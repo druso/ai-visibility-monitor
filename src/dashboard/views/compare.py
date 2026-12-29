@@ -9,6 +9,7 @@ from dashboard.views.prompts import show_answer
 from dashboard.views.sources import page_detail
 from figures import analyses as qa
 from figures import answers as qans
+from figures import basis
 from figures import compare as qcmp
 from storage import config_tables
 
@@ -32,7 +33,7 @@ def render(f):
                               format_func=lambda t: t + "s")
     engine = cols[3].selectbox("Engine", [None, *config.ENGINES], key="cmp_engine",
                                format_func=lambda e: e or "all", disabled=item_type == "page")
-    items, fields, others, table = c.q(qcmp.summary, f, a, b, item_type, engine if item_type == "answer" else None)
+    items, fields, others, table = c.q(qcmp.summary, basis.every_prompt(f), a, b, item_type, engine if item_type == "answer" else None)
     st.caption(f"{f.window.label} · {f.provider} · all prompts · the {len(items)} {item_type}s both analyses read "
                "(with an output of the current versions). Pages: the texts the window's citations were read with.")
 

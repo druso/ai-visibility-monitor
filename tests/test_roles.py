@@ -8,9 +8,9 @@ import pytest
 
 import config
 from conftest import DATABASES, database
+from tool_calls import call
 from figures import actions, analyses, basis, evidence, metrics
 from figures import sources as qs
-from mcpserver import tools
 from operations import setup as configuration
 from operations import status as ops
 from storage import config_tables, db
@@ -109,13 +109,11 @@ def test_the_sources_page_counts_the_roles_asked_for(db_):
     assert qs.mix(con, F)["sites"].sum() == 2 and qs.mix(con, F, roles=("listed",))["sites"].sum() == 3
 
 
-def test_the_mcp_server_counts_the_types_asked_for(db_):
-    def rows(view, **kw):
-        return tools.get_sources(db_.con, view, **kw)["rows"]
-    assert {r["domain"] for r in rows("top_domains")} == {CITED, PLAIN}
-    assert {r["domain"] for r in rows("top_domains", types=["listed"])} == {LISTED}
-    assert {r["domain"] for r in rows("top_pages", types=["listed"])} == {LISTED}
-    assert sum(r["sites"] for r in rows("mix", types=["cited", "listed"])) == 5
+def test_the_mcp_server_counts_cited_sources(db_):
+    def rows(view):
+        return call(db_.con, "get_sources", view=view)["rows"]
+    assert {r["site"] for r in rows("sites")} == {CITED, PLAIN} and sum(r["sites"] for r in rows("mix")) == 2
+    assert {r["url"].split("/")[2] for r in rows("pages")} == {CITED, PLAIN}
 
 
 def test_the_worklists_hold_cited_sites(db_):
