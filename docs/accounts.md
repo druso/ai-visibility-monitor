@@ -4,8 +4,7 @@ Each person has an account on an instance, with a role. It opens the **web app**
 the service's own address, next to `/mcp`. The dashboard doesn't use accounts: it keeps its shared passwords
 ([deployment.md](deployment.md#variables)). Nor do assistants: they connect with a named token ([mcp.md](mcp.md)).
 
-There is no sign-up: an admin adds each person. **There is no sign-in page yet**, so accounts can be made, but nobody
-can open the pages.
+There is no sign-up: an admin adds each person, who then signs in with a password, with Google, or either.
 
 ## Turning them on
 
@@ -29,6 +28,7 @@ Steps for a hosted instance: [deployment.md](deployment.md#services), "First-tim
   accounts that have it updated (`accounts.role`).
 - An account whose role the code doesn't know may do nothing. The People page shows it, and an admin gives it another.
 - No page asks for `configure` yet: the configuration is edited in the dashboard.
+- **Your account** (`/account`) and signing out are for everyone with an account, whatever the role.
 
 How access is enforced: [development.md](development.md#access).
 
@@ -43,17 +43,99 @@ The **People** page (`/people`, for admins) lists everyone with their role, how 
     service then warns at its start.
 - **Change:** the role and the Google email. With another email, the Google account used so far no longer works. An
   account always keeps one way to sign in.
-- **Reset the password:** makes a new temporary one; the old one stops working.
+- **Reset the password:** makes a new temporary one. The old one stops working, the person's sessions end and their
+  failed tries are forgotten. An admin who resets their own stays signed in, but must choose a password before going on.
 - **Remove:** deletes the account with its sessions, so its access ends at once. The name stays in the change log. The
   dashboard's shared passwords and a named token the person may have are not covered: change those yourself.
 
 The last account that may manage people can be neither removed nor given a role without that permission.
 
 **Temporary passwords** are generated, never typed by the admin. One is shown once, in the reply to the form, and works
-for 7 days.
+for 7 days. What the person does with it: [Signing in](#signing-in).
 
 Each change is a line in the change log (`config_changes`, table `accounts`): who, the username, the role and the ways
-to sign in. Of an email it says only that it changed.
+to sign in. Of an email it says only that it changed. A person who chooses a password is a line too, by themselves.
+
+## Signing in
+
+A page opened without a session leads to `/login`, and after signing in the person is back where they were going.
+
+### With a password
+
+- **Every refusal has the same text and takes the same time:** "Wrong username or password, or too many tries. Try again
+  in 15 minutes." So the page doesn't tell which usernames exist. The log says the reason ([Logs](#logs)).
+- **Ten failures for one person in 15 minutes** close their password until these are 15 minutes old: until then the
+  right one is refused too. So whoever knows a username can keep its password closed. Google and the sessions already
+  open still work, and a reset clears the failures.
+- **A temporary password** opens only the page to choose another, and signing out. Then the person goes on to where they
+  were going. After its 7 days it opens nothing: an admin gives a new one.
+- **A new password** has 12 characters or more and is neither the username nor the temporary one. The page asks for the
+  current one too (a wrong one counts as a failure), and the person's other sessions end.
+- **Forgotten:** an admin resets it. The service sends no email.
+- **Many at once:** passwords are compared one at a time and 10 sign-ins wait for their turn; the next ones read "Too
+  many people are signing in right now. Try again shortly." (503). The pages and the MCP tools don't wait with them.
+
+### With Google
+
+The button is there when the instance has a Google client ([below](#google)).
+
+- **The first time,** Google's address must be the one an admin gave the person, and one that Google has verified. From
+  then on the account is theirs by the id Google gives it: a changed address doesn't matter, and another Google account
+  with the same address stays out. Write the address as Google shows it: `a.b@gmail.com` and `ab@gmail.com` are the same
+  mailbox, but not the same here.
+- Google answers for an address on gmail.com or Google Workspace. For another one it only checked, once, that the person
+  could read its mail. Invite such an address only if it is still theirs; it matters until their first sign-in.
+- Anyone else reads "This Google account has no access here. Ask an admin to add it."
+- It skips the choice of a password, even when the person has a temporary one.
+- **Taking access away is removing the person.** Changing their Google email stops the next sign-in with the former
+  account, not the sessions already open.
+- The page on Google's side can take 10 minutes, and its answer counts once, in the browser that asked. At most 10,000
+  of these sign-ins are under way at once (then 503).
+
+### How long a session lasts
+
+- 14 days without use, 30 days in all.
+- It ends sooner on signing out, when the person is removed, when an admin resets their password, and, but for the one
+  that asks, when they change it themselves.
+- A changed role counts at the next page.
+
+## Google
+
+One client per instance. It is optional: without one there is only the password. In the
+[Google Cloud console](https://console.cloud.google.com), with the Google account that will look after it:
+
+1. **A project:** the project list at the top › **New project**, a name, **Create**. Then select it.
+2. **The consent screen:** menu › **Google Auth Platform** › **Branding** › **Get started**.
+   - App name (e.g. the brand and "AI visibility") and your address as user support email › **Next**.
+   - Audience: **External** › **Next**.
+   - Your address as contact › **Next**, agree to the policy › **Continue** › **Create**.
+   - No logo: a logo needs a review by Google.
+3. **The domain:** still on **Branding**, under **Authorized domains**, add the service's own: `example.com` for
+   `geo.example.com`, but the whole `geo.up.railway.app` for an address of Railway's. **Save**. Not needed for a local
+   run.
+4. **What it asks for:** **Data Access** › **Add or remove scopes**: `openid` and `.../auth/userinfo.email`, no other ›
+   **Update** › **Save**. Neither is sensitive, so no review is needed.
+5. **Publish it:** **Audience** › **Publish app** › **Confirm**. The publishing status is then "In production". If the
+   console wants a home page and a privacy policy first and you have none to give, leave it in "Testing": Google limits
+   that to a list of test users, but not for an app that asks for these two scopes alone.
+6. **The client:** **Clients** › **Create client**, type **Web application**, a name. Under **Authorized redirect
+   URIs**, not the JavaScript origins, **Add URI**: `https://<the service's domain>/login/google/callback`, exactly ›
+   **Create**.
+7. **Copy the client ID and the client secret now:** the secret is shown only this once. If it is lost, open the client
+   › **Add secret**, and disable the old one once the service has the new one.
+8. Set `google_client_id` and `google_client_secret` on the MCP service, and redeploy it. Its first lines say
+   "sign-in with Google on". One without the other stops the start.
+
+Then sign in once with an account that is invited and once with one that isn't.
+
+- The callback address is `mcp_public_host` with `https://` before it and `/login/google/callback` after. For a local
+  run it is `http://127.0.0.1:8000/login/google/callback`, with the port of `mcp_public_host`: Google allows http on
+  this computer only.
+- **Error `redirect_uri_mismatch`** on Google's page: the address in step 6 isn't exactly that one, or was saved a
+  moment ago. Google says a change can take from 5 minutes to a few hours.
+- **Before the service's domain changes,** add the new callback address to the client, and the new domain in step 3.
+- Without a review, Google's page may name the service by its domain instead of the app name.
+- Google deletes a client that nobody used for six months, after an email to the contact address.
 
 ## The first admin
 
@@ -69,17 +151,24 @@ For a hosted instance, run it with the admin URL ([deployment.md](deployment.md#
 checkout of the version that is deployed**: like any script it applies a newer schema to the database it opens. The
 first line it prints says which database that is. The change log names it `cli`.
 
+The admin then signs in at the service's address with that password and chooses their own.
+
 ## What is stored
 
-Two tables ([database.md](database.md#tables)):
+Four tables ([database.md](database.md#tables)):
 
 - **`accounts`:** the username, the role, the password's hash, until when a temporary one works, the Google email,
   Google's id of the account, when it was made and last used.
 - **`sessions`:** one row per signed-in browser, for 30 days at most. The cookie holds a random value; the table only
   its SHA-256.
+- **`signin_failures`:** whose password was tried and when, at most 10 rows a person. A name that is nobody's leaves no
+  row, since people type passwords there by mistake.
+- **`pending_signins`:** a sign-in that Google hasn't answered yet, for 10 minutes.
+
+Old rows are deleted as new ones come. Google's own tokens are read once and never stored.
 
 Passwords are hashed with scrypt (n = 2^15, r = 8, p = 3, a 16-byte salt). The parameters are stored with each hash, so
-they can be raised later. A hash takes about 32 MB and a third of a second; a process makes one at a time.
+they can be raised later. A hash takes about 32 MB and a third of a second; the service makes one at a time.
 
 **These tables never leave the database** (`db.PRIVATE`): no export, no copy to Postgres and no local file put aside by
 a restore holds a row of them. After a restore or a copy, make the first admin again with the command.
@@ -90,8 +179,11 @@ The web app writes one JSON line on stdout, with the time, the username, the rou
 
 - a page or form refused because the role doesn't allow it, or because the form comes from another site or an earlier
   session, is too long or can't be read (403, 413, 400);
+- a sign-in that failed, with the reason (400, 403), or was put off because too many came at once (503). The username is
+  in the reason only when it is somebody's: "wrong password for ada", else "no such username";
 - an error (500).
 
-It writes none for a page opened without a session (401), an address that doesn't exist (404), a wrong method (405) or a
-change that a rule forbids, which the page itself explains. A line never holds what a form held, a cookie, an email
-address or an error's own message, which could quote them: for an error, its type and the line of code.
+It writes none for a sign-in, a page opened without a session, which leads to the login page, an address that doesn't
+exist (404), a wrong method (405), a sign-in cancelled at Google or a change that a rule forbids, which the page itself
+explains. A line never holds what a form held, a cookie, an email address or an error's own message, which could quote
+them: for an error, its type and the line of code.

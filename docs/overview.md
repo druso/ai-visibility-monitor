@@ -193,5 +193,5 @@ enforces) and how to add a provider or a queue task: [development.md](developmen
 - [providers.md](providers.md): Oxylabs, Bright Data and Azure OpenAI.
 - [deployment.md](deployment.md): services, the tick, spending, logs and backups.
 - [mcp.md](mcp.md): asking Claude Code about the data.
-- [accounts.md](accounts.md): people, their roles and the web app.
+- [accounts.md](accounts.md): people, their roles, signing in and the web app.
 - [testing.md](testing.md): tests (SQLite and Postgres), CI, pinned dependencies.

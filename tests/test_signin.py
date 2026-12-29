@@ -645,6 +645,36 @@ def test_signing_out(new, con):
     assert not signed_in(stolen) and one(con, "SELECT COUNT(*) FROM sessions") == 0
 
 
+def test_sign_ins_resets_and_visits_at_once_never_block_each_other(con):
+    """A deadlock would show as an error of the driver."""
+    stored = con.execute("SELECT password_hash FROM accounts WHERE username = 'bea'").fetchone()[0]
+    con.commit()
+    value = _session(con, "ada")
+
+    def works(who):
+        for i in range(12):
+            c = database.connect()
+            try:
+                step = (who + i) % 4
+                if step == 0:
+                    people.reset(c, people.CLI, "bea", stored)
+                elif step == 1:
+                    signin.with_google(c, google.Identity("1001", EMAIL, True), former=value)
+                elif step == 2:
+                    sessions.find(c, value)
+                else:
+                    tried = signin.attempt(c, "bea")
+                    c.commit()
+                    if tried.password_hash:
+                        signin.with_password(c, tried)
+                c.commit()
+            finally:
+                c.close()
+        return "done"
+    with ThreadPoolExecutor(6) as pool:
+        assert list(pool.map(works, range(6))) == ["done"] * 6
+
+
 # ---- The path to go on to ------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("path", ["/", "/people", "/people/bea?x=1&y=%2F", "/connect?request=a-b_c", "/loginx",

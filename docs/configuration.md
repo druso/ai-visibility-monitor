@@ -338,7 +338,8 @@ One core checkout can run several instances locally, each from its own folder la
   own and overrides the rest.
 - **Instance-only variables** name a database or a deployment, or are the dashboard's passwords, so with an instance
   folder they never come from the checkout's `.env`: `DATABASE_URL`, `RAILWAY_DB`, `mcp_database_url`,
-  `mcp_service_database_url`, `mcp_tokens`, `mcp_public_host`, `accounts_database_url`, `app_password`, `admin_password`
+  `mcp_service_database_url`, `mcp_tokens`, `mcp_public_host`, `accounts_database_url`, `google_client_id`,
+  `google_client_secret`, `app_password`, `admin_password`
   (`config.INSTANCE_ONLY`). Unset in the instance, they are unset: the local SQLite database in its data folder, a
   dashboard with no password. An instance's own scripts read settings through `config.secret()` too, never a `.env`
   by path.

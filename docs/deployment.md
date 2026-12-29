@@ -146,7 +146,9 @@ itself for a moment, so on Postgres:
    [mcp.md](mcp.md#the-database-roles)), set its variables, then deploy it.
 5. Optionally, accounts and the web app ([accounts.md](accounts.md)): run the SQL of
    `python src/mcp_server.py --role-sql accounts` with the admin URL, set `accounts_database_url` on the MCP service and
-   redeploy it, then make the first admin with `src/people.py`, from a checkout of the deployed version.
+   redeploy it, then make the first admin with `src/people.py`, from a checkout of the deployed version. For the button
+   "Sign in with Google", create the instance's Google client and set its two variables
+   ([accounts.md](accounts.md#google)).
 6. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
 
 **Locally**, `docker compose up -d --build` runs the image as two containers: the dashboard and a tick every 15
@@ -168,7 +170,7 @@ doesn't set (never committed;
 |---|---|---|
 | dashboard | `DATABASE_URL` | `app_password`, `admin_password`, `GEO_CONFIG_DIR` |
 | ticker | `DATABASE_URL`; the key of at least one collecting provider: `oxylab_key`, `brightdata_key`; with an LLM analysis switched on, `AZURE_OPENAI_ENDPOINT` and `AZURE_API_KEY` | `GEO_CONFIG_DIR` |
-| MCP server | `mcp_database_url` (a read-only role), `mcp_public_host`, `PORT`; `mcp_tokens`, `accounts_database_url` or both ([mcp.md](mcp.md#running-the-service-admin)) | |
+| MCP server | `mcp_database_url` (a read-only role), `mcp_public_host`, `PORT`; `mcp_tokens`, `accounts_database_url` or both ([mcp.md](mcp.md#running-the-service-admin)) | `google_client_id` and `google_client_secret`, both or neither ([accounts.md](accounts.md#google)) |
 
 - **Passwords.** Without `app_password` the dashboard is open to anyone with its address. Without `admin_password`
   anyone with the app password can edit the configuration and start or pause the pipeline.

@@ -123,8 +123,9 @@ with empty results in its usual shape. Anything else returns "internal error (<t
   (never its `PGUSER` or `DATABASE_URL`, the admin).
 - **With accounts** ([accounts.md](accounts.md)) the service also serves the web app, at `/`. It needs one more
   variable, `accounts_database_url` (the URL of the login `geo_accounts_service`, below, on the private host), and
-  `mcp_tokens` becomes optional. Without that variable, it has named tokens only and no pages.
-- It refuses to start without the host, with a malformed token, with neither tokens nor accounts, on a database role
+  `mcp_tokens` becomes optional. Without that variable, it has named tokens only and no pages. For sign-in with Google,
+  two more: `google_client_id` and `google_client_secret` ([accounts.md](accounts.md#google)).
+- It refuses to start without the host, with only one of the two Google settings, with a malformed token, with neither tokens nor accounts, on a database role
   that can write, or on an accounts' role that can write more than the accounts. Start command
   `python src/mcp_server.py --http` (without it the image starts the dashboard); health check path `/health`. It opens a
   fresh connection per call and keeps no pool, so a platform can put it to sleep when idle (Railway: Serverless).
@@ -166,8 +167,8 @@ app. Calls are logged to stderr (stdout is the protocol) and to `mcp_calls.jsonl
 version and, when hosted, the instance repository's commit; a warning follows when the checkout is behind `origin/main`
 (`git pull`, then restart Claude Code's server).
 `python src/mcp_server.py --check` runs these start-up checks and exits. To try the hosted version locally:
-`mcp_public_host=127.0.0.1:8000 python src/mcp_server.py --http`. On a local SQLite database it has accounts and the web
-app; on Postgres, with `accounts_database_url`.
+`mcp_public_host=127.0.0.1:8000 python src/mcp_server.py --http`, with the port in the host: the web app refuses the
+forms of any other address. On a local SQLite database it has accounts and the web app; on Postgres, with `accounts_database_url`.
 
 To use the hosted and the local server side by side, keep the stdio `geo` and add the hosted one at user scope under
 another name (`claude mcp add --transport http --scope user geo-hosted https://<server>/mcp …`).

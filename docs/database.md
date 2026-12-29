@@ -383,7 +383,9 @@ a row of these (`db.PRIVATE`).
 | Table | One row per | Main columns |
 |---|---|---|
 | `accounts` | person | `username` (unique, lowercase; the name in `config_changes`), `role` (`reader`, `editor`, `admin`; checked by the code, not here), `password_hash` (NULL = no password), `password_temporary_until` (NULL = chosen by the person), `google_email` (unique, lowercase; NULL = no Google), `google_sub` (unique; Google's id of the account, NULL until the first sign-in with it), `created_at`, `last_signin_at` |
-| `sessions` | signed-in browser | `id_hash` (SHA-256 of the cookie's value), `account_id` (deleted with the account), `csrf` (what its forms carry), `created_at`, `seen_at`, `expires_at` |
+| `sessions` | signed-in browser | `id_hash` (SHA-256 of the cookie's value), `account_id` (deleted with the account), `csrf` (what its forms carry), `must_choose` (1 = signed in with a temporary password: nothing else opens until the person chooses one), `created_at`, `seen_at` (its last use, written at most once an hour), `expires_at` |
+| `signin_failures` | wrong password, or one being compared | `account_id` (deleted with the account), `at`. Those of the last 15 minutes count |
+| `pending_signins` | sign-in that Google hasn't answered yet | `state_hash` (SHA-256 of the `state` that comes back), `verifier`, `nonce`, `next` (the path to go on to), `expires_at` |
 
 **Collection.** Written by `collection/` (`src/collect.py`, or the tick).
 
