@@ -21,6 +21,9 @@ input:not([type=checkbox], [type=hidden]), select { display: block; width: 100%;
 button { margin-top: .75rem; padding: .5rem 1rem; font: inherit; color: #fff; background: var(--accent); border: 0;
   border-radius: .25rem; cursor: pointer; }
 button.danger { background: var(--danger); }
+button.plain { color: inherit; background: none; border: 1px solid var(--line); }
+.choice { display: flex; gap: .75rem; }
+td form button { margin: 0; }
 .refused { padding: .75rem; border-left: .25rem solid var(--danger); }
 .done { padding: .75rem; border-left: .25rem solid var(--accent); }
 .or { margin: 1.5rem 0 0; opacity: .75; }

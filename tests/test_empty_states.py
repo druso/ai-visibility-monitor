@@ -9,6 +9,7 @@ import pytest
 import streamlit as st
 from mcp.client.client import Client
 
+from accounts import roles
 from dashboard.queries import metrics as m
 from mcpserver import server
 from storage import db
@@ -76,7 +77,7 @@ def calls():
 
 def run(path, calls_):
     async def go():
-        async with Client(server.build(lambda: db.connect_readonly(path))) as c:
+        async with Client(server.build({roles.READ: lambda: db.connect_readonly(path)})) as c:
             return [await c.call_tool(name, args) for name, args in calls_]
     return [(r.is_error, r.content[0].text if r.content else "") for r in asyncio.run(go())]
 

@@ -29,7 +29,7 @@ ALLOWED = {
     "tasks": {"jobqueue", "llm", "scraping", "analysis", "connectors", "storage", "common", "config"},
     "past": {"collection", "tasks", "analysis", "storage"},    # a request about the past, record by record
     "dashboard": {"llm", "storage", "common", "config"},   # llm: validate an edited analysis; field kinds
-    "mcpserver": {"dashboard", "storage", "config"},       # dashboard: its queries only (test_mcp.py checks)
+    "mcpserver": {"dashboard", "accounts", "storage", "config"},   # dashboard: its queries only (test_mcp.py checks)
     "accounts": {"storage", "config"},
     "web": {"accounts", "storage", "config"},
 }

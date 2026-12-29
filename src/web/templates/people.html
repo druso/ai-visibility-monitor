@@ -5,7 +5,7 @@
 {% if refused %}<p class="refused" role="alert">{{ refused }}</p>{% endif %}
 <div class="wide">
 <table>
-  <thead><tr><th>Username</th><th>Role</th><th>Signs in with</th><th>Last sign-in</th></tr></thead>
+  <thead><tr><th>Username</th><th>Role</th><th>Signs in with</th><th>Last sign-in</th><th>Assistants</th></tr></thead>
   <tbody>
   {% for p in people %}
   <tr>
@@ -13,6 +13,7 @@
     <td>{{ p.role }}{% if not p.known_role %} <em>(unknown role: may do nothing)</em>{% endif %}</td>
     <td>{{ p.ways | join(" · ") }}</td>
     <td>{{ p.last_signin }}</td>
+    <td>{{ assistants.get(p.id, 0) }}</td>
   </tr>
   {% endfor %}
   </tbody>

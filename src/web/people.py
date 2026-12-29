@@ -2,14 +2,14 @@
 The rules are in accounts/people.py; what they refuse is shown on the page the form came from."""
 from datetime import datetime, timezone
 
-from accounts import database, passwords, people, roles
+from accounts import database, grants, passwords, people, roles
 from web.browser import to
 
 
 async def show(visit, refused=None):
-    everyone = await database.run(people.everyone)
+    everyone, assistants = await database.run(lambda con: (people.everyone(con), grants.counts(con)))
     return visit.render("people.html", 400 if refused else 200, people=[described(p) for p in everyone],
-                        roles=list(roles.ROLES), refused=refused, form=visit.form)
+                        assistants=assistants, roles=list(roles.ROLES), refused=refused, form=visit.form)
 
 
 async def add(visit):
@@ -82,4 +82,9 @@ def described(person):
     if person["google_email"]:
         ways.append("Google" if person["google_bound"] else "Google, not used yet")
     return {**person, "known_role": person["role"] in roles.ROLES, "ways": ways,
-            "last_signin": f"{last[:16].replace('T', ' ')} UTC" if last else "never"}
+            "last_signin": at(last) if last else "never"}
+
+
+def at(moment):
+    """A stored time as the pages show it."""
+    return f"{moment[:16].replace('T', ' ')} UTC"

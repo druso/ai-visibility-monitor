@@ -25,13 +25,15 @@ TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "conf
           "product_brands", "ad_brands", "place_brands", "answer_sites", "source_light", "text_light", "page_mentions",
           "false_matches", "quote_checks", "domains", "jobs", "logs", "llm_batches",
           "marks", "outputs", "analysis_fields"]
-# Who may sign in (docs/accounts.md): never in an export or a copy, and written through a role of their own.
-PRIVATE = ["accounts", "sessions", "signin_failures", "pending_signins"]
+# Who may sign in, and the assistants they connected (docs/accounts.md): never in an export or a copy, and written
+# through a role of their own.
+PRIVATE = ["accounts", "sessions", "signin_failures", "pending_signins", "oauth_clients", "oauth_requests",
+           "oauth_grants", "oauth_tokens"]
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 12
-ACCOUNTS_VERSION = 12   # the one that last changed a PRIVATE table: what a service that signs people in needs at least
+SCHEMA_VERSION = 13
+ACCOUNTS_VERSION = 13   # the one that last changed a PRIVATE table: what a service that signs people in needs at least
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
 # lets go of all it has, pauses as long, and tries again. A try can meet several locks, so a query can wait for longer.

@@ -7,7 +7,7 @@ admins at once can't both remove the other. The caller commits."""
 import re
 from datetime import datetime, timedelta, timezone
 
-from accounts import passwords, roles, sessions
+from accounts import grants, passwords, roles, sessions
 from storage import config_tables, db
 
 CLI = "cli"   # whoever runs src/people.py, in the change log
@@ -83,9 +83,9 @@ def change(con, by, username, role, google_email):
 
 
 def reset(con, by, username, password_hash, keep=None):
-    """Replace a person's password with a temporary one (its hash). Their sessions end and their failed tries are
-    forgotten. `keep`: the id_hash of the session that asks. When it is their own it stays, but opens nothing else until
-    they choose a password."""
+    """Replace a person's password with a temporary one (its hash). Their sessions and the connections of their
+    assistants end, and their failed tries are forgotten. `keep`: the id_hash of the session that asks. When it is
+    their own it stays, but opens nothing else until they choose a password."""
     _lock(con, by)
     old = _existing(con, username)
     con.execute("UPDATE accounts SET password_hash = ?, password_temporary_until = ? WHERE id = ?",
@@ -93,6 +93,7 @@ def reset(con, by, username, password_hash, keep=None):
     sessions.end_all(con, old["id"], keep)
     con.execute("UPDATE sessions SET must_choose = 1 WHERE account_id = ?", (old["id"],))
     con.execute("DELETE FROM signin_failures WHERE account_id = ?", (old["id"],))
+    grants.end_all(con, old["id"])
     _log(con, by, username, old, find(con, username), password="reset")
 
 
@@ -127,7 +128,8 @@ def choose_password(con, session, former_hash, password_hash):
 
 
 def remove(con, by, username):
-    """Delete a person's account, with its sessions. Their name stays in the change log."""
+    """Delete a person's account, with its sessions and the connections of its assistants. Their name stays in the
+    change log."""
     _lock(con, by)
     old = _existing(con, username)
     _not_the_last(con, old)

@@ -20,7 +20,7 @@ from starlette.responses import FileResponse, HTMLResponse
 
 from accounts import database, roles, sessions
 from accounts.google import Client
-from web import account, browser, home, people, signin
+from web import account, browser, connect, home, people, signin
 
 HERE = Path(__file__).parent
 PUBLIC = "public"         # what a route declares that anyone may open
@@ -48,6 +48,10 @@ class Site:
     origin: str               # https://<host>, or http:// on a loopback address
     token_names: tuple = ()   # of the MCP tokens: no person may have one of these names
     google: Client | None = None   # None: this instance has no sign-in with Google
+
+    @property
+    def host(self):
+        return self.origin.partition("://")[2]
 
 
 @dataclass
@@ -116,6 +120,9 @@ ROUTES = (
     Page("/logout", signin.out, SIGNED_IN, "POST", with_temporary=True),
     Page("/account", account.show, SIGNED_IN, with_temporary=True),
     Page("/account", account.change_password, SIGNED_IN, "POST", with_temporary=True),
+    Page("/account/disconnect", account.disconnect, SIGNED_IN, "POST"),
+    Page("/connect", connect.show, roles.READ),
+    Page("/connect", connect.answer, roles.READ, "POST"),
     Page("/", home.show, roles.READ),
     Page("/people", people.show, roles.PEOPLE),
     Page("/people", people.add, roles.PEOPLE, "POST"),

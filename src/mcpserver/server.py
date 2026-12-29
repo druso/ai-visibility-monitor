@@ -1,39 +1,63 @@
-"""The MCP server: the tools of tools.py, each call on a fresh read-only connection and logged with who made it.
+"""The MCP server: the tools of tools.py. Each call is checked against the caller's role, runs on a fresh connection of
+the kind its tool declares, and is logged with who made it.
 
 Two transports: stdio (local, started by Claude Code from .mcp.json; logs to stderr and data/mcp_calls.jsonl) and
-streamable HTTP (the hosted service; logs to stdout, i.e. Railway's logs), where /mcp needs `Authorization: Bearer
-<token>` matching one of the named tokens of the secret `mcp_tokens` ("name:token,..."). The web app's pages (web/) are
-served next to it when the instance has accounts; without them, everything but /health needs the token."""
-import contextvars
+streamable HTTP (the hosted service; logs to stdout, i.e. Railway's logs), where /mcp needs a token: a named one of the
+secret `mcp_tokens` ("name:token,...") or, when the instance has accounts, one that an assistant got when a person
+signed in (oauth.py). The web app's pages (web/) are then served next to it."""
 import functools
-import hmac
 import inspect
 import json
 import re
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from mcp.server import MCPServer
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from starlette.responses import PlainTextResponse
 
 import config
-from mcpserver import descriptions, tools
+from accounts import roles
+from mcpserver import descriptions, oauth, tools
 from storage import db
 
 CALL_LOG = config.DATA_DIR / "mcp_calls.jsonl"   # stdio only; None over HTTP (the container's disk is temporary)
 LOG_STREAM = sys.stderr                           # stdio: stdout is the MCP channel; HTTP: stdout
-caller = contextvars.ContextVar("caller", default="local")   # the token's name over HTTP
 MAX_OPEN = 3   # calls (so connections) open at once per process: three processes fit in a login's limit (role_sql())
 _slots = threading.BoundedSemaphore(MAX_OPEN)
 
 
-def log(event):
+# The connection a tool runs on, by the permission it declares (descriptions.NEEDS). A tool can't choose: what reads
+# runs on the role that can only read, whoever calls it.
+CONNECTIONS = {roles.READ: db.connect_readonly}
+
+
+@dataclass(frozen=True)
+class Caller:
+    who: str    # a person's username, a token's name, or "local"
+    role: str
+    via: str    # the assistant's name, "token" or "local"
+
+
+def local():
+    """Over stdio: whoever has the checkout."""
+    return Caller("local", roles.READER, "local")
+
+
+def hosted():
+    """Over HTTP: whose token the request carries, with the role of that moment."""
+    return Caller(**get_access_token().claims)
+
+
+def log(event, caller):
     """One line to LOG_STREAM and to CALL_LOG."""
-    event = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "who": caller.get(), **event}
+    event = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "who": caller.who, "via": caller.via,
+             **event}
     line = json.dumps(event, ensure_ascii=False, default=str)
     print(line, file=LOG_STREAM, flush=True)
     if CALL_LOG is None:
@@ -50,16 +74,24 @@ def _rows(result):
     return result.get("total") if isinstance(result, dict) else None
 
 
-def wrap(fn, connect=db.connect_readonly):
-    """The tool as MCP sees it: fn's parameters without `con`; runs fn on a fresh read-only connection.
-    At most MAX_OPEN calls run at once in the process; the others wait their turn (the logged ms include the wait)."""
+def wrap(fn, needs, connections=CONNECTIONS, calling=local):
+    """The tool as MCP sees it: fn's parameters without `con`. `needs`: the permission it declares, which the role of
+    `calling()` must have and which gives the connection it runs on. At most MAX_OPEN calls run at once in the process;
+    the others wait their turn (the logged ms include the wait)."""
+    connect = connections[needs]
     sig = inspect.signature(fn)
     public = sig.replace(parameters=list(sig.parameters.values())[1:])
 
     @functools.wraps(fn)
     def run(**kwargs):
-        t = time.perf_counter()
-        event = {"tool": fn.__name__, "args": kwargs}
+        t, caller = time.perf_counter(), calling()
+
+        def ended(outcome, **more):
+            log({"tool": fn.__name__, "args": kwargs, "ms": round((time.perf_counter() - t) * 1000),
+                 "outcome": outcome, **more}, caller)
+        if not roles.allows(caller.role, needs):
+            ended("refused")
+            raise ToolError(f"Your role, {caller.role}, doesn't allow this. Ask an admin.")
         try:
             with _slots:
                 con = connect()
@@ -68,15 +100,13 @@ def wrap(fn, connect=db.connect_readonly):
                 finally:
                     con.close()
         except tools.Invalid as e:
-            log({**event, "ms": round((time.perf_counter() - t) * 1000), "outcome": "invalid", "error": str(e)})
+            ended("invalid", error=str(e))
             raise ToolError(str(e)) from e
         except Exception as e:
-            log({**event, "ms": round((time.perf_counter() - t) * 1000), "outcome": "error",
-                 "error": f"{type(e).__name__}: {e}"})
+            ended("error", error=f"{type(e).__name__}: {e}")
             raise ToolError(f"internal error ({type(e).__name__}); the call was logged") from e
         text = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)   # compact: fewer tokens
-        log({**event, "ms": round((time.perf_counter() - t) * 1000), "outcome": "ok", "rows": _rows(result),
-             "chars": len(text)})
+        ended("ok", rows=_rows(result), chars=len(text))
         return text
 
     del run.__wrapped__   # MCP must read the public signature, not fn's
@@ -85,12 +115,14 @@ def wrap(fn, connect=db.connect_readonly):
     return run
 
 
-def build(connect=db.connect_readonly):
-    server = MCPServer("geo", instructions=descriptions.INSTRUCTIONS)
+def build(connections=CONNECTIONS, calling=local, **settings):
+    """The server with its tools. `settings`: more arguments of MCPServer()."""
+    server = MCPServer("geo", instructions=descriptions.INSTRUCTIONS, **settings)
     for fn in tools.TOOLS:
+        needs = descriptions.NEEDS[fn.__name__]
         server.tool(name=fn.__name__, description=descriptions.TOOLS[fn.__name__],
-                    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
-                    structured_output=False)(wrap(fn, connect))
+                    annotations=ToolAnnotations(readOnlyHint=needs == roles.READ, openWorldHint=False),
+                    structured_output=False)(wrap(fn, needs, connections, calling))
     return server
 
 
@@ -115,82 +147,21 @@ def parse_tokens(value):
     return out
 
 
-def who(header, tokens):
-    """The name whose token the Authorization header carries, or None. Constant-time comparisons, all tokens tried."""
-    if not header or not header.startswith("Bearer "):
-        return None
-    given = header[len("Bearer "):].strip().encode()
-    found = None
-    for name, token in tokens.items():
-        if hmac.compare_digest(given, token.encode()):
-            found = name
-    return found
-
-
-class TokenGate:
-    """ASGI middleware: /health passes without a token; every other HTTP request needs a known bearer token (401
-    otherwise), and runs with `caller` set to its name. Lifespan events pass through."""
-
-    def __init__(self, app, tokens):
-        self.app, self.tokens = app, tokens
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["path"] == "/health":
-            return await self.app(scope, receive, send)
-        headers = dict(scope.get("headers") or [])
-        name = who(headers.get(b"authorization", b"").decode("latin-1"), self.tokens)
-        if name is None:
-            await _drain(receive)   # unread, the body makes the closing socket reset the client before it reads the 401
-            return await _plain(send, 401, b"unauthorized", [(b"www-authenticate", b"Bearer")])
-        token = caller.set(name)
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            caller.reset(token)
-
-
-async def _drain(receive, limit=1 << 20):
-    """Read the request body (up to `limit` bytes) so the connection closes cleanly after an early reply."""
-    seen = 0
-    while seen <= limit:
-        message = await receive()
-        if message["type"] != "http.request":
-            return
-        seen += len(message.get("body", b""))
-        if not message.get("more_body"):
-            return
-
-
-async def _plain(send, status, body, headers=()):
-    await send({"type": "http.response.start", "status": status,
-                "headers": [(b"content-type", b"text/plain"), (b"content-length", str(len(body)).encode()),
-                            *headers]})
-    await send({"type": "http.response.body", "body": body})
-
-
 async def health(_request):
     """For the platform's health check: no token, no database."""
     return PlainTextResponse("ok")
 
 
-MCP_PATH = "/mcp"
-
-
-def http_app(tokens, hosts, connect=db.connect_readonly, pages=()):
-    """The hosted app: the server over streamable HTTP at /mcp (stateless, JSON replies). `hosts`: the public host
-    names the SDK's DNS-rebinding check accepts (Railway's domain). `pages`: the web app's (path, method, endpoint)
-    (web.app.endpoints()), each with a guard of its own; TokenGate is then on /mcp alone. Without pages it is around
-    everything."""
+def http_app(access, hosts, connections=CONNECTIONS, pages=()):
+    """The hosted app: the server over streamable HTTP at /mcp (stateless, JSON replies). `access`: who may call it, an
+    oauth.NamedTokens or an oauth.SignIn. `hosts`: the public host names the SDK's DNS-rebinding check accepts
+    (Railway's domain). `pages`: the web app's (path, method, endpoint) (web.app.endpoints()), each with a guard of its
+    own."""
     from mcp.server.transport_security import TransportSecuritySettings
     allowed = [h for host in hosts for h in (host, f"{host}:*")]
-    mcp = build(connect)
+    mcp = build(connections, hosted, **access.settings())
     for path, method, endpoint in [("/health", "GET", health), *pages]:
         mcp.custom_route(path, methods=[method])(endpoint)
-    app = mcp.streamable_http_app(
-        streamable_http_path=MCP_PATH, stateless_http=True, json_response=True,
-        transport_security=TransportSecuritySettings(allowed_hosts=allowed))
-    if not pages:
-        return TokenGate(app, tokens)
-    route, = (r for r in app.routes if r.path == MCP_PATH)
-    route.app = TokenGate(route.app, tokens)   # the route itself: a comparison of paths could miss one that it serves
-    return app
+    return oauth.protect(mcp.streamable_http_app(
+        streamable_http_path=oauth.MCP_PATH, stateless_http=True, json_response=True,
+        transport_security=TransportSecuritySettings(allowed_hosts=allowed)))
