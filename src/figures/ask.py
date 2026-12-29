@@ -126,7 +126,7 @@ def _allowed(con, f, asked, by, about, used):
         if bad := [b for b in by if b in BY and b not in splits.OF_PAGES]:
             raise CannotAnswer(f"pages can't be split by {', '.join(bad)}: {', '.join(splits.OF_PAGES)} or a field")
         return
-    says = [b for b in by if b not in WHOLE] + [w for w, v in (("brand", f.brand), ("sites", f.sites), ("pages", f.pages),
+    says = [b for b in by if b not in WHOLE] + [w for w, v in (("brands", f.brands), ("sites", f.sites), ("pages", f.pages),
                                                                ("fields", f.fields)) if v]
     for key in keys:
         fn = metrics.METRICS[key]
@@ -153,9 +153,9 @@ def _measure(con, f, name, asked, by, about, compare):
             unit, wanted = fn.unit
             columns, keys = [c for c in columns if c != unit], [unit]
             if fn.unit == metrics.BRAND:
-                brand = basis.us(f) if f.brand == basis.US else f.brand
-                kw[wanted] = (brand,) if brand else None if "brand" in by else (basis.us(f),)
-                f = replace(f, brand=None)
+                brands = tuple(dict.fromkeys(basis.us(f) if b == basis.US else b for b in f.brands or ()))
+                kw[wanted] = brands or (None if "brand" in by else (basis.us(f),))
+                f = replace(f, brands=None)
             else:
                 kw[wanted] = getattr(f, wanted)
                 f = replace(f, **{wanted: None})
@@ -277,7 +277,7 @@ def _notes(out, by, asked, about):
 COUNTED_AS = {"one": "share of each value", "yes_no": "share of yes", "several": "share of items with each value",
               "stances": "share of each value, per item", "number": "average; with a threshold, share past it",
               "text": "most frequent values"}
-FILTERS = ("engines", "groups", "prompts", "branded", "brand", "sites", "pages", "fields")
+FILTERS = ("engines", "groups", "prompts", "branded", "brands", "sites", "pages", "fields")
 
 
 def data_model(con):

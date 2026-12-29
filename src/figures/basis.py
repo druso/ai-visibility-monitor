@@ -37,8 +37,8 @@ class Filters:
     competitors only.
 
     branded: the answers to the prompts that name us (1), to those that don't (0) or both (None): lists and counts read
-    both, a rate one or the other. prompts: prompt ids. brand, sites, pages, fields: only the answers that name the brand
-    (US: any of ours), cite one of these sites (as cited) or pages (whichever address), and have what the analysis
+    both, a rate one or the other. prompts: prompt ids. brands, sites, pages, fields: only the answers that name one of
+    these brands (US: any of ours), cite one of these sites (as cited) or pages (whichever address), and have what the analysis
     fields ask (figures/fields.py, conditions()). Different filters must all hold; of one filter's values, any."""
     provider: str
     end: str
@@ -48,7 +48,7 @@ class Filters:
     perspective: str = None
     branded: int = 0
     prompts: tuple = None
-    brand: str = None
+    brands: tuple = None
     sites: tuple = None
     pages: tuple = None
     fields: tuple = None
@@ -129,11 +129,11 @@ def base_sql(f, answered=True, start=None):
 def _conditions(f):
     """The filters on what an answer (a.answer_id) says, as [(SQL condition, params)]."""
     out = []
-    if f.brand:
-        ours = f.brand == US
+    if f.brands is not None:
+        named = [b for b in f.brands if b != US]
+        ours = list(config_tables.OWN_KINDS) if US in f.brands else []
         out.append(("EXISTS (SELECT 1 FROM mentions m JOIN brands mb ON mb.id = m.brand_id WHERE m.answer_id = a.answer_id "
-                    f"AND {f'm.kind IN ({_in(config_tables.OWN_KINDS)})' if ours else 'mb.name = ?'})",
-                    list(config_tables.OWN_KINDS) if ours else [f.brand]))
+                    f"AND (mb.name IN ({_in(named) or 'NULL'}) OR m.kind IN ({_in(ours) or 'NULL'})))", [*named, *ours]))
     cites = ("a.answer_id IN (SELECT fs.answer_id FROM sources fs JOIN pages fp ON fp.id = fs.page_id "
              "WHERE fs.role = 'cited' AND {})")
     if f.sites is not None:

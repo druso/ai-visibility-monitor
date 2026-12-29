@@ -1,0 +1,215 @@
+"""The tools for findings: what is tracked, what can be asked, and any figure. Each takes a read-only connection, then its
+inputs (scope.py), and returns what reply.render() writes out. The figures are those of the figures package."""
+from typing import Annotated, Literal
+
+import pandas as pd
+from pydantic import Field
+
+import config
+from figures import ask, basis, definitions, fields as fields_, metrics, windows
+from mcpserver import scope
+from mcpserver.reply import Invalid, carries_web_text, head, rows
+from operations import status as ops
+from storage import config_tables, health
+
+MAIN = ("visibility", "share_of_voice", "domain_citation_rate", "ai_answer_rate")   # what get_overview opens with
+EVERY_PROMPT = ("ai_answer_rate",)       # metrics that read every prompt, whatever `branded` says
+SHOWN_CHANGES = 30
+KINDS = {"one": "one of a list", "yes_no": "yes or no", "several": "several from a list", "stances": "a stance per item",
+         "number": "number", "text": "free text"}
+
+
+# ---- get_overview ----------------------------------------------------------------------------------------------------
+
+def get_overview(con):
+    own = scope.no_window(con)
+    project, status = ops.project(con, own), ops.status(con)
+    out = {"tracked": {k: project[k] for k in ("prompts", "non_branded", "ours", "our_other_brands", "competitors")}
+           | {"engines": config.ENGINES, "countries": config.LOCATIONS},
+           "collected": {k: project[k] for k in ("first_collected", "last_collected", "collections", "answers", "pages")},
+           "collects_every": status["collect_every"], "next_collection": status["next_collection"],
+           "running": status["enabled"], "under_way": health.under_way_line(con),
+           "analyses": project["analyses"], "main_analysis": config_tables.main_analysis(con),
+           "core_version": config.core_version()}
+    if not project["collections"]:
+        return {**out, "us": basis.us(own), "be_careful": ["No collection has ended yet, so there are no figures."]}
+    f = scope.filters(con)
+    found = ask.figures(con, f, list(MAIN))
+    careful = [health.describe(r) for r in health.flagged(con, f.provider, f.window.start, f.window.end)]
+    if missing := [e for e in config.ENGINES if e not in project["engines"]]:
+        careful.append(f"No answer from {', '.join(missing)} yet.")
+    careful += _notes(con, f, found, list(MAIN))
+    return {**head(f, compared=True), **out, "figures": rows(_shown(con, found["rows"])), "be_careful": careful,
+            "next": "get_data_model lists what can be asked"}
+
+
+# ---- get_data_model --------------------------------------------------------------------------------------------------
+
+def get_data_model(con, item: Annotated[str | None, Field(
+        description="one metric, analysis, field (<analysis>.<field>), action rule or term, in full")] = None):
+    model = ask.data_model(con)
+    if item:
+        return _in_full(con, model, item)
+    brands = config_tables.brands(con)
+    return {
+        "metrics": {m["key"]: m["short"] + (f" One figure per {m['per']}." if m["per"] else "") for m in model["metrics"]},
+        "analyses": [{"analysis": a["analysis"], "main": a["main"], "about": a["about"], "fields": _listed(a)}
+                     for a in model["analyses"]],
+        "name_a_field": "<analysis>.<field>, or <analysis>.<field>=<value> for one value; of a stance, one item: "
+                        "<analysis>.<field>.<item>; a number also with >=, <=, > or <",
+        "split_by": [*model["by"], "any field that has split: true"], "filter_by": [
+            "engines", "groups", "prompts", "branded", "brand", "site", "page", "fields"],
+        "brands": {"ours": [b["name"] for b in brands if b["kind"] in config_tables.OWN_KINDS],
+                   "competitors": [b["name"] for b in brands if b["kind"] == "competitor"]},
+        "rules": list(definitions.RULES), "terms": list(definitions.TERMS),
+        "next": "with item: one of these in full, with what it and its values mean"}
+
+
+def _listed(analysis, meanings=False):
+    """The fields of an analysis for a list: an item of a stance only under its field; what each means only for the main
+    analysis unless `meanings`, so that the list stays short with several."""
+    items = {i for x in analysis["fields"] for i in x["items"]}
+    fields = [_field(x) for x in analysis["fields"] if x["name"] not in items]
+    return fields if meanings or analysis["main"] else [{k: v for k, v in x.items() if k != "means"} for x in fields]
+
+
+def _field(x, full=False):
+    """A field as a reply shows it; full: also what its values and items mean."""
+    e = x["explanation"]
+    out = {"field": x["name"], "kind": KINDS[x["kind"]], "means": e.get("text"), "values": x["values"],
+           "items": x["items"], "split": x["split"], "test_score": x["evaluated"] or "not tested"}
+    if full:
+        out |= {"counted_as": x["counted_as"], "filter_with": x["filter"], "values_mean": e.get("values"),
+                "items_mean": e.get("keys")}
+    return {k: v for k, v in out.items() if v not in (None, [], {})}
+
+
+def _in_full(con, model, item):
+    for kind, known in (("metric", definitions.METRICS), ("rule", definitions.RULES), ("term", definitions.TERMS)):
+        if item in known:
+            return {kind: item, **{k: v for k, v in vars(known[item]).items() if v}}
+    for a in model["analyses"]:
+        if item == a["analysis"]:
+            return {"analysis": item, "main": a["main"], "about": a["about"], "fields": _listed(a, True),
+                    "next": "with item: one field, with what its values mean"}
+    if "." in item:
+        full = fields_.find(con, item.split("=")[0]).full
+        return next(_field(x, True) for a in model["analyses"] for x in a["fields"] if x["name"] == full)
+    raise Invalid(f"nothing is called {item!r}. Metrics: {', '.join(m['key'] for m in model['metrics'])}. Analyses: "
+                  f"{', '.join(a['analysis'] for a in model['analyses']) or 'none'}. Rules: {', '.join(definitions.RULES)}. "
+                  f"Terms: {', '.join(definitions.TERMS)}")
+
+
+# ---- get_figures -----------------------------------------------------------------------------------------------------
+
+def get_figures(con, measures: Annotated[list[str], Field(min_length=1, description=(
+                    f"metrics ({', '.join(k for k in metrics.METRICS if k != 'headline_rate')}) or analysis fields: "
+                    "<analysis>.<field> for every value, with =<value> for one"))],
+                by: Annotated[list[str] | None, Field(max_length=2, description=(
+                    f"split by up to two of: {', '.join(ask.BY)}, or an analysis field"))] = None,
+                about: Annotated[Literal["answers", "pages"], Field(description=(
+                    "analysis fields: read on the answers, or on the web pages they cite"))] = "answers",
+                compare: Annotated[bool, Field(description="set against the window before (not with by week)")] = True,
+                sort: Annotated[Literal["rate", "change"] | None, Field(description=(
+                    "rate: highest first; change: significant changes first"))] = None,
+                limit: scope.Limit = 40, from_row: scope.FromRow = 0, branded: scope.Branded = "non-branded",
+                engines: scope.Engines = None, groups: scope.Groups = None, prompts: scope.Prompts = None,
+                brand: scope.WhoseBrand = None, site: scope.Site = None, page: scope.Page = None,
+                fields: scope.Fields = None, weeks: scope.Weeks = 4, end: scope.End = None,
+                provider: scope.Provider = None, perspective: scope.Perspective = None):
+    f = scope.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
+    by = by or []
+    found = ask.figures(con, f, measures, by, about, compare)
+    compared = "change" in found["rows"]
+    out = {**head(f, compared, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page,
+                  fields=fields),
+           **({"measure": measures[0]} if len(measures) == 1 else {}),
+           **({"about": "the cited pages, not the answers"} if about == "pages" else {})}
+    if compared:
+        out["significant_changes"] = _changes_in_words(con, found["significant"], len(measures) > 1)
+        out["changes_tested"] = found["tests"]
+    df = _sorted(_shown(con, found["rows"], len(measures) > 1), sort)
+    out |= {"notes": _notes(con, f, found, measures, by), "rows": rows(df, limit, from_row)}
+    return carries_web_text(out) if _reads_text(con, measures) else out
+
+
+def _shown(con, df, name_measure=True):
+    """The rows as a reply shows them: prompts and pages named, and nothing said that says nothing."""
+    df = df.drop(columns=[c for c in ("prev_k", *([] if name_measure else ["measure"])) if c in df])
+    if "prompt" in df:
+        df["prompt"] = df["prompt"].map(scope.prompt_names(con))
+    if "page_id" in df:
+        df.insert(df.columns.get_loc("page_id") + 1, "url", df["page_id"].map(dict(
+            con.execute("SELECT id, url FROM pages").fetchall())))
+    for flag in ("small", "by_construction"):
+        df[flag] = pd.Series([True if x else None for x in df[flag]], index=df.index, dtype=object)
+    return df
+
+
+def _sorted(df, sort):
+    if sort is None or df.empty:
+        return df
+    value = df["rate"] if "rate" in df else pd.Series(float("nan"), index=df.index)
+    before = df["prev_rate"] if "prev_rate" in df else value
+    if "mean" in df:
+        value = value.astype(float).fillna(df["mean"].astype(float))
+        before = before.astype(float).fillna(df["prev_mean"].astype(float)) if "prev_mean" in df else value
+    if sort == "rate":
+        order = pd.DataFrame({"a": -value.astype(float)})
+    elif "change" not in df:
+        raise Invalid("sort by change needs compare, and no split by week")
+    else:
+        order = pd.DataFrame({"a": ~df["change"].isin((ask.UP, ask.DOWN)),
+                              "b": -(value.astype(float) - before.astype(float)).abs()})
+    return df.loc[order.sort_values(list(order.columns), kind="stable").index]
+
+
+def _changes_in_words(con, df, name_measure):
+    """Every significant change as a sentence, however many rows were asked for (SHOWN_CHANGES of them)."""
+    if df.empty:
+        return []
+    df = _shown(con, df.copy(), name_measure)
+    figures = {"k", "n", "rate", "mean", "lo", "hi", "prev_n", "prev_rate", "prev_mean", "change", "small",
+               "by_construction", "page_id"}
+    what = [c for c in df.columns if c not in figures]
+
+    def line(r):
+        average = "mean" in r and pd.notna(r["mean"])
+        then, now = (f"{r['prev_mean']:.2f}", f"{r['mean']:.2f}") if average else (f"{r['prev_rate']:.1%}", f"{r['rate']:.1%}")
+        named = " · ".join(str(r[c]) for c in what if pd.notna(r[c]))
+        return f"{named + ': ' if named else ''}{r['change']}, {then} to {now}"
+    lines = [line(r) for r in df.head(SHOWN_CHANGES).to_dict("records")]
+    return lines + ([f"and {len(df) - SHOWN_CHANGES} more: sort by change"] if len(df) > SHOWN_CHANGES else [])
+
+
+def _notes(con, f, found, measures, by=()):
+    """What to know before reading these figures, as sentences: those of ask.figures(), and what a reader of the pages
+    sees around them."""
+    notes = list(found["notes"])
+    if any(m in EVERY_PROMPT for m in measures) and f.branded is not None:
+        notes.append(f"{', '.join(m for m in measures if m in EVERY_PROMPT)} counts every prompt, those naming us included.")
+    if "week" in by:
+        notes.append(f"Each week's figure is over the {f.weeks} weeks ending with it.")
+        notes += [f"{m} starts in the week of {week}: no earlier answer was read for it." for m, week in found["starts"].items()]
+    if f.branded == 1 and any(metrics.METRICS[m].unit == metrics.BRAND for m in measures if m in metrics.METRICS):
+        notes.append(f"These prompts name {basis.us(f)}, so their answers name it by construction.")
+    if "change" in found["rows"]:
+        if len(found["rows"]) and (found["rows"]["change"] == ask.NOTHING_EARLIER).all():
+            notes.append("The window before has no answers to compare with.")
+        said = dict.fromkeys(definitions.setup_text(changes, key) for key, analysis in _read_as(measures)
+                             if (changes := windows.setup_changes(con, f, key, analysis)))
+        notes += [s.replace("**", "") for s in said]
+    return notes
+
+
+def _read_as(measures):
+    """The (metric, analysis) windows.setup_changes() knows each measure by: a field, by the prompts its analysis was on
+    for."""
+    return dict.fromkeys((m, None) if m in metrics.METRICS else ("headline_rate", m.split(".")[0]) for m in measures)
+
+
+def _reads_text(con, measures):
+    return any(m not in metrics.METRICS and fields_.ask(con, m).field.kind == "text" for m in measures)
+
+
+TOOLS = [get_overview, get_data_model, get_figures]
