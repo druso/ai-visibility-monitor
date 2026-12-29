@@ -20,8 +20,8 @@ address; its home page shows these steps with the address filled in.
 claude mcp add --transport http --scope user geo https://<server>/mcp
 ```
 
-Then in Claude Code `/mcp` › `geo` › **Authenticate**. The browser opens: sign in, then **Allow**. `/mcp` then shows
-`geo` connected with 12 tools.
+Then `claude mcp login geo`, or in Claude Code `/mcp` › `geo` › **Authenticate**. The browser opens: sign in, then
+**Allow**. `/mcp` then shows `geo` connected with 12 tools.
 
 **Claude on the web, desktop and phone.** On claude.ai, in the settings, add a custom connector with the address
 `https://<server>/mcp`, then **Connect**: sign in, then **Allow**. On a plan for a team, an owner may have to add the
