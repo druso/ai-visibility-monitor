@@ -51,8 +51,8 @@ def render(f):
     if ev.empty:
         st.caption("⚠ " + definitions.tooltip("not_evaluated"))
     else:
-        st.markdown("**Pass rate on the eval cases**")
-        st.caption("Share of the expectations met on each field over the analysis's eval cases (known edge cases, "
+        st.markdown("**Pass rate on the test cases**")
+        st.caption("Share of the expectations met on each field over the analysis's test cases (known edge cases, "
                    "not a random sample: typical content does better). A row whose version is not current no longer "
                    "applies: run `llm_analysis.py --eval <analysis>` and publish the run.")
         st.dataframe(ev, hide_index=True, width="stretch",

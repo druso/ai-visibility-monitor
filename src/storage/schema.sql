@@ -24,19 +24,26 @@ CREATE TABLE IF NOT EXISTS brands (
     deleted_at  TEXT -- UTC ISO 8601; NULL = tracked. A deleted brand's past mentions stay
 );
 
--- Configuration (storage/config_tables.py). The database is the source of truth: prompts.csv, domain_types.csv,
--- brands.json and analyses/<name>/report.yaml only seed empty tables; the app edits them and logs every change.
+-- What we say of a brand, for the people who edit it. '' = taken away.
+CREATE TABLE IF NOT EXISTS brand_notes (
+    brand_id    INTEGER PRIMARY KEY REFERENCES brands(id),
+    note        TEXT NOT NULL
+);
 
--- Domain labels: type and owner brand per domain (applies to subdomains); what domain_types.csv seeds.
+-- Configuration (storage/config_tables.py). The database holds it, and the app edits it and logs every change; the files
+-- of the configuration folder are read into what a database doesn't have yet, and by an import (storage/config_files.py).
+
+-- Domain labels: type and owner brand per domain (applies to subdomains); domain_types.csv, as a file.
 CREATE TABLE IF NOT EXISTS domain_labels (
     domain      TEXT PRIMARY KEY,
-    type        TEXT NOT NULL,         -- one of config.DOMAIN_TYPES
+    type        TEXT NOT NULL,         -- one of domain_types
     brand_id    INTEGER REFERENCES brands(id),   -- official = its owner, reseller = the brand resold
     source      TEXT,                  -- where the label came from: domain_types.csv's own value, hand or app
     note        TEXT
 );
 
--- Settings as JSON values: `actions` (thresholds, lever weights), `report.<analysis>`, `eval.<analysis>`.
+-- Settings as JSON values: `schedule`, `perspective`, `type_order`, `page_words`, `main_analysis`, `actions` (thresholds,
+-- lever weights), `report.<analysis>`, `explain.<analysis>`, `eval.<analysis>` (published results), `scheduler`.
 CREATE TABLE IF NOT EXISTS settings (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL
@@ -547,8 +554,8 @@ CREATE TABLE IF NOT EXISTS quote_checks (
     PRIMARY KEY (quote_id, text_id)
 );
 
--- The domain types the instance declares (settings.yaml, domain_types), for the view source_details: a copy of
--- config.DOMAIN_TYPES, written at every start (storage/config_tables.sync_domain_types()).
+-- The site types: those the instance declares (their order is the setting `type_order`) and the roles' own, which are
+-- always there (config.ROLE_TYPES).
 CREATE TABLE IF NOT EXISTS domain_types (
     type        TEXT PRIMARY KEY,
     type_group  TEXT NOT NULL,         -- the group the figures show it under
@@ -639,6 +646,17 @@ CREATE TABLE IF NOT EXISTS analyses (
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (name, version),
     UNIQUE (name, current_since)
+);
+
+-- The test cases of an analysis (docs/llm_analysis.md, "Test cases"). The MCP server's role has no right to them.
+CREATE TABLE IF NOT EXISTS eval_cases (
+    analysis    TEXT NOT NULL,         -- analyses.name
+    case_id     TEXT NOT NULL,
+    position    INTEGER NOT NULL,      -- in the order of cases.yaml
+    expected    TEXT NOT NULL,         -- JSON: its entry of cases.yaml: the problem it tests, what is expected, notes
+    front       TEXT NOT NULL,         -- JSON: its text's front matter: item_type, context, brands_found
+    text        TEXT NOT NULL,
+    PRIMARY KEY (analysis, case_id)
 );
 
 -- Which analyses run for which prompt: on what is collected from the switch on. Its date is in the change log.

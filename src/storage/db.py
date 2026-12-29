@@ -1,11 +1,10 @@
-"""Database connection, schema and seeding of prompts/brands.
+"""Database connection and schema.
 
 Postgres when DATABASE_URL is set (in .env or the environment), otherwise the SQLite file config.DB_PATH
 (data/geo.db), created on first use. The code writes SQLite-style SQL (`?` placeholders); on Postgres, PgConnection
 translates it, so every module runs unchanged on both. Rows support both row["name"] and row[0], as sqlite3.Row.
 """
 import itertools
-import re
 import sqlite3
 import time
 from contextlib import contextmanager, nullcontext
@@ -16,10 +15,10 @@ import config
 
 SRC = Path(__file__).parent
 
-# Tables in foreign-key order, for copy(). Not domain_types: each database gets it from the configuration it is opened
-# with, nor answers_fts (SQLite only), which export.build_export() fills.
-TABLES = ["prompts", "brands", "domain_labels", "settings", "annotations", "config_changes",
-          "analyses", "prompt_analyses", "collections", "replies", "redo_requests", "answers", "reply_redirects",
+# Tables in foreign-key order, for copy(). Not answers_fts (SQLite only), which export.build_export() fills.
+TABLES = ["prompts", "brands", "brand_notes", "domain_types", "domain_labels", "settings", "annotations",
+          "config_changes", "analyses", "eval_cases", "prompt_analyses", "collections", "replies", "redo_requests",
+          "answers", "reply_redirects",
           "scheduler_state", "pages", "page_texts", "sources", "quotes", "organic_results", "products", "offers", "ads",
           "places", "search_queries", "coverage", "light_versions", "answer_light", "question_brands", "mentions",
           "product_brands", "ad_brands", "place_brands", "answer_sites", "source_light", "text_light", "page_mentions",
@@ -32,7 +31,7 @@ PRIVATE = ["accounts", "sessions", "signin_failures", "pending_signins", "oauth_
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 ACCOUNTS_VERSION = 13   # the one that last changed a PRIVATE table: what a service that signs people in needs at least
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
@@ -243,7 +242,7 @@ def ensure_schema(con, where):
 def _apply_sqlite(con):
     """Not one transaction (executescript commits as it goes): every step can run again, the version comes last."""
     con.executescript((SRC / "schema.sql").read_text())
-    _declare_types(con)
+    _add_role_types(con)
     _record_version(con)
     con.commit()
 
@@ -261,7 +260,7 @@ def _apply_postgres(con):
             con.execute("SELECT pg_advisory_xact_lock(?)", (SCHEMA_LOCK_ID,))
             if schema_version(con) < SCHEMA_VERSION:   # another process may just have applied it
                 con.raw.execute((SRC / "schema_pg.sql").read_text())
-                _declare_types(con)
+                _add_role_types(con)
                 _record_version(con)
             con.commit()
             return
@@ -273,10 +272,10 @@ def _apply_postgres(con):
                      f"again once it has finished.") from refused
 
 
-def _declare_types(con):
-    """The declared domain types, with the schema: its view gives no owner without them."""
+def _add_role_types(con):
+    """The roles' own site types, with the schema: its view gives no owner without them."""
     from storage import config_tables
-    config_tables.sync_domain_types(con)
+    config_tables.add_role_types(con)
 
 
 def _record_version(con):
@@ -354,20 +353,6 @@ def connect_postgres(url):
     return con
 
 
-def script(con, sql):
-    """Run several SQL statements (e.g. an analysis's views.sql) in the caller's transaction."""
-    if isinstance(con, PgConnection):
-        con.raw.execute(sql)
-        return
-    statement = ""   # one by one: executescript() would commit what the caller has written so far
-    for part in re.split("(?<=;)", sql):
-        statement += part
-        if sqlite3.complete_statement(statement):
-            con.execute(statement)
-            statement = ""
-    con.execute(statement)   # the last one may lack its `;`
-
-
 def pipeline(con):
     """Context manager that batches many writes into few round trips on Postgres (no-op on SQLite)."""
     return con.raw.pipeline() if isinstance(con, PgConnection) else nullcontext()
@@ -375,11 +360,13 @@ def pipeline(con):
 
 def copy(src, dst, tables=None, convert=None):
     """Copy tables (default: every one of TABLES, so none of PRIVATE) from one database to another, keeping ids and the
-    columns both have. Every table of dst must be empty. `convert` maps (table, column) to a function applied to
+    columns both have. Every table of dst must be empty, but for the site types that the schema brings. `convert` maps (table, column) to a function applied to
     that column's values. Returns {table: rows}."""
     counts, convert = {}, convert or {}
     for table in TABLES:
-        if dst.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:
+        if table == "domain_types":
+            dst.execute("DELETE FROM domain_types")
+        elif dst.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:
             raise SystemExit(f"The target database already has rows in {table}; copy only into an empty database.")
     for table in tables or TABLES:
         dst_cols = [c[0] for c in dst.execute(f"SELECT * FROM {table} LIMIT 0").description]
@@ -400,10 +387,10 @@ def copy(src, dst, tables=None, convert=None):
     return counts
 
 
-# ---- Seeding -----------------------------------------------------------------------------------------------------
+# ---- The configuration files -------------------------------------------------------------------------------------
 
 def seed(con):
-    """Fill the empty configuration tables from the seed files (storage/config_tables.py); tables with rows are the
-    source of truth and are left alone. Returns the number of prompts added."""
-    from storage import config_tables
-    return config_tables.seed(con)
+    """Read into the database what it doesn't have yet of the configuration folder (storage/config_files.fill()); the
+    rest is its own and stays. Returns the number of prompts added."""
+    from storage import config_files
+    return config_files.fill(con)

@@ -170,7 +170,7 @@ def cli(tmp_path, monkeypatch):
     c = db.connect()
     db.seed(c)
     c.execute("DELETE FROM prompt_analyses")
-    analyse.sync_definitions(c)
+    c.commit()
 
     def run(*args):
         monkeypatch.setattr(sys, "argv", ["llm_analysis.py", "--analysis", "orchard_hall", "--editor", "cli", *args])
@@ -214,7 +214,6 @@ def test_the_pipeline_page_retries_only_once_editing_is_unlocked(tmp_path, monke
     c = db.connect()
     db.seed(c)
     c.execute("DELETE FROM prompt_analyses")
-    analyse.sync_definitions(c)
     answers(c, 1)
     swept(c)
     latest = c.execute("SELECT MAX(id) FROM collections").fetchone()[0]

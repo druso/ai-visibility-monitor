@@ -96,10 +96,9 @@ EDITS = {
         con, ED, "Rosewood", "competitor",
         next(b["patterns"] for b in ct.brands(con) if b["name"] == ROSE), ROSE),
     "a label": lambda con, mp: ct.save_label(con, ED, "guide.example", "official", ROSE),
-    "a type's role": lambda con, mp: mp.setattr(config, "DOMAIN_TYPES", {
-        **config.DOMAIN_TYPES, "blog": {**config.DOMAIN_TYPES["blog"], "role": "forum"}}),
-    "a page word": lambda con, mp: mp.setattr(config, "PAGE_WORDS", {
-        **config.PAGE_WORDS, next(iter(config.PAGE_WORDS)): ["newword"]}),
+    "a type's role": lambda con, mp: ct.save_type(con, ED, "blog", "editorial", "forum"),
+    "a page word": lambda con, mp: ct.set_setting(con, ED, "page_words", {
+        **ct.page_words(con), "product_paths": ["newword"]}),
     "a rule": lambda con, mp: mp.setattr(light_rules, "VERSION", light_rules.VERSION + 1),
     "a rule for brands": lambda con, mp: mp.setattr(light_rules, "MENTIONS", light_rules.MENTIONS + 1),
 }

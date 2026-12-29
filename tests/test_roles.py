@@ -14,7 +14,7 @@ from mcpserver import tools
 from operations import setup as configuration
 from operations import status as ops
 from storage import config_tables, db
-from tasks import analyse, fetch_page
+from tasks import fetch_page
 
 F = basis.Filters("oxylabs", "2026-11-08", 4)
 ENGINE = "google_ai_overview"   # so that the same answers count for the search page too
@@ -27,7 +27,6 @@ def seed(con):
     """Answers a: cites CITED, lists LISTED. b: lists LISTED. c: UNKNOWN, its role not told. d: cites PLAIN, lists
     LISTED. Every page but PLAIN is fetched and names Orchard Hall."""
     db.seed(con)
-    analyse.sync_definitions(con)
     naming = config_tables.prompts_naming(con)
     prompt = next(number for i, number in con.execute(
         "SELECT p.id, p.number FROM prompt_analyses pa JOIN prompts p ON p.id = pa.prompt_id "

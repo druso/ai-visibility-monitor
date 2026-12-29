@@ -1,5 +1,5 @@
 """The eval runner: cases load and build production's requests, expectations score as documented, and the
-runner retries like production, all without the database or the network."""
+runner retries like production, all without the network."""
 import json
 import shutil
 from pathlib import Path
@@ -10,6 +10,7 @@ from builders import FakeAzure
 
 import config
 from llm import definitions, evaluate
+from storage import db
 from tasks import evaluate as runner
 
 ROOT = Path(__file__).parent.parent
@@ -215,20 +216,24 @@ def azure(*replies):
     return FakeAzure(lambda body: replies.pop(0) if len(replies) > 1 else replies[0], tokens=(1000, 100))
 
 
-def test_run_retries_a_bad_quote_and_writes_the_report(tmp_path, monkeypatch):
-    root = tmp_path / "analyses"
-    shutil.copytree(ANALYSIS, root / "orchard_hall", ignore=shutil.ignore_patterns("cases"))
-    (root / "orchard_hall" / "eval" / "cases").mkdir(parents=True)
-    shutil.copy(ANALYSIS / "eval" / "cases" / "p2-booking-guide-pointer.md", root / "orchard_hall" / "eval" / "cases")
-    (root / "orchard_hall" / "eval" / "cases.yaml").write_text(
-        "- id: p2-booking-guide-pointer\n  problem: P2\n  source: {page: 10}\n"
-        "  expect: {risks: {absent: [booking]}, quotes: first_attempt}\n")
-    monkeypatch.setattr(definitions, "ROOT", root)
+@pytest.fixture
+def con(tmp_path):
+    c = db.connect(tmp_path / "t.db")
+    db.seed(c)
+    yield c
+    c.close()
+
+
+def test_run_retries_a_bad_quote_and_writes_the_report(con, tmp_path):
+    con.execute("DELETE FROM eval_cases WHERE case_id <> 'p2-booking-guide-pointer'")
+    con.execute("UPDATE eval_cases SET expected = ?", (json.dumps({"problem": "P2", "source": {"page": 10}, "expect": {
+        "risks": {"absent": ["booking"]}, "quotes": "first_attempt"}}),))
     values = definitions.load(ANALYSIS)["schema"]["properties"]["values"]["properties"]
     bad = reply(values, risks=[{"risk": "booking", "quote": "Tickets sell out weeks ahead every single day"}])
     good = reply(values, prominence="passing", sentiment="neutral")
     cl = azure(bad, good)
-    md, out = runner.run(cl, "orchard_hall", None, runs=1, out_dir=tmp_path / "out", workers=1, log=lambda *_: None)
+    md, out = runner.run(cl, con, "orchard_hall", None, runs=1, out_dir=tmp_path / "out", workers=1,
+                         log=lambda *_: None)
     assert len(cl.bodies) == 2 and "previous reply to this request was rejected" in \
         cl.bodies[1]["messages"][-1]["content"]
     res = [json.loads(l) for l in (out / "results.jsonl").read_text().splitlines()]
@@ -236,17 +241,28 @@ def test_run_retries_a_bad_quote_and_writes_the_report(tmp_path, monkeypatch):
     assert o["attempts"] == 2 and o["first_ok"] is False and o["input_tokens"] == 2000
     assert {r["field"]: r["ok"] for r in res[0]["rows"]} == {"risks.booking": True, "quotes": False}
     assert "| P2 | 0% |" in md and (out / "report.md").exists()
+    value = runner.publish(con, "orchard_hall", out, "Tester")   # the run was on the database's current version
+    assert value["version"] == res[0]["version"] and value["cases"] == 1
 
 
-def test_a_bad_expectation_stops_the_run_before_any_request(tmp_path, monkeypatch):
-    root = tmp_path / "analyses"
-    shutil.copytree(ANALYSIS, root / "orchard_hall")
-    cases = root / "orchard_hall" / "eval" / "cases.yaml"
-    cases.write_text(cases.read_text().replace("sentiment: [negative, mixed]", "mood: negative"))
-    monkeypatch.setattr(definitions, "ROOT", root)
+def test_variant_folders_are_scored_on_the_databases_cases(con, tmp_path):
+    draft = shutil.copytree(ANALYSIS, tmp_path / "draft" / "orchard_hall", ignore=shutil.ignore_patterns("eval"))
+    (draft / "prompt.md").write_text((draft / "prompt.md").read_text() + "\nBe brief.")
+    values = definitions.load(ANALYSIS)["schema"]["properties"]["values"]["properties"]
+    _, out = runner.run(azure(reply(values)), con, "orchard_hall", [draft], runs=1, only=["p3-"],
+                        out_dir=tmp_path / "out", log=lambda *_: None)
+    res = [json.loads(l) for l in (out / "results.jsonl").read_text().splitlines()]
+    assert [(r["case"], r["version"]) for r in res] == [("p3-crowded-control", definitions.load(draft)["version"])]
+
+
+def test_a_bad_expectation_stops_the_run_before_any_request(con, tmp_path):
+    con.execute("UPDATE eval_cases SET expected = REPLACE(expected, '\"sentiment\"', '\"mood\"') "
+                "WHERE case_id = 'p3-crowded-control'")
     cl = azure({})
     with pytest.raises(ValueError, match="p3-crowded-control: mood: no scored variant has this field"):
-        runner.run(cl, "orchard_hall", None, out_dir=tmp_path / "out", log=lambda *_: None)
+        runner.run(cl, con, "orchard_hall", None, out_dir=tmp_path / "out", log=lambda *_: None)
+    with pytest.raises(ValueError, match="no test cases of gone"):
+        runner.run(cl, con, "gone", None, out_dir=tmp_path / "out", log=lambda *_: None)
     assert not cl.bodies and not (tmp_path / "out").exists()
 
 
@@ -282,12 +298,11 @@ def test_publish_writes_the_current_versions_pass_rates_and_the_dashboard_reads_
     import config
     from figures import analyses as qa
     from operations import quality as qq
-    from storage import config_tables, db
+    from storage import config_tables
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "geo.db")
     con = db.connect()
     d = definitions.load(ANALYSIS)
-    config_tables.add_version(con, "orchard_hall", d["version"], {}, "", d["schema"])
-    con.commit()
+    db.seed(con)
     case_id = evaluate.load_cases(ANALYSIS / "eval")[0]["id"]
     run = tmp_path / "20261113T170706Z"
     run.mkdir()

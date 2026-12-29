@@ -346,15 +346,18 @@ Two kinds of derived data:
   record keeps the analysis it got when it arrived: a changed brand, label or rule reads new records only, and past ones
   again only when asked to ([Light analysis](#light-analysis)).
 
-**What we track (configuration).** Edited in the app, logged in `config_changes`; the seed files fill only empty
-tables ([development.md](development.md#conventions)).
+**What we track (configuration).** Edited in the app or imported from files, logged in `config_changes`
+([configuration.md](configuration.md#files-and-database)).
 
 | Table | One row per | Main columns |
 |---|---|---|
 | `prompts` | prompt | `number` (as in prompts.csv), `group_code`/`group_name` (the prompt's group, as in prompts.csv), `text` (unique; a reworded prompt is a new row), `external_id` (the same prompt's id in another tracking tool, for comparison), `active` (0 = switched off), `intent`, `weight` (in the actions' score, default 1) |
 | `brands` | tracked brand | `name`, `kind` (`own`, `own_property`, `competitor`), `patterns` (JSON list of case-insensitive regexes, written with plain spaces: they are matched on the text with every run of whitespace, non-breaking spaces and line breaks included, read as one space), `deleted_at` (NULL = tracked; a deleted brand is in no new record and stays in the past ones) |
+| `brand_notes` | brand with a note | `brand_id`, `note`: for whoever edits the brands; nothing reads it |
+| `domain_types` | site type the instance declares | `type`, `type_group`, `role` ([configuration.md](configuration.md#site-types)); the roles' own types are always there. Their order is the setting `type_order` |
 | `domain_labels` | labelled domain | `domain` (applies to subdomains), `type` (domain types below), `brand_id` (owner of an official site, brand resold), `source` (where the label came from: the CSV's own value, e.g. `hand`; `app` when set in the app), `note` |
 | `settings` | setting | `key`, `value` (JSON); the keys are below |
+| `eval_cases` | test case of an analysis | `analysis`, `case_id`, `position` (their order), `expected` (JSON: its entry of `cases.yaml`), `front` (JSON: its text's front matter), `text` ([llm_analysis.md](llm_analysis.md#test-cases)). The MCP server's role can't read it |
 | `annotations` | note on trend charts | `date`, `engine` (NULL = all), `text`. The trend charts also mark each analysis version's creation (`analyses.created_at`) |
 | `config_changes` | configuration change, retry, version set by hand, or change to an account | `at`, `editor`, `table_name`, `key`, `old`, `new` (JSON; NULL = added / deleted) |
 
@@ -365,9 +368,12 @@ The `settings` keys:
 | `scheduler` | `{"enabled": …}`: the pipeline's on/off switch (Pipeline page) |
 | `schedule` | `{"every": "7 days", "start": "2027-01-04T17:45:00+00:00"}`: the rhythm of the scheduled collections, either key over `config.SCHEDULE`'s ([configuration.md](configuration.md#schedule)). Set in Configuration › Schedule; the tick adds the `start` when the first collection opens without one |
 | `actions` | the action rules' thresholds and lever weights (0 turns a rule off) that differ from `config_tables.ACTION_DEFAULTS`; no row until one is changed in the app, and a key the code doesn't know is ignored |
+| `perspective` | the brand whose perspective the dashboard and the MCP server open on; not stored: our brands as one ([configuration.md](configuration.md#default-perspective)) |
+| `type_order` | the declared site types, in the order the figures show their groups |
+| `page_words` | the industry's words for the page-type rules, per list ([configuration.md](configuration.md#page-type-words)) |
 | `main_analysis` | the name of the main LLM analysis: what Overview, Sources, Actions and the MCP server report, and whose missed brands and false-match flags are read ([llm_analysis.md](llm_analysis.md#analyses-side-by-side)) |
 | `report.<analysis>` | which fields and values the core reads, for the Perception page, the action rules and the brand candidates: `headline` (`field`, `value`, `label`, `weak`, e.g. `prominence`, `key`, "Key rate", `[passing]`), `tone` (`field`), `risks` and `strengths` (each a list of objects: `field`, `enum`, `quote`), `stances` (`field`, `weak`), `missed_brands_field`; every section, `label`, `quote` and `weak` optional ([what each turns on](llm_analysis.md#what-the-core-reads-in-an-analysis)). Seeded from `analyses/<name>/report.yaml`; a change is not a new analysis version |
-| `explain.<analysis>` | what each field and value of the analysis means, for the dashboard's explanations; seeded from `analyses/<name>/explain.yaml` |
+| `explain.<analysis>` | what each field and value of the analysis means, for the dashboard's explanations (`analyses/<name>/explain.yaml`) |
 | `eval.<analysis>` | the published eval run ([llm_analysis.md](llm_analysis.md#evaluation)): `version` (the analysis version it measured), `date` (the run's folder name), `model`, `cases`, `runs`, `case_pass` (share of case × runs passed), `fields` (pass rate per field, e.g. `risks`, `risks.booking`). A field counts as evaluated only while `version` is the current one |
 
 `report.<analysis>` and `explain.<analysis>` are checked on save (`config_tables.report_problems()` /
@@ -476,7 +482,6 @@ that time.
 | `false_matches` | brand × reply or page text confirmed by hand as a false match on Data quality ([False matches](#false-matches)) | `id`, `reply_id` or `text_id`, `brand_id`, `editor`, `at`, `removed` (JSON: the mention left out; NULL = the brand isn't found there) |
 | `quote_checks` | page quote × the text its citation was read with | `quote_id`, `text_id`, `found` (0/1): whether the passage is in that text (`analysis.quotes.check_quotes()`), checked once |
 | `domains` | domain fetched | the scraper's `route` (learned start route: Oxylabs after direct was blocked twice) and `blocked_count` |
-| `domain_types` | domain type the instance declares | `type`, `type_group`, `role`: a copy of `settings.yaml`'s declaration, made equal to it at every start, so that `source_details` can join its group. Not copied between databases |
 
 **Durable.** Only added to, by extraction and the scraper: never deleted, so whatever hangs off a page (sources,
 the scraper's content) survives.
@@ -763,9 +768,8 @@ confirmation and a redo of the same record wait for each other (`false_matches.l
 
 ### Domain types
 
-From `domain_labels` (one row per domain, applying to its subdomains unless a more specific row exists; seeded from
-the configuration's `domain_types.csv`, then edited in the app). The types are the instance's own, declared in its
-`settings.yaml` with a group, which the figures show, and where the code must do something with them a role
+From `domain_labels` (one row per domain, applying to its subdomains unless a more specific row exists).
+The types are the instance's own, declared in Configuration › Site types with a group, which the figures show, and where the code must do something with them a role
 ([configuration.md](configuration.md#site-types)); the table `domain_types` holds them for `source_details`
 (`type_group`). The code asks for a type's role, never for its name. A domain without a label goes through
 two rules (`analysis/domains.py`, `classify()`), which give types named after a role:
@@ -779,7 +783,7 @@ two rules (`analysis/domains.py`, `classify()`), which give types named after a 
 
 Else `unclassified`.
 
-**Labelling** (Configuration › Domain labels, or the seed CSV): that page lists the unclassified domains by the answers
+**Labelling** (Configuration › Domain labels): that page lists the unclassified domains by the answers
 citing them, the worklist. A label is read by new answers; `python src/redo.py light`, or the button on that page,
 applies it to the past ones. **Every tracked brand's own site needs a label**, or the lookalike rule calls it a reseller of itself (so do other
 businesses named after a brand or its place). Check a lookalike hit's homepage before trusting it: other businesses

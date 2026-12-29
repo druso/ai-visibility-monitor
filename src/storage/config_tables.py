@@ -1,23 +1,20 @@
-"""The configuration tables: brands, prompts, domain labels, settings, annotations, and the log of every change
-(config_changes). The database is the source of truth. The files (brands.json, prompts.csv,
-domain_types.csv, analyses/<name>/report.yaml and explain.yaml) only seed empty tables (seed()), and the app downloads
-the tables back in the same formats to commit as the new seed.
+"""The configuration that editors change, in the database and nowhere else: brands, prompts, domain labels, site types,
+analyses with their test cases, settings, annotations, and the log of every change (config_changes). Files bring rows in
+and take them out (storage/config_files.py).
 
-Writes come from the dashboard's Configuration page: each one is validated, logged with the editor's name and
-committed. They change only configuration: the light analysis (analysis/light.py) reads it for what is collected from
-then on, and past records keep what they were read with (light_settings()). No Streamlit here.
+A write is validated and logged with the editor's name. The put_… functions leave the commit to the caller, so that an
+import is one transaction; the others commit, for one edit on its own. They change only configuration: the light analysis (analysis/light.py) reads it for what is collected from then on, and past records keep
+what they were read with (light_settings()). No Streamlit here.
 """
-import csv
-import io
+import functools
 import json
 import math
 import re
-import zipfile
 from datetime import datetime, timedelta, timezone
 
-import yaml
-
 import config
+from common import site_types as rules
+from llm import evaluate
 from storage import alerts, db
 
 KINDS = ("own", "own_property", "competitor")
@@ -44,10 +41,6 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _empty(con, table):
-    return con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
-
-
 def _json(value):
     return None if value is None else json.dumps(value, ensure_ascii=False, sort_keys=True)
 
@@ -60,158 +53,25 @@ def log(con, editor, table, key, old, new):
                 (now(), editor.strip(), table, str(key), _json(old), _json(new)))
 
 
-# ---- Seed files -----------------------------------------------------------------------------------------------------
-# The rules of each file, for the seed, for the app's edits (the same *_problems() functions) and for the check of a
-# whole folder (instance.check()). A reader given a list `problems` adds what is wrong to it, one line each, and returns
-# what is usable; without one it raises ConfigError with every line.
-
-def _give(found, problems):
-    if problems is not None:
-        problems += found
-    elif found:
-        raise ConfigError("\n".join(found))
+def _committed(put):
+    """put, committed: for one edit on its own."""
+    @functools.wraps(put)
+    def save(con, *args, **kw):
+        out = put(con, *args, **kw)
+        con.commit()
+        return out
+    return save
 
 
-def _text(path):
-    """A file's text. Raises ConfigError."""
-    try:
-        with open(path, newline="", encoding="utf-8") as f:
-            text = f.read()
-    except (OSError, UnicodeDecodeError) as e:
-        raise ConfigError(f"can't be read: {e}") from None
-    if "\0" in text:
-        raise ConfigError("can't be read: it holds a NUL character")
-    return text
+# ---- The settings of an analysis --------------------------------------------------------------------------------------
 
-
-def _storable(text):
+def storable(text):
     """Whether a database can hold this text: Postgres takes no NUL, and UTF-8 has no half of a character pair, which a
     JSON file can write (\\u0000, \\ud83d)."""
     return "\0" not in text and not any("\ud800" <= c <= "\udfff" for c in text)
 
 
-def read_brands_file(path=None, problems=None):
-    """{name: (kind, [patterns])} from brands.json. A brand with a problem is in it, less the patterns that don't
-    compile, so that what names it isn't a problem too. None without the file, or when it can't be read."""
-    path, found, brands = path or config.BRANDS_FILE, [], None
-    if config.present(path):
-        try:
-            data = json.loads(_text(path))
-            if isinstance(data, dict):
-                brands = {}
-            else:
-                found.append(f"{path.name}: must be a mapping of brands: {{name: {{kind, patterns}}}}")
-        except json.JSONDecodeError as e:
-            found.append(f"{path.name}: not valid JSON: {e}")
-        except ConfigError as e:
-            found.append(f"{path.name}: {e}")
-    for name, b in (data.items() if brands is not None else ()):
-        if not isinstance(b, dict):
-            found.append(f"{path.name}: {name} must be a mapping of kind and patterns")
-            b = {}
-        else:
-            found += [f"{path.name}: {name}: {p}" for p in brand_problems(name, b.get("kind"), b.get("patterns"))]
-        patterns = b["patterns"] if isinstance(b.get("patterns"), list) else []
-        brands[name] = (b.get("kind"), [p for p in patterns if isinstance(p, str) and not _pattern_problem(p)])
-    if brands is not None and all(k in KINDS and k != "own" for k, _ in brands.values()):
-        found.append(f"{path.name}: no brand of kind own")
-    _give(found, problems)
-    return brands
-
-
-def _csv_rows(path, columns, found):
-    """[(line, row)] of a CSV file that must have these columns; line: the one its record starts on. A row lacking a
-    cell or holding too many is left out, and named in `found` like the rest."""
-    rows = []
-    try:
-        reader = csv.DictReader(io.StringIO(_text(path), newline=""))
-        header = reader.fieldnames or []
-        if missing := [c for c in columns if c not in header]:
-            found.append(f"{path.name}: no column {', '.join(missing)} (it has: {', '.join(header) or 'none'})")
-            return []
-        for r in reader:
-            extra = r.pop(None, [])
-            line = reader.line_num - sum(v.count("\n") for v in (*r.values(), *extra) if v)
-            if extra:
-                found.append(f"{path.name}, line {line}: more cells than columns (a text with a comma needs quotes)")
-            elif None in r.values():
-                found.append(f"{path.name}, line {line}: fewer cells than columns")
-            else:
-                rows.append((line, r))
-    except ConfigError as e:
-        found.append(f"{path.name}: {e}")
-    except csv.Error as e:
-        found.append(f"{path.name}, line {reader.line_num}: {e}")
-    return rows
-
-
-def analysis_folders(root=None, problems=None):
-    """The names of the analysis folders (those starting with `_` are skipped)."""
-    root, names, found = root or config.ANALYSES_DIR, [], []
-    try:
-        if root.is_dir():
-            names = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(("_", ".")))
-    except OSError as e:
-        found.append(f"{root.name}: can't be read: {e}")
-    _give(found, problems)
-    return names
-
-
-def read_prompts_file(path=None, analyses=None, problems=None):
-    """Rows of prompts.csv: number, group_code, group_name, text, external_id, analyses (`;`-joined), and optionally
-    intent and weight. analyses: the names that can be switched on (None = not checked). A row with a problem is left
-    out."""
-    path = path or config.PROMPTS_FILE
-    rows, found, numbers, texts = [], [], {}, {}   # numbers, texts: the line each was first on
-    columns = ("number", "group_code", "group_name", "text")
-    for line, r in _csv_rows(path, columns, found) if config.present(path) else ():
-        number, text, weight = r["number"].strip(), r["text"].strip(), (r.get("weight") or "").strip() or 1
-        names = [a.strip() for a in (r.get("analyses") or "").split(";") if a.strip()]
-        wrong = prompt_problems(text, weight)
-        if not re.fullmatch("[0-9]{1,18}", number) or not 0 < int(number) <= MAX_NUMBER:
-            wrong.append(f"the number must be a whole number above 0, at most {MAX_NUMBER}, not {number!r}")
-        elif (first := numbers.setdefault(int(number), line)) != line:
-            wrong.append(f"prompt number {int(number)} is already on line {first}")
-        if text and (first := texts.setdefault(text, line)) != line:
-            wrong.append(f"the same text as line {first}")
-        if not r["group_code"].strip():
-            wrong.append("the group code is empty")
-        if analyses is not None:
-            wrong += [f"no analysis folder {a!r}" for a in names if a not in analyses]
-        if wrong:
-            found += [f"{path.name}, line {line}: {w}" for w in wrong]
-            continue
-        rows.append({**r, "number": int(number), "text": text, "external_id": r.get("external_id") or None,
-                     "analyses": names, "intent": (r.get("intent") or "").strip() or None, "weight": float(weight)})
-    _give(found, problems)
-    return rows
-
-
-def _label_rows(path=None, brand_names=None, problems=None, check_types=True):
-    """{domain: {type, brand, source, note}} from domain_types.csv, an empty cell as None. A row with a problem is left
-    out."""
-    path = path or config.DOMAIN_TYPES_FILE
-    labels, found = {}, []
-    for line, r in _csv_rows(path, ("domain", "type", "brand"), found) if config.present(path) else ():
-        r = {k: r.get(k, "").strip() for k in ("domain", "type", "brand", "source", "note")}
-        domain = r.pop("domain").lower()
-        wrong = label_problems(domain, r["type"], r["brand"], brand_names, check_types)
-        if domain in labels:
-            wrong.append(f"{domain} is listed twice")
-        found += [f"{path.name}, line {line}: {w}" for w in wrong]
-        if not wrong:
-            labels[domain] = {k: v or None for k, v in r.items()}
-    _give(found, problems)
-    return labels
-
-
-def read_labels_file(path=None, brand_names=None, problems=None, check_types=True):
-    """{domain: (type, brand or None)} from domain_types.csv. brand_names: the brands a label may name (None = not
-    checked); check_types False: nor are the types."""
-    return {d: (r["type"], r["brand"]) for d, r in _label_rows(path, brand_names, problems, check_types).items()}
-
-
-# Per-analysis settings seeded from a YAML file of the analysis's folder: setting key prefix -> file name.
+# The settings of an analysis, each a YAML file of its folder: setting key prefix -> file name.
 # report: what the Perception page shows; explain: what each field and value means (the dashboard's explanations).
 FOLDER_SETTINGS = {"report": "report.yaml", "explain": "explain.yaml"}
 
@@ -225,19 +85,19 @@ WEAK = "weak"                           # a section's key that is a list: the va
 MISSED_BRANDS = "missed_brands_field"   # beside the sections: the field that lists brands the text search missed
 
 
-def _unstorable(value, where=""):
+def unstorable(value, where=""):
     """What JSON can't hold in a value read from YAML, at any depth: a settings row is JSON."""
     out, at = [], f"{where}: " if where else ""
     if isinstance(value, dict):
         for k, v in value.items():
             if not isinstance(k, str):
                 out.append(f"{at}the key {k} must be a text: put it in quotes (YAML reads a bare yes as true)")
-            out += _unstorable(v, f"{where}.{k}" if where else str(k))
+            out += unstorable(v, f"{where}.{k}" if where else str(k))
     elif isinstance(value, list):
         for v in value:
-            out += _unstorable(v, where)
+            out += unstorable(v, where)
     elif isinstance(value, str):
-        if not _storable(value):
+        if not storable(value):
             out.append(f"{at}a text holds a character that can't be stored")
     elif value is not None and not isinstance(value, int) and not (isinstance(value, float) and math.isfinite(value)):
         out.append(f"{at}{value} can't be stored: put it in quotes")   # a date, .nan
@@ -343,16 +203,34 @@ def explain_problems(value):
     return out
 
 
+def actions_problems(value):
+    """What is wrong with an `actions` setting: ACTION_DEFAULTS' keys, each a number."""
+    if not isinstance(value, dict):
+        return ["it must be a mapping (min_answers: …, levers: …)"]
+    out = [f"unknown entry {k!r} (known: {', '.join(ACTION_DEFAULTS)})" for k in value if k not in ACTION_DEFAULTS]
+    out += [f"{k} must be a whole number, 1 or more" for k in ("min_answers", "stale_months", "organic_top")
+            if k in value and not (type(value[k]) is int and value[k] >= 1)]
+    levers, known = value.get("levers", {}), ACTION_DEFAULTS["levers"]
+    if not isinstance(levers, dict):
+        return [*out, "levers must be a mapping of rule: weight"]
+    out += [f"levers has no rule {k!r} (known: {', '.join(known)})" for k in levers if k not in known]
+    return out + [f"levers.{k} must be a number, 0 or more" for k, v in levers.items() if k in known and not (
+        type(v) in (int, float) and math.isfinite(v) and v >= 0)]
+
+
 def _form_problems(key, value, fields=None):
-    """What is wrong with the form of a setting of FOLDER_SETTINGS; [] for any other."""
-    kind = key.split(".", 1)[0] if "." in key else None
-    return report_problems(value, fields) if kind == "report" else explain_problems(value) if kind == "explain" else []
+    """What is wrong with the form of a setting; [] for one without rules here."""
+    kind = key.split(".", 1)[0] if "." in key else key
+    if kind == "report":
+        return report_problems(value, fields)
+    check = {"explain": explain_problems, "actions": actions_problems, "page_words": rules.words_problems}.get(kind)
+    return check(value) if check else []
 
 
 def setting_problems(key, value, fields=None):
     """What is wrong with a setting about to be stored: its form, and what JSON can't hold."""
     try:
-        return _form_problems(key, value, fields) + _unstorable(value)
+        return _form_problems(key, value, fields) + unstorable(value)
     except RecursionError:   # YAML can put a mapping in itself (&a, *a)
         return ["it contains itself"]
 
@@ -364,132 +242,102 @@ def checked_setting(con, key):
     return value if value is not None and not _form_problems(key, value) else None
 
 
-def read_folder_setting(folder, kind, fields=None):
-    """(value, problems) of the report.yaml or explain.yaml (FOLDER_SETTINGS) of an analysis's folder."""
-    file = FOLDER_SETTINGS[kind]
-    try:
-        value = yaml.safe_load(_text(folder / file))
-        found = setting_problems(f"{kind}.{folder.name}", value, fields)
-    except (ValueError, yaml.YAMLError) as e:   # ValueError: ConfigError, or an impossible date
-        value, found = None, [" ".join(str(e).split())]
-    return value, [f"analyses/{folder.name}/{file}: {p}" for p in found]
+# ---- Site types and page words ----------------------------------------------------------------------------------------
+
+TYPE_ORDER = "type_order"   # setting: the declared types' names, in the order the figures show their groups
 
 
-def seed(con):
-    """Fill the empty configuration tables, and the settings not yet stored, from the seed files; the database is the
-    source of truth for the rest, whose files are not read. Every file is read and checked before anything is written. A
-    bad one stops a fresh database (no brands and no prompts): ConfigError with every problem, nothing written. In a
-    database in use it is not loaded, and named in a printed line. The declared domain types come from settings.yaml
-    each time, and labels of a type it doesn't declare are named. Commits. Returns the number of prompts added."""
-    empty = {t for t in ("brands", "prompts", "domain_labels") if _empty(con, t)}
-    fresh = {"brands", "prompts"} <= empty
-    stored = {r[0] for r in con.execute("SELECT key FROM settings")}
-    bad, folders = [], analysis_folders(problems=(unread := []))   # bad: per file, what is wrong with it
-    if unread:
-        bad.append(unread)
-
-    def usable(read, *args, **kw):
-        """What the file holds; when it has a problem, nothing."""
-        value = read(*args, problems=(found := []), **kw)
-        if found:
-            bad.append(found)
-        return value if not found or fresh else type(value)()
-
-    brands_ = usable(read_brands_file) if "brands" in empty else {}
-    names = None if fresh and brands_ is None else {*brand_names(con), *(brands_ or {})}
-    prompts = usable(read_prompts_file, analyses=None if unread else folders) if "prompts" in empty else []
-    labels_ = usable(_label_rows, brand_names=names) if "domain_labels" in empty else {}
-    settings, reports, bad_report = {"scheduler": {"enabled": False}}, [], False
-    for kind, file in FOLDER_SETTINGS.items():
-        for name in folders:
-            key, folder, found = f"{kind}.{name}", config.ANALYSES_DIR / name, []
-            if not config.present(folder / file):
-                continue
-            if key not in stored:
-                settings[key], found = read_folder_setting(folder, kind)
-            if found:
-                bad.append(found)
-                bad_report |= kind == "report"
-                del settings[key]
-            elif kind == "report":
-                reports.append(name)
-    if bad and fresh:
-        con.rollback()
-        raise ConfigError("\n".join(p for found in bad for p in found))
-    for found in bad:
-        print(f"Not loaded: {found[0]}" + (f" (and {len(found) - 1} more: src/check_config.py lists them)"
-                                           if len(found) > 1 else ""))
-    sync_domain_types(con)
-    con.executemany("INSERT INTO brands (name, kind, patterns) VALUES (?,?,?) ON CONFLICT (name) DO NOTHING",
-                    [(n, k, json.dumps(p, ensure_ascii=False)) for n, (k, p) in (brands_ or {}).items()])
-    n_new = 0
-    for p in prompts:
-        row = con.execute(
-            "INSERT INTO prompts (number, group_code, group_name, text, external_id, intent, weight) "
-            "VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id",
-            (p["number"], p["group_code"], p["group_name"], p["text"], p["external_id"], p["intent"],
-             p["weight"])).fetchone()
-        if not row:      # seeded at the same moment by another process (dashboard start and first tick)
-            continue
-        pid = row[0]
-        con.executemany("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?,?) ON CONFLICT DO NOTHING",
-                        [(pid, a) for a in p["analyses"]])
-        n_new += 1
-    ids = {b["name"]: b["id"] for b in brands(con)}
-    con.executemany("INSERT INTO domain_labels (domain, type, brand_id, source, note) VALUES (?,?,?,?,?) "
-                    "ON CONFLICT (domain) DO NOTHING",
-                    [(d, r["type"], ids.get(r["brand"]), r["source"], r["note"]) for d, r in labels_.items()])
-    # The main analysis: the first folder with a report; not while one is left out, since it stays once stored.
-    if reports and not bad_report and not unread:
-        settings["main_analysis"] = min(reports)
-    con.executemany("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO NOTHING",
-                    [(k, _json(v)) for k, v in settings.items()])
-    con.commit()
-    if note := undeclared_note(con):
-        print(note)
-    return n_new
+def add_role_types(con):
+    """The roles' own types, which every database has (config.ROLE_TYPES): the view source_details gives no owner
+    without them. The caller commits."""
+    con.executemany("INSERT INTO domain_types (type, type_group, role) VALUES (?,?,?) ON CONFLICT (type) DO NOTHING",
+                    [(t, d["group"], d["role"]) for t, d in config.ROLE_TYPES.items()])
 
 
-# ---- Domain types ---------------------------------------------------------------------------------------------------
-
-def label_types():
-    """The types a label can have: every declared one but `unclassified`, which is having no label."""
-    return [t for t in config.DOMAIN_TYPES if t != config.UNCLASSIFIED]
-
-
-def brand_types():
-    """The types whose label can name a brand: the site of its owner, or of one who resells it."""
-    return config.types_with("official", "reseller")
+def site_types(con):
+    """The instance's site types (common.site_types.Types), in their order. Read once per pass."""
+    rows = {r["type"]: {"group": r["type_group"], "role": r["role"]}
+            for r in con.execute("SELECT type, type_group, role FROM domain_types ORDER BY type")}
+    order = [t for t in setting(con, TYPE_ORDER) or [] if t in rows]
+    others = [t for t in rows if t not in order and rows[t] != config.ROLE_TYPES.get(t)]
+    return rules.Types({t: rows[t] for t in [*order, *others]})
 
 
-def sync_domain_types(con):
-    """Make the table domain_types, which the view source_details reads, what settings.yaml declares. Writes only a
-    difference. The caller commits."""
-    declared = {t: (d["group"], d["role"]) for t, d in config.DOMAIN_TYPES.items()}
-    stored = {r["type"]: (r["type_group"], r["role"])
-              for r in con.execute("SELECT type, type_group, role FROM domain_types")}
-    for t in stored.keys() - declared.keys():
-        con.execute("DELETE FROM domain_types WHERE type = ?", (t,))
-    changed = [(t, *d) for t, d in declared.items() if stored.get(t) != d]
-    if changed:
-        con.executemany("INSERT INTO domain_types (type, type_group, role) VALUES (?,?,?) ON CONFLICT (type) "
-                        "DO UPDATE SET type_group = excluded.type_group, role = excluded.role", changed)
+def declared_types(con):
+    """{type: {group, role}} of the types the instance declares, in their order: without the roles' own types that it
+    doesn't."""
+    order = setting(con, TYPE_ORDER) or []
+    return {t: d for t, d in site_types(con).items() if t in order or d != config.ROLE_TYPES.get(t)}
+
+
+def page_words(con):
+    """The words of the instance's industry: {list: [words]}, every list of config.PAGE_WORDS."""
+    return {**config.PAGE_WORDS, **(setting(con, "page_words") or {})}
+
+
+def _type(con, name):
+    row = con.execute("SELECT type_group, role FROM domain_types WHERE type = ?", (name,)).fetchone()
+    return {"group": row["type_group"], "role": row["role"]} if row else None
+
+
+def put_type(con, editor, name, group, role=None):
+    """Declare a site type, or change its group or role. A new one comes last in the order."""
+    given = {"group": group, "role": name if name in config.ROLES else role or None}
+    if problem := rules.type_problem(name, given):
+        raise ConfigError(problem)
+    before, after, order = _type(con, name), rules.declared(name, given), list(declared_types(con))
+    if before != after:
+        con.execute("INSERT INTO domain_types (type, type_group, role) VALUES (?,?,?) ON CONFLICT (type) DO UPDATE SET "
+                    "type_group = excluded.type_group, role = excluded.role", (name, after["group"], after["role"]))
+        log(con, editor, "domain_types", name, before, after)
+    if name not in order:
+        put_setting(con, editor, TYPE_ORDER, [*order, name])
+
+
+save_type = _committed(put_type)
+
+
+def put_type_order(con, editor, order):
+    """The order of the types, which the figures show their groups in: every declared type once."""
+    types = set(site_types(con)) - {config.UNCLASSIFIED}
+    if len(set(order)) < len(order) or not types - set(config.ROLES) <= set(order) <= types:
+        raise ConfigError("the order must name every declared type once")
+    put_setting(con, editor, TYPE_ORDER, list(order))
+
+
+save_type_order = _committed(put_type_order)
+
+
+@_committed
+def delete_type(con, editor, name):
+    """Take back a declared type: refused while a label has it, and for a role's own, which is always there."""
+    before = _type(con, name)
+    if not before:
+        raise ConfigError(f"no site type {name!r}")
+    if name in config.ROLES:
+        raise ConfigError(f"{name!r} is a role's own type, which is always there")
+    if n := con.execute("SELECT COUNT(*) FROM domain_labels WHERE type = ?", (name,)).fetchone()[0]:
+        raise ConfigError(f"{n} domain label{'s have' if n > 1 else ' has'} the type {name!r}: give them another first")
+    con.execute("DELETE FROM domain_types WHERE type = ?", (name,))
+    log(con, editor, "domain_types", name, before, None)
+    put_setting(con, editor, TYPE_ORDER, [t for t in setting(con, TYPE_ORDER) or [] if t != name])
 
 
 def undeclared_types(con):
-    """{type: labels} of the labels whose type settings.yaml doesn't declare. They stay as they are: no role, in the
-    group `other`, until they get a declared type."""
+    """{type: labels} of the labels whose type isn't declared. They stay as they are: no role, in the group `other`,
+    until they get a declared type."""
+    known = site_types(con).of_labels()
     return {r[0]: r[1] for r in con.execute("SELECT type, COUNT(*) FROM domain_labels GROUP BY type ORDER BY type")
-            if r[0] not in label_types()}
+            if r[0] not in known}
 
 
 def undeclared_note(con):
     """A line naming them, or None."""
     if not (types := undeclared_types(con)):
         return None
-    return ("Domain labels of a type that settings.yaml doesn't declare, shown in the group "
-            f"'{config.OTHER_GROUP}': " + ", ".join(f"{t} ({n})" for t, n in types.items())
-            + ". Declare the type (domain_types), or give these domains a declared one (src/labels.py).")
+    return (f"Domain labels of a type that isn't declared, shown in the group '{config.OTHER_GROUP}': "
+            + ", ".join(f"{t} ({n})" for t, n in types.items())
+            + ". Declare the type (Configuration › Site types), or give these domains a declared one.")
 
 
 # ---- Readers --------------------------------------------------------------------------------------------------------
@@ -553,11 +401,14 @@ def main_analysis(con):
     return next((n for n in names if setting(con, f"report.{n}")), None)
 
 
-def set_main_analysis(con, editor, name):
+def put_main_analysis(con, editor, name):
     """Make `name` (a current analysis) the main analysis. Logged."""
     if not con.execute("SELECT 1 FROM current_analyses WHERE name = ?", (name,)).fetchone():
         raise ConfigError(f"no current analysis named {name!r}")
-    set_setting(con, editor, "main_analysis", name)
+    put_setting(con, editor, "main_analysis", name)
+
+
+set_main_analysis = _committed(put_main_analysis)
 
 
 def actions_settings(con):
@@ -570,21 +421,25 @@ def actions_settings(con):
 
 
 def light_tables(con):
-    """(brands, labels) as the light analysis reads them: [(id, name, kind, patterns)] of the tracked brands by id,
-    [(domain, type, brand id or None)] by domain. In one statement, so an edit made meanwhile is in both or in
-    neither; sorted here, as each database sorts text its own way."""
-    rows = con.execute("SELECT 'brand' AS what, id, name, kind, patterns FROM brands WHERE deleted_at IS NULL "
-                       "UNION ALL SELECT 'label', brand_id, domain, type, NULL FROM domain_labels").fetchall()
+    """(brands, labels, roles, words) as the light analysis reads them: [(id, name, kind, patterns)] of the tracked
+    brands by id, [(domain, type, brand id or None)] by domain, {site type: role or None} and page_words(). In one
+    statement, so an edit made meanwhile is in all or in none; sorted here, as each database sorts text its own way."""
+    rows = con.execute(
+        "SELECT 'brand' AS what, id, name, kind, patterns FROM brands WHERE deleted_at IS NULL "
+        "UNION ALL SELECT 'label', brand_id, domain, type, NULL FROM domain_labels "
+        "UNION ALL SELECT 'type', NULL, type, role, NULL FROM domain_types "
+        "UNION ALL SELECT 'words', NULL, key, NULL, value FROM settings WHERE key = 'page_words'").fetchall()
+    words = next((json.loads(r["patterns"]) for r in rows if r["what"] == "words"), {})
     return (sorted((r["id"], r["name"], r["kind"], json.loads(r["patterns"])) for r in rows if r["what"] == "brand"),
-            sorted((r["name"], r["kind"], r["id"]) for r in rows if r["what"] == "label"))
+            sorted((r["name"], r["kind"], r["id"]) for r in rows if r["what"] == "label"),
+            {**{t: d["role"] for t, d in config.ROLE_TYPES.items()},
+             **{r["name"]: r["kind"] for r in rows if r["what"] == "type"}}, {**config.PAGE_WORDS, **words})
 
 
-def light_settings(brands_, labels_):
-    """The configuration that the light analysis reads, as JSON: the tracked brands and the domain labels
-    (light_tables()), and the domain types (with their roles) and page words settings.yaml declares. Part of its
-    version (analysis/light.py), and kept with it (light_versions.config)."""
-    return _json({"brands": brands_, "labels": labels_,
-                  "types": {t: d["role"] for t, d in config.DOMAIN_TYPES.items()}, "words": config.PAGE_WORDS})
+def light_settings(brands_, labels_, roles, words):
+    """The configuration that the light analysis reads (light_tables()), as JSON. Part of its version
+    (analysis/light.py), and kept with it (light_versions.config): the same configuration must give the same text."""
+    return _json({"brands": brands_, "labels": labels_, "types": roles, "words": words})
 
 
 def analysis_brands(con):
@@ -616,36 +471,42 @@ def renamed_brands(con):
 
 
 def default_perspective(con):
-    """The instance's default perspective (setting `perspective`, config.PERSPECTIVE): the current name of that brand
-    of ours (a rename in Configuration is followed), or None (our brands as one) when unset. Raises ConfigError when
-    it names no brand, or a brand that isn't ours: no figure is read under an unintended "us"."""
-    name = config.PERSPECTIVE
-    if not name:
-        return None
-    current = renamed_brands(con).get(name, name)
+    """The perspective the dashboard and the MCP server open on (setting `perspective`): one of our brands' names, or
+    None (our brands as one). Readers can still switch. Raises ConfigError when it names no brand of ours, which no
+    write allows: no figure is read under an unintended "us"."""
+    name = setting(con, "perspective")
+    if problem := name and _not_ours(con, name):
+        raise ConfigError(problem)
+    return name or None
+
+
+def _not_ours(con, name):
     kinds = {b["name"]: b["kind"] for b in brands(con)}
-    if kinds.get(current) not in OWN_KINDS:
-        own = [n for n, k in kinds.items() if k in OWN_KINDS]
-        what = "no brand" if current not in kinds else f"a brand of kind {kinds[current]}"
-        raise ConfigError(f"settings.yaml sets perspective: {name!r}, which is {what}; it must be one of our brands "
-                          f"({', '.join(own) or 'none yet'}), or be removed")
-    return current
+    if kinds.get(name) in OWN_KINDS:
+        return None
+    return (f"the default perspective {name!r} is {'a competitor' if name in kinds else 'no tracked brand'}; it must be "
+            f"one of our brands ({', '.join(n for n, k in kinds.items() if k in OWN_KINDS) or 'none yet'})")
+
+
+def put_perspective(con, editor, name):
+    """The default perspective: one of our brands, or None."""
+    if problem := name and _not_ours(con, name):
+        raise ConfigError(problem)
+    put_setting(con, editor, "perspective", name or None)
+
+
+save_perspective = _committed(put_perspective)
 
 
 def _default_perspective_guard(con, name, change):
     """Refuse a change that would leave the default perspective naming no brand of ours."""
-    try:
-        default = default_perspective(con)
-    except ConfigError:
-        return
-    if default == name:
-        raise ConfigError(f"{name!r} is the default perspective (settings.yaml, perspective): change settings.yaml "
-                          f"before {change}")
+    if setting(con, "perspective") == name:
+        raise ConfigError(f"{name!r} is the default perspective: choose another before {change}")
 
 
 # ---- Brands ---------------------------------------------------------------------------------------------------------
 
-def _pattern_problem(pattern):
+def pattern_problem(pattern):
     try:
         re.compile(pattern, re.I)
     except re.error as e:
@@ -653,7 +514,7 @@ def _pattern_problem(pattern):
     return None
 
 
-def brand_problems(name, kind, patterns):
+def brand_problems(name, kind, patterns, note=None):
     """What is wrong with a brand, as a list of messages."""
     out = []
     if not (name or "").strip():
@@ -662,22 +523,24 @@ def brand_problems(name, kind, patterns):
         out.append(f"kind must be one of {', '.join(KINDS)}")
     if not isinstance(patterns, list) or not patterns or not all(isinstance(p, str) and p.strip() for p in patterns):
         return [*out, "a brand needs at least one pattern"]
-    if not all(_storable(t) for t in (name or "", *patterns)):
+    if not all(storable(t) for t in (name or "", *patterns)):
         return [*out, "a text holds a character that can't be stored"]
-    return out + [problem for p in patterns if (problem := _pattern_problem(p))]
+    if note is not None and not (isinstance(note, str) and storable(note)):
+        out.append("the note must be a text")
+    return out + [problem for p in patterns if (problem := pattern_problem(p))]
 
 
-def check_brand(name, kind, patterns):
-    if problems := brand_problems(name, kind, patterns):
+def check_brand(name, kind, patterns, note=None):
+    if problems := brand_problems(name, kind, patterns, note):
         raise ConfigError("; ".join(problems))
 
 
-def save_brand(con, editor, name, kind, patterns, old_name=None):
+def put_brand(con, editor, name, kind, patterns, old_name=None, note=None):
     """Add a brand (old_name None; one with a deleted brand's name brings that brand back) or change one (kind,
     patterns, or its name: a rename is refused while a current analysis names the brand; making the default
-    perspective's brand a competitor is refused). Logged and committed."""
-    name = (name or "").strip()
-    check_brand(name, kind, patterns)
+    perspective's brand a competitor is refused). The default perspective follows a rename. Logged."""
+    name, note = (name or "").strip(), (note or "").strip() or None
+    check_brand(name, kind, patterns, note)
     before = None
     if old_name is not None:
         before = _brand(con, old_name)
@@ -691,7 +554,7 @@ def save_brand(con, editor, name, kind, patterns, old_name=None):
         raise ConfigError(f"{old_name!r} is named by the analysis {', '.join(used)}: change the analysis first")
     if old_name is not None and kind not in OWN_KINDS:
         _default_perspective_guard(con, old_name, f"making it a {kind}")
-    after = {"name": name, "kind": kind, "patterns": patterns}
+    after = {"name": name, "kind": kind, "patterns": patterns, "note": note}
     if before == after:
         return
     if before is None:
@@ -701,8 +564,21 @@ def save_brand(con, editor, name, kind, patterns, old_name=None):
     else:
         con.execute("UPDATE brands SET name = ?, kind = ?, patterns = ? WHERE name = ?",
                     (name, kind, json.dumps(patterns, ensure_ascii=False), old_name))
+    if note or before and before["note"]:   # one taken away stays as '': it isn't read from the file again
+        con.execute("INSERT INTO brand_notes (brand_id, note) SELECT id, ? FROM brands WHERE name = ? "
+                    "ON CONFLICT (brand_id) DO UPDATE SET note = excluded.note", (note or "", name))
     log(con, editor, "brands", name, before, after)
-    con.commit()
+    if before and name != old_name and setting(con, "perspective") == old_name:
+        put_setting(con, editor, "perspective", name)
+
+
+save_brand = _committed(put_brand)
+
+
+def brand_notes(con):
+    """{brand's name: its note} of the brands that have one."""
+    return dict(con.execute("SELECT b.name, n.note FROM brand_notes n JOIN brands b ON b.id = n.brand_id "
+                            "WHERE n.note <> ''").fetchall())
 
 
 def _brand(con, name):
@@ -711,9 +587,11 @@ def _brand(con, name):
                       (name,)).fetchone()
     if not row:
         raise ConfigError(f"no brand named {name!r}")
-    return {"name": row["name"], "kind": row["kind"], "patterns": json.loads(row["patterns"])}
+    return {"name": row["name"], "kind": row["kind"], "patterns": json.loads(row["patterns"]),
+            "note": brand_notes(con).get(name)}
 
 
+@_committed
 def delete_brand(con, editor, name):
     """Stop tracking a brand: refused while a current analysis names it, or while it is the default perspective. New
     answers aren't searched for it and no filter offers it; what past records found stays. Domain labels lose it (an
@@ -728,21 +606,20 @@ def delete_brand(con, editor, name):
             {"type": r["type"], "brand": None, "note": r["note"]})
     con.execute("UPDATE brands SET deleted_at = ? WHERE name = ?", (now(), name))
     log(con, editor, "brands", name, before, None)
-    con.commit()
 
 
 # ---- Domain labels --------------------------------------------------------------------------------------------------
 
-def label_problems(domain, type_, brand, brand_names, check_types=True):
+def label_problems(domain, type_, brand, brand_names, types):
     """What is wrong with a domain's label, as a list of messages. brand_names: the tracked brands (None = not checked);
-    check_types False: the declared types aren't known."""
+    types: the site types (common.site_types.Types; None = not checked)."""
     out = []
     if not domain or "/" in domain or " " in domain:
         out.append(f"{domain!r} is not a domain (e.g. example.com)")
-    if check_types and type_ not in label_types():
-        out.append(f"unknown type {type_!r} (settings.yaml, domain_types, declares {', '.join(label_types())})")
-    elif check_types and brand and type_ not in brand_types():
-        out.append(f"a brand only goes with {' or '.join(brand_types())}")
+    if types is not None and type_ not in types.of_labels():
+        out.append(f"unknown type {type_!r} (declared: {', '.join(types.of_labels())})")
+    elif types is not None and brand and type_ not in types.of_brands():
+        out.append(f"a brand only goes with {' or '.join(types.of_brands())}")
     if brand and brand_names is not None and brand not in brand_names:
         out.append(f"brand {brand!r} is not a tracked brand")
     return out
@@ -754,10 +631,10 @@ def _label(con, domain):
     return {k: row[k] for k in ("type", "brand", "note")} if row else None
 
 
-def save_label(con, editor, domain, type_, brand=None, note=None, source="app"):
-    """Add or change a label. Logged and committed. Returns True if something changed."""
+def put_label(con, editor, domain, type_, brand=None, note=None, source="app"):
+    """Add or change a label. Logged. Returns True if something changed."""
     domain, brand, note = domain.strip().lower(), (brand or None), (note or None)
-    if problems := label_problems(domain, type_, brand, brand_names(con)):
+    if problems := label_problems(domain, type_, brand, brand_names(con), site_types(con)):
         raise ConfigError("; ".join(problems))
     before = _label(con, domain)
     after = {"type": type_, "brand": brand, "note": note}
@@ -768,30 +645,19 @@ def save_label(con, editor, domain, type_, brand=None, note=None, source="app"):
                 "ON CONFLICT (domain) DO UPDATE SET type = excluded.type, brand_id = excluded.brand_id, "
                 "source = excluded.source, note = excluded.note", (domain, type_, brand_id, source, note))
     log(con, editor, "domain_labels", domain, before, after)
-    con.commit()
     return True
 
 
-def label_changes(con, path=None):
-    """What the labels file has that the table lacks or has otherwise: (new, changed, only_here). new and changed: rows
-    {domain, type, brand, note, source, before}, before the table's {type, brand, note} or None; only_here: the domains
-    labelled in the table alone, which an import leaves. A bad file raises ConfigError."""
-    labels = _label_rows(path, brand_names(con))
-    here = {r["domain"]: {"type": r["type"], "brand": r["brand"], "note": r["note"]} for r in con.execute(LABELS)}
-    new, changed = [], []
-    for d, r in labels.items():
-        if here.get(d) != {k: r[k] for k in ("type", "brand", "note")}:
-            (changed if d in here else new).append({"domain": d, **r, "before": here.get(d)})
-    return new, changed, sorted(here.keys() - labels.keys())
+save_label = _committed(put_label)
 
 
+@_committed
 def delete_label(con, editor, domain):
     before = _label(con, domain)
     if not before:
         raise ConfigError(f"no label for {domain!r}")
     con.execute("DELETE FROM domain_labels WHERE domain = ?", (domain,))
     log(con, editor, "domain_labels", domain, before, None)
-    con.commit()
 
 
 # ---- Prompts --------------------------------------------------------------------------------------------------------
@@ -818,32 +684,38 @@ def _weight_problems(weight):
 
 def prompt_problems(text, weight):
     """What is wrong with a prompt's own text and weight, as a list of messages."""
-    wrong = "the prompt text is empty" if not text else "" if _storable(text) else \
+    wrong = "the prompt text is empty" if not text else "" if storable(text) else \
         "the prompt text holds a character that can't be stored"
     return ([wrong] if wrong else []) + _weight_problems(weight)
 
 
-def add_prompt(con, editor, text, group_code, group_name, intent=None, weight=1.0, analyses=()):
-    """A new prompt (asked from the next collection on), with the analyses switched on. The text is never
-    edited afterwards: a reworded prompt is a new row. Returns its id."""
+def put_prompt(con, editor, text, group_code, group_name, intent=None, weight=1.0, analyses=(), external_id=None,
+               active=1, number=None):
+    """A new prompt (asked from the next collection on), with the analyses switched on. The text is never edited
+    afterwards: a reworded prompt is a new row. number: the one it should have, unless another has it. Logged. Returns
+    its id."""
     text = (text or "").strip()
     if problems := prompt_problems(text, weight):
         raise ConfigError("; ".join(problems))
     if con.execute("SELECT 1 FROM prompts WHERE text = ?", (text,)).fetchone():
         raise ConfigError("this prompt exists already (reactivate it instead)")
-    number = (con.execute("SELECT MAX(number) FROM prompts").fetchone()[0] or 0) + 1
-    pid = con.execute("INSERT INTO prompts (number, group_code, group_name, text, intent, weight) "
-                      "VALUES (?,?,?,?,?,?) RETURNING id",
-                      (number, group_code, group_name, text, intent or None, float(weight))).fetchone()[0]
+    if not number or con.execute("SELECT 1 FROM prompts WHERE number = ?", (number,)).fetchone():
+        number = (con.execute("SELECT MAX(number) FROM prompts").fetchone()[0] or 0) + 1
+    pid = con.execute("INSERT INTO prompts (number, group_code, group_name, text, intent, weight, external_id, active) "
+                      "VALUES (?,?,?,?,?,?,?,?) RETURNING id", (number, group_code, group_name, text, intent or None,
+                                                                float(weight), external_id or None, int(active))
+                      ).fetchone()[0]
     for a in analyses:
         con.execute("INSERT INTO prompt_analyses (prompt_id, analysis) VALUES (?,?)", (pid, a))
     log(con, editor, "prompts", pid, None, {**_prompt(con, pid), "analyses": list(analyses)})
-    con.commit()
     return pid
 
 
-def update_prompt(con, editor, prompt_id, **fields):
-    """Change a prompt's group, intent, weight, active flag or external id (never its text)."""
+add_prompt = _committed(put_prompt)
+
+
+def change_prompt(con, editor, prompt_id, **fields):
+    """Change a prompt's group, intent, weight, active flag or external id (never its text). Logged."""
     if bad := set(fields) - set(PROMPT_FIELDS):
         raise ConfigError(f"cannot edit {sorted(bad)} (editable: {', '.join(PROMPT_FIELDS)})")
     if "weight" in fields and (problems := _weight_problems(fields["weight"])):
@@ -855,7 +727,9 @@ def update_prompt(con, editor, prompt_id, **fields):
     con.execute(f"UPDATE prompts SET {', '.join(f'{k} = ?' for k in changed)} WHERE id = ?",
                 (*changed.values(), prompt_id))
     log(con, editor, "prompts", prompt_id, {k: before[k] for k in changed}, changed)
-    con.commit()
+
+
+update_prompt = _committed(change_prompt)
 
 
 def prompt_ids(con, spec, active=True):
@@ -876,7 +750,7 @@ def prompt_ids(con, spec, active=True):
     return [by_number[n] for n in sorted(wanted)]
 
 
-def switch_analysis(con, editor, analysis, prompt_ids, on):
+def put_switches(con, editor, analysis, prompt_ids, on):
     """Switch an analysis on or off for these prompts, for what is collected from now on: past records keep their marks.
     Logged, which dates it (switched_on_since()). Returns the rows changed."""
     n = 0
@@ -891,13 +765,15 @@ def switch_analysis(con, editor, analysis, prompt_ids, on):
             con.execute("DELETE FROM prompt_analyses WHERE prompt_id = ? AND analysis = ?", (pid, analysis))
             log(con, editor, "prompt_analyses", f"{pid}:{analysis}", {"on": True}, None)
             n += 1
-    con.commit()
     return n
+
+
+switch_analysis = _committed(put_switches)
 
 
 def switched_on_since(con, analysis):
     """{prompt id: the UTC date the analysis was last switched on for it} of the prompts that have it on; None: with the
-    prompt itself, or by the seed."""
+    prompt itself, or by the first start."""
     out = {r[0]: None for r in con.execute("SELECT prompt_id FROM prompt_analyses WHERE analysis = ?", (analysis,))}
     for key, at in con.execute("SELECT key, at FROM config_changes WHERE table_name = 'prompt_analyses' "
                                "AND new IS NOT NULL ORDER BY id"):
@@ -919,13 +795,14 @@ def _next_since(con, name):
 
 
 def add_version(con, name, version, cfg, prompt, schema):
-    """Store a new version of an analysis, the current one from now on. The caller commits."""
+    """Store a new version of an analysis, the current one from now on. Not logged: put_analysis(). The caller
+    commits."""
     con.execute("INSERT INTO analyses (name, version, current_since, config, prompt, schema) VALUES (?,?,?,?,?,?)",
                 (name, version, _next_since(con, name), json.dumps(cfg, ensure_ascii=False), prompt,
                  json.dumps(schema, ensure_ascii=False)))
 
 
-def save_analysis(con, editor, name, version, cfg, prompt, schema):
+def put_analysis(con, editor, name, version, cfg, prompt, schema):
     """Make this content the analysis's current version (validated by the caller with llm.definitions.from_parts(),
     which gives the version). A content already known as a version becomes current again. Returns True if a new
     version row was added."""
@@ -937,8 +814,47 @@ def save_analysis(con, editor, name, version, cfg, prompt, schema):
     if not known:
         add_version(con, name, version, cfg, prompt, schema)
     log(con, editor, "analyses", name, {"version": before[0]} if before else None, {"version": version})
-    con.commit()
     return not known
+
+
+save_analysis = _committed(put_analysis)
+
+
+# ---- Test cases of an analysis --------------------------------------------------------------------------------------
+
+def eval_cases(con, analysis, only=None):
+    """The test cases of an analysis, as llm.evaluate.load_cases() reads them from a folder. only: id prefixes."""
+    return [evaluate.case(r["case_id"], json.loads(r["expected"]), json.loads(r["front"]), r["text"])
+            for r in con.execute("SELECT * FROM eval_cases WHERE analysis = ? ORDER BY position, case_id", (analysis,))
+            if not only or any(r["case_id"].startswith(p) for p in only)]
+
+
+def put_case(con, editor, analysis, case, position=None):
+    """Add or change a test case; a new one comes last unless a position is given. The log holds a hash of each content
+    and not the content: the MCP server's role reads the log and has no right to the cases."""
+    where = "analysis = ? AND case_id = ?", (analysis, case["id"])
+    row = con.execute(f"SELECT * FROM eval_cases WHERE {where[0]}", where[1]).fetchone()
+    before = row and evaluate.case(row["case_id"], json.loads(row["expected"]), json.loads(row["front"]), row["text"])
+    if before == case:
+        return
+    if row:
+        position = row["position"]
+    elif position is None:
+        position = 1 + (con.execute("SELECT MAX(position) FROM eval_cases WHERE analysis = ?",
+                                    (analysis,)).fetchone()[0] or 0)
+    store_case(con, analysis, case, position)
+    log(con, editor, "eval_cases", f"{analysis}/{case['id']}", before and {"content": evaluate.version(before)},
+        {"content": evaluate.version(case)})
+
+
+def store_case(con, analysis, case, position):
+    """Its row. Not logged; the caller commits."""
+    expected, front, text = evaluate.parts(case)
+    con.execute("INSERT INTO eval_cases (analysis, case_id, position, expected, front, text) VALUES (?,?,?,?,?,?) "
+                "ON CONFLICT (analysis, case_id) DO UPDATE SET position = excluded.position, "
+                "expected = excluded.expected, front = excluded.front, text = excluded.text",
+                (analysis, case["id"], position, json.dumps(expected, ensure_ascii=False),
+                 json.dumps(front, ensure_ascii=False), text))
 
 
 # ---- The scheduler switch ---------------------------------------------------------------------------------------------
@@ -965,93 +881,53 @@ def heartbeat(con):
 
 # ---- Settings and annotations ---------------------------------------------------------------------------------------
 
-def set_setting(con, editor, key, value, fields=None):
-    """Save a setting (logged). report.<analysis> (against the schema's fields, when given: report_problems()) and
-    explain.<analysis> are checked first."""
+def put_setting(con, editor, key, value, fields=None):
+    """Save a setting. Logged. Its form is checked first; report.<analysis> against the schema's fields too, when given
+    (report_problems())."""
     if problems := setting_problems(key, value, fields):
         raise ConfigError(f"{key} not saved: " + "; ".join(problems))
-    before = setting(con, key)
-    if before == value:
+    row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()   # a stored null is a value
+    before = json.loads(row[0]) if row else None
+    if row and before == value:
         return
     con.execute("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                (key, _json(value)))
+                (key, json.dumps(value, ensure_ascii=False, sort_keys=True)))
     log(con, editor, "settings", key, before, value)
-    con.commit()
 
 
-def add_annotation(con, editor, date, text, engine=None):
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date or "") or not (text or "").strip():
-        raise ConfigError("an annotation needs a date (YYYY-MM-DD) and a text")
+set_setting = _committed(put_setting)
+
+
+def annotation_problems(date, text, engine=None):
+    out = []
+    try:
+        datetime.strptime(date, "%Y-%m-%d")
+        ok = re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) and isinstance(text, str) and text.strip() and storable(text)
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        out.append("an annotation needs a date (YYYY-MM-DD) and a text")
+    if engine and engine not in config.CORE_SETTINGS["ENGINES"]:
+        out.append(f"unknown engine {engine!r} (known: {', '.join(config.CORE_SETTINGS['ENGINES'])})")
+    return out
+
+
+def put_annotation(con, editor, date, text, engine=None):
+    if problems := annotation_problems(date, text, engine):
+        raise ConfigError("; ".join(problems))
     aid = con.execute("INSERT INTO annotations (date, engine, text) VALUES (?,?,?) RETURNING id",
                       (date, engine or None, text.strip())).fetchone()[0]
-    log(con, editor, "annotations", aid, None, {"date": date, "engine": engine, "text": text.strip()})
-    con.commit()
+    log(con, editor, "annotations", aid, None, {"date": date, "engine": engine or None, "text": text.strip()})
     return aid
 
 
+add_annotation = _committed(put_annotation)
+
+
+@_committed
 def delete_annotation(con, editor, annotation_id):
     row = con.execute("SELECT date, engine, text FROM annotations WHERE id = ?", (annotation_id,)).fetchone()
     if not row:
         raise ConfigError(f"no annotation {annotation_id}")
     con.execute("DELETE FROM annotations WHERE id = ?", (annotation_id,))
     log(con, editor, "annotations", annotation_id, dict(zip(("date", "engine", "text"), row)), None)
-    con.commit()
-
-
-# ---- Downloads (the seed formats) -----------------------------------------------------------------------------------
-
-def _csv(header, rows):
-    out = io.StringIO()
-    w = csv.writer(out, lineterminator="\n")
-    w.writerow(header)
-    w.writerows(rows)
-    return out.getvalue()
-
-
-def prompts_csv(con):
-    """The active prompts as prompts.csv."""
-    switches = {}
-    for pid, a in con.execute("SELECT prompt_id, analysis FROM prompt_analyses ORDER BY analysis"):
-        switches.setdefault(pid, []).append(a)
-    rows = con.execute("SELECT id, number, group_code, group_name, text, external_id, intent, weight FROM prompts "
-                       "WHERE active = 1 ORDER BY number").fetchall()
-    return _csv(["number", "group_code", "group_name", "text", "external_id", "analyses", "intent", "weight"],
-                [(r["number"], r["group_code"], r["group_name"], r["text"], r["external_id"] or "",
-                  ";".join(switches.get(r["id"], [])), r["intent"] or "", f"{r['weight']:g}") for r in rows])
-
-
-def domain_types_csv(con):
-    rows = con.execute(f"{LABELS} ORDER BY l.domain").fetchall()
-    return _csv(["domain", "type", "brand", "source", "note"], [tuple(v or "" for v in r) for r in rows])
-
-
-def brands_json(con):
-    """The brands as brands.json (notes kept from the seed file for brands still there)."""
-    try:
-        notes = {n: b.get("note") for n, b in json.loads(config.BRANDS_FILE.read_text(encoding="utf-8")).items()}
-    except (OSError, ValueError, AttributeError):   # no file, or a bad one, which a database in use doesn't read
-        notes = {}
-    out = {b["name"]: {"kind": b["kind"], "patterns": b["patterns"], **({"note": notes[b["name"]]}
-                                                                         if notes.get(b["name"]) else {})}
-           for b in brands(con)}
-    return json.dumps(out, ensure_ascii=False, indent=2) + "\n"
-
-
-def analysis_zip(con, name):
-    """The current version of an analysis as its folder (analysis.yaml, prompt.md, schema.json, report.yaml,
-    explain.yaml), zipped.
-    YAML comments of the original folder are not kept."""
-    row = con.execute("SELECT config, prompt, schema FROM current_analyses WHERE name = ?",
-                      (name,)).fetchone()
-    if not row:
-        raise ConfigError(f"no current analysis {name!r}")
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr(f"{name}/analysis.yaml", yaml.safe_dump(json.loads(row["config"]), sort_keys=False,
-                                                           allow_unicode=True, width=120))
-        z.writestr(f"{name}/prompt.md", row["prompt"])
-        z.writestr(f"{name}/schema.json", json.dumps(json.loads(row["schema"]), ensure_ascii=False, indent=2) + "\n")
-        for kind, file in FOLDER_SETTINGS.items():
-            if (value := setting(con, f"{kind}.{name}")) is not None:
-                z.writestr(f"{name}/{file}", yaml.safe_dump(value, sort_keys=False, allow_unicode=True, width=120))
-    return buf.getvalue()

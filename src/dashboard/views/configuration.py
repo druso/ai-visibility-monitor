@@ -1,8 +1,11 @@
 """Configuration: brands (patterns tested before saving, candidates from the analyses), prompts, LLM analyses (switches,
-the definition, report settings and explanations), domain labels, action settings, annotations, downloads
-and the change log. Reads in operations/setup.py; every write through storage/config_tables.py (logged), after
-the editor unlocks editing (common.editor_form: a name, and admin_password when set)."""
+the definition, report settings and explanations), domain labels, site types and page words, action settings, schedule,
+annotations, the configuration as files and the change log. Reads in operations/setup.py; every write through
+storage/config_tables.py (logged), after the editor unlocks editing (common.editor_form: a name, and admin_password when
+set)."""
+import io
 import json
+import zipfile
 from datetime import date
 
 import pandas as pd
@@ -11,16 +14,16 @@ import yaml
 
 import config
 from dashboard.views import common as c
-from figures import definitions
+from figures import basis, definitions
 from llm import definitions as llm_definitions
 from llm import flatten
 from operations import setup as qc
 from operations import status as ops
-from storage import config_tables, db, redo_requests
+from storage import config_exchange, config_tables, db, redo_requests
 from storage import schedule as rhythm
 
-SECTIONS = ["Brands", "Prompts", "Analyses", "Domain labels", "Actions", "Schedule", "Annotations", "Downloads",
-            "Change log"]
+SECTIONS = ["Brands", "Prompts", "Analyses", "Domain labels", "Site types", "Actions", "Schedule", "Annotations",
+            "Files", "Change log"]
 NEW = "+ new brand"
 
 
@@ -58,7 +61,7 @@ def _past_said():
 
 
 def _past_light(editor):
-    """What an edit of the brands or labels changes: the answers read from now on, and past ones once asked for."""
+    """What an edit of the brands, labels, site types or page words changes: the answers read from now on, and past ones once asked for."""
     _past_said()
     n = _fresh(qc.earlier_settings)["answers"]
     st.caption("Applies to new answers." + (f" {n:,} past answer{'s were' if n > 1 else ' was'} read with earlier "
@@ -162,39 +165,39 @@ def _py(v):
 
 # ---- Brands ---------------------------------------------------------------------------------------------------------
 
-def _default_perspective_note():
-    """The default perspective (settings.yaml `perspective`): which brand, a rename since, or why it is refused."""
-    if not config.PERSPECTIVE:
-        return
+def _default_perspective(editor):
+    """Which brand the dashboard and the MCP server open on."""
+    options = [None, *(b["name"] for b in _fresh(config_tables.brands) if b["kind"] in config_tables.OWN_KINDS)]
     try:
         current = _fresh(config_tables.default_perspective)
     except config_tables.ConfigError as e:
         st.error(str(e), icon=":material/error:")
-        return
-    st.caption(f"Default perspective (settings.yaml): **{current}**. It can't be deleted or made a competitor while "
-               "settings.yaml names it.")
-    if current != config.PERSPECTIVE:
-        st.warning(f"settings.yaml names the default perspective {config.PERSPECTIVE!r}, renamed {current!r} since: "
-                   "in one commit, update it there and replace brands.json and domain_types.csv with those of "
-                   "Configuration › Downloads. The three must agree, or the next build fails.")
+        current = None
+    with st.form("cfg_perspective"):
+        st.markdown("**Default perspective**: whose figures the dashboard and the MCP server open on; readers can "
+                    "switch. It follows a rename, and that brand can't be deleted or made a competitor.")
+        chosen = st.selectbox("Default perspective", options, index=options.index(current), label_visibility="collapsed",
+                              format_func=lambda b: b or basis.US)
+        if st.form_submit_button("Save", disabled=not editor) and chosen != current:
+            _write(config_tables.save_perspective, chosen)
 
 
 def brands(editor):
     df = _fresh(qc.brands)
     st.markdown("The brands our text search finds in answers and cited pages. Patterns are regular expressions, "
                 "case-insensitive (`(?-i:…)` makes a part case-sensitive, e.g. `(?-i:\\bMoss\\b)`).")
+    df["note"] = df["name"].map(_fresh(config_tables.brand_notes))
     st.dataframe(df.assign(patterns=df["patterns"].str.replace("\n", "  ·  ")), hide_index=True, width="stretch",
                  column_config={"patterns": st.column_config.TextColumn(width="large"),
                                 "answers": st.column_config.NumberColumn(help="Answers naming it, all time"),
                                 "pages": st.column_config.NumberColumn(help="Cited page versions naming it"),
                                 "analyses": st.column_config.TextColumn(
-                                    help="Analyses naming it: rename or delete it there first, then commit "
-                                         "the analysis's download with the new brands.json")})
-    _default_perspective_note()
+                                    help="Analyses naming it: rename or delete it there first")})
+    _default_perspective(editor)
     if not editor:
         return
     st.subheader("Add or change a brand")
-    names = df["name"].tolist()
+    names, notes = df["name"].tolist(), _fresh(config_tables.brand_notes)
     sel = st.selectbox("Brand", [NEW, *names], key="cfg_brand")
     row = df[df["name"] == sel].iloc[0] if sel != NEW else None
     k = "new" if row is None else sel
@@ -209,6 +212,8 @@ def brands(editor):
     text = st.text_area("Patterns, one per line", key=f"cfg_b_pat_{k}", height=120,
                         **_initial(f"cfg_b_pat_{k}", value=row["patterns"] if row is not None else ""))
     patterns = [p.strip() for p in text.splitlines() if p.strip()]
+    note = st.text_input("Note", key=f"cfg_b_note_{k}", help="For whoever edits this: nothing reads it.",
+                         **_initial(f"cfg_b_note_{k}", value=notes.get(sel, "")))
     b1, b2, b3 = st.columns(3)
     if b1.button("Test on stored answers and pages", icon=":material/science:", key="cfg_b_test"):
         try:
@@ -216,7 +221,7 @@ def brands(editor):
         except config_tables.ConfigError as e:
             st.error(str(e))
     if b2.button("Save", type="primary", icon=":material/save:", key="cfg_b_save"):
-        _write(config_tables.save_brand, name, kind, patterns, old_name=None if row is None else sel)
+        _write(config_tables.save_brand, name, kind, patterns, old_name=None if row is None else sel, note=note)
     if row is not None:
         sure = b3.checkbox("Delete this brand", key=f"cfg_b_del_{k}")
         if sure and b3.button("Confirm delete", icon=":material/delete:", key="cfg_b_delete"):
@@ -334,7 +339,7 @@ def analyses(editor):
     names = _fresh(lambda con: [r[0] for r in con.execute(
         "SELECT name FROM current_analyses ORDER BY name")])
     if not names:
-        st.info("No LLM analysis yet (analyses/<name>/ folders load at the next tick).")
+        st.info("No LLM analysis yet (a new analyses/<name>/ folder is read in at the next start or tick).")
         return
     main = _fresh(config_tables.main_analysis)
     with st.form("cfg_main_analysis"):
@@ -351,8 +356,8 @@ def analyses(editor):
     name = st.selectbox("Analysis", names, index=names.index(main) if main in names else 0, key="cfg_analysis",
                         format_func=lambda n: f"{n} (main)" if n == main else n)
     parts = _fresh(qc.analysis_parts, name)
-    st.caption(f"Current version `{parts['version']}`. Folder: `analyses/{name}/` (seed only: the database holds the "
-               "current version; download it from Downloads to commit).")
+    st.caption(f"Current version `{parts['version']}`. Its folder `analyses/{name}/` isn't read again: "
+               "an edit is made here, or brought in with an import (Files).")
     p = _fresh(qc.prompts)
     label = dict(zip(p["id"], [f"#{n} {t}" for n, t in zip(p["number"], p["text"])]))
 
@@ -447,7 +452,7 @@ def labels(editor):
         with st.form("cfg_label"):
             cols = st.columns([2, 1, 1, 2])
             domain = cols[0].text_input("Domain", key="cfg_l_domain")
-            type_ = cols[1].selectbox("Type", config_tables.label_types(), help=definitions.tooltip("type_group"))
+            type_ = cols[1].selectbox("Type", _fresh(config_tables.site_types).of_labels(), help=definitions.tooltip("type_group"))
             brand = cols[2].selectbox("Brand", ["", *sorted(brand_names)],
                                       help="Official: its owner; reseller: the brand it resells. Else empty.")
             note = cols[3].text_input("Note")
@@ -465,6 +470,110 @@ def labels(editor):
         gone = cols[0].selectbox("Delete a label", ["", *lab["domain"]], key="cfg_l_delete")
         if gone and cols[1].button("Delete", icon=":material/delete:"):
             _write(config_tables.delete_label, gone)
+
+
+# ---- Site types and page words ----------------------------------------------------------------------------------------
+
+NEW_TYPE = "+ new type"
+WORDS_HELP = {"product_paths": "Words of an address that make a page a product page: garden-tools",
+              "product_schemas": "schema.org types that do: Book",
+              "listing_nouns": "What a ranking's title counts: “the 10 best …”",
+              "listing_verbs": "What it tells the reader to do: “7 … to try”"}
+
+
+def site_types(editor):
+    types = _fresh(config_tables.site_types)
+    used = _fresh(qc.labels_by_type)
+    st.markdown("The types a domain label can have. The figures split third-party sites by their **group**, in the order "
+                "below; a type's **role**, one of the core's, is what the rules act on: whose a site is, how its pages "
+                "read, whether an action asks for it.")
+    st.dataframe(pd.DataFrame([{"type": t, "group": d["group"], "role": d["role"], "labels": used.get(t, 0)}
+                               for t, d in types.items()]), hide_index=True, width="stretch")
+    declared = list(_fresh(config_tables.declared_types))
+    if editor:
+        _type_form(types, declared)
+        _order_form(declared)
+    st.subheader("Page words")
+    st.markdown("The words of this industry that the rules for page types read, beside the core's own.")
+    words = _fresh(config_tables.page_words)
+    if not editor:
+        st.dataframe(pd.DataFrame([{"list": k, "words": ", ".join(v)} for k, v in words.items()]), hide_index=True,
+                     width="stretch")
+        return
+    cols = st.columns(2)
+    new = {k: [w.strip() for w in cols[i % 2].text_area(
+        k, "\n".join(v), key=f"cfg_w_{k}", help=WORDS_HELP[k] + ". One per line.").splitlines() if w.strip()]
+        for i, (k, v) in enumerate(words.items())}
+    if new != words:
+        problems = config_tables.setting_problems("page_words", new)
+        for p in problems:
+            st.error(p)
+        if not problems and _effect("words", _roles(types), new):
+            if st.button("Save the words", type="primary", icon=":material/save:", key="cfg_w_save"):
+                _write(config_tables.set_setting, "page_words", new)
+    _past_light(editor)
+
+
+def _roles(types):
+    return {t: d["role"] for t, d in types.items()}
+
+
+def _effect(what, roles, words):
+    """Shows how many stored listings would be read otherwise, once asked for: whether it has been, for this draft."""
+    draft = (what, json.dumps([roles, words], sort_keys=True))
+    if st.button("Preview", icon=":material/calculate:", key=f"cfg_effect_{what}",
+                 help="How many of the stored listings would be read otherwise. Needed before saving."):
+        st.session_state["cfg_effect"] = (draft, _fresh(qc.read_otherwise, roles, words))
+    of, n = st.session_state.get("cfg_effect", (None, None))
+    if of != draft:
+        return False
+    if n["listings"]:
+        st.markdown(f"**{n['listings']:,} stored listings** of {n['pages']:,} pages in {n['answers']:,} answers would be "
+                    "read otherwise: " + ", ".join(f"{k} ({v:,})" for k, v in n["changes"][:6])
+                    + (" …" if len(n["changes"]) > 6 else "") + ". Saving changes none of them: they follow once the past "
+                    "is asked to be read again.")
+    else:
+        st.caption("No stored listing would be read otherwise.")
+    return True
+
+
+def _type_form(types, declared):
+    st.subheader("Add or change a type")
+    sel = st.selectbox("Type", [NEW_TYPE, *declared, *(r for r in config.ROLES[:-1] if r not in declared)],
+                       key="cfg_t_type")
+    was = types.get(sel, {"group": "", "role": None})
+    cols = st.columns(3)
+    name = cols[0].text_input("Name", "", key="cfg_t_name") if sel == NEW_TYPE else sel
+    group = cols[1].text_input("Group", was["group"], key=f"cfg_t_group_{sel}")
+    roles = [None, *config.ROLES[:-1]]
+    role = cols[2].selectbox("Role", roles, index=roles.index(was["role"]), format_func=lambda r: r or "none",
+                             key=f"cfg_t_role_{sel}", disabled=sel in config.ROLES)
+    if sel != NEW_TYPE and (group, role) == (was["group"], was["role"]):
+        ready = False
+    elif role == was["role"] and sel != NEW_TYPE:
+        st.caption("Another group moves its sites in the figures at once, those of the past too.")
+        ready = True
+    else:
+        ready = _effect("types", {**_roles(types), name: role}, _fresh(config_tables.page_words))
+    cols = st.columns(2)
+    if cols[0].button("Save the type", type="primary", icon=":material/save:", key="cfg_t_save", disabled=not ready):
+        if sel == NEW_TYPE and name in types:
+            st.error(f"There is a type {name!r} already.")
+        else:
+            _write(config_tables.save_type, name, group, role)
+    if sel != NEW_TYPE and sel not in config.ROLES and cols[1].button("Delete the type", icon=":material/delete:",
+                                                                      key="cfg_t_delete"):
+        _write(config_tables.delete_type, sel)
+
+
+def _order_form(declared):
+    if len(declared) < 2:
+        return
+    with st.form("cfg_t_order"):
+        text = st.text_area("Order of the types, one per line: the figures show their groups in it",
+                            "\n".join(declared), height=160)
+        if st.form_submit_button("Save the order"):
+            _write(config_tables.save_type_order, text.split())
 
 
 # ---- Action settings ------------------------------------------------------------------------------------------------
@@ -566,22 +675,37 @@ def annotations(editor):
             _write(config_tables.delete_annotation, int(gone))
 
 
-# ---- Downloads and the change log -----------------------------------------------------------------------------------
+# ---- The configuration as files, and the change log ---------------------------------------------------------------------
 
-def downloads(editor):
-    st.markdown("The configuration in its seed formats, to commit to the repository: a new or emptied database is "
-                "seeded from these files (they change nothing in a database that has rows).")
-    cols = st.columns(3)
-    cols[0].download_button("prompts.csv", _fresh(config_tables.prompts_csv), "prompts.csv", "text/csv",
-                            icon=":material/download:")
-    cols[1].download_button("domain_types.csv", _fresh(config_tables.domain_types_csv), "domain_types.csv",
-                            "text/csv", icon=":material/download:")
-    cols[2].download_button("brands.json", _fresh(config_tables.brands_json), "brands.json", "application/json",
-                            icon=":material/download:")
-    for name in _fresh(lambda con: [r[0] for r in con.execute(
-            "SELECT name FROM current_analyses ORDER BY name")]):
-        st.download_button(f"analyses/{name}/ (zip)", _fresh(config_tables.analysis_zip, name), f"{name}.zip",
-                           "application/zip", icon=":material/download:", key=f"cfg_zip_{name}")
+def files(editor):
+    st.markdown("This database holds the configuration. The files of the configuration folder are read into what a "
+                "database doesn't have yet, and by an import (`src/configuration.py import`). Download them to commit "
+                "what was changed here.")
+    texts = _fresh(config_exchange.files)
+    whole = io.BytesIO()
+    with zipfile.ZipFile(whole, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in texts.items():
+            z.writestr(name, text)
+    st.download_button("The whole folder (zip)", whole.getvalue(), "config.zip", "application/zip", type="primary",
+                       icon=":material/download:", key="cfg_zip")
+    single = [n for n in texts if "/" not in n]
+    for col, name in zip(st.columns(len(single)), single):
+        col.download_button(name, texts[name], name, icon=":material/download:", key=f"cfg_file_{name}")
+    st.subheader("Where the files of this deployment differ")
+    try:
+        found = _fresh(config_exchange.compare)
+    except config_tables.ConfigError as e:
+        st.error("The files have problems, so nothing is compared:")
+        st.code(str(e), language=None)
+    else:
+        for name in found.missing:
+            st.caption(f"No {name} in the folder: not compared.")
+        if found.rows:
+            st.dataframe(pd.DataFrame([{"state": r.state, "what": config_exchange.describe(r)} for r in found.rows]),
+                         hide_index=True, width="stretch", column_config={"what": st.column_config.TextColumn(
+                             width="large", help="Where they differ: the database's value → the file's")})
+        else:
+            st.caption("The files and the database are the same.")
     with st.expander("Fixed in code (config.py, settings.yaml): engines, Azure limit, models"):
         st.markdown(f"- **Engines:** {', '.join(config.ENGINES)}\n"
                     + "- **Azure limit:** " + ("none" if config.LLM_MONTHLY_LIMIT_USD is None else
@@ -591,8 +715,8 @@ def downloads(editor):
 
 
 def change_log(editor):
-    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "marks", "redo_requests", "jobs", "pages",
-              "replies", "domain_labels", "settings", "annotations"]
+    tables = ["", "brands", "prompts", "prompt_analyses", "analyses", "eval_cases", "marks", "redo_requests", "jobs",
+              "pages", "replies", "domain_labels", "domain_types", "settings", "annotations"]
     table = st.selectbox("Table", tables, format_func=lambda t: t or "all")
     log = _fresh(qc.changes, 500, table or None)
     st.dataframe(log, hide_index=True, width="stretch",
@@ -609,6 +733,6 @@ def render(f=None):
         st.success(msg, icon=":material/check:")
     section = st.segmented_control("Section", SECTIONS, key="cfg_section", label_visibility="collapsed",
                                    **_initial("cfg_section", default=SECTIONS[0])) or SECTIONS[0]
-    {"Brands": brands, "Prompts": prompts, "Analyses": analyses, "Domain labels": labels, "Actions": actions,
-     "Schedule": schedule, "Annotations": annotations, "Downloads": downloads,
-     "Change log": change_log}[section](editor)
+    {"Brands": brands, "Prompts": prompts, "Analyses": analyses, "Domain labels": labels,
+     "Site types": site_types, "Actions": actions, "Schedule": schedule, "Annotations": annotations,
+     "Files": files, "Change log": change_log}[section](editor)

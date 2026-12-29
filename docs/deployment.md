@@ -121,8 +121,8 @@ itself for a moment, so on Postgres:
   dashboard and the tick; and Postgres lets the queue claim jobs safely (`FOR UPDATE SKIP LOCKED`). With
   `DATABASE_URL` set, the database, the tick lock (a Postgres advisory lock) and the logs (table `logs`) are all in
   Postgres: no service needs a volume.
-- **The dashboard derives nothing** on start (it wakes often, and would race a running tick): it only seeds empty
-  configuration tables. What is asked again of the past is the tick's work ([The tick](#the-tick)).
+- **The dashboard derives nothing** on start (it wakes often, and would race a running tick): it only reads in
+  the configuration that the database lacks ([configuration.md](configuration.md#files-and-database)). What is asked again of the past is the tick's work ([The tick](#the-tick)).
 - **Waking up.** The first request to a sleeping service takes a few seconds and may get a 502: load the page or
   repeat the call.
 - **Database URLs.** The services use the private URL (the platform's internal network) in `DATABASE_URL`. From a
@@ -140,8 +140,8 @@ itself for a moment, so on Postgres:
 1. The Postgres service.
 2. The dashboard and the ticker from the instance's image, with the settings above and their variables
    ([Variables](#variables)); their `DATABASE_URL` is that Postgres's private URL.
-3. Deploy them. The first start creates the schema and seeds the empty configuration tables from the configuration
-   folder; the ticker's first run records a heartbeat, loads the analyses' definitions and exits (the pipeline is off).
+3. Deploy them. The first start creates the schema and reads the configuration folder's files into the empty
+   database; the ticker's first run records a heartbeat and exits (the pipeline is off).
 4. Optionally, the MCP server: create its read-only roles on the database (they grant tables that must exist:
    [mcp.md](mcp.md#the-database-roles)), set its variables, then deploy it.
 5. Optionally, accounts and the web app ([accounts.md](accounts.md)): run the SQL of
@@ -206,19 +206,18 @@ engine's latest collection lost its sources or can't be read (source health, bel
 SQLite (a local database): a local tick runs only with `tick.py --force`.
 
 **Every tick** first records a heartbeat (`scheduler_state` row `tick_heartbeat`: time, core version, commit, service,
-database, which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then loads
-the analyses' definitions (step 1 below), queues nothing and exits, unless there is work that calls no API and spends
+database, which keys it sees as yes/no, never their values, and whether the pipeline is on). While paused it then does
+step 1 below, queues nothing and exits, unless there is work that calls no API and spends
 nothing: the pages' keys after a deploy changed their rules (step 6), rows without a cost ([Spending](#spending)), and
 the `extraction` and `light` requests about the past (step 7). `tick.py --force` runs a full tick while paused (and
 spends money); `tick.py --dry-run` shows what is due and what would be queued: like any start it creates the schema and
-seeds empty configuration tables, but it calls no API and writes nothing else.
+reads in the configuration that the database lacks, but it calls no API and writes nothing else.
 
 **A running tick**, in order:
 
-1. **Loads the analysis definitions** from the configuration folder's `analyses/` (a changed one is a new version; a
-   line names an analysis in use whose folder is gone or holds an earlier version, and nothing changes for it). A
-   new version asks for nothing of the past ([llm_analysis.md](llm_analysis.md#what-runs-on-what)). It comes first,
-   since an answer is marked for the versions current when it is read.
+1. **Reads in the configuration that the database lacks** from the configuration folder, a new analysis for example
+   ([configuration.md](configuration.md#files-and-database)). It comes first, since an answer is marked for the versions
+   current when it is read.
 2. **Reads** the replies that are stored and not read yet, because the last tick was killed or met an error. While such
    an error lasts (a deadlock, not a reply the parser can't read), each tick ends as an error naming "reading replies"
    ([development.md](development.md#collection)).
@@ -254,7 +253,7 @@ seeds empty configuration tables, but it calls no API and writes nothing else.
    without the drain a collection's batches would go out one per tick; and a week of sync analysis at ~500 prompts takes
    one or two drains. The cron's runs are skipped meanwhile, so the drain ends 10 minutes before the next slot.
 
-**The collection slot** (`storage/schedule.py`). The rhythm, `every` and `start`, is set in the app or in `settings.yaml`
+**The collection slot** (`storage/schedule.py`). The rhythm, `every` and `start`, is a setting of the database
 ([configuration.md](configuration.md#schedule); weekly by default). Each provider's slot follows from its own
 collections, and nothing else is stored:
 

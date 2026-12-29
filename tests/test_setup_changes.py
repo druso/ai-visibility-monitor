@@ -12,7 +12,6 @@ from analysis import light
 from figures import basis, definitions, metrics, windows
 from mcpserver import tools
 from storage import config_tables, db
-from tasks import analyse
 
 # Windows of 2 weeks: previous 2026-10-12 .. 2026-10-25, current 2026-10-26 .. 2026-11-08; one collection a week.
 F = basis.Filters("oxylabs", "2026-11-08", 2)
@@ -26,7 +25,6 @@ HALL, GATE = "Orchard Hall", "The Gatehouse"      # prompt 11 names The Gatehous
 def con(request, tmp_path):
     with database(request.param, tmp_path / "t.db") as c:
         db.seed(c)
-        analyse.sync_definitions(c)
         c.commit()
         yield c
 

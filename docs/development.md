@@ -7,7 +7,7 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 
 ## Code layout
 
-`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `redo`, `labels`, `scraper`, `llm_analysis`,
+`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `redo`, `configuration`, `scraper`, `llm_analysis`,
 `export`, `mcp_server`, `people`, `check_config`; `streamlit run src/app.py`), `config.py` (the settings we choose),
 `jobqueue.py` (the queue), `past.py` (the work of a [request about the
 past](llm_analysis.md#asking-for-the-past-again)), `instance.py` (a configuration folder as a whole: its check, and
@@ -24,9 +24,9 @@ the maintainer's tools, which are not in the image: `release_check.py`
 | `analysis/` | The light analysis of each record (`light.py`; `mentions.py`, `domains.py`, `pages.py`, `text.py`) and the quote checks (`quotes.py`). |
 | `scraping/` | Fetch one page through its routes (`fetch.py`) and extract it (`extract.py`), or by its site's own method (`sites.py`); no database (worker threads). |
 | `tasks/` | One module per queue task (`fetch_page`; `analyse`: `analyse_answer` and `analyse_page`), the LLM queue machinery (`llm.py`), the eval runner (`evaluate.py`). Importing the package registers the tasks. |
-| `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
-| `storage/` | Connection and schemas (`db.py`), configuration tables, when the next collection opens (`schedule.py`), what failed and trying it again (`retries.py`), requests about the past (`redo_requests.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
-| `common/` | URL normalisation (`url_key`), brand matching, the light analysis's version (`light_rules.py`), helpers several layers share. |
+| `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, test case scoring. |
+| `storage/` | Connection and schemas (`db.py`), configuration tables (`config_tables.py`), their files (`config_files.py`: reading them, and a start's; `config_exchange.py`: export, compare, import), when the next collection opens (`schedule.py`), what failed and trying it again (`retries.py`), requests about the past (`redo_requests.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
+| `common/` | URL normalisation (`url_key`), brand matching, the site types and their rules (`site_types.py`), the light analysis's version (`light_rules.py`), helpers several layers share. |
 | `figures/` | Every figure, for the dashboard and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `evidence`, `compare`. |
 | `operations/` | How the instance runs and is set up, no Streamlit: readiness, collections, costs and queue (`status.py`), what the Configuration page shows (`setup.py`), what may skew the figures (`quality.py`). |
 | `dashboard/` | The Streamlit pages (`views/`). |
@@ -46,7 +46,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
   | `config` | nothing |
   | `common` | `config` |
   | `connectors` | `common`, `config` |
-  | `storage` | `connectors` (each provider's unit, for costs), `llm` (an analysis's trigger and templates: `marks.py`), `config` |
+  | `storage` | `connectors` (each provider's unit, for costs), `llm` (an analysis's trigger and templates: `marks.py`; its files), `common`, `config` |
   | `jobqueue` | `storage`, `config` |
   | `extraction.model` | nothing |
   | `extraction.parsers` | `extraction.model`, `common` (pure) |
@@ -56,7 +56,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
   | `llm` | `common`, `config` (pure: no connection) |
   | `tasks` | `jobqueue`, `llm`, `scraping`, `analysis`, `connectors`, `storage`, `common`, `config` |
   | `figures` | `llm` (the kinds of a schema's fields, an analysis's trigger), `storage`, `common`, `config` |
-  | `operations` | `figures`, `llm`, `storage`, `common`, `config` |
+  | `operations` | `figures`, `analysis` (what a draft of the site types would read otherwise), `llm`, `storage`, `common`, `config` |
   | `dashboard` | `figures`, `operations`, `llm` (to validate an analysis edited in the app), `storage`, `common`, `config` |
   | `past` | `collection`, `tasks`, `analysis`, `storage` |
   | `instance` | `llm`, `storage`, `analysis`, `common`, `config` |
@@ -93,18 +93,23 @@ the maintainer's tools, which are not in the image: `release_check.py`
 - **Nothing brand- or industry-specific in code or views.** The brands, prompts and labels are configuration; one
   deployment tracks one brand set. **The core has no list of categories,** not even a neutral one: site types, their groups
   and an industry's words are declared by the instance ([configuration.md](configuration.md#site-types)). Code that treats
-  some sites differently asks for a role (`config.role()`, `config.types_with()`, `source_details.domain_role`); a new
+  some sites differently asks for a role (`config_tables.site_types(con)`:
+  `role()`, `having()`; `source_details.domain_role`); a new
   behaviour adds a role to `config.ROLES`, never a type. `tests/test_categories.py` runs a second industry and fails when a
   category or a word of one industry comes back into the code.
-- **Configuration lives in the database** (`storage/config_tables.py`): brands, prompts, domain labels, settings,
-  annotations, every change logged in `config_changes`. `brands.json`, `prompts.csv`, `domain_types.csv` and
-  `analyses/<name>/report.yaml` only seed empty tables: editing a file changes nothing in a database that has rows.
-  The rules of each file are there too, one function each (`…_problems()`, `read_…_file()`), used by the seed, the
-  app's saves and [`check_config.py`](configuration.md#checking-the-folder): a new rule goes in that function, once. The
-  seed and a reader of a stored setting can't see an analysis's schema (`config_tables.py` doesn't import `llm`): the callers
-  that can pass its fields in.
-  The app downloads the tables in those formats, to commit as the seed. A reworded prompt is a new row, never an edit.
-  The Docker image holds no configuration folder ([configuration.md](configuration.md)): an instance builds `FROM`
+- **Configuration lives in the database** (`storage/config_tables.py`), every change logged in `config_changes`; files
+  bring it in and take it out ([configuration.md](configuration.md#files-and-database)). The rules of a value are there
+  too, one `…_problems()` function each, used by a start, an import, the app's saves and
+  [`check_config.py`](configuration.md#checking-the-folder): a new rule goes in that function, once. `put_…()` writes and
+  logs within the caller's transaction, `save_…()` is one edit, checked and committed. `config_tables.py` can't see an
+  analysis's schema: the callers that can pass its fields in. A reworded prompt is a new row, never an edit.
+- **A new kind of configuration** needs its rules in `config_tables.py`, its reader in `config_files.py`, its rows in
+  `config_exchange.py` (an export brought in again must change nothing: a test checks) and its line in
+  [configuration.md](configuration.md#files-and-database). Only what describes the deployment is a setting of
+  `src/config.py`.
+- **Which of the two:** a check that must run without network libraries (`instance.py`) may import `config_files.py`, never
+  `config_exchange.py`.
+- **The Docker image** holds no configuration folder ([configuration.md](configuration.md)): an instance builds `FROM`
   it and copies its own into `/app/config`, or mounts one there.
 - **A configuration change** makes a new version of the light analysis (`analysis.light.version()`) when it touches what
   that reads: the brands, the labels, the declared site types or the page words. New records are read with it, past ones
@@ -213,8 +218,8 @@ All the tools declare `read` today. One that needs another permission also needs
   one never gets it. `tests/test_schema.py` pins the version next to a hash of both files, and checks that the two
   define the same. Both files and [database.md](database.md) change together, and applying a file again must be
   harmless.
-- **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version` and `domain_types`: a
-  copy gets its own, the latter from the configuration it is opened with), or in `db.PRIVATE` when it is about who may
+- **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version`: a copy
+  has its own), or in `db.PRIVATE` when it is about who may
   sign in: no export or copy holds a row of those, and the accounts' role is granted them. A change to a private table
   also raises `db.ACCOUNTS_VERSION`, the lowest schema version the web app starts on.
 - **No migrations.** Applying the schema adds the tables, views and indexes a database lacks (`CREATE … IF NOT EXISTS`)
@@ -556,13 +561,13 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 
 - `llm/` is pure: `definitions.py` (read and validate an analysis folder; version = hash of the parsed YAML + prompt
   + schema), `templates.py`, `checks.py` (schema, quotes), `flatten.py` (a reply as rows, and the kinds of a schema's
-  fields), `triggers.py` (trigger and stopper as SQL), `evaluate.py` (eval cases: load, check against the schemas,
+  fields), `triggers.py` (trigger and stopper as SQL), `evaluate.py` (test cases: read, check against the schemas,
   build the request as production does, score by field kind, report).
 - `tasks/analyse.py`: the tasks `analyse_answer` and `analyse_page` (sweep, request, check, store).
   `tasks/llm.py`: the queue machinery every LLM task shares (requests, sync calls, batch files, reply validation,
   tokens, the enqueued-token limit). `connectors/azure_openai.py`: the client.
-- `tasks/evaluate.py` runs the eval cases with production's request body, sync call, checks and retry, and never
-  opens the database (`llm_analysis.py --eval` writes its results to a folder).
+- `tasks/evaluate.py` runs the test cases with production's request body, sync call, checks and retry; it only reads the
+  database (`llm_analysis.py --eval` writes its results to a folder).
 - Request parameters per model family are in `config.LLM_MODELS`: a parameter a model doesn't accept fails every
   request ([providers.md](providers.md#azure-openai)).
 
@@ -577,15 +582,14 @@ MCP server too.
 - **Reads** are in `figures/` and `operations/` (plain pandas, no Streamlit: a test checks). `basis.py` holds `Filters`
   (the window and every filter) and what counts; `metrics.py` every metric; `stats.py` the statistics; `definitions.py` the tooltip and Methodology
   texts (a metric without an entry fails a test); `analyses/<name>/explain.yaml` what an LLM field and its values
-  mean (setting `explain.<name>`, seeded like `report.yaml`).
+  mean (setting `explain.<name>`).
 - **Views call queries through `views.common.q()` / `q_compare()` / `q_trend()`:** a fresh connection per call (read
   with `frame()`, not `pd.read_sql_query`), results cached 10 minutes. Never cache a connection: Streamlit reruns on
   other threads.
 - **Perspective:** `Filters.perspective` and `basis.with_perspective()` make "us" one brand of ours with its own
   branded prompts. `Filters` are built in two places: the sidebar (`views.common.sidebar_filters()`, options from
   `basis.perspective_options()`) and the MCP server (`tools.filters()`, and `tools.no_window()` for the tools without
-  a window); both start from the instance's default, `config_tables.default_perspective()` (settings.yaml
-  `perspective`; a `ConfigError` when it isn't one of our brands). Label "us" with `basis.us(f)`, never `basis.US`.
+  a window); both start from the instance's default, `config_tables.default_perspective()`. Label "us" with `basis.us(f)`, never `basis.US`.
   LLM figures show only under a perspective the analysis is about (`metrics.analysis_applies()`).
 - **One function per rule**, all in `figures/basis.py`. Every reader asks it, the detail views too (they take `f`):
 

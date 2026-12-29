@@ -20,9 +20,7 @@ import tick
 from collection import oxylabs as submitter
 from connectors import azure_openai, oxylabs, retry, web
 from conftest import DATABASES, database, external, needs_postgres, postgres
-from llm import definitions
 from storage import db, marks
-from tasks import analyse
 from test_analyse import REPLY, TEXT
 
 GOTO = "https://www.google.com/goto?url="
@@ -87,10 +85,10 @@ def test_a_tick_waits_on_nothing_with_a_transaction_open(kind, mode, world, tmp_
         monkeypatch.setitem(tick.jobqueue.TASKS[name], "setup", lambda: azure)
     if mode == "sync":
         root = tmp_path / "analyses"
-        shutil.copytree(definitions.ROOT, root)
+        shutil.copytree(config.ANALYSES_DIR, root)
+        monkeypatch.setattr(config, "ANALYSES_DIR", root)
         f = root / "orchard_hall" / "analysis.yaml"
         f.write_text(f.read_text().replace("  batch: [gpt-4.1-mini-global-batch]\n", ""))
-        monkeypatch.setattr(analyse, "sync_definitions", functools.partial(analyse.sync_definitions, root=root))
     with database(kind, tmp_path / "t.db") as con:
         db.seed(con)
         con.execute("UPDATE prompts SET active = 0 WHERE number > 4")

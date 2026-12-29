@@ -1,6 +1,6 @@
-"""Run an analysis's eval cases: each case's request sent as production sends it (tasks/llm.py: request
+"""Run an analysis's test cases: each case's request sent as production sends it (tasks/llm.py: request
 body, sync call, reply checks), with the same retry (the reason fed back, the next model, up to MAX_ATTEMPTS), and
-scored by llm/evaluate.py. Never touches the database: results and the report go to a folder.
+scored by llm/evaluate.py. The cases and the current version are the database's; results and the report go to a folder.
 """
 import json
 import time
@@ -14,7 +14,7 @@ import config
 from connectors import azure_openai
 from llm import checks, definitions, evaluate
 from storage import config_tables
-from tasks import llm
+from tasks import analyse, llm
 
 MAX_ATTEMPTS = 3   # as the analyse tasks (config.TASKS max_attempts)
 WORKERS = 4        # the sync deployment's tokens-per-minute limit: 8 at a time hits HTTP 429
@@ -79,17 +79,19 @@ def run_case(cl, req, models):
     return out
 
 
-def run(cl, analysis, variants, runs=3, only=None, model=None, out_dir=None, workers=WORKERS, log=print):
-    """Run the cases of analyses/<analysis>/eval against each variant folder (default: the analysis's own folder),
-    `runs` times. An expectation no variant can express raises ValueError before anything is sent
-    (llm.evaluate.check()). Returns (report markdown, output folder)."""
-    eval_dir = definitions.ROOT / analysis / "eval"
-    cases = evaluate.load_cases(eval_dir, only)
+def run(cl, con, analysis, variants, runs=3, only=None, model=None, out_dir=None, workers=WORKERS, log=print):
+    """Run the test cases of an analysis against each variant folder (default: its current version), `runs` times. An
+    expectation no variant can express raises ValueError before anything is sent (llm.evaluate.check()). Returns (report
+    markdown, output folder)."""
+    cases, current = config_tables.eval_cases(con, analysis, only), analyse.definition(con, analysis)
+    con.commit()   # no transaction during the calls
     if not cases:
-        raise ValueError(f"no cases in {eval_dir}" + (f" matching {only}" if only else ""))
-    folders = [Path(v) for v in (variants or [definitions.ROOT / analysis])]
-    names = _names(folders)
-    loaded = {name: definitions.load(folder) for name, folder in zip(names, folders)}
+        raise ValueError(f"the database has no test cases of {analysis}" + (f" matching {only}" if only else ""))
+    if not (variants or current):
+        raise ValueError(f"the database has no analysis {analysis}")
+    folders = [Path(v) for v in variants or []]
+    names = _names(folders) or [analysis]
+    loaded = {name: definitions.load(folder) for name, folder in zip(names, folders)} or {analysis: current}
     schemas = {name: d["schema"] for name, d in loaded.items()}
     if never := evaluate.check(cases, schemas):   # before any request, and before a folder is made
         log(f"n/a in every variant (no such key or value in their schemas): {'; '.join(never)}")
@@ -117,7 +119,8 @@ def run(cl, analysis, variants, runs=3, only=None, model=None, out_dir=None, wor
             log(f"[{name}] done" + (f"; {failed} without a valid reply" if failed else ""))
     md = evaluate.report(cases, results, f"Eval of {analysis}: {', '.join(names)} ({stamp})", schemas)
     (out_dir / "report.md").write_text(md, encoding="utf-8")
-    (out_dir / "variants.json").write_text(json.dumps(dict(zip(names, map(str, folders))), indent=1))
+    (out_dir / "variants.json").write_text(json.dumps({n: d["version"] for n, d in loaded.items()} | dict(zip(names, map(str, folders))),
+                                                       indent=1))
     return md, out_dir
 
 
@@ -136,7 +139,7 @@ def publish(con, analysis, run_dir, editor, target=None):
     if not mine:
         raise ValueError(f"the run has no variant at {analysis}'s current version {row[0]} "
                          f"(it has {sorted({r['version'] for r in results})})")
-    cases = evaluate.load_cases(definitions.ROOT / cases_of / "eval")
+    cases = config_tables.eval_cases(con, cases_of)
     schemas = {r["variant"]: json.loads(row[1]) for r in mine}
     s = next(iter(evaluate.summarise(cases, mine, schemas).values()))
     value = {"version": row[0], "date": run_dir.name, "model": ", ".join(sorted(s["models"])),

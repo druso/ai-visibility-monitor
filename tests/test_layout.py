@@ -7,7 +7,7 @@ from pathlib import Path
 SRC = Path(__file__).parent.parent / "src"
 
 # Entry scripts: run as `python src/<name>.py`; may import anything, imported by nothing in src/.
-ENTRY = {"tick", "app", "collect", "redo", "labels", "scraper", "llm_analysis", "export", "mcp_server",
+ENTRY = {"tick", "app", "collect", "redo", "configuration", "scraper", "llm_analysis", "export", "mcp_server",
          "check_config", "people"}
 
 # Layer -> the first-party modules it may import (besides itself). Keys are packages or top-level modules;
@@ -16,7 +16,7 @@ ALLOWED = {
     "config": set(),
     "common": {"config"},
     "connectors": {"common", "config"},
-    "storage": {"connectors", "llm", "config"},   # spend.py: the connectors' prices; marks.py: the triggers
+    "storage": {"connectors", "llm", "common", "config"},   # spend.py: the connectors' prices; marks.py: the triggers
     "jobqueue": {"storage", "config"},
     "extraction.model": set(),
     "extraction.parsers": {"extraction.model", "common"},
@@ -29,7 +29,7 @@ ALLOWED = {
     "tasks": {"jobqueue", "llm", "scraping", "analysis", "connectors", "storage", "common", "config"},
     "past": {"collection", "tasks", "analysis", "storage"},    # a request about the past, record by record
     "figures": {"llm", "storage", "common", "config"},     # llm: the kinds of an analysis's fields, its trigger
-    "operations": {"figures", "llm", "storage", "common", "config"},
+    "operations": {"figures", "analysis", "llm", "storage", "common", "config"},   # analysis: what a draft would read
     "dashboard": {"figures", "operations", "llm", "storage", "common", "config"},   # llm: validate an edited analysis
     "mcpserver": {"figures", "operations", "accounts", "storage", "config"},
     "accounts": {"storage", "config"},

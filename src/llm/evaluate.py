@@ -1,9 +1,10 @@
-"""Eval cases for an analysis: load them, check their expectations against the scored variants' schemas, build each
+"""Test cases for an analysis: load them, check their expectations against the scored variants' schemas, build each
 case's request as production would, score a reply, and write the report. Pure: no database, no network
 (tasks/evaluate.py sends the requests).
 
-A case is an entry of analyses/<name>/eval/cases.yaml plus its text, cases/<id>.md (YAML front matter: item_type,
-context, brands_found; then the text). Its expectations (`expect`) go by the kind of each field, read from the
+The cases of an analysis are in the database (storage/config_tables.eval_cases()); as files, a case is an entry of
+analyses/<name>/eval/cases.yaml plus its text, cases/<id>.md (YAML front matter: item_type, context, brands_found; then
+the text). Its expectations (`expect`) go by the kind of each field, read from the
 variant's schema (flatten.fields()), never by its name:
 
     <enum>: <value>, or a list of accepted values
@@ -22,7 +23,9 @@ An expectation a variant can't express (a field, key or value its schema lacks, 
 `n/a`, not a failure: that is how an older prompt is scored on the cases written for a newer one. One that no scored
 variant can express is a mistake in the case: check() refuses it.
 """
+import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 from urllib.parse import urlparse
@@ -77,19 +80,43 @@ def load_cases(eval_dir, only=None, problems=None):
     return out
 
 
-def _load_case(path, case):
+def _load_case(path, entry):
     parts = path.read_text(encoding="utf-8").split("---\n", 2)
-    meta = yaml.load(parts[1], LOADER) if len(parts) == 3 else None
-    if not isinstance(meta, dict) or meta.get("item_type") not in templates.VARIABLES:
-        raise ValueError(f"cases/{path.name} must start with YAML front matter between two lines of ---, with "
-                         f"item_type: {' or '.join(templates.VARIABLES)}")
-    out = {**case, "expect": case.get("expect") or {}, "text": parts[2].strip(), "item_type": meta["item_type"],
-           "context": meta.get("context") or {}, "brands_found": meta.get("brands_found") or []}
+    front = yaml.load(parts[1], LOADER) if len(parts) == 3 else None
+    if not isinstance(front, dict):
+        raise ValueError(f"cases/{path.name} must start with YAML front matter between two lines of ---")
+    return case(entry["id"], entry, front, parts[2])
+
+
+CASE_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")   # it is a file's name
+FRONT = ("item_type", "context", "brands_found")
+
+
+def case(id_, entry, front, text):
+    """A case, of its entry of cases.yaml, its text's front matter and its text. Raises ValueError."""
+    if not CASE_ID.fullmatch(id_):
+        raise ValueError("an id is letters, digits, - _ and ., since it names a file")
+    if front.get("item_type") not in templates.VARIABLES:
+        raise ValueError(f"cases/{id_}.md must have, in its front matter, item_type: "
+                         f"{' or '.join(templates.VARIABLES)}")
+    out = {**entry, "id": id_, "expect": entry.get("expect") or {}, "text": text.strip(), "front": front,
+           "item_type": front["item_type"], "context": front.get("context") or {},
+           "brands_found": front.get("brands_found") or []}
     if not isinstance(out["expect"], dict) or not isinstance(out["context"], dict):
         raise ValueError("expect and context must be mappings")
     if not isinstance(out["brands_found"], list) or not all(isinstance(b, str) for b in out["brands_found"]):
         raise ValueError("brands_found must be a list of names")
     return out
+
+
+def parts(case_):
+    """(entry without its id, front matter, text): what case() made this case of."""
+    return ({k: v for k, v in case_.items() if k not in ("id", "text", "front", *FRONT)}, case_["front"], case_["text"])
+
+
+def version(case_):
+    """A hash of a case's content."""
+    return hashlib.sha1(json.dumps(parts(case_), sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:10]
 
 
 def context(case):

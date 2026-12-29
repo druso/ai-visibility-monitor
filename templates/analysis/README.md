@@ -11,14 +11,13 @@ How the pipeline runs them: [docs/llm_analysis.md](../../docs/llm_analysis.md).
 | `analysis.yaml` | when it runs, on what, with which models, and the message sent per item |
 | `prompt.md` | the system prompt: the role, then what to return field by field, then the rules for quotes |
 | `schema.json` | the JSON schema the reply must match (strict structured output) |
-| `views.sql` (optional) | SQL views over its results, created on load, e.g. one row per result with a column per field |
-| `explain.yaml` (optional) | what each field and value means, for the dashboard's explanations; seeds the setting `explain.<name>` |
-| `report.yaml` (optional) | which fields and values the dashboard's pages and action rules read; seeds the setting `report.<name>` |
-| `eval/` (optional) | eval cases: `cases.yaml` (its header lists the kinds of expectation), the texts in `cases/`, prompt drafts in `variants/` ([eval/README.md](eval/README.md), [llm_analysis.md](../../docs/llm_analysis.md#evaluation)) |
+| `explain.yaml` (optional) | what each field and value means, for the dashboard's explanations |
+| `report.yaml` (optional) | which fields and values the dashboard's pages and action rules read |
+| `eval/` (optional) | test cases: `cases.yaml` (its header lists the kinds of expectation), the texts in `cases/`, prompt drafts in `variants/` ([eval/README.md](eval/README.md), [llm_analysis.md](../../docs/llm_analysis.md#evaluation)) |
 
-Only `analysis.yaml`, `prompt.md`, `schema.json` and `views.sql` are loaded as the analysis; `explain.yaml` and
-`report.yaml` seed their settings only in a database that lacks them (then they are edited in the app and downloaded
-back), and `eval/` is never loaded.
+The database holds the analyses. A new folder is read into it once, test cases included; afterwards edit the analysis in
+the app (Configuration › Analyses), or its files and import them
+([configuration.md](../../docs/configuration.md#importing-and-exporting)).
 
 **One subject per analysis.** Ask about one brand (or one question) per request: asking about every tracked brand in
 one request made the model drop brands from its reply. Another brand is another analysis.
@@ -39,7 +38,7 @@ one request made the model drop brands from its reply. Another brand is another 
 Condition kinds (`trigger` and `stopper`):
 
 - `brands: [<names>]`: any of these brands is found by the text search (names of the `brands` table, edited in the
-  app's Configuration › Brands, each with its patterns; `brands.json` only seeds an empty table; the lookup writes
+  app's Configuration › Brands, each with its patterns; the lookup writes
   `mentions` for answers and `page_mentions` for pages).
 
 **The quote check** (`src/llm/checks.py`): every quote must be the content's own words, matched in order; the rule is in
@@ -91,19 +90,20 @@ each item type in `applies_to`, or the analysis doesn't load.
 
 ## Test it
 
-`--item` loads the folders into the database it runs against (a draft becomes the current version there), so run it
-on a scratch database, never production: a restored export
-([deployment.md](../../docs/deployment.md#logs-and-backups)).
+On a scratch database, never production: a restored export
+([deployment.md](../../docs/deployment.md#logs-and-backups)). After the first `--list`, edits to the files reach it with
+an import.
 
 ```bash
-python src/llm_analysis.py --list                                   # loads the folder; a bad file fails with its reason
+python src/llm_analysis.py --list                                   # reads the new folder in; a bad file fails with its reason
+python src/configuration.py import analyses --changed --editor me    # ... and what you change in it afterwards
 python src/llm_analysis.py --analysis my_analysis --item 3087        # one sync request on answer 3087, printed, not stored
 python src/llm_analysis.py --analysis my_analysis --item p1120       # ... on page text 1120
 ```
 
 To score a prompt on a fixed set of hard cases, replace the two example cases in `eval/`
-([eval/README.md](eval/README.md)) and run
-`python src/llm_analysis.py --eval my_analysis [--variant <draft folder> ...]` (no database: every case is sent as
+([eval/README.md](eval/README.md)), import them and run
+`python src/llm_analysis.py --eval my_analysis [--variant <draft folder> ...]` (every case is sent as
 production would, 3 times; the report compares the variants). How cases are written, how the eval runs and gates a
 change: [llm_analysis.md](../../docs/llm_analysis.md#evaluation).
 
@@ -114,15 +114,14 @@ python src/llm_analysis.py --analysis my_analysis --switch on --prompts all     
 ```
 
 Or in the app: Configuration › Analyses. Switches are forward only: a prompt switched on is analysed from the next
-answers read on. New prompts get the analyses in their `analyses` column of `prompts.csv` when they are first added;
-after that the switches live in the database (`prompt_analyses`).
+answers read on. A `prompts.csv` can switch them too, in its `analyses` column.
 
 ## Changing it
 
-Any change to the YAML (other than comments), the prompt or the schema is a new version, loaded by the next tick or
-`llm_analysis.py` run (or saved from the app's Configuration › Analyses). It is used for what is
+Any change to the YAML (other than comments), the prompt or the schema is a new version, once saved in the app
+(Configuration › Analyses) or imported. It is used for what is
 collected from then on; what was analysed before keeps its outputs, so a change costs nothing by itself
-([llm_analysis.md](../../docs/llm_analysis.md#what-runs-on-what)). A view change (`views.sql`) is not a new version.
+([llm_analysis.md](../../docs/llm_analysis.md#what-runs-on-what)).
 
 The dashboard labels each figure of a new version "not yet evaluated" until an eval run of that version is published
 (`llm_analysis.py --eval <name> --publish <run folder>`): run the eval before a change goes live

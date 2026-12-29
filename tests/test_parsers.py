@@ -10,7 +10,7 @@ from chatgpt_reply import Cite, Name, reply
 from common.brands import brand_mentions
 from extraction import Unreadable, parsers, store
 from extraction.parsers import brightdata, chatgpt, common, oxylabs
-from storage import config_tables
+from storage import config_files
 
 
 def test_by_page_merges_variants():
@@ -262,7 +262,7 @@ def test_oxylabs_gemini_drops_captions_videos_and_images():
         "The video below walks the garden.\n\nOpen all year.")
     assert types(n)["linked"] == ["https://www.orchardhall.com/roses"]
     brands = [(i, name, [re.compile(p, re.I) for p in pats])
-              for i, (name, (_, pats)) in enumerate(config_tables.read_brands_file().items())]
+              for i, (name, (_, pats)) in enumerate(config_files.read_brands_file().items())]
     assert [(h["brand"], h["count"]) for h in brand_mentions(n.answer_md, brands)] == [("Orchard Hall", 1)]
 
 

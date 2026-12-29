@@ -1,11 +1,11 @@
 """Domain types and owners: what kind of site a domain is and whose it is (ours, a competitor's, a third party's). The
-types are the instance's own (config.DOMAIN_TYPES); the rules here assign only types that every instance has, those
-named after a role. docs/database.md, "Domain types".
+types are the instance's own (storage/config_tables.site_types()); the rules here assign only types that every instance
+has, those named after a role. docs/database.md, "Domain types".
 
-Labels come from the domain_labels table (storage/config_tables.py; the configuration's domain_types.csv seeds it,
-and the app edits it); a label applies to its subdomains unless a more specific one exists. Domains without a row go
-through the rules (government and education suffixes; lookalikes of a tracked brand's name), else stay `unclassified`.
-light.py keeps what a site was with each answer (`answer_sites`); the owner is derived, never stored (owner())."""
+Labels come from the domain_labels table (storage/config_tables.py); a label applies to its subdomains unless a more
+specific one exists. Domains without a row go through the rules (government and education suffixes; lookalikes of a
+tracked brand's name), else stay `unclassified`. light.py keeps what a site was with each answer (`answer_sites`); the
+owner is derived, never stored (owner())."""
 import re
 import unicodedata
 
@@ -47,9 +47,9 @@ def classify(domain, labels, brand_names):
     return config.UNCLASSIFIED, None, None
 
 
-def owner(type_, brand_kind):
-    """ours | competitor | third_party, by the type's role. The view source_details holds the same rule in SQL."""
-    if config.role(type_) == "official":
+def owner(role, brand_kind):
+    """ours | competitor | third_party, by the role of the site's type. The view source_details holds the same rule in SQL."""
+    if role == "official":
         if brand_kind in OWN_KINDS:
             return "ours"
         if brand_kind == "competitor":

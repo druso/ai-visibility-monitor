@@ -1,4 +1,4 @@
-# Eval cases of the test analysis (synthetic; docs/llm_analysis.md, "Evaluation"). One entry per case: the problem
+# Test cases of the test analysis (synthetic; docs/llm_analysis.md, "Evaluation"). One entry per case: the problem
 # it tests, where its text comes from, and what is expected; the text is in cases/<id>.md.
 
 - id: p1-other-place-books-out

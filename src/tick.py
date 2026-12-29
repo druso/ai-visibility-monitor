@@ -3,12 +3,13 @@
 On Railway it runs as its own cron service, every 15 minutes (`python src/tick.py`); Railway skips a scheduled run while the
 previous one is still going, so a tick must exit. Every tick first records a heartbeat (scheduler_state
 `tick_heartbeat`: time, core version, commit, database, which keys it sees), which the dashboard's Pipeline page shows;
-while the pipeline is paused (setting `scheduler`, started and paused on that page) it then loads the analyses'
-definitions and does what steps 6 and 7 do without spending. A running tick:
-1. loads the analyses' definitions, so what it reads is marked for their versions (storage/marks.py);
+while the pipeline is paused (setting `scheduler`, started and paused on that page) it does step 1 and
+what steps 6 and 7 do without spending. A running tick:
+1. reads in the configuration that the database lacks (storage/config_files.py), a new analysis for example, so what it
+   reads is marked for its version (storage/marks.py);
 2. reads the replies stored and not read yet (a tick killed in between: collection/reading.py);
 3. opens a collection (collection/replies.py) for every provider with a key whose slot is due (storage/schedule.py): the
-   latest whole interval of the rhythm (Configuration › Schedule; default config.SCHEDULE), whatever time the tick
+   latest whole interval of the rhythm (Configuration › Schedule), whatever time the tick
    starts. The collection itself marks its slot as used; a provider without a key opens none, and its slot stays due;
 4. sends what is queued, for the first time or again, polls every reply under way for up to TICK["collect_poll_s"],
    and stores and reads those that are ready; later ticks get the rest;
@@ -55,7 +56,6 @@ from storage.lock import tick_lock
 import jobqueue
 import past
 import tasks  # (registers the queue tasks)
-from tasks import analyse
 
 FAILED = []           # queue tasks that crashed in this tick (tick() carries on with the others)
 
@@ -89,9 +89,6 @@ def tick(con, dry_run):
     now = datetime.now(timezone.utc)
     if not dry_run and (n := spend.fill(con)):
         summary.append(f"costs added to {n} rows")
-    if not dry_run:
-        analyse.load_definitions(con)   # first: what is read below is marked for the versions that are current then
-
     if not dry_run and (read := reading.read_received(con)):
         summary.append("stored replies read (" + ", ".join(f"{k} {v}" for k, v in read.items()) + ")")
 
@@ -320,7 +317,6 @@ def main():
             return
         if paused:
             print("Paused (start the pipeline on the dashboard's Pipeline page): no collection or queue work.")
-            analyse.load_definitions(con)
         if paused:
             if reading.remap_due(con) or spend.due(con) or redo_requests.next_one(con, past.FREE):
                 con.commit()
