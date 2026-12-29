@@ -409,7 +409,7 @@ def test_an_answer_read_again_that_cites_another_address_of_the_page_makes_it_no
 def test_an_answer_read_again_keeps_the_text_of_each_address(con, web, monkeypatch):
     """It cites the page through two addresses, one of which was a page with a text of its own."""
     page_id, other = read_page(con, web), read_page(con, web, GUIDE, "The guide's own text.")
-    ask(con, "Go.", GUIDE, NEWS, collection=collected(con, 40))
+    ask(con, "Go.", GUIDE, NEWS, collection=collected(con, 41))   # started before both were fetched: no text is awaited
     con.execute("UPDATE pages SET status = 'alias', alias_of = ? WHERE id = ?", (page_id, other))
     con.commit()
     newer(monkeypatch, lambda text: text + " Now.")
