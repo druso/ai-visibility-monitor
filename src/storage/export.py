@@ -2,6 +2,7 @@
 SQLite file, and copying SQLite into Postgres. File and copy work only."""
 import gzip
 import io
+import shutil
 import sqlite3
 import tempfile
 import zipfile
@@ -14,10 +15,10 @@ from storage import db
 
 def build_export():
     """Zip bytes holding geo.db, the logs and batches (as build_logs_export() writes them) and the local log files
-    data/logs/*.log. The database from SQLite via its backup API (safe while a tick is writing); from Postgres by
-    copying every table into a new SQLite file, which is best effort: a tick writing during the copy can fail it
-    with a foreign-key error. CLI only (export.py export);
-    the Pipeline page offers the logs alone."""
+    data/logs/*.log, without the accounts (db.PRIVATE). The database from SQLite via its backup API (safe while a tick
+    is writing); from Postgres by copying every table into a new SQLite file, which is best effort: a tick writing
+    during the copy can fail it with a foreign-key error. CLI only (export.py export); the Pipeline page offers the logs
+    alone."""
     buf = io.BytesIO()
     with tempfile.TemporaryDirectory() as tmp:
         snapshot = Path(tmp) / "geo.db"
@@ -30,6 +31,7 @@ def build_export():
         else:
             src, dst = sqlite3.connect(config.DB_PATH), sqlite3.connect(snapshot)
             src.backup(dst)
+            _drop_private(dst)
         dst.close()
         src.close()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -42,6 +44,15 @@ def build_export():
             finally:
                 snap.close()
     return buf.getvalue()
+
+
+def _drop_private(con):
+    """Take the rows of db.PRIVATE out of a copy of a whole SQLite file, its free pages included."""
+    for table in db.PRIVATE:
+        if db.has_table(con, table):   # not in a database older than they are
+            con.execute(f"DELETE FROM {table}")
+    con.commit()
+    con.execute("VACUUM")
 
 
 def build_logs_export():
@@ -94,14 +105,17 @@ def restore_file(zip_path):
             src.close()
             raise SystemExit(f"{zip_path} was made by an earlier release, whose tables this one can't use. Nothing was "
                              "changed. To use its answers, load it into an empty database with "
-                             "`python scripts/load_export.py <zip>`.")
+                             "`python scripts/load_export.py <zip>` of release v0.12.0.")
         if config.DB_PATH.exists():
             archive = config.DATA_DIR / "archive" / f"geo_before_restore_{stamp}.db"
             archive.parent.mkdir(parents=True, exist_ok=True)
-            old, copy = sqlite3.connect(config.DB_PATH), sqlite3.connect(archive)
+            aside = Path(tmp) / "aside.db"   # the archive only ever gets a copy without the accounts
+            old, copy = sqlite3.connect(config.DB_PATH), sqlite3.connect(aside)
             old.backup(copy)
+            _drop_private(copy)
             old.close()
             copy.close()
+            shutil.move(aside, archive)
             print(f"Archived the current database to {archive}")
         config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         dst = sqlite3.connect(config.DB_PATH)

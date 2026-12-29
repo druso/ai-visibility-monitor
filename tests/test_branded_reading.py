@@ -3,18 +3,20 @@ explorer, Examples, Perception and the MCP tools. On the fixture of tests/metric
 answers-only analysis with two lists (objections, strengths), and more answers to the branded prompts.
 Run with: .venv/bin/pytest"""
 
+from dataclasses import replace
+
 import builders
 import metrics_db
 import pytest
 import streamlit as st
 from test_mcp import call, error
 
-from dashboard.queries import analyses as qa
-from dashboard.queries import metrics as m
+from figures import basis
+from figures import analyses as qa
 from storage import config_tables as ct
 from storage import db
 
-F = m.Filters("oxylabs", "2026-11-08", 4)
+F = basis.Filters("oxylabs", "2026-11-08", 4)
 NAME = "visit_verdict"
 END = {"analysis": NAME, "end": "2026-11-08"}
 
@@ -72,16 +74,16 @@ def con(path):
 
 def test_by_prompt_counts_each_value_over_the_prompts_analysed_answers(con):
     kw = {"values": SCHEMA["properties"]["verdict"]["enum"]}
-    d = qa.by_prompt(con, F, NAME, "", "verdict", branded=1, **kw)
+    d = qa.by_prompt(con, replace(F, branded=1), NAME, "", "verdict", **kw)
     assert [(r.number, r.prompt, r.n, r.counts) for r in d.itertuples()] == [
         (7, "Is Orchard Hall worth it?", 2, {"recommended": 1, "mixed": 1, "advised_against": 0}),
         (8, "How much does Orchard Hall cost?", 1, {"recommended": 0, "mixed": 1, "advised_against": 0})]
-    pooled = qa.distribution(con, F, NAME, "", "verdict", branded=1, **kw).set_index("value")
+    pooled = qa.distribution(con, replace(F, branded=1), NAME, "", "verdict", **kw).set_index("value")
     assert {v: sum(n[v] for n in d["counts"]) for v in kw["values"]} == pooled["k"].to_dict()
     assert d["n"].sum() == pooled["n"].iloc[0] == 3
     default = qa.by_prompt(con, F, NAME, "", "verdict", **kw)
     assert [(r.number, r.n, r.counts["recommended"]) for r in default.itertuples()] == [(1, 1, 1)]
-    assert qa.by_prompt(con, m.Filters("oxylabs", "2026-01-04", 4), NAME, "", "verdict", **kw).empty
+    assert qa.by_prompt(con, basis.Filters("oxylabs", "2026-01-04", 4), NAME, "", "verdict", **kw).empty
 
 
 # ---- MCP -----------------------------------------------------------------------------------------------------------
@@ -160,11 +162,11 @@ def page(path, tmp_path, monkeypatch):
     def run(view, **state):
         script = tmp_path / f"{view}.py"
         script.write_text(
-            "import streamlit as st\nfrom dashboard.queries import metrics as m\n"
+            "import streamlit as st\nfrom figures import basis, metrics, windows\n"
             f"from dashboard.views import common, {view}\n"
             "common.PAGES['examples'] = None\n"
             "common.go = lambda path, **s: st.session_state.update(opened=s['examples_preset'])\n"
-            f"{view}.render(m.Filters('oxylabs', '2026-11-08', 4))\n")
+            f"{view}.render(basis.Filters('oxylabs', '2026-11-08', 4))\n")
         at = AppTest.from_file(str(script), default_timeout=60)
         for k, v in state.items():
             at.session_state[k] = v

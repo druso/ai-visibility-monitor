@@ -1,4 +1,4 @@
-"""The action rules (dashboard/queries/actions.py) on the hand-made database of tests/worlds.py, in both worlds: each
+"""The action rules (figures/actions.py) on the hand-made database of tests/worlds.py, in both worlds: each
 rule fires on its case and not on its near miss; the score's inputs; stable ids; what turns a rule off; every rule
 defined. Run with: .venv/bin/pytest"""
 import json
@@ -9,9 +9,8 @@ import pytest
 
 import worlds
 from conftest import DATABASES, database
-from dashboard import definitions
-from dashboard.queries import actions as qa
-from dashboard.queries import metrics as m
+from figures import basis, definitions
+from figures import actions as qa
 from llm import flatten
 from storage import config_tables
 
@@ -29,7 +28,7 @@ def con(request, world, tmp_path_factory):
         yield c
 
 
-F = m.Filters("oxylabs", "2026-11-08", 4)
+F = basis.Filters("oxylabs", "2026-11-08", 4)
 
 
 def fired(con, f=F):
@@ -57,7 +56,7 @@ def test_each_rule_fires_on_its_case_only(con, world):
 
 def test_scores_and_details(con, world):
     df, _ = fired(con)
-    n = len(m.answers(con, F))   # 8 answers, all non-branded and done
+    n = len(basis.answers(con, F))   # 8 answers, all non-branded and done
     by = {rule: g.iloc[0] for rule, g in df.groupby("rule")}
     get = by["get_onto_page"]
     assert (get["gap"], get["influence"], get["answers"], get["type"]) == (1.1, round(2 / n, 3), 2, "earned")
@@ -76,7 +75,7 @@ def test_scores_and_details(con, world):
 
 def test_ids_are_stable_across_windows(con):
     a, _ = fired(con)
-    b, _ = fired(con, m.Filters("oxylabs", "2026-11-08", 2))
+    b, _ = fired(con, basis.Filters("oxylabs", "2026-11-08", 2))
     assert set(a["id"]) == set(b["id"]) and a["id"].is_unique
 
 
@@ -239,7 +238,7 @@ def test_a_report_the_schema_no_longer_fits_breaks_nothing(con, world, settings)
 
 
 def test_a_perspective_outside_the_analysis_turns_its_rules_off(con, world):
-    df, got = fired(con, m.with_perspective(con, F, world.sister))
+    df, got = fired(con, basis.with_perspective(con, F, world.sister))
     assert df.attrs["analysis"] is None
     assert not {r for r, _ in got} & {"lift_on_page", "counter_risk"}
     assert ("get_onto_page", "https://blog.example/key") in got   # names our other brand, not this one
@@ -280,10 +279,10 @@ def test_every_rule_is_defined():
     assert set(qa.RULES) == set(config_tables.ACTION_DEFAULTS["levers"])
 
 
-# ---- Configuration and Data quality reads (queries/configuration.py, quality.py) on the same fixture ----------------
+# ---- Configuration and Data quality reads (operations/setup.py, quality.py) on the same fixture ----------------
 
-from dashboard.queries import configuration as qc   # noqa: E402
-from dashboard.queries import quality as qq          # noqa: E402
+from operations import quality as qq          # noqa: E402
+from operations import setup as qc   # noqa: E402
 
 
 def test_patterns_are_tested_before_saving(con, world):
@@ -311,13 +310,13 @@ def test_brand_candidates_come_from_the_declared_field(con, world, settings):
         assert ("missed_brands_field" in declared) == (world is worlds.HALL)
         for report in (declared, {**declared, "missed_brands_field": "missed_brands"}):
             settings(f"report.{world.analysis}", report)
-            cand, weekly = qc.candidates(con), qq.candidates_by_week(con, F)
+            cand = qc.candidates(con)
             if "missed_brands_field" in report:   # a tracked brand is no candidate
                 assert cand["name"].tolist() == ["Bramble Hollow"]
                 assert cand.iloc[0][["answers", "pages"]].tolist() == [2, 2]
-                assert weekly["name"].tolist() == ["Bramble Hollow"] and qc.candidates_off(con) is None
+                assert qc.candidates_off(con) is None
             else:
-                assert cand.empty and weekly.empty
+                assert cand.empty
                 assert qc.candidates_off(con) == (f"The analysis `{world.analysis}` lists no missed brands "
                                                   "(`missed_brands_field` in its report settings).")
     finally:

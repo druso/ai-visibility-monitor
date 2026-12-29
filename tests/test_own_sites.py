@@ -7,11 +7,10 @@ from conftest import DATABASES, database
 from test_perspective import F, HALL, RIVER, build, by
 
 from analysis import light
-from dashboard.queries import actions as qact
-from dashboard.queries import evidence as ev
-from dashboard.queries import frame
-from dashboard.queries import metrics as m
-from dashboard.queries import sources as qs
+from figures import basis, frame
+from figures import actions as qact
+from figures import evidence as ev
+from figures import sources as qs
 from storage import config_tables, db, false_matches
 
 CABINS, SHOP, OPEN = "cabins.orchardhall.com", "shop.orchardhall.com", "open.orchardhall.com"
@@ -67,16 +66,16 @@ def test_a_moved_label_is_read_at_once_for_a_link_and_by_new_answers(fresh):
     site = "rivercabins.example"
     before = {b: qs.top_domains(fresh, by(fresh, b)).set_index("domain")["owner"][site] for b in (HALL, RIVER)}
     config_tables.save_label(fresh, "test", site, "official", HALL)
-    assert m.our_sites(fresh, by(fresh, HALL), [site]) == {site} and not m.our_sites(fresh, by(fresh, RIVER), [site])
+    assert basis.our_sites(fresh, by(fresh, HALL), [site]) == {site} and not basis.our_sites(fresh, by(fresh, RIVER), [site])
     after = {b: qs.top_domains(fresh, by(fresh, b)).set_index("domain")["owner"][site] for b in (HALL, RIVER)}
-    assert after == before == {HALL: m.OUR_OTHER_BRANDS, RIVER: "ours"}
+    assert after == before == {HALL: basis.OUR_OTHER_BRANDS, RIVER: "ours"}
     builders.light_again(fresh)
     assert qs.top_domains(fresh, by(fresh, HALL)).set_index("domain")["owner"][site] == "ours"
 
 
 @pytest.mark.parametrize("brand", [None, HALL, RIVER])
 def test_a_page_has_the_site_the_view_gives_it(fresh, brand):
-    """metrics.page_sites() states them for a page's main address: the same as the view's for those cited there."""
+    """basis.page_sites() states them for a page's main address: the same as the view's for those cited there."""
     con = fresh
     label(con, "nobrand.example", "official", None)
     for url in ("nobrand.example/a", "rosewoodgardens.com/a", "odd.example/a", "town.gov/a"):
@@ -85,16 +84,16 @@ def test_a_page_has_the_site_the_view_gives_it(fresh, brand):
     con.execute("UPDATE answer_sites SET site_type = 'bygone', site_role = NULL WHERE domain = 'odd.example'")
     f = by(con, brand)
     cols = ["domain", "domain_role", "domain_brand", "brand_kind", "owner", "type_group", "page_type", "text_id"]
-    sql, params = m.base_sql(f, 0)
+    sql, params = basis.base_sql(f)
     view = frame(con, "SELECT DISTINCT d.page_id, d.domain, d.domain_role, d.domain_brand, d.brand_kind, d.owner, "
                       "d.type_group, d.page_type, d.text_id FROM source_details d JOIN pages p ON p.id = d.page_id "
                       "WHERE p.alias_of IS NULL AND d.role = 'cited' "
                       f"AND d.answer_id IN (SELECT answer_id FROM ({sql}) b)", params)
-    view["owner"] = m.site_owner(f, view["owner"], view["domain_brand"])
+    view["owner"] = basis.site_owner(f, view["owner"], view["domain_brand"])
 
     def by_page(df):
         return df.astype(object).where(df.notna(), None).set_index("page_id")[cols].to_dict("index")
-    sites = by_page(m.page_sites(con, f))
+    sites = by_page(basis.page_sites(con, f))
     assert by_page(view).items() <= sites.items() and len(view) >= 6
     got = {s["domain"]: (s["owner"], s["domain_role"]) for s in sites.values()}
     assert got["rosewoodgardens.com"] == ("competitor", "official")
@@ -164,6 +163,6 @@ def test_the_text_of_a_named_brand_is_the_one_counted(fresh):
 
     def said(f, brand, condition="named"):
         return ev.brand_answers(con, f, brand, condition).set_index("answer_id")["snippet"].to_dict()
-    assert said(F, m.US)[1] == "of River Cabins" and said(F, m.US)[8] == "of Orchard Hall"
+    assert said(F, basis.US)[1] == "of River Cabins" and said(F, basis.US)[8] == "of Orchard Hall"
     assert said(by(con, HALL), HALL) == {8: "of Orchard Hall", 9: "of Orchard Hall"}
     assert said(by(con, HALL), HALL, "not_named")[1] == ""

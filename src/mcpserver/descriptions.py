@@ -1,13 +1,13 @@
 """What Claude reads to choose a tool and explain a figure: the server's instructions and each tool's description.
-The metric and term texts come from dashboard/definitions.py, so they are the dashboard's."""
+The metric and term texts come from figures/definitions.py, so they are the dashboard's."""
 import config
-from dashboard import definitions
-from dashboard.queries import metrics as m
+from accounts.roles import READ
+from figures import definitions, metrics
 
 
 def _metrics():
     return "\n".join(f"- {k}: {d.short} (numerator: {d.numerator}; denominator: {d.denominator}; prompts: "
-                     f"{d.prompts})" for k, d in sorted(definitions.METRICS.items()) if k in m.METRICS)
+                     f"{d.prompts})" for k, d in sorted(definitions.METRICS.items()) if k in metrics.METRICS)
 
 
 INSTRUCTIONS = f"""Read-only access to this instance's AI visibility tracking data: AI answers
@@ -88,4 +88,21 @@ TOOLS = {
                    "say it before concluding that there is nothing to do.",
     "get_definitions": "Definitions: every metric, term and action rule in full (numerator, denominator, prompts), "
                        "and each LLM analysis's field explanations. With `key`, one of them.",
+}
+
+# The permission each tool needs (accounts/roles.py): who may call it, and the connection it runs on (server.py). One
+# that isn't here stops the start.
+NEEDS = {
+    "get_overview": READ,
+    "list_prompts": READ,
+    "list_brands": READ,
+    "get_metric": READ,
+    "get_sources": READ,
+    "get_page": READ,
+    "get_analysis": READ,
+    "get_examples": READ,
+    "search_answers": READ,
+    "get_answer": READ,
+    "get_actions": READ,
+    "get_definitions": READ,
 }

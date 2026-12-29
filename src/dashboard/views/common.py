@@ -1,7 +1,7 @@
 """What the dashboard's pages share: cached query calls, the sidebar filters, number formats, KPI tiles, and charts.
 
 Queries run through q() / q_compare() / q_trend(): each opens its own connection (Streamlit reruns on other threads;
-a connection is never cached) and caches the result for 10 minutes. Tooltips come from dashboard/definitions.py.
+a connection is never cached) and caches the result for 10 minutes. Tooltips come from figures/definitions.py.
 Colours: the reference categorical palette (dataviz skill), in fixed order; engines keep their slot, our brands are
 slot 1, and the 7 competitors most named over all data hold slots 2-8 whatever the filters (colour follows the brand,
 never its rank in a view); other competitors are grey.
@@ -14,8 +14,7 @@ import pandas as pd
 import streamlit as st
 
 import config
-from dashboard import definitions, stats
-from dashboard.queries import metrics as m
+from figures import basis, definitions, metrics, stats, windows
 from storage import config_tables, db, health, redo_requests, schedule
 
 TTL = 600
@@ -24,10 +23,10 @@ ENGINE_COLORS = {"chatgpt": "#2a78d6", "gemini": "#eb6834", "google_ai_overview"
 ENGINE_SCALE = alt.Scale(domain=list(ENGINE_COLORS), range=list(ENGINE_COLORS.values()))
 PALETTE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 OTHER = "#8a8984"
-OWNER_LABELS = {m.OUR_OTHER_BRANDS: "our other brands"}   # the owners shown under another name than their value
+OWNER_LABELS = {basis.OUR_OTHER_BRANDS: "our other brands"}   # the owners shown under another name than their value
 # A site's owner, then the groups the instance declares, in its order; beyond the palette, and for `other`, grey. Our
 # other brands' sites take a lighter tint of ours, no slot of the palette.
-GROUP_COLORS = {"ours": PALETTE[0], m.OUR_OTHER_BRANDS: "#a9c9ef", **dict(zip(
+GROUP_COLORS = {"ours": PALETTE[0], basis.OUR_OTHER_BRANDS: "#a9c9ef", **dict(zip(
     ["competitor", *(g for g in config.type_groups() if g != config.OTHER_GROUP)], PALETTE[1:]))}
 
 
@@ -52,24 +51,24 @@ def q(fn, *args, **kwargs):
 def _metric(kind, key, f, kwargs):
     con = db.connect()
     try:
-        fn = m.METRICS[key]
+        fn = metrics.METRICS[key]
         kw = dict(kwargs)
         if kind == "compare":
             keys = kw.pop("key_cols", ())
-            return m.compare(fn, con, f, key_cols=keys, **kw)
-        return m.trend(fn, con, f, **kw)
+            return windows.compare(fn, con, f, key_cols=keys, **kw)
+        return windows.trend(fn, con, f, **kw)
     finally:
         con.close()
 
 
 def q_compare(key, f, **kwargs):
-    """metrics.compare() of metric `key` (this window and the previous one, change, small)."""
+    """windows.compare() of metric `key` (this window and the previous one, change, small)."""
     return _metric("compare", key, f, tuple(sorted((k, tuple(v) if isinstance(v, list) else v)
                                                    for k, v in kwargs.items())))
 
 
 def q_trend(key, f, **kwargs):
-    """metrics.trend() of metric `key` (rolling over the window's length)."""
+    """windows.trend() of metric `key` (rolling over the window's length)."""
     return _metric("trend", key, f, tuple(sorted((k, tuple(v) if isinstance(v, list) else v)
                                                  for k, v in kwargs.items())))
 
@@ -83,19 +82,19 @@ def _options(con):
 
 
 def _brand_slots(con, f):
-    """{brand: colour}: us (metrics.is_ours()) and US slot 1; the 7 competitors most named over all data slots 2-8;
+    """{brand: colour}: us (basis.is_ours()) and US slot 1; the 7 competitors most named over all data slots 2-8;
     under a brand, our other brands the colour of their sites."""
     rows = con.execute("SELECT b.name, b.kind, COUNT(a.answer_id) AS n FROM brands b "
                        "LEFT JOIN mentions m ON m.brand_id = b.id "
                        "LEFT JOIN current_answers a ON a.answer_id = m.answer_id GROUP BY b.name, b.kind "
                        "ORDER BY n DESC, b.name").fetchall()
-    out = {m.US: PALETTE[0]}
+    out = {basis.US: PALETTE[0]}
     comp = [r[0] for r in rows if r[1] == "competitor"]
     for i, name in enumerate(comp[:7], 1):
         out[name] = PALETTE[i]
     for r in rows:
-        out.setdefault(r[0], PALETTE[0] if m.is_ours(f, r[0], r[1]) else
-                       OTHER if r[1] == "competitor" else GROUP_COLORS[m.OUR_OTHER_BRANDS])
+        out.setdefault(r[0], PALETTE[0] if basis.is_ours(f, r[0], r[1]) else
+                       OTHER if r[1] == "competitor" else GROUP_COLORS[basis.OUR_OTHER_BRANDS])
     return out
 
 
@@ -128,7 +127,7 @@ def sidebar_filters():
     groups = sb.multiselect("Prompt groups", list(labels), default=list(labels), key="f_groups",
                             format_func=lambda g: f"{g}. {labels[g]}")
     try:
-        options, default = q(m.perspective_options)
+        options, default = q(basis.perspective_options)
     except config_tables.ConfigError as e:   # a bad default perspective: no figure under an unintended "us"
         sb.error(str(e), icon=":material/error:")
         return e
@@ -136,7 +135,7 @@ def sidebar_filters():
                                format_func=lambda b: "Our brands, as one" if b is None else
                                f"{b} (default)" if b == default else b,
                                help=definitions.tooltip("perspective"))
-    f = m.Filters(provider, end, length,
+    f = basis.Filters(provider, end, length,
                   None if set(engines) == set(config.ENGINES) else tuple(engines),
                   None if set(groups) == set(labels) else tuple(groups))
     if perspective:
@@ -148,7 +147,7 @@ def sidebar_filters():
 
 
 def _perspective(con, f, brand):
-    return m.with_perspective(con, f, brand)
+    return basis.with_perspective(con, f, brand)
 
 
 # ---- Formats -------------------------------------------------------------------------------------------------------
@@ -259,7 +258,7 @@ def under_way_note(f):
 
 def light_versions_note(f):
     """The line saying that the window's answers were read with different brands, labels or rules."""
-    if (n := q(m.light_versions, f)) > 1:
+    if (n := q(basis.light_versions, f)) > 1:
         st.caption(f":material/tune: This window's answers and pages were read with {n} versions of the brands, labels "
                    "or rules: an edit applies to new answers only (Configuration).")
 
@@ -322,13 +321,13 @@ def _trend_of(module, name, f, kwargs):
     fn = getattr(importlib.import_module(module), name)
     con = db.connect()
     try:
-        return m.trend(fn, con, f, **dict(kwargs))
+        return windows.trend(fn, con, f, **dict(kwargs))
     finally:
         con.close()
 
 
 def q_trend_of(fn, f, **kwargs):
-    """metrics.trend() of any weekly function fn(con, f, by=("week",), **kwargs) (dashboard/queries/evidence.py)."""
+    """windows.trend() of any rate fn(con, f, by=(), **kwargs) (figures/metrics.py)."""
     return _trend_of(fn.__module__, fn.__name__, f, tuple(sorted(kwargs.items())))
 
 
@@ -370,9 +369,9 @@ def analysis_select(container, names, key):
 
 def analysis_off(f, analysis):
     """Under a perspective the analysis is not about (metrics.analysis_applies): say so, show no figure, return True."""
-    if q(m.analysis_applies, f, analysis):
+    if q(metrics.analysis_applies, f, analysis):
         return False
-    about = ", ".join(q(m.analysis_about, analysis))
+    about = ", ".join(q(metrics.analysis_about, analysis))
     st.info(f"`{analysis}` reads how content presents {about}. Under the perspective {f.perspective} its figures "
             f"would mix in the prompts naming {about} (where {about} is the main recommendation by construction), so "
             f"none is shown here: set the perspective to our brands as one, or to {about}.",
@@ -382,7 +381,7 @@ def analysis_off(f, analysis):
 
 def naming_text(analysis):
     """' naming <brand>' (the analysis's trigger brands), or '' for an analysis of every item."""
-    about = q(m.analysis_about, analysis)
+    about = q(metrics.analysis_about, analysis)
     return f" naming {', '.join(about)}" if about else ""
 
 
@@ -391,7 +390,7 @@ def _n(n, word):
 
 
 def llm_marks(df):
-    """How far each LLM analysis is (queries/quality.py, llm_marks())."""
+    """How far each LLM analysis is (operations/quality.py, llm_marks())."""
     if df.empty:
         return st.caption("No record needs an LLM analysis yet.")
     st.dataframe(df, hide_index=True, width="stretch", column_config={
@@ -407,7 +406,7 @@ def llm_marks(df):
 
 
 def output_note(r):
-    """What an output shown on its own says of itself (queries/answers.py, outputs())."""
+    """What an output shown on its own says of itself (figures/answers.py, outputs())."""
     return (", no longer needed: in no figure" if not r["needed"] else "") + \
         (", made before this text was read as it is now" if r["out_of_step"] else "")
 

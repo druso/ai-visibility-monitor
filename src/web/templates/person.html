@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}{{ person.username }}{% endblock %}
+{% block main %}
+<p><a href="/people">All people</a></p>
+<h1>{{ person.username }}</h1>
+{% if refused %}<p class="refused" role="alert">{{ refused }}</p>{% endif %}
+<p>Signs in with: {{ person.ways | join(" · ") }}. Last sign-in: {{ person.last_signin }}.</p>
+
+<h2>Change</h2>
+<form method="post" action="/people/{{ person.username }}/change">
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <label>Role
+    <select name="role" required>
+      {% if not person.known_role %}<option value="" selected>{{ person.role }}: unknown, choose another</option>{% endif %}
+      {% for r in roles %}<option{% if person.role == r %} selected{% endif %}>{{ r }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Google email
+    <input type="email" name="google_email" value="{{ person.google_email or '' }}" autocomplete="off">
+  </label>
+  <p class="hint">Empty: no sign-in with Google. With another email, the Google account used so far no longer works.
+    {% if not site.google %}Sign-in with Google is off here.{% endif %}</p>
+  <button>Save</button>
+</form>
+
+<h2>Reset the password</h2>
+<form method="post" action="/people/{{ person.username }}/reset">
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <p>Makes a new temporary password. The one they have stops working, they are signed out, and
+    the assistants they connected are disconnected.</p>
+  <button>Make a new password</button>
+</form>
+
+<h2>Remove</h2>
+<form method="post" action="/people/{{ person.username }}/remove">
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <p>Deletes the account and ends its access here at once, the assistants they connected included. Their name stays in
+    the change log. Not covered: the dashboard's shared passwords{% if site.token_names %} and a named token this person
+    may have for an assistant{% endif %}. Whoever runs the service changes those.</p>
+  <label>Type <strong>{{ person.username }}</strong> to confirm
+    <input name="confirm" required autocomplete="off" autocapitalize="none">
+  </label>
+  <button class="danger">Remove</button>
+</form>
+{% endblock %}

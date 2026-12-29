@@ -93,8 +93,9 @@ itself for a moment, so on Postgres:
   `SELECT pid, state, xact_start, left(query, 80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
 - **A release that changes a table starts from an empty database:** nothing migrates one. A process that finds a
   database an earlier release made stops before it writes anything and says the way out: export it with the release that
-  made it, then load that into an empty database ([Loading the data of the former
-  tables](#loading-the-data-of-the-former-tables)). The release's notes say so.
+  made it, then load that into an empty database. The release's notes say so and how. An export of release 0.11 is
+  loaded by release v0.12.0 (`scripts/load_export.py`; the steps are in that release's `docs/deployment.md`), whose
+  tables this one uses.
 - **Going back to an earlier release:** its code leaves a database with a newer schema as it is and says so in its
   output; whether it can work with that schema, the release's notes say. When it can't, going back is starting the old
   release on the database it had: so keep that one, or a backup of it ([Logs and backups](#logs-and-backups)), until the
@@ -103,36 +104,13 @@ itself for a moment, so on Postgres:
   by other code stays so. `DELETE FROM schema_version;` makes the next process that starts apply the whole schema, on
   SQLite and on Postgres; tables that are already in the current shape keep their rows.
 
-### Loading the data of the former tables
-
-Release 0.11 is the last one with the former tables. An instance goes on from it on a new database, with everything it
-collected, its LLM results included. What is loaded and how: [development.md](development.md#loading-an-older-export).
-
-1. Wait until the last collection has ended (no reply queued or pending) and the LLM batches are in, then pause the
-   pipeline and let the running tick end. A paused 0.11 asks for no reply any more: one still pending, though paid for,
-   is loaded as failed. An analysis still under way isn't in the export, and waits for an OK afterwards.
-2. From a checkout of 0.11: `DATABASE_URL=<old url> python src/export.py export <zip>`.
-3. Make a new, empty Postgres. Start nothing on it: a service fills its configuration tables, and the load then refuses
-   it.
-4. From a checkout of the new release, with the instance's configuration:
-   `GEO_CONFIG_DIR=<instance>/config DATABASE_URL=<new url> python scripts/load_export.py <zip>`. It takes a few minutes,
-   prints what the export holds beside what the database holds, and ends with `Loaded into …`. With `NOT LOADED`, or cut
-   short, the database is left empty: run it again once the reason is gone. A load that is killed leaves its unpacked
-   files (`geo.db`, `new.db`) in a `tmp…` folder of the system's temporary folder: delete that by hand.
-5. Create the MCP roles ([mcp.md](mcp.md#the-database-roles)), point `DATABASE_URL` of every service at the new database
-   and deploy the new release.
-6. On the Pipeline page, look at the requests that wait for an OK and what they cost, then start the pipeline. The next
-   collection keeps the rhythm.
-7. Keep the old database until the new one has proved itself, and the export for good: it holds the logs, the batches and
-   the jobs that were not loaded.
-
 ## Services
 
 | Service | Runs | Settings (Railway) |
 |---|---|---|
 | dashboard | the image's default command (`src/start.sh`: Streamlit on :8501), on a public domain | Serverless (sleeps after ~10 min without outbound traffic); Custom Start Command left empty so `start.sh` runs |
 | ticker | `python src/tick.py` | cron every 15 minutes |
-| MCP server (optional) | `python src/mcp_server.py --http` ([mcp.md](mcp.md)) | Serverless; health check `/health` |
+| MCP server (optional), with the web app ([accounts.md](accounts.md)) once it has accounts | `python src/mcp_server.py --http` ([mcp.md](mcp.md)) | Serverless; health check `/health` |
 | Postgres | the database | always on |
 
 - **Build and deploy.** The three app services build the same image (from the instance's repository, or the released
@@ -166,7 +144,13 @@ collected, its LLM results included. What is loaded and how: [development.md](de
    folder; the ticker's first run records a heartbeat, loads the analyses' definitions and exits (the pipeline is off).
 4. Optionally, the MCP server: create its read-only roles on the database (they grant tables that must exist:
    [mcp.md](mcp.md#the-database-roles)), set its variables, then deploy it.
-5. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
+5. Optionally, accounts and the web app ([accounts.md](accounts.md)): run the SQL of
+   `python src/mcp_server.py --role-sql accounts` with the admin URL, set `accounts_database_url` on the MCP service and
+   redeploy it, then make the first admin with `src/people.py`, from a checkout of the deployed version. For the button
+   "Sign in with Google", create the instance's Google client and set its two variables
+   ([accounts.md](accounts.md#google)). Assistants sign in at the same address and need no setting
+   ([mcp.md](mcp.md#signing-in)): `mcp_public_host` must be the one people use.
+6. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
 
 **Locally**, `docker compose up -d --build` runs the image as two containers: the dashboard and a tick every 15
 minutes (`docker-compose.yml`), on Postgres if `.env` sets `DATABASE_URL`, otherwise on SQLite in `./data`, shared by
@@ -187,7 +171,7 @@ doesn't set (never committed;
 |---|---|---|
 | dashboard | `DATABASE_URL` | `app_password`, `admin_password`, `GEO_CONFIG_DIR` |
 | ticker | `DATABASE_URL`; the key of at least one collecting provider: `oxylab_key`, `brightdata_key`; with an LLM analysis switched on, `AZURE_OPENAI_ENDPOINT` and `AZURE_API_KEY` | `GEO_CONFIG_DIR` |
-| MCP server | `mcp_database_url` (a read-only role), `mcp_tokens`, `mcp_public_host`, `PORT` ([mcp.md](mcp.md#running-the-service-admin)) | |
+| MCP server | `mcp_database_url` (a read-only role), `mcp_public_host`, `PORT`; `mcp_tokens`, `accounts_database_url` or both ([mcp.md](mcp.md#running-the-service-admin)) | `google_client_id` and `google_client_secret`, both or neither ([accounts.md](accounts.md#google)) |
 
 - **Passwords.** Without `app_password` the dashboard is open to anyone with its address. Without `admin_password`
   anyone with the app password can edit the configuration and start or pause the pipeline.
@@ -196,8 +180,12 @@ doesn't set (never committed;
 - **Collecting providers.** A ticker collects with every provider whose key it has, every run: with both keys each prompt
   is asked, and paid for, twice. The Pipeline page says which ("Collects with: …"). Oxylabs' key also serves the page
   fetches and lookups that a direct request can't make.
-- **The MCP service** gets no provider, Azure or admin keys, and reads the database through a read-only role, never
-  the admin URL ([mcp.md](mcp.md)).
+- **The MCP service** gets no provider, Azure or admin keys, and reads the database through a read-only role, never the
+  admin URL ([mcp.md](mcp.md)). With `accounts_database_url` it has a second one, which writes the accounts and adds to
+  the change log. It never applies the schema: after a release that changes the account tables, it starts once the
+  dashboard or the ticker has and, when a table is new, once the SQL of `--role-sql accounts` was run again
+  ([mcp.md](mcp.md#the-database-roles)). It must be reachable from the internet for assistants that run elsewhere, such
+  as Claude on the web.
 - **One ticker per set of keys.** Only one tick service (or `docker compose` tick) may run against a given set of
   provider keys, or the spend doubles: two ticks on two databases don't see each other's jobs.
 
@@ -207,7 +195,7 @@ doesn't set (never committed;
 the last one is still going, so a long tick delays the next instead of overlapping it.
 
 **Start and pause.** The pipeline is off until started on the dashboard's **Pipeline** page (setting `scheduler`).
-Start is allowed once the required checks pass (`dashboard/queries/ops.py`, `checks()`): the dashboard reaches the
+Start is allowed once the required checks pass (`operations/status.py`, `checks()`): the dashboard reaches the
 database, it is Postgres, there are brands and active prompts, a tick heartbeat came in the last 2 hours from a service
 on the same database, and that service has the key of at least one collecting provider and, if an LLM analysis is
 switched on for an active prompt, the Azure settings. The other checks only warn: no domain is labelled (no site counts
@@ -424,21 +412,22 @@ texts, the LLM results, the configuration and its change log.
 - **The platform's backups**, where the plan offers them (on Railway, the Postgres service › Backups, on its Pro
   plan): restoring stages a new volume from the backup, then Postgres redeploys.
 - **A CLI export** is a copy off the platform: with `RAILWAY_DB` loaded ([Database URLs](#services)),
-  `DATABASE_URL="${RAILWAY_DB:?}" .venv/bin/python src/export.py export <zip>` copies the database table by table
-  into a SQLite snapshot plus the logs. It is best effort, not a backup: a tick writing during the copy can fail it (a
-  foreign-key error: try again).
+  `DATABASE_URL="${RAILWAY_DB:?}" .venv/bin/python src/export.py export <zip>` copies the database table by table into a
+  SQLite snapshot plus the logs, without the accounts ([accounts.md](accounts.md#what-is-stored)). It is best effort,
+  not a backup: a tick writing during the copy can fail it (a foreign-key error: try again).
 
 **Restore from an export** (database lost):
 
 1. A new, empty Postgres.
 2. Take `geo.db` out of the zip, then from a checkout:
    `DATABASE_URL=<new url> python src/export.py to-postgres --from <path>/geo.db` (it refuses a non-empty database).
-3. Point `DATABASE_URL` of the dashboard and the ticker at it (the private URL if it is on the same platform),
-   recreate the MCP roles ([mcp.md](mcp.md#the-database-roles)), redeploy, and check the Pipeline page.
+3. Point `DATABASE_URL` of the dashboard and the ticker at it (the private URL if it is on the same platform), recreate
+   the MCP and accounts roles ([mcp.md](mcp.md#the-database-roles)), redeploy, and check the Pipeline page. With
+   accounts, make the first admin again ([accounts.md](accounts.md#the-first-admin)) and add the people, who connect
+   their assistants again.
 
 `export.py restore <zip>` overwrites a local SQLite database instead (the current one archived to `data/archive/`) and
-needs an export with today's schema. One of the former tables goes through `scripts/load_export.py`
-([Loading the data of the former tables](#loading-the-data-of-the-former-tables)).
+needs an export with today's schema; an older one: [Upgrading the schema](#upgrading-the-schema).
 
 ## Known limits
 

@@ -6,16 +6,15 @@ import metrics_db
 import pandas as pd
 import pytest
 
-from dashboard.queries import actions as qa
-from dashboard.queries import answers as qans
-from dashboard.queries import compare
-from dashboard.queries import configuration as qc
-from dashboard.queries import metrics as m
-from dashboard.queries import quality as qq
+from figures import basis, compare
+from figures import actions as qa
+from figures import answers as qans
 from mcpserver import tools
+from operations import quality as qq
+from operations import setup as qc
 from storage import config_tables, false_matches, marks
 
-F = m.Filters("oxylabs", "2026-11-08", 4)
+F = basis.Filters("oxylabs", "2026-11-08", 4)
 LUNA = "orchard_hall_luna"
 IDS = {}   # the fixture's answer ids
 
@@ -91,15 +90,13 @@ def test_readers_follow_the_main_analysis(con, main_is):
 def test_shared_readers_read_the_main_analysis_once(con, main_is):
     cand = qc.candidates(con)
     assert cand["name"].tolist() == ["Bramble Hollow"] and cand.iloc[0]["answers"] == 1   # not 2; Garden Zeta is luna's
-    weekly = qq.candidates_by_week(con, F)
-    assert weekly["answers"].sum() == 1
     flags = qq.false_match_flags(con, F)
     assert flags["analysis"].tolist() == ["orchard_hall"]                              # one row, not one per analysis
-    assert m.flagged_false_matches(con, F) == {(IDS["A6"], "Orchard Hall")}       # luna's Rosewood Gardens left out
+    assert basis.flagged_false_matches(con, F) == {(IDS["A6"], "Orchard Hall")}       # luna's Rosewood Gardens left out
     assert not any(b["false_match"] for b in qans.answer(con, F, IDS["A2"])["brands"])
     main_is(LUNA)
     assert set(qc.candidates(con)["name"]) == {"Bramble Hollow", "Garden Zeta"}
-    assert (IDS["A2"], "Rosewood Gardens") in m.flagged_false_matches(con, F)
+    assert (IDS["A2"], "Rosewood Gardens") in basis.flagged_false_matches(con, F)
 
 
 def test_a_confirmed_false_match_applies_to_every_analysis(con):
@@ -113,7 +110,7 @@ def test_a_confirmed_false_match_applies_to_every_analysis(con):
     assert reads() == {"orchard_hall", LUNA}
 
 
-# ---- Compare analyses (dashboard/queries/compare.py) -----------------------------------------------------------------
+# ---- Compare analyses (figures/compare.py) -----------------------------------------------------------------
 
 def test_compare_reads_the_items_both_analysed(con):
     items, fields, others, table = compare.summary(con, F, "orchard_hall", LUNA)
@@ -183,8 +180,8 @@ def test_the_page_renders(con, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", path)
     monkeypatch.setattr(config, "DATABASE_URL", None)
     script = tmp_path / "page.py"
-    script.write_text("from dashboard.queries import metrics as m\nfrom dashboard.views import compare\n"
-                      "compare.render(m.Filters('oxylabs', '2026-11-08', 4))\n")
+    script.write_text("from figures import basis, metrics, windows\nfrom dashboard.views import compare\n"
+                      "compare.render(basis.Filters('oxylabs', '2026-11-08', 4))\n")
     at = AppTest.from_file(str(script), default_timeout=60).run()
     assert not at.exception and [s.value for s in at.subheader] == ["Cost per item", "Agreement per field"]
     assert at.expander[0].label.startswith("**prominence**: 50% agreement")

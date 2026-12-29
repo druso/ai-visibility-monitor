@@ -28,14 +28,16 @@ TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_test .venv/bin/p
 - **In parallel:** add `-n 4` (pytest-xdist; about half the CPUs). Each worker is a process of its own, so it gets its
   own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
-  `test_current_answers.py`, `test_load_export.py`, `test_metrics.py`, `test_redirects.py`, `test_spend.py`,
-  `test_schedule.py`, `test_health.py`, `test_objects.py`, `test_sites.py`, `test_perspective.py`, `test_own_sites.py`,
-  `test_setup_changes.py`: collection end to end, the LLM queue and its batches, every dashboard metric and search, the
-  recorded costs and the Azure limit, the rhythm of the collections, source health per engine, products, ads and
-  places, videos and threads, the figures under one brand's perspective, what changed in our own set-up), plus
-  `test_schema.py` (what a start does at each schema version), `test_transactions.py` (a whole tick, below) and
-  `test_postgres.py` (the schema applied twice, next to a held table and by four processes at once, claims that skip
-  locked rows, the advisory lock, SQLite → Postgres → SQLite copies with every table and row).
+  `test_current_answers.py`, `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_schedule.py`,
+  `test_health.py`, `test_objects.py`, `test_sites.py`, `test_perspective.py`, `test_own_sites.py`,
+  `test_setup_changes.py`, `test_accounts.py`, `test_web.py`, `test_signin.py`, `test_assistants.py`: collection end to
+  end, the LLM queue and its batches, every dashboard metric and search, the recorded costs and the Azure limit, the
+  rhythm of the collections, source health per engine, products, ads and places, videos and threads, the figures under
+  one brand's perspective, what changed in our own set-up, accounts, the web app, signing in and connecting an
+  assistant), plus `test_schema.py` (what a start does at each schema version), `test_transactions.py` (a whole tick,
+  below) and `test_postgres.py` (the schema applied twice, next to a held table and by four processes at once, claims
+  that skip locked rows, the advisory lock, SQLite → Postgres → SQLite copies with every table and row).
+- `test_ask.py` runs on SQLite and has one test that asks a set of questions on both databases and compares the answers.
 - To run another test module on both databases, give its database fixture `params=DATABASES` and open the connection
   with `conftest.database(request.param, path)`.
 
@@ -158,6 +160,16 @@ Some tests read files rather than run code, or hold every module of a kind to on
 - `tests/test_layout.py`: imports go one way between packages ([development.md](development.md#code-layout)); replies,
   answers and their parts are written by the few modules named there and read through `current_answers`
   ([development.md](development.md#database-code)); no statement names a table or a column that is gone.
+- `tests/test_web.py`: every route of the MCP service declares the permission it needs, and each page is tried as
+  nobody, as every role and as an unknown one. `conftest.signed_in(con, username, role)` makes a person and a session,
+  and gives the cookie's value; `conftest.accounts_database()` a database whose accounts are reached through their own
+  role on Postgres.
+- `tests/test_signin.py`: both ways to sign in, with a fake Google at `requests.post`, what is refused and that it all
+  looks the same, tries and first sign-ins at the same moment, and that no log line holds what was typed.
+- `tests/test_assistants.py`: an assistant connected by a person. The SDK's own client goes the whole way over a socket;
+  the rest is step by step: the return addresses and their look-alikes, the question, codes and tokens used twice or at
+  the same moment, what ends a connection, the role at each call, a tool that writes although it says it reads, a flood
+  of made-up requests, and that no token is stored or logged.
 - `tests/test_current_answers.py`: every figure of the dashboard stays the same when the stored replies are read again,
   while a collection is under way and when a reply can't be read, and follows the new reading when it differs.
 - `tests/test_redo.py`: the past made again on request, from a collection to the preview, the yes or no and the tick;
@@ -192,9 +204,9 @@ python3 scripts/check_neutral.py --print-words              # the whole list
   (message, paths and each version of each file, so also a name added and then removed); the messages of the tags since
   then. The last release is the highest version tag (`v1.2.3`) that doesn't contain the commit being checked, so a
   release's own tag is checked too. `--since REF` starts after another commit, `--since root` reads the whole history.
-- **What it says:** `path:line: word` for each place, and always the number of words. A place marked `(blob …)`
-  is in an earlier version: `git log --find-object=<blob>` names its commits. The exit code is 0 when clean, 1 when it found a name, 2
-  when it couldn't check.
+- **What it says:** `path:line: word` for each place, and always the number of words. A place marked `(blob …)` is in an
+  earlier version: `git log --find-object=<blob>` names its commits. The exit code is 0 when clean, 1 when it found a
+  name, 2 when it couldn't check.
 - **It runs only on the maintainer's computer:** in [`release_check.py`](#before-and-after-a-release), and in a git
   `pre-push` hook if the clone has one, so that a name is found before it is public. Such a hook should
   check the commits being pushed (each in a temporary worktree, with `NEUTRAL_WORDS` set from `--print-words`), since

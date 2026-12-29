@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} · AI Visibility Monitor</title>
+<link rel="stylesheet" href="/static/style.css">
+{% block head %}{% endblock %}
+</head>
+<body>
+<header>
+  <strong>AI Visibility Monitor</strong>
+  {% if session %}
+  {% if not session.must_choose %}
+  <nav>
+    <a href="/">Home</a>
+    {% if may(permissions.PEOPLE) %}<a href="/people">People</a>{% endif %}
+  </nav>
+  {% endif %}
+  <a class="who" href="/account">{{ session.username }}</a>
+  <form method="post" action="/logout">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <button>Sign out</button>
+  </form>
+  {% endif %}
+</header>
+<main>
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

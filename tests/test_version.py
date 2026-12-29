@@ -10,8 +10,8 @@ import pytest
 import config
 import mcp_server
 import tick
-from dashboard.queries import ops
 from mcpserver import tools
+from operations import status as ops
 from storage import config_tables, db
 
 ROOT = Path(__file__).parent.parent

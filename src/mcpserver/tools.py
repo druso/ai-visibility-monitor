@@ -1,30 +1,29 @@
 """The tools: one function per tool, taking a read-only connection then the tool's parameters, returning a JSON-ready
-dict. Every figure comes from the dashboard's queries (dashboard/queries/), so it is the dashboard's figure. A bad
+dict. Every figure comes from the figures package (figures/), so it is the dashboard's figure. A bad
 parameter raises Invalid (shown to Claude as a tool error with the allowed values)."""
 import inspect
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import Field
 
 import config
-from dashboard import definitions
-from dashboard.queries import actions as qact
-from dashboard.queries import analyses as qa
-from dashboard.queries import answers as qans
-from dashboard.queries import evidence as qev
-from dashboard.queries import metrics as m
-from dashboard.queries import ops
-from dashboard.queries import sources as qs
+from figures import basis, definitions, metrics, windows
+from figures import actions as qact
+from figures import analyses as qa
+from figures import answers as qans
+from figures import evidence as qev
+from figures import sources as qs
 from mcpserver import jsonify
 from mcpserver.jsonify import table
+from operations import status as ops
 from storage import config_tables, db, health
 
 LIMIT, MAX_LIMIT = 50, 500
 MAX_CHARS = 50_000
-BRAND_METRICS = ("visibility", "first_mention", "share_of_voice")
+BRAND_METRICS = tuple(k for k, fn in metrics.METRICS.items() if fn.unit == metrics.BRAND)
 BY = ("engine", "group_code", "prompt_id", "week")
 
 
@@ -66,7 +65,7 @@ def filters(con, provider=None, end=None, weeks=4, engines=None, groups=None, pe
     if provider not in have:
         raise Invalid(f"unknown provider {provider!r}; with data: {providers}")
     if end is None:
-        end = m.latest_week(con, provider)
+        end = windows.latest_week(con, provider)
     elif not re.fullmatch(r"\d{4}-\d{2}-\d{2}", end):
         raise Invalid(f"end must be an ISO date (YYYY-MM-DD), not {end!r}")
     if not 1 <= int(weeks) <= 12:
@@ -80,26 +79,26 @@ def filters(con, provider=None, end=None, weeks=4, engines=None, groups=None, pe
         bad = [g for g in groups if g not in known]
         if bad:
             raise Invalid(f"unknown prompt groups {bad}; groups: {known}")
-    f = m.Filters(provider, end, int(weeks), tuple(engines) if engines else None, tuple(groups) if groups else None)
+    f = basis.Filters(provider, end, int(weeks), tuple(engines) if engines else None, tuple(groups) if groups else None)
     return _seen_from(con, f, perspective)
 
 
 def _seen_from(con, f, perspective):
-    """The filters from this perspective: one of our brands, m.US (as one), or None: the instance's default."""
+    """The filters from this perspective: one of our brands, basis.US (as one), or None: the instance's default."""
     if perspective is None:
         perspective = _default_perspective(con)
-    elif perspective != m.US:
+    elif perspective != basis.US:
         own = [b["name"] for b in config_tables.brands(con) if b["kind"] in config_tables.OWN_KINDS]
         if perspective not in own:
-            raise Invalid(f"perspective must be one of our brands, or {m.US!r} for our brands as one: {own}")
-    if perspective and perspective != m.US:
-        f = m.with_perspective(con, f, perspective)
+            raise Invalid(f"perspective must be one of our brands, or {basis.US!r} for our brands as one: {own}")
+    if perspective and perspective != basis.US:
+        f = basis.with_perspective(con, f, perspective)
     return f
 
 
 def no_window(con, perspective=None):
     """Filters that say only whose figures "us" are, for the tools that read no window (they work without a collection)."""
-    return _seen_from(con, m.Filters(config.PROVIDERS[0], date.today().isoformat()), perspective)
+    return _seen_from(con, basis.Filters(config.PROVIDERS[0], date.today().isoformat()), perspective)
 
 
 def _default_perspective(con):
@@ -116,16 +115,16 @@ def scope(f):
     return {"window": {"start": f.window.start, "end": f.window.end, "previous_start": prev.start,
                        "previous_end": prev.end},
             "filters": {"provider": f.provider, "weeks": f.weeks, "engines": list(f.engines or config.ENGINES),
-                        "groups": list(f.groups) if f.groups else "all", "us": m.us(f)}}
+                        "groups": list(f.groups) if f.groups else "all", "us": basis.us(f)}}
 
 
 def _prompts_scope(f, prompts, item_type="answer"):
-    """(branded, the reply's scope naming the prompts read). Pages have no branded reading, as on the dashboard."""
+    """(the filters reading these prompts, the reply's scope naming them). Pages have no branded reading, as on the dashboard."""
     if prompts == "branded" and item_type == "page":
         raise Invalid("prompts 'branded' reads answers only: cited pages are read over the non-branded prompts")
     out = scope(f)
     out["filters"]["prompts"] = prompts
-    return int(prompts == "branded"), out
+    return replace(f, branded=int(prompts == "branded")), out
 
 
 def _current_analyses(con):
@@ -146,20 +145,20 @@ def _analysis(con, analysis):
 
 def _applies(con, f, analysis):
     """Refuse an analysis's figures under a perspective the analysis is not about (metrics.analysis_applies)."""
-    if not m.analysis_applies(con, f, analysis):
-        about = ", ".join(m.analysis_about(con, analysis))
+    if not metrics.analysis_applies(con, f, analysis):
+        about = ", ".join(metrics.analysis_about(con, analysis))
         raise Invalid(f"{analysis} reads how content presents {about}: under the perspective {f.perspective} its "
-                      f"figures would mix in the prompts naming {about}. Use perspective {m.US!r}, or {about}.")
+                      f"figures would mix in the prompts naming {about}. Use perspective {basis.US!r}, or {about}.")
 
 
 def _known_brands(con, f, brands):
     """Refuse a brand that isn't tracked, and our brands as one under the perspective of one of them, where no figure
     has them."""
-    if bad := [b for b in brands if b not in {*config_tables.brand_names(con), m.US}]:
-        raise Invalid(f"unknown brands {bad}; see list_brands (and '{m.US}')")
-    if f.perspective and m.US in brands:
-        raise Invalid(f"these figures are read as {f.perspective}'s, and have no {m.US!r}: pass perspective: "
-                      f"\"{m.US}\" for all ours as one")
+    if bad := [b for b in brands if b not in {*config_tables.brand_names(con), basis.US}]:
+        raise Invalid(f"unknown brands {bad}; see list_brands (and '{basis.US}')")
+    if f.perspective and basis.US in brands:
+        raise Invalid(f"these figures are read as {f.perspective}'s, and have no {basis.US!r}: pass perspective: "
+                      f"\"{basis.US}\" for all ours as one")
 
 
 def _field(con, analysis, field):
@@ -234,12 +233,12 @@ def list_prompts(con, include_inactive: bool = False, perspective: Perspective =
     df = qans.prompts(con, f)
     if not include_inactive:
         df = df[df["active"] == 1]
-    return {"us": m.us(f), **table(df)}
+    return {"us": basis.us(f), **table(df)}
 
 
 def list_brands(con):
     return {"brands": jsonify.value([{k: b[k] for k in ("name", "kind", "patterns")} for b in config_tables.brands(con)]),
-            "us_label": m.US, "default_perspective": _default_perspective(con)}
+            "us_label": basis.US, "default_perspective": _default_perspective(con)}
 
 
 def get_metric(con, metric: Annotated[str, Field(description="Metric key (see the tool description).")],
@@ -255,10 +254,10 @@ def get_metric(con, metric: Annotated[str, Field(description="Metric key (see th
                since: Annotated[str | None, Field(description="Trend start (ISO date). Default: first data.")] = None,
                limit: Limit = LIMIT, provider: Provider = None, end: End = None, weeks: Weeks = 4,
                engines: Engines = None, groups: Groups = None, perspective: Perspective = None):
-    if metric not in m.METRICS:
-        raise Invalid(f"unknown metric {metric!r}; metrics: {sorted(m.METRICS)}")
+    if metric not in metrics.METRICS:
+        raise Invalid(f"unknown metric {metric!r}; metrics: {sorted(metrics.METRICS)}")
     f = filters(con, provider, end, weeks, engines, groups, perspective)
-    fn, by = m.METRICS[metric], list(by or [])
+    fn, by = metrics.METRICS[metric], list(by or [])
     params = inspect.signature(fn).parameters
     kw = {}
     if "brands" in params:
@@ -273,18 +272,18 @@ def get_metric(con, metric: Annotated[str, Field(description="Metric key (see th
     if mode == "trend":
         if by:
             raise Invalid("trend is per week already: no `by`")
-        df = m.trend(fn, con, f, since=since, **kw)
+        df = windows.trend(fn, con, f, since=since, **kw)
     elif mode == "compare":
         if "week" in by:
             raise Invalid("compare sets the window against the previous one: group by week in mode 'window'")
-        keys = (["brand"] if "brands" in params else []) + by
-        df = m.compare(fn, con, f, key_cols=keys, by=tuple(by), **kw)
+        keys = ([fn.unit[0]] if fn.unit else []) + by
+        df = windows.compare(fn, con, f, key_cols=keys, by=tuple(by), **kw)
     else:
         df = fn(con, f, by=tuple(by), **kw)
     d = definitions.METRICS[metric]
     extra = {}
     if mode == "compare":
-        changes = m.setup_changes(con, f, metric, kw.get("analysis"))
+        changes = windows.setup_changes(con, f, metric, kw.get("analysis"))
         extra["setup_changes"] = changes and {**changes, "text": definitions.setup_text(changes, metric)}
     return {**scope(f), "metric": metric, "mode": mode, **extra,
             "definition": {"name": d.name, "short": d.short, "numerator": d.numerator, "denominator": d.denominator,
@@ -319,7 +318,7 @@ def get_page(con, page_id: int, max_chars: Annotated[int, Field(description="Cut
     f = no_window(con, perspective)
     if not con.execute("SELECT 1 FROM pages WHERE id = ?", (int(page_id),)).fetchone():
         raise Invalid(f"no page {page_id}")
-    p = {"us": m.us(f), **jsonify.value(qs.page(con, f, int(page_id)))}
+    p = {"us": basis.us(f), **jsonify.value(qs.page(con, f, int(page_id)))}
     ctx = p.get("context")
     if ctx:
         ctx["version"]["text_md"], ctx["version"]["text_length"] = _cut(ctx["version"].get("text_md"), max_chars)
@@ -341,15 +340,15 @@ def get_analysis(con, analysis: Annotated[str | None, Field(description="Default
     f = filters(con, provider, end, weeks, engines, groups, perspective)
     _applies(con, f, analysis)
     version = con.execute("SELECT version FROM current_analyses WHERE name = ?", (analysis,)).fetchone()[0]
-    branded, out = _prompts_scope(f, prompts, item_type)
+    f, out = _prompts_scope(f, prompts, item_type)
     out.update(analysis=analysis, version=version, item_type=item_type)
     if by and (field is None or item_type == "page"):
         raise Invalid("by 'prompt_id' needs an enum `field`, on answers")
     if field is None:
         fields = qa.fields(con, analysis)
-        out["coverage"] = (m.coverage(con, f, analysis, branded) if item_type == "answer"
+        out["coverage"] = (metrics.coverage(con, f, analysis) if item_type == "answer"
                            else qa.page_coverage(con, f, analysis))
-        out["report"] = m.report(con, analysis)
+        out["report"] = metrics.report(con, analysis)
         out["fields"] = [{**{k: x.get(k) for k in ("name", "kind", "values", "keys")},
                           "explanation": _explain(con, analysis, x["name"]),
                           "evaluated": qa.evaluated(con, analysis, x["name"]) or "not yet evaluated"} for x in fields]
@@ -362,10 +361,9 @@ def get_analysis(con, analysis: Annotated[str | None, Field(description="Default
         if x["kind"] != "enum":
             enums = [e["name"] for e in qa.fields(con, analysis) if e["kind"] == "enum"]
             raise Invalid(f"by 'prompt_id' reads enum fields, and {field} is not one; enum fields: {enums}")
-        out["by_prompt"] = table(qa.by_prompt(con, f, analysis, x["record"], x["field"], branded=branded,
-                                              values=x["values"]), limit)
+        out["by_prompt"] = table(qa.by_prompt(con, f, analysis, x["record"], x["field"], values=x["values"]), limit)
         return out
-    kw = {"item_type": item_type, "branded": branded}
+    kw = {"item_type": item_type}
     if x["kind"] == "enum":
         out["rates"] = table(qa.distribution(con, f, analysis, x["record"], x["field"], values=x["values"], **kw),
                              limit)
@@ -406,11 +404,11 @@ def get_examples(con, kind: Literal["brand", "field", "citation"],
     if kind == "citation" and prompts == "branded":
         raise Invalid("kind citation reads the non-branded prompts only")
     f = filters(con, provider, end, weeks, engines, groups, perspective)
-    branded, out = _prompts_scope(f, prompts, item_type if kind == "field" else "answer")
+    f, out = _prompts_scope(f, prompts, item_type if kind == "field" else "answer")
     if kind == "brand":
-        brand = brand or m.us(f)
+        brand = brand or basis.us(f)
         _known_brands(con, f, [brand])
-        df = qev.brand_answers(con, f, brand, condition, branded)
+        df = qev.brand_answers(con, f, brand, condition)
     elif kind == "field":
         analysis = _analysis(con, analysis)
         _applies(con, f, analysis)
@@ -420,8 +418,7 @@ def get_examples(con, kind: Literal["brand", "field", "citation"],
         if x["kind"] == "stances":
             raise Invalid("stances: get_analysis with this field returns the quotes and their item ids")
         target = x["enum"] if x["kind"] == "occurrence" else x["field"]
-        df = qev.field_items(con, f, analysis, x["record"], target, value, quote=x.get("quote"), item_type=item_type,
-                             branded=branded)
+        df = qev.field_items(con, f, analysis, x["record"], target, value, quote=x.get("quote"), item_type=item_type)
     else:
         if citation_scope in ("domain", "page") and not value:
             raise Invalid(f"scope {citation_scope} needs `value` (the domain or page id)")
@@ -451,7 +448,7 @@ def get_answer(con, answer_id: int,
     a = qans.answer(con, f, int(answer_id))
     if a is None:
         raise Invalid(f"no answer {answer_id}")
-    a = {"us": m.us(f), **jsonify.value(a)}
+    a = {"us": basis.us(f), **jsonify.value(a)}
     a["answer"]["answer_md"], a["answer"]["answer_length"] = _cut(a["answer"].get("answer_md"), max_chars)
     return a
 

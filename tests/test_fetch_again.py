@@ -13,9 +13,7 @@ import jobqueue
 import tick
 from analysis import light
 from connectors import azure_openai, retry
-from dashboard import definitions
-from dashboard.queries import metrics as m
-from dashboard.queries import seo, sources
+from figures import basis, sources
 from scraping import extract, fetch, sites
 from storage import alerts, db, retries
 from storage import config_tables as ct
@@ -310,7 +308,7 @@ def test_a_page_that_waits_counts_as_not_read_yet(con, web, azure):
     llm(con)
     asked = len(azure.bodies)
     ask(con, "Go.", NEWS, collection=collected(con))
-    f = m.Filters("oxylabs", day(), 1)
+    f = basis.Filters("oxylabs", day(), 1)
     assert sources.fetched(con, f) == {"pages": 1, "fetched": 0}
     llm(con)
     assert len(azure.bodies) == asked
@@ -411,7 +409,7 @@ def test_an_answer_read_again_that_cites_another_address_of_the_page_makes_it_no
 def test_an_answer_read_again_keeps_the_text_of_each_address(con, web, monkeypatch):
     """It cites the page through two addresses, one of which was a page with a text of its own."""
     page_id, other = read_page(con, web), read_page(con, web, GUIDE, "The guide's own text.")
-    ask(con, "Go.", GUIDE, NEWS, collection=collected(con, 40))
+    ask(con, "Go.", GUIDE, NEWS, collection=collected(con, 41))   # started before both were fetched: no text is awaited
     con.execute("UPDATE pages SET status = 'alias', alias_of = ? WHERE id = ?", (page_id, other))
     con.commit()
     newer(monkeypatch, lambda text: text + " Now.")
@@ -912,9 +910,9 @@ def detail(page_id):
     st.cache_data.clear()
 
     def view(page_id, end):
-        from dashboard.queries import metrics as m
+        from figures import basis
         from dashboard.views import sources as view
-        view.page_detail(m.Filters("oxylabs", end, 4), page_id)
+        view.page_detail(basis.Filters("oxylabs", end, 4), page_id)
     shown = AppTest.from_function(view, args=(page_id, day()), default_timeout=60).run()
     assert not shown.exception
     tables = [d.value for d in shown.dataframe]
@@ -936,33 +934,6 @@ def test_the_page_shows_its_texts_and_the_one_each_citation_was_read_with(con, w
          "current": True},
         {"address": NEWS, "first fetched": day(40), "words": len(OLD.split()), "citations read with it": 1,
          "current": False}]
-
-
-def test_the_organic_side_of_the_pages_naming_us_follows_the_current_text_and_says_so(con, web):
-    """A past week: the cited page keeps the text it was cited with, the organic result takes the page's new one."""
-    from streamlit.testing.v1 import AppTest
-    page_id = read_page(con, web, text="No brand here." + " Quiet paths." * 60)
-    past = one(con, "SELECT MIN(id) FROM answers")
-    con.execute("UPDATE replies SET engine = ? WHERE answer_id = ?", (seo.ENGINE, past))
-    builders.organic(con, past, 1, NEWS)
-    con.commit()
-    then = m.Filters("oxylabs", day(40), 1)
-
-    def naming():
-        return list(seo.naming_us(con, then)["naming_us"])
-    assert naming() == [0, 0]
-    web.pages[NEWS] = NEW
-    ask(con, "Go.", NEWS, collection=collected(con))
-    fetches(con)
-    assert texts_read(con, page_id)[1] == NEW and naming() == [1, 0]
-
-    def view(end):
-        from dashboard.queries import metrics as m
-        from dashboard.views import seo as view
-        view.render(m.Filters("oxylabs", end, 1))
-    shown = AppTest.from_function(view, args=(day(40),), default_timeout=60).run()
-    assert not shown.exception
-    assert any(definitions.tooltip("pages_naming_us") in c.value for c in shown.caption)
 
 
 def test_a_page_that_moved_shows_the_texts_of_its_earlier_address(con, web):

@@ -7,7 +7,7 @@ development). Both have the same tables and column types. The schema is in `src/
 newer version of it than the database (`schema_version`). How to write SQL both accept and how to change the schema:
 [development.md](development.md#database-code).
 
-Read-only access (the MCP server's roles, which tables they can read): [mcp.md](mcp.md#the-database-roles).
+The other database roles (the MCP server's, which only reads, and the accounts'): [mcp.md](mcp.md#the-database-roles).
 
 Conventions:
 - Dates and timestamps are ISO 8601 **text** in UTC: dates are `YYYY-MM-DD`; timestamps are like
@@ -356,7 +356,7 @@ tables ([development.md](development.md#conventions)).
 | `domain_labels` | labelled domain | `domain` (applies to subdomains), `type` (domain types below), `brand_id` (owner of an official site, brand resold), `source` (where the label came from: the CSV's own value, e.g. `hand`; `app` when set in the app), `note` |
 | `settings` | setting | `key`, `value` (JSON); the keys are below |
 | `annotations` | note on trend charts | `date`, `engine` (NULL = all), `text`. The trend charts also mark each analysis version's creation (`analyses.created_at`) |
-| `config_changes` | configuration change, retry or version set by hand | `at`, `editor`, `table_name`, `key`, `old`, `new` (JSON; NULL = added / deleted) |
+| `config_changes` | configuration change, retry, version set by hand, or change to an account | `at`, `editor`, `table_name`, `key`, `old`, `new` (JSON; NULL = added / deleted) |
 
 The `settings` keys:
 
@@ -376,6 +376,20 @@ by its form alone: one that fails that check reads as missing, and a section or 
 
 A brand rename changes its name everywhere at once, as records point at its id. Past LLM results keep the old name (in
 their false-match field); readers map old names to the current one through the brand renames in `config_changes`.
+
+**People.** Who may sign in to the web app, and the assistants they connected ([accounts.md](accounts.md)); written by `accounts/`. No export or copy holds
+a row of these (`db.PRIVATE`).
+
+| Table | One row per | Main columns |
+|---|---|---|
+| `accounts` | person | `username` (unique, lowercase; the name in `config_changes`), `role` (`reader`, `editor`, `admin`; checked by the code, not here), `password_hash` (NULL = no password), `password_temporary_until` (NULL = chosen by the person), `google_email` (unique, lowercase; NULL = no Google), `google_sub` (unique; Google's id of the account, NULL until the first sign-in with it), `created_at`, `last_signin_at` |
+| `sessions` | signed-in browser | `id_hash` (SHA-256 of the cookie's value), `account_id` (deleted with the account), `csrf` (what its forms carry), `must_choose` (1 = signed in with a temporary password: nothing else opens until the person chooses one), `created_at`, `seen_at` (its last use, written at most once an hour), `expires_at` |
+| `signin_failures` | wrong password, or one being compared | `account_id` (deleted with the account), `at`. Those of the last 15 minutes count |
+| `pending_signins` | sign-in that Google hasn't answered yet | `state_hash` (SHA-256 of the `state` that comes back), `verifier`, `nonce`, `next` (the path to go on to), `expires_at` |
+| `oauth_clients` | assistant that registered | `id`, `registration` (JSON: its name, return addresses and secret), `created_at`, `last_used_at`. Without a connection, deleted after 30 days |
+| `oauth_requests` | request of an assistant that no person has answered yet | `id_hash` (SHA-256 of the id in the page's address), `client_id` (deleted with the assistant), `parameters` (JSON: where the answer goes and what the code is checked against), `expires_at` |
+| `oauth_grants` | connection of an assistant to a person | `account_id` (deleted with the account), `client_id`, `resource` (the address of this service it is for), `created_at`, `last_used_at` (written at most once an hour) |
+| `oauth_tokens` | one-time code or token of a connection | `token_hash` (SHA-256), `kind` (`code`, `access`, `refresh`), `grant_id` (deleted with the connection), `parameters` (a code's, JSON), `expires_at`, `used_at` (a code or refresh token that was used: a second use ends the connection) |
 
 **Collection.** Written by `collection/` (`src/collect.py`, or the tick).
 
@@ -509,7 +523,7 @@ page_texts ─► pages (and the pages that are its aliases) ─► sources ─�
   flagged `fetched_after_answer` (it may differ from what the engine saw). A later
   text of the page changes nothing for the earlier citations. `quote_checks` says whether each page quote is on it.
 
-`page_context(con, f, text_id)` in `dashboard/queries/sources.py` assembles this per page text: the page, its
+`page_context(con, f, text_id)` in `figures/sources.py` assembles this per page text: the page, its
 versions (its own, and any of another address that one of its citations was read with), brands found, links to our sites (from the perspective of the filters `f`), and every source of it or of its
 aliases with the answer, prompt, engine, date, first URL as given, its answer quotes, and its page quotes with
 `found_at_answer` (whether each is on the text the citation was read with).
@@ -643,7 +657,7 @@ failed at once), and "Azure has refused us since …" for a job given up. A retr
 
 **The schema's version.** `schema_version`: one row, `version`, the `db.SCHEMA_VERSION` whose schema the database has.
 Written by the process that applied it. `db.copy()` leaves it out, since the target has its own, and the MCP server's
-role can't read it ([development.md](development.md#database-code)).
+role can't read it; the accounts' can ([development.md](development.md#database-code)).
 
 **LLM analysis.** Definitions loaded from `analyses/<name>/` (by each tick), marks written with the
 light analysis (`storage/marks.py`), outputs by the queue tasks `analyse_answer` and `analyse_page`
@@ -776,7 +790,7 @@ brand).
 a brand of kind `own` or `own_property`; `competitor` = the same with a competitor brand; `third_party` = everything
 else, resellers of our brands included. This owner doesn't depend on the perspective chosen in the dashboard: under one
 brand, the dashboard and the MCP server show the `ours` sites of your other brands as `our_other_brands`
-(`metrics.site_owner()`, [development.md](development.md#dashboard)).
+(`basis.site_owner()`, [development.md](development.md#dashboard)).
 
 ## Known limits
 

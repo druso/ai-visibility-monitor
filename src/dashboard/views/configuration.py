@@ -1,6 +1,6 @@
 """Configuration: brands (patterns tested before saving, candidates from the analyses), prompts, LLM analyses (switches,
 the definition, report settings and explanations), domain labels, action settings, annotations, downloads
-and the change log. Reads in queries/configuration.py; every write through storage/config_tables.py (logged), after
+and the change log. Reads in operations/setup.py; every write through storage/config_tables.py (logged), after
 the editor unlocks editing (common.editor_form: a name, and admin_password when set)."""
 import json
 from datetime import date
@@ -10,12 +10,12 @@ import streamlit as st
 import yaml
 
 import config
-from dashboard import definitions
-from dashboard.queries import configuration as qc
-from dashboard.queries import ops
 from dashboard.views import common as c
+from figures import definitions
 from llm import definitions as llm_definitions
 from llm import flatten
+from operations import setup as qc
+from operations import status as ops
 from storage import config_tables, db, redo_requests
 from storage import schedule as rhythm
 

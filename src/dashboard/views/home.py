@@ -1,11 +1,11 @@
 """The landing page: what this project is for, how it works, where things stand, and a map of the pages. Live counts
-from queries/ops.project(); every page link through common.PAGES."""
+from operations/status.py's project(); every page link through common.PAGES."""
 import streamlit as st
 
 import config
-from dashboard import definitions
-from dashboard.queries import ops
 from dashboard.views import common as c
+from figures import definitions
+from operations import status as ops
 from storage import schedule
 
 # (page path, what it answers): the map of the dashboard, in reading order.

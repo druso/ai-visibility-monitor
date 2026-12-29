@@ -1,8 +1,8 @@
 """Search: full-text search over the answers in the filters."""
 import streamlit as st
 
-from dashboard.queries import answers as qa
 from dashboard.views import common as c
+from figures import answers as qa
 from storage import db
 
 

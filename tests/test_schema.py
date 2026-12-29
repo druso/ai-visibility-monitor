@@ -100,11 +100,19 @@ def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", s) for s in (LITE, PG))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (10, "307b2fbb8a72")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (13, "f3eb8e38dfcf")
 
 
 def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():
-    assert set(db.TABLES) == set(parse(LITE)[0]) - {"schema_version", "domain_types"}
+    assert not set(db.TABLES) & set(db.PRIVATE)
+    assert {*db.TABLES, *db.PRIVATE} == set(parse(LITE)[0]) - {"schema_version", "domain_types"}
+
+
+def test_changed_account_tables_have_a_new_version():
+    """What a service that signs people in compares with the database. Failing here: set ACCOUNTS_VERSION to the new
+    SCHEMA_VERSION, then put the new hash next to it."""
+    tables = repr([(name, parse(LITE)[0][name]) for name in db.PRIVATE])
+    assert (db.ACCOUNTS_VERSION, hashlib.sha256(tables.encode()).hexdigest()[:12]) == (13, "1c0701c55842")
 
 
 @pytest.fixture(params=DATABASES)
@@ -143,7 +151,7 @@ def test_an_older_image_leaves_a_newer_database_alone(con, capsys):
     db.ensure_schema(con, "test")
     assert "newer than this code" in capsys.readouterr().out
     assert db.schema_version(con) == db.SCHEMA_VERSION + 1
-    assert not db._has_table(con, "source_details")
+    assert not db.has_table(con, "source_details")
 
 
 @pytest.mark.parametrize("version, table", [(None, "responses"), (4, "responses"), (5, "responses"),
@@ -156,7 +164,7 @@ def test_a_database_of_an_earlier_release_is_refused_with_the_way_out(con, versi
     con.commit()
     with pytest.raises(SystemExit, match="scripts/load_export.py"):
         db.ensure_schema(con, "test")
-    assert db.schema_version(con) == (version or 0) and not db._has_table(con, "source_details")   # left as it was
+    assert db.schema_version(con) == (version or 0) and not db.has_table(con, "source_details")   # left as it was
 
 
 @pytest.mark.parametrize("version, table, column", [(8, "page_texts", "replaced_by"), (9, "pages", "checked_at")])

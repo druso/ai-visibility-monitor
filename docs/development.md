@@ -7,15 +7,14 @@ How the code is organised and the rules it relies on, for anyone changing it. Wh
 
 ## Code layout
 
-`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `redo`, `labels`, `scraper`,
-`llm_analysis`, `export`, `mcp_server`, `check_config`; `streamlit run src/app.py`), `config.py` (the settings we choose),
+`src/` holds the entry scripts (`python src/<name>.py`: `tick`, `collect`, `redo`, `labels`, `scraper`, `llm_analysis`,
+`export`, `mcp_server`, `people`, `check_config`; `streamlit run src/app.py`), `config.py` (the settings we choose),
 `jobqueue.py` (the queue), `past.py` (the work of a [request about the
 past](llm_analysis.md#asking-for-the-past-again)), `instance.py` (a configuration folder as a whole: its check, and
-[what an instance's own tests may use](testing.md#an-instances-own-tests)) and one package per layer. `scripts/`
-holds the maintainer's tools, which are not in the image: `release_check.py`
-([testing.md](testing.md#before-and-after-a-release)), `check_neutral.py`
-([testing.md](testing.md#brand-neutrality)) and `load_export.py` ([Loading an older
-export](#loading-an-older-export)).
+[what an instance's own tests may use](testing.md#an-instances-own-tests)) and one package per layer. `scripts/` holds
+the maintainer's tools, which are not in the image: `release_check.py`
+([testing.md](testing.md#before-and-after-a-release)) and `check_neutral.py`
+([testing.md](testing.md#brand-neutrality)).
 
 | Package | What it holds |
 |---|---|
@@ -28,8 +27,12 @@ export](#loading-an-older-export)).
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, eval scoring. |
 | `storage/` | Connection and schemas (`db.py`), configuration tables, when the next collection opens (`schedule.py`), what failed and trying it again (`retries.py`), requests about the past (`redo_requests.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
 | `common/` | URL normalisation (`url_key`), brand matching, the light analysis's version (`light_rules.py`), helpers several layers share. |
-| `dashboard/` | `queries/` (reads, no Streamlit), `stats.py`, `definitions.py`, `views/` (pages). |
-| `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the dashboard's queries as tools, their descriptions, the role's tables. |
+| `figures/` | Every figure, for the dashboard and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `evidence`, `compare`. |
+| `operations/` | How the instance runs and is set up, no Streamlit: readiness, collections, costs and queue (`status.py`), what the Configuration page shows (`setup.py`), what may skew the figures (`quality.py`). |
+| `dashboard/` | The Streamlit pages (`views/`). |
+| `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the figures as tools (`tools.py`), their descriptions and permissions (`descriptions.py`), the role's tables, who calls and how an assistant signs a person in (`oauth.py`). |
+| `accounts/` | Who may sign in ([accounts.md](accounts.md)): `people.py` (add, change, reset, remove, a new password, and the rules), `roles.py`, `passwords.py`, `signin.py` (the steps of a sign-in on the database), `google.py`, `sessions.py`, `grants.py` (the assistants a person connected, their codes and tokens), `line.py` (the waiting line of slow work), `database.py` (their own connection and database role). |
+| `web/` | The server-rendered web app, served by the MCP service: `app.py` (routes, guard, headers), `browser.py` (cookies, the path to go on to, the content policy), one module per page, `templates/` (Jinja2), `static/`. |
 
 - **Imports are absolute** from `src/` (`from storage import db`), never relative. Package modules are imported,
   never run: none has `if __name__ == "__main__"`. A script's folder goes first on `sys.path`, so a runnable module
@@ -52,13 +55,17 @@ export](#loading-an-older-export)).
   | `collection` | `extraction` (an adapter also its provider's parser: `incomplete()`), `analysis`, `connectors`, `storage`, `common`, `config` |
   | `llm` | `common`, `config` (pure: no connection) |
   | `tasks` | `jobqueue`, `llm`, `scraping`, `analysis`, `connectors`, `storage`, `common`, `config` |
-  | `dashboard` | `llm` (to validate an analysis edited in the app; the kinds of its schema's fields), `storage`, `common`, `config` |
+  | `figures` | `llm` (the kinds of a schema's fields, an analysis's trigger), `storage`, `common`, `config` |
+  | `operations` | `figures`, `llm`, `storage`, `common`, `config` |
+  | `dashboard` | `figures`, `operations`, `llm` (to validate an analysis edited in the app), `storage`, `common`, `config` |
   | `past` | `collection`, `tasks`, `analysis`, `storage` |
   | `instance` | `llm`, `storage`, `analysis`, `common`, `config` |
-  | `mcpserver` | `dashboard` (queries, definitions, statistics), `storage`, `config` |
+  | `mcpserver` | `figures`, `operations`, `accounts`, `storage`, `config` |
+  | `accounts` | `storage`, `config` |
+  | `web` | `accounts`, `storage`, `config` |
 
-  `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `dashboard/queries/`, `stats.py` and
-  `definitions.py` never import Streamlit. When it fails, move the code to the right layer; don't widen the rule.
+  `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `figures/` and `operations/`
+  never import Streamlit. When it fails, move the code to the right layer; don't widen the rule.
 - **Adding a provider** = a connector, a collection adapter and a parser, one line in each of
   `connectors.PROVIDERS`, `collection.replies.PROVIDERS` and `extraction.parsers.PARSERS`, its name in
   `config.PROVIDERS` and its prices in `config.PROVIDER_PRICES`. **Adding an engine** = its name in `config.ENGINES` (a provider collects only the engines in
@@ -109,6 +116,62 @@ export](#loading-an-older-export)).
   then the checkout's `.env` (`config.secret()`; [configuration.md](configuration.md#secrets); list in
   `.env.example`). Never print or commit them.
 
+## Access
+
+Who may do what is enforced twice, by the code and by the database.
+
+- **Every page declares the permission it needs** (`read`, `configure` or `people`), that it is for everyone signed in,
+  or that it is public: its line in `web.app.ROUTES`. A route without one can't be written, and `tests/test_web.py`
+  walks the service's whole route table for one added another way.
+- **Every MCP tool declares one too,** beside its description: `mcpserver/descriptions.py`, `NEEDS`. A tool without one
+  stops the start, and fails `tests/test_mcp.py`.
+- **The permission is checked on every request,** from the account as it is then: a page's in the guard (`web/app.py`),
+  a tool's before it runs (`mcpserver.server.wrap()`), with the role read when the token was. So a changed role, a
+  removal or a disconnected assistant counts at once. A named token and the local server count as a reader. The code
+  asks `accounts.roles.allows(role, permission)`, never which role someone has; a test fails on a role's name outside
+  `accounts/roles.py`.
+- **Whoever signed in with a temporary password opens nothing** until they choose their own, but for the routes marked
+  `with_temporary`: `/account` and `/logout`.
+- **What reads runs on a database role that can only read. What writes has its own role,** limited to the tables it
+  needs: the MCP tools on `geo_mcp`, the accounts on `geo_accounts` ([mcp.md](mcp.md#the-database-roles)). A tool's
+  connection follows from the permission it declares and from nothing else (`server.CONNECTIONS`): one that says `read`
+  and tries to write is stopped by the database, whoever calls it. At its
+  start the service refuses the admin URL on either (a superuser, or a role that may add prompts or create in the
+  database); it doesn't look for every grant too many, so the roles are made with `--role-sql` only.
+- **A new kind of write means a new grant,** reviewed in the same change.
+
+All the tools declare `read` today. One that needs another permission also needs its connection in
+`server.CONNECTIONS`, on a role of its own: without it the server doesn't start.
+
+**A page** is an async function that takes a `Visit` and returns a Starlette response, usually
+`visit.render("x.html", …)`, plus its line in `ROUTES`. The guard has run by then: `visit.session` says who it is,
+`visit.form` holds a form's text fields, and `visit.may(permission)` says what else to show.
+
+- **A form** is a `POST` with the hidden field `csrf` (`session.csrf`). The guard refuses one whose `Origin` isn't ours
+  or whose token isn't the session's, before the page's function runs. A public page has no session, so only its
+  `Origin` is checked; one that wants to know who is there asks `await visit.signed_in()`.
+- **Without a session** the guard leads to `/login?next=<the page>`. A `next` always passes through
+  `browser.safe_next()`, which takes a path of this site only.
+- **Database work** goes through `await accounts.database.run(fn, *args)`: `fn(con, *args)` in a worker thread, on a
+  fresh connection, committed unless it raises, at most 3 at once, apart from the tools' 3. Nothing slow happens in it:
+  a password is hashed, and Google asked, between two of them, in the threads of a `Line` (`accounts/line.py`), which
+  also limits how many may wait.
+- **What signs someone in or changes a password** locks `accounts` first and reads the account again, like a change to
+  people, then touches `sessions` and `signin_failures`, always in this order. The assistants' tables come after:
+  `oauth_clients`, `oauth_requests`, `oauth_grants`, `oauth_tokens`.
+- **What an assistant sends** (`/register`, `/authorize`, `/token`, `/revoke`) is the SDK's to receive and
+  `mcpserver/oauth.py`'s to judge. Its database work waits in a `Line`, since anyone may send it: one for `/register` and
+  `/authorize`, one for `/token` and `/revoke`, one for the token of a call. Using a code or a refresh token
+  (`accounts/grants.py`, `swap()`) locks the connection's row first, so a second use at the same moment waits, then sees
+  the first. Only hashes are stored.
+- **A change to people** is a function of `accounts/people.py`, which locks `accounts`, checks again that whoever asks
+  may still do it, then the rules (`Refused` carries what to tell them), and logs it.
+- **Headers** are added around the whole service (`web.app.Headers`), errors and redirects included: no script, no
+  inline style, nothing from another site, no framing, no caching. A reply that needs another content policy sets its
+  own, with `browser.content_policy()`: the login page lets its forms go on to Google.
+- **Errors:** an exception's message may quote what someone typed, so it is neither shown nor logged: only its type and
+  the line of code.
+
 ## Database code
 
 - **One code path for both engines** (`storage/db.py`): `DATABASE_URL` set → Postgres through `PgConnection`, which
@@ -151,10 +214,12 @@ export](#loading-an-older-export)).
   define the same. Both files and [database.md](database.md) change together, and applying a file again must be
   harmless.
 - **A new table** also goes in `db.TABLES`, which `db.copy()` copies (all but `schema_version` and `domain_types`: a
-  copy gets its own, the latter from the configuration it is opened with).
+  copy gets its own, the latter from the configuration it is opened with), or in `db.PRIVATE` when it is about who may
+  sign in: no export or copy holds a row of those, and the accounts' role is granted them. A change to a private table
+  also raises `db.ACCOUNTS_VERSION`, the lowest schema version the web app starts on.
 - **No migrations.** Applying the schema adds the tables, views and indexes a database lacks (`CREATE … IF NOT EXISTS`)
   and never changes a table it has. A release that changes one starts from an empty database: an older one is refused
-  before anything is written to it, and [its export loaded](#loading-an-older-export). `db.ensure_schema()` knows it by
+  before anything is written to it, and [its export loaded](deployment.md#upgrading-the-schema). `db.ensure_schema()` knows it by
   the table `responses`, which every earlier release had, not by its version, which may have been deleted to [apply the
   schema again](deployment.md#upgrading-the-schema). So a change to an existing table also makes that check tell the
   table of before apart.
@@ -296,7 +361,7 @@ stores an `Answer` and knows no provider.
 - Pure functions take plain values; only `light.py`, `mentions.py` and `quotes.py` touch the database.
 - `analysis` may not import `scraping`: helpers both need (`in_domains()`) live in `common/`.
 - **The owner rule exists twice:** in `domains.owner()` and in SQL in the `source_details` view. A test checks they
-  agree; change both. `metrics.page_sites()` reads it for a page's main address, which answers may cite only
+  agree; change both. `basis.page_sites()` reads it for a page's main address, which answers may cite only
   through an alias; a test holds it to the view too. It is the part that doesn't depend on whose figures "us" are
   (Dashboard, "Perspective").
 - A record read again with nothing changed gives the same rows (tested).
@@ -503,25 +568,26 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 
 ## Dashboard
 
-`src/app.py` (password, sidebar filters, `st.navigation`) and `dashboard/`.
+`src/app.py` (password, sidebar filters, `st.navigation`) and `dashboard/`; its figures are in `figures/`, read by the
+MCP server too.
 
 - **Pages** are modules in `dashboard/views/`, each with `render(filters)`; `views/home.py` is the landing page.
-  Configuration (`views/configuration.py`) reads through `queries/configuration.py` and writes only through
+  Configuration (`views/configuration.py`) reads through `operations/setup.py` and writes only through
   `config_tables` (logged) after `common.editor_form()`.
-- **Reads** are in `dashboard/queries/` (plain pandas, no Streamlit: a test checks). `metrics.py` holds every metric
-  definition and `Filters` (the window); `stats.py` the statistics; `definitions.py` the tooltip and Methodology
+- **Reads** are in `figures/` and `operations/` (plain pandas, no Streamlit: a test checks). `basis.py` holds `Filters`
+  (the window and every filter) and what counts; `metrics.py` every metric; `stats.py` the statistics; `definitions.py` the tooltip and Methodology
   texts (a metric without an entry fails a test); `analyses/<name>/explain.yaml` what an LLM field and its values
   mean (setting `explain.<name>`, seeded like `report.yaml`).
 - **Views call queries through `views.common.q()` / `q_compare()` / `q_trend()`:** a fresh connection per call (read
   with `frame()`, not `pd.read_sql_query`), results cached 10 minutes. Never cache a connection: Streamlit reruns on
   other threads.
-- **Perspective:** `Filters.perspective` and `metrics.with_perspective()` make "us" one brand of ours with its own
+- **Perspective:** `Filters.perspective` and `basis.with_perspective()` make "us" one brand of ours with its own
   branded prompts. `Filters` are built in two places: the sidebar (`views.common.sidebar_filters()`, options from
-  `metrics.perspective_options()`) and the MCP server (`tools.filters()`, and `tools.no_window()` for the tools without
+  `basis.perspective_options()`) and the MCP server (`tools.filters()`, and `tools.no_window()` for the tools without
   a window); both start from the instance's default, `config_tables.default_perspective()` (settings.yaml
-  `perspective`; a `ConfigError` when it isn't one of our brands). Label "us" with `metrics.us(f)`, never `metrics.US`.
+  `perspective`; a `ConfigError` when it isn't one of our brands). Label "us" with `basis.us(f)`, never `basis.US`.
   LLM figures show only under a perspective the analysis is about (`metrics.analysis_applies()`).
-- **One function per rule**, all in `queries/metrics.py`. Every reader asks it, the detail views too (they take `f`):
+- **One function per rule**, all in `figures/basis.py`. Every reader asks it, the detail views too (they take `f`):
 
   | Question | Function | Rule |
   |---|---|---|
@@ -537,9 +603,19 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 - **Pages and domains:** a page counts once, under its main address (`COALESCE(alias_of, id)`); a domain counts as
   cited, its subdomains apart. An action about a page takes its site from the main address too (`page_sites()`); a
   reseller, and whether answers cite our sites, go by the address cited, as the citation figures do.
-- **Comparisons:** `metrics.compare()` lists every brand of either window in both. Share of voice and citation share
+- **Filters** are all in `Filters`, and `basis.base_sql()` turns them into SQL conditions, so every function that starts from it
+  follows them: none takes a filter as an argument of its own. `branded` is 0 by default (the prompts that don't name
+  us); `replace(f, branded=1)` reads the others, `basis.every_prompt(f)` both, for lists and counts only.
+- **Any figure by any field** ([llm_analysis.md](llm_analysis.md#asking-for-a-field)): `ask.figures()` checks the question,
+  computes and writes the notes; `fields.py` reads the schemas (names, kinds, which versions could have given a value,
+  filters as SQL); `splits.py` puts answers and cited pages in groups. A question that can't be answered raises
+  `fields.CannotAnswer`, whose message goes to the reader.
+- **A new metric** is a function `(con, f, by=())` in `metrics.py` with `@metric(key)`, its text in `definitions.METRICS`. It
+  splits by anything if it takes its groups from `splits.grouped()`. `unit`: the column it has a row per, and the
+  argument naming which (`("site", "sites")`); `every_reply`: it also counts replies without an answer.
+- **Comparisons:** `windows.compare()` lists every brand of either window in both. Share of voice and citation share
   have no interval or arrow (`metrics.NO_INTERVAL`).
-- **What we changed between the two windows:** `metrics.setup_changes(con, f, key, analysis)` gives the numbers,
+- **What we changed between the two windows:** `windows.setup_changes(con, f, key, analysis)` gives the numbers,
   `definitions.setup_text()` the sentence, for the Overview page and the MCP server alike.
   - It counts collections, not dates: two on one day are two.
   - A collection counts, from the start of the previous window to the end of the current one, when it has ended and at
@@ -555,15 +631,16 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   - Reported: each prompt or engine in some of the counted collections but not in all. None when there is none, or when
     a window has no counted collection. A collection of a few prompts only (`collect.py --prompts`) counts, so the
     others are reported.
-- **Actions:** one function per rule in `queries/actions.py` (`RULES`, with `STEPS`), texts in `definitions.RULES`,
+- **Actions:** one function per rule in `figures/actions.py` (`RULES`, with `STEPS`), texts in `definitions.RULES`,
   levers in `config_tables.ACTION_DEFAULTS`: a test checks all four agree. What a rule looks for in an LLM analysis
   comes from the main analysis's report settings and schema, never from a name in the code
   ([llm_analysis.md](llm_analysis.md#what-the-core-reads-in-an-analysis)). `rules_off(con, f)` lists the rules that are
   off and why: nothing declared, a lever of 0, or an analysis that doesn't read pages or isn't about the perspective's
   brand. The Actions and Methodology pages and the MCP server's `get_actions` say it; a new rule that can be off adds
   its reason there.
-- **Examples:** `views/examples.py` and `queries/evidence.py` list the items behind a figure; other pages open it preset
-  with `common.examples_button()`.
+- **Examples:** `views/examples.py` and `figures/evidence.py` list the items behind a figure; other pages open it preset
+  with `common.examples_button()`. Its rates (`metrics.brand_rate()`, `field_rate()`, `citation_rate()`) are those the
+  metrics are made of, so a condition that is a metric's gives the same counts.
 - **Display gotchas:** a delta leads with its sign (`views.common.delta_text()`): Streamlit colours only a leading `-`.
   Brand colours are fixed per brand (ours first, then the most named competitors), never by rank. Altair bars on a
   categorical axis need `height=alt.Step(n)`: a fixed height is ignored.
@@ -581,60 +658,18 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 
 `src/mcp_server.py`, `mcpserver/`; usage and roles in [mcp.md](mcp.md).
 
-- Tools take their figures from `dashboard/queries` (source health: `storage/health.py`), never their own SQL;
+- Tools take their figures from `figures/` (source health: `storage/health.py`), never their own SQL;
   results are compact JSON.
-- Tool descriptions are generated from `dashboard/definitions.py` (`mcpserver/descriptions.py`), so a new metric is
+- Tool descriptions are generated from `figures/definitions.py` (`mcpserver/descriptions.py`), so a new metric is
   described automatically (a test checks).
 - **A tool reading a new table** fails `tests/test_mcp.py` (an SQLite authorizer records the tables read) until the
   table is in `mcpserver.GRANTED`; then the role's grants are re-run ([mcp.md](mcp.md#the-database-roles)).
 - Each call opens `db.connect_readonly()` (no schema step).
-- `mcp_server.py` never runs in `logs.capture()`: it never writes.
+- `mcp_server.py` never runs in `logs.capture()`: its tools' connection can't write.
+- Hosted, it also serves the web app ([Access](#access)): `mcp_server.http_app()` puts the two together, with the
+  signing in of assistants. Without accounts, `server.http_app()` serves `/mcp` alone, for the named tokens.
 - `mcp` is pinned exactly (v2 API, `MCPServer`, not FastMCP).
 - Large results fill the caller's context: lower `tools.MAX_LIMIT` rather than add tools.
-
-## Loading an older export
-
-`python scripts/load_export.py <zip>` loads an export of release 0.11, the last one with the former tables (`runs`,
-`responses`, `analysis_results`), into the app's empty database; one of an earlier release is brought up to 0.11 by
-starting that release on its database. It fetches nothing and calls no provider and no LLM. For production:
-[deployment.md](deployment.md#loading-the-data-of-the-former-tables). To test new code on old data: a scratch folder
-(`DATABASE_URL= GEO_DATA_DIR=<scratch dir> python scripts/load_export.py <zip>`) or an empty Postgres.
-
-- **Kept, with its ids:** the configuration and its change log, collections, raw replies, redirects, pages with their
-  texts and the scraper's state, confirmed false matches, LLM results with their jobs, the LLM jobs that failed for a
-  record without a result, and the page fetches that crashed. **Made again** by today's code: answers, sources, the
-  light analysis. **Only in the export:** batches, logs, alerts and the other jobs, so the spending shown starts
-  lower.
-- **Collections:** the setting `schedule` counts from 0.11's last slot, and the run that used that slot stands for it,
-  so the next collection falls where it would have. That is the first run since 10 minutes before the slot, however
-  late, or one started by hand earlier that day, which 0.11 took for the slot's. The others stand for the time they
-  started: `scheduled` when they lie a whole number of intervals before the slot, else `manual`.
-- **Replies queued or pending** in the export are loaded as failed; the load says how many, by collection.
-- **A citation's text** is the first one of its page fetched after the answer, else the last before it.
-- **LLM results** want the version they have, so none is due. Their light version is `before the run model`, and their
-  `input_hash` is of what the export says they were made from: where today's code reads something else, they are out
-  of step. A result on a page text no answer cites, or on a record that no longer names the brands it is about, is
-  kept with a mark that isn't needed, in no figure.
-- **Records that need an analysis and have none** wait for an OK, one request per analysis (editor `load_export`). The
-  pipeline is loaded paused.
-- **All or nothing:** the database is put together in a temporary SQLite file, written in one transaction, and
-  committed only when what it holds, read back, passes the checks below. Else it ends with an error and the database
-  is empty. One with rows is refused.
-- **Checked against the temporary file:** every table, by its number of rows and a hash of them all.
-- **Checked against the export,** row by row: the configuration; collections (provider, start, end); replies
-  (prompt, engine, request, cost, how they ended and when they came, the raw reply by its hash), which of them have an
-  answer, and their redirects; pages with their dates and state, their texts and stored files by hash, domains; LLM
-  results with their record, cost and fields; the failed jobs loaded, with their errors; the number of confirmed false
-  matches. Redirects, and replies with an answer, may be more than the export's.
-- **Checked by itself:** each citation has the text the rule gives; the pipeline is paused; no LLM analysis is due, no
-  job, reply, redirect or collection is open; no page is due that wasn't in the old database; and for each provider
-  with a collection nothing is due from the last slot until 10 minutes before the next one, which is due.
-- **Only told, not refused,** since today's code may read the past otherwise: how many answers have another text,
-  other sources or other brands than in the export, how many page texts name other brands, how many results are out of
-  step, and how many are in no figure now, with those among them that 0.11 counted.
-
-An export with today's schema goes through `export.py restore`; that, `export` and `to-postgres`:
-[deployment.md](deployment.md#logs-and-backups).
 
 ## Documentation
 

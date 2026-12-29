@@ -21,9 +21,10 @@ from mcp.client.client import Client
 from mcp.client.stdio import StdioServerParameters
 
 import mcp_server
+from accounts import roles
 from conftest import mcp_reader, needs_postgres, postgres
-from dashboard.queries import metrics as m
-from mcpserver import GRANTED, descriptions, jsonify, role_sql, server, tools
+from figures import basis, metrics
+from mcpserver import GRANTED, descriptions, jsonify, oauth, role_sql, server, tools
 from storage import db, export
 
 ROOT = Path(__file__).parent.parent
@@ -57,7 +58,7 @@ def run(path, calls, reads=None):
         return con
 
     async def go():
-        async with Client(server.build(connect)) as c:
+        async with Client(server.build({roles.READ: connect})) as c:
             out = []
             for name, args in calls:
                 r = await c.call_tool(name, args)
@@ -120,9 +121,9 @@ def test_jsonify_plain_values():
 
 EVERY_CALL = [
     ("get_overview", {}), ("list_prompts", {}), ("list_brands", {}),
-    *[("get_metric", {"metric": k}) for k in m.METRICS],
+    *[("get_metric", {"metric": k}) for k in metrics.METRICS],
     ("get_metric", {"metric": "visibility", "mode": "window", "by": ["week", "engine"]}),
-    ("get_metric", {"metric": "share_of_voice", "mode": "trend", "brands": [m.US]}),
+    ("get_metric", {"metric": "share_of_voice", "mode": "trend", "brands": [basis.US]}),
     *[("get_sources", {"view": v}) for v in ("top_domains", "top_pages", "mix", "gap_matrix")],
     ("get_page", {"page_id": 3}), ("get_page", {"page_id": 1}),
     ("get_analysis", {}), ("get_analysis", {"field": "prominence"}), ("get_analysis", {"item_type": "page"}),
@@ -148,15 +149,15 @@ NO_WINDOW = {"get_overview", "list_prompts", "list_brands", "get_page", "get_ans
 
 
 def test_metric_is_the_dashboards(path):
-    out = call(path, "get_metric", metric="visibility", mode="window", end="2026-11-08", brands=[m.US])
+    out = call(path, "get_metric", metric="visibility", mode="window", end="2026-11-08", brands=[basis.US])
     con = db.connect_readonly(path)
-    want = m.visibility(con, m.Filters("oxylabs", "2026-11-08", 4), brands=[m.US])
+    want = metrics.visibility(con, basis.Filters("oxylabs", "2026-11-08", 4), brands=[basis.US])
     con.close()
     assert [(r["brand"], r["k"], r["n"]) for r in out["rows"]] == \
            [(b, int(k), int(n)) for b, k, n in zip(want["brand"], want["k"], want["n"])]
     assert out["window"] == {"start": "2026-10-12", "end": "2026-11-08", "previous_start": "2026-09-14",
                              "previous_end": "2026-10-11"}
-    assert out["definition"]["denominator"] and out["filters"]["us"] == m.US
+    assert out["definition"]["denominator"] and out["filters"]["us"] == basis.US
 
 
 def test_defaults_are_the_sidebars(path):
@@ -170,13 +171,13 @@ def test_a_default_perspective_is_used_when_none_is_passed(path, monkeypatch):
     out = call(path, "get_metric", metric="visibility", end="2026-11-08")
     assert out["filters"]["us"] == "River Cabins"
     assert out == call(path, "get_metric", metric="visibility", end="2026-11-08", perspective="River Cabins")
-    as_one = call(path, "get_metric", metric="visibility", end="2026-11-08", perspective=m.US)
-    assert as_one["filters"]["us"] == m.US
+    as_one = call(path, "get_metric", metric="visibility", end="2026-11-08", perspective=basis.US)
+    assert as_one["filters"]["us"] == basis.US
     assert call(path, "get_overview")["default_perspective"] == "River Cabins"
     assert call(path, "list_brands")["default_perspective"] == "River Cabins"
     # An analysis about Orchard Hall is refused under the default, readable with 'Our brands'.
     assert "Use perspective 'Our brands'" in error(path, "get_metric", metric="headline_rate")
-    call(path, "get_metric", metric="headline_rate", perspective=m.US)
+    call(path, "get_metric", metric="headline_rate", perspective=basis.US)
     monkeypatch.setattr(tools.config, "PERSPECTIVE", None)
     assert as_one == call(path, "get_metric", metric="visibility", end="2026-11-08")   # unset: as today
     assert call(path, "get_overview")["default_perspective"] is None
@@ -246,9 +247,9 @@ def test_gap_matrix_counts_pages_and_never_cuts_a_pages_brands(cut_path):
 
 
 @pytest.mark.parametrize("tool, args", [
-    ("get_metric", {"metric": "visibility", "brands": ["Orchard Hall", m.US]}),
-    ("get_metric", {"metric": "share_of_voice", "brands": [m.US], "mode": "trend"}),
-    ("get_examples", {"kind": "brand", "brand": m.US}),
+    ("get_metric", {"metric": "visibility", "brands": ["Orchard Hall", basis.US]}),
+    ("get_metric", {"metric": "share_of_voice", "brands": [basis.US], "mode": "trend"}),
+    ("get_examples", {"kind": "brand", "brand": basis.US}),
 ])
 def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
     call(path, tool, **args)                                                  # our brands as one: it answers
@@ -256,7 +257,7 @@ def test_our_brands_is_refused_under_one_brand(path, monkeypatch, tool, args):
     assert "River Cabins" in said and 'perspective: "Our brands"' in said and "one by one" not in said
     monkeypatch.setattr(tools.config, "PERSPECTIVE", "River Cabins")          # the instance opens on that brand
     assert error(path, tool, **args) == said
-    assert call(path, tool, perspective=m.US, **args)["filters"]["us"] == m.US
+    assert call(path, tool, perspective=basis.US, **args)["filters"]["us"] == basis.US
 
 
 @needs_postgres
@@ -312,6 +313,7 @@ def test_calls_are_logged(path, call_log):
     call(path, "list_brands")
     event = json.loads(call_log.read_text().splitlines()[-1])
     assert event["tool"] == "list_brands" and event["outcome"] == "ok" and event["chars"] > 0
+    assert (event["who"], event["via"]) == ("local", "local")
 
 
 # ---- Parallel calls ------------------------------------------------------------------------------------------------
@@ -349,7 +351,7 @@ def test_parallel_calls_wait_for_a_free_connection(call_log):
         con.hold()
         return {}
     connect, calls = _Limited(), 4 * server.MAX_OPEN
-    run_tool = server.wrap(tool, connect)
+    run_tool = server.wrap(tool, roles.READ, {roles.READ: connect})
     with ThreadPoolExecutor(calls) as pool:
         futures = [pool.submit(run_tool) for _ in range(calls)]
     assert [f.exception() for f in futures] == [None] * calls
@@ -370,14 +372,17 @@ def test_a_call_that_raises_frees_its_slot(path, fails):
 
     def connect():
         return db.connect_readonly(path)
-    failing = server.wrap(works, refuse) if fails == "connect" else server.wrap(broken, connect)
+
+    def wrap(fn, connect):
+        return server.wrap(fn, roles.READ, {roles.READ: connect})
+    failing = wrap(works, refuse) if fails == "connect" else wrap(broken, connect)
     results = []
 
     def calls():
         for _ in range(server.MAX_OPEN + 1):
             with pytest.raises(server.ToolError):
                 failing()
-        results.append(server.wrap(works, connect)())
+        results.append(wrap(works, connect)())
     thread = threading.Thread(target=calls, daemon=True)   # a slot never freed would block it for good
     thread.start()
     thread.join(10)
@@ -388,7 +393,9 @@ def test_a_call_that_raises_frees_its_slot(path, fails):
 
 def test_every_tool_and_metric_is_described():
     assert [f.__name__ for f in tools.TOOLS] == list(descriptions.TOOLS)
-    assert all(f"- {k}:" in descriptions.TOOLS["get_metric"] for k in m.METRICS)
+    assert list(descriptions.NEEDS) == list(descriptions.TOOLS)   # and declares the permission it needs
+    assert set(descriptions.NEEDS.values()) == {roles.READ}
+    assert all(f"- {k}:" in descriptions.TOOLS["get_metric"] for k in metrics.METRICS)
 
 
 def test_role_sql_grants_select_only():
@@ -430,18 +437,6 @@ def test_a_writable_production_role_is_refused(monkeypatch):
         mcp_server.check()
 
 
-def test_mcpserver_reads_the_dashboard_only_through_its_queries():
-    import ast
-    allowed = ("dashboard.queries", "dashboard.definitions", "dashboard.stats")
-    bad = []
-    for p in (ROOT / "src" / "mcpserver").glob("*.py"):
-        for node in ast.walk(ast.parse(p.read_text())):
-            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("dashboard"):
-                names = [node.module] if node.module != "dashboard" else [f"dashboard.{a.name}" for a in node.names]
-                bad += [f"{p.name}: {n}" for n in names if not n.startswith(allowed)]
-    assert not bad
-
-
 # ---- Over stdio ----------------------------------------------------------------------------------------------------
 
 def test_a_session_over_stdio(path, tmp_path):
@@ -474,10 +469,10 @@ def test_tokens_are_named_long_and_unique():
             server.parse_tokens(bad)
 
 
-def test_who_matches_a_bearer_token():
-    assert server.who(f"Bearer {'c' * 40}", TOKENS) == "colleague"
-    for header in (None, "", f"Basic {'c' * 40}", f"Bearer {'c' * 39}", "Bearer ", f"{'c' * 40}"):
-        assert server.who(header, TOKENS) is None
+def test_a_named_token_is_known():
+    assert oauth.named("c" * 40, TOKENS) == oauth.named(f" {'c' * 40} ", TOKENS) == "colleague"
+    for token in ("", "c" * 39, "c" * 41, "colleague", "\xe9" * 40):
+        assert oauth.named(token, TOKENS) is None
 
 
 @pytest.fixture(scope="module")
@@ -488,7 +483,7 @@ def http_url(path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    app = server.http_app(TOKENS, ["127.0.0.1"], connect=lambda: db.connect_readonly(path))
+    app = server.http_app(oauth.NamedTokens(TOKENS), ["127.0.0.1"], {roles.READ: lambda: db.connect_readonly(path)})
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False))
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
@@ -518,14 +513,14 @@ def test_health_needs_no_token_and_mcp_needs_one(http_url):
     for headers in ({}, {"Authorization": f"Bearer {'x' * 40}"}, {"Authorization": "Bearer"},
                     {"Authorization": f"Basic {'c' * 40}"}):
         status, body = _get(f"{http_url}/mcp", {**headers, "Content-Type": "application/json"}, "POST", ping)
-        assert (status, body) == (401, b"unauthorized"), headers
+        assert (status, json.loads(body)["error"]) == (401, "invalid_token"), headers
 
 
 def test_a_session_over_http_names_the_caller(http_url, monkeypatch):
     from mcp.client.streamable_http import streamable_http_client
     from mcp.shared._httpx_utils import create_mcp_http_client
     lines = []
-    monkeypatch.setattr(server, "log", lambda event: lines.append({"who": server.caller.get(), **event}))
+    monkeypatch.setattr(server, "log", lambda event, caller: lines.append({"who": caller.who, "via": caller.via, **event}))
 
     async def go():
         http = create_mcp_http_client(headers={"Authorization": f"Bearer {TOKENS['colleague']}"})
@@ -535,22 +530,48 @@ def test_a_session_over_http_names_the_caller(http_url, monkeypatch):
     names, r = asyncio.run(go())
     assert names == list(descriptions.TOOLS) and not r.is_error
     assert json.loads(r.content[0].text)["window"]["end"] == "2026-11-08"
-    assert [(e["who"], e["tool"], e["outcome"]) for e in lines] == [("colleague", "get_metric", "ok")]
+    assert [(e["who"], e["via"], e["tool"], e["outcome"]) for e in lines] == [
+        ("colleague", "token", "get_metric", "ok")]
 
 
 def test_http_refuses_to_start_without_tokens_or_host(monkeypatch):
     values = {}
     monkeypatch.setattr(mcp_server.config, "secret", lambda name: values.get(name))
+    monkeypatch.setattr(mcp_server.config, "DATABASE_URL", "postgresql://geo_mcp_service@localhost/test")
     with pytest.raises(SystemExit, match="mcp_tokens"):
+        mcp_server.http_settings()
+    values.update(accounts_database_url="postgresql://geo_accounts_service@localhost/test", mcp_public_host="x.example")
+    assert mcp_server.http_settings() == ({}, "x.example", None)   # with accounts, tokens are optional
+    values.clear()
+    monkeypatch.setattr(mcp_server.config, "DATABASE_URL", None)   # SQLite has accounts, in the same file
+    with pytest.raises(SystemExit, match="mcp_public_host"):
         mcp_server.http_settings()
     values["mcp_tokens"] = f"alice:{'d' * 40}"
     with pytest.raises(SystemExit, match="mcp_public_host"):
         mcp_server.http_settings()
     values["mcp_public_host"] = "https://geo-mcp.up.railway.app/"
-    assert mcp_server.http_settings() == ({"alice": "d" * 40}, "geo-mcp.up.railway.app")
+    assert mcp_server.http_settings() == ({"alice": "d" * 40}, "geo-mcp.up.railway.app", None)
     values["mcp_tokens"] = "alice:short"
     with pytest.raises(SystemExit, match="at least"):
         mcp_server.http_settings()
+
+
+@pytest.mark.parametrize("given, host", [
+    ("geo-mcp.up.railway.app", "geo-mcp.up.railway.app"), (" https://Geo-MCP.Example/ ", "geo-mcp.example"),
+    ("HTTPS://geo.example", "geo.example"), ("geo.example:8443", "geo.example:8443"),
+    ("127.0.0.1", "127.0.0.1"), ("127.0.0.1:8000", "127.0.0.1:8000"), ("[::1]:8000", "[::1]:8000")])
+def test_the_public_host_as_browsers_write_it(given, host):
+    assert mcp_server.public_host(given) == host
+
+
+@pytest.mark.parametrize("given, says", [
+    ("http://geo.example", "domain alone"), ("geo.example/mcp", "domain alone"), ("me@geo.example", "domain alone"),
+    ("geo.example:", "domain alone"), ("geo.example:0", "domain alone"), ("geo.example:65536", "domain alone"),
+    ("geo.example:x", "domain alone"), ("geo.example, b.example", "domain alone"), ("geo.example:443", "port 443"),
+    ("https://geo.example:443/", "port 443"), ("localhost:80", "port 80"), ("https://", "needs mcp_public_host")])
+def test_a_public_host_that_no_browser_would_send_is_refused(given, says):
+    with pytest.raises(SystemExit, match=says):
+        mcp_server.public_host(given)
 
 
 def test_http_refuses_any_role_that_can_write(monkeypatch):

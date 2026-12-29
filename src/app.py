@@ -3,7 +3,7 @@ pages. Run with:
 .venv/bin/streamlit run src/app.py
 
 Entry only: the password, the sidebar filters, the navigation. Pages are in dashboard/views/ (one module each, with
-render(filters)); their reads in dashboard/queries/ (no Streamlit); every definition in dashboard/definitions.py.
+render(filters)); their reads in figures/ and operations/ (no Streamlit); every definition in figures/definitions.py.
 """
 import hmac
 
