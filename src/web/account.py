@@ -1,21 +1,37 @@
-"""Your account: your role, your ways to sign in, and a new password. While yours is a temporary one, this page and
-signing out are all that opens (web/app.py)."""
-from accounts import database, passwords, people, signin
+"""Your account: your role, your ways to sign in, the assistants you connected, and a new password. While yours is a
+temporary one, this page and signing out are all that opens (web/app.py)."""
+import re
+
+from accounts import database, grants, passwords, people, signin
 from accounts.line import Busy
 from web import browser
-from web.people import described
+from web.people import at, described
 
 WRONG = "That is not your current password, or there were too many tries. Try again in 15 minutes."
 BUSY = "The service is busy. Try again shortly."
+NUMBER = re.compile(r"[0-9]{1,9}")
 
 
 async def show(visit, refused=None, status=200, changed=False):
-    person = await database.run(people.find, visit.session.username)
+    person, assistants = await database.run(_mine, visit.session)
     if person is None:   # removed since the guard looked
         return browser.to("/login")
     asked = visit.form if visit.form else visit.request.query_params
     return visit.render("account.html", status, person=described(person), refused=refused, changed=changed,
-                        next=browser.safe_next(asked.get("next")), shortest=passwords.MIN_LENGTH)
+                        assistants=assistants, next=browser.safe_next(asked.get("next")), shortest=passwords.MIN_LENGTH)
+
+
+def _mine(con, session):
+    return people.find(con, session.username), [
+        {**a, "since": at(a["created_at"]), "last_used": at(a["last_used_at"])}
+        for a in grants.of(con, session.account_id)]
+
+
+async def disconnect(visit):
+    connection = visit.form.get("connection", "")
+    if NUMBER.fullmatch(connection):   # one that isn't theirs, or is gone, changes nothing
+        await database.run(grants.end, visit.session.account_id, int(connection))
+    return browser.to("/account")
 
 
 async def change_password(visit):

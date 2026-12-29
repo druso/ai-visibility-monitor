@@ -1,6 +1,7 @@
 """What Claude reads to choose a tool and explain a figure: the server's instructions and each tool's description.
 The metric and term texts come from figures/definitions.py, so they are the dashboard's."""
 import config
+from accounts.roles import READ
 from figures import definitions, metrics
 
 
@@ -87,4 +88,21 @@ TOOLS = {
                    "say it before concluding that there is nothing to do.",
     "get_definitions": "Definitions: every metric, term and action rule in full (numerator, denominator, prompts), "
                        "and each LLM analysis's field explanations. With `key`, one of them.",
+}
+
+# The permission each tool needs (accounts/roles.py): who may call it, and the connection it runs on (server.py). One
+# that isn't here stops the start.
+NEEDS = {
+    "get_overview": READ,
+    "list_prompts": READ,
+    "list_brands": READ,
+    "get_metric": READ,
+    "get_sources": READ,
+    "get_page": READ,
+    "get_analysis": READ,
+    "get_examples": READ,
+    "search_answers": READ,
+    "get_answer": READ,
+    "get_actions": READ,
+    "get_definitions": READ,
 }

@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}{% if allowed %}Allowed{% else %}Refused{% endif %}{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="0; url={{ address }}">{% endblock %}
+{% block main %}
+<h1>{% if allowed %}Allowed{% else %}Refused{% endif %}</h1>
+<p>Going back to your assistant. If nothing happens, <a href="{{ address }}">go on yourself</a>.</p>
+{% if allowed %}<p>You can disconnect it at any time on <a href="/account">your account</a>.</p>{% endif %}
+{% endblock %}

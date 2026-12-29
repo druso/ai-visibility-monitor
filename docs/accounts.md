@@ -1,15 +1,16 @@
 # Accounts
 
 Each person has an account on an instance, with a role. It opens the **web app**: pages served by the MCP service, at
-the service's own address, next to `/mcp`. The dashboard doesn't use accounts: it keeps its shared passwords
-([deployment.md](deployment.md#variables)). Nor do assistants: they connect with a named token ([mcp.md](mcp.md)).
+the service's own address, next to `/mcp`. It also connects **assistants**, such as Claude, which then read the data as
+that person ([mcp.md](mcp.md)). The dashboard doesn't use accounts: it keeps its shared passwords
+([deployment.md](deployment.md#variables)).
 
 There is no sign-up: an admin adds each person, who then signs in with a password, with Google, or either.
 
 ## Turning them on
 
 - **On Postgres** they are off until the MCP service has `accounts_database_url`
-  ([mcp.md](mcp.md#the-database-roles)). Without it the service has named tokens and no pages.
+  ([mcp.md](mcp.md#the-database-roles)). Without it the service has named tokens, no pages and no signing in.
 - **On SQLite** (a local run) they are always on, in the same file. `accounts_database_url` isn't read there, so a local
   run never writes a hosted instance's accounts.
 
@@ -27,14 +28,15 @@ Steps for a hosted instance: [deployment.md](deployment.md#services), "First-tim
   for a role, so a new role, or a permission moved, is an edit there and nowhere else. Renaming a role also needs the
   accounts that have it updated (`accounts.role`).
 - An account whose role the code doesn't know may do nothing. The People page shows it, and an admin gives it another.
-- No page asks for `configure` yet: the configuration is edited in the dashboard.
+- No page or tool asks for `configure` yet: the configuration is edited in the dashboard.
 - **Your account** (`/account`) and signing out are for everyone with an account, whatever the role.
 
 How access is enforced: [development.md](development.md#access).
 
 ## People
 
-The **People** page (`/people`, for admins) lists everyone with their role, how they sign in and when they last did.
+The **People** page (`/people`, for admins) lists everyone with their role, how they sign in, when they last did and how
+many assistants they have connected.
 
 - **Add:** a username, a role, and a temporary password, a Google email or both.
   - The username is the person's name in the change log and can't be changed. 2 to 32 characters: a letter, then
@@ -43,10 +45,12 @@ The **People** page (`/people`, for admins) lists everyone with their role, how 
     service then warns at its start.
 - **Change:** the role and the Google email. With another email, the Google account used so far no longer works. An
   account always keeps one way to sign in.
-- **Reset the password:** makes a new temporary one. The old one stops working, the person's sessions end and their
-  failed tries are forgotten. An admin who resets their own stays signed in, but must choose a password before going on.
-- **Remove:** deletes the account with its sessions, so its access ends at once. The name stays in the change log. The
-  dashboard's shared passwords and a named token the person may have are not covered: change those yourself.
+- **Reset the password:** makes a new temporary one. The old one stops working, the person's sessions end, the
+  assistants they connected are disconnected and their failed tries are forgotten. An admin who resets their own stays
+  signed in, but must choose a password before going on.
+- **Remove:** deletes the account with its sessions and connected assistants, so its access ends at once. The name stays
+  in the change log. The dashboard's shared passwords and a named token the person may have are not covered: change
+  those yourself.
 
 The last account that may manage people can be neither removed nor given a role without that permission.
 
@@ -71,7 +75,8 @@ A page opened without a session leads to `/login`, and after signing in the pers
 - **A temporary password** opens only the page to choose another, and signing out. Then the person goes on to where they
   were going. After its 7 days it opens nothing: an admin gives a new one.
 - **A new password** has 12 characters or more and is neither the username nor the temporary one. The page asks for the
-  current one too (a wrong one counts as a failure), and the person's other sessions end.
+  current one too (a wrong one counts as a failure), and the person's other sessions end. Their connected assistants
+  stay: someone who thinks an assistant isn't theirs disconnects it.
 - **Forgotten:** an admin resets it. The service sends no email.
 - **Many at once:** passwords are compared one at a time and 10 sign-ins wait for their turn; the next ones read "Too
   many people are signing in right now. Try again shortly." (503). The pages and the MCP tools don't wait with them.
@@ -91,7 +96,7 @@ The button is there when the instance has a Google client ([below](#google)).
 - Anyone else reads "This Google account has no access here. Ask an admin to add it."
 - It skips the choice of a password, even when the person has a temporary one.
 - **Taking access away is removing the person.** Changing their Google email stops the next sign-in with the former
-  account, not the sessions already open.
+  account, not the sessions already open or the assistants connected.
 - The page on Google's side can take 10 minutes, and its answer counts once, in the browser that asked. These
   sign-ins begin one at a time with 10 waiting (then 503), and at most 10,000 are kept: above that the oldest is
   dropped, and that person starts again.
@@ -102,6 +107,27 @@ The button is there when the instance has a Google client ([below](#google)).
 - It ends sooner on signing out, when the person is removed, when an admin resets their password, and, but for the one
   that asks, when they change it themselves.
 - A changed role counts at the next page.
+
+## Assistants
+
+How to connect one: [mcp.md](mcp.md#using-it-each-person-once). The steps behind it, and which assistants may ask:
+[mcp.md](mcp.md#signing-in).
+
+- **Your account** (`/account`) lists the assistants you connected, since when, and when each was last used (to the
+  hour). **Disconnect** ends one at once: its next call is refused.
+- Connecting the same assistant again makes another connection. The former one stays on the list until it is
+  disconnected or 30 days without use have passed.
+- **How long it lasts:** as long as it is used at least once in 30 days. Behind that, an access token works for an hour,
+  and the refresh token that gets the next one for 30 days; each use of it gives a new one.
+- **It ends sooner** on Disconnect, when the person is removed, when an admin resets their password, or when a code or a
+  refresh token is used twice: it may then be in two hands. A refresh token used again within 60 seconds only gives new
+  tokens, since the reply to the first use may have been lost.
+- So someone who steals a refresh token and uses it within that minute shares the connection, for as long as they keep
+  using it, and nothing shows it. Disconnect ends it for both, as do a password reset by an admin and removing the
+  person.
+- Signing out, the end of a session and a new password of one's own leave it as it is.
+- **What it may do** is what the role of the person allows at each call, not at the moment they allowed it.
+- The name is what the assistant calls itself, in plain letters: anything else in it is left out.
 
 ## Google
 
@@ -159,7 +185,7 @@ The admin then signs in at the service's address with that password and chooses 
 
 ## What is stored
 
-Four tables ([database.md](database.md#tables)):
+Eight tables ([database.md](database.md#tables)):
 
 - **`accounts`:** the username, the role, the password's hash, until when a temporary one works, the Google email,
   Google's id of the account, when it was made and last used.
@@ -168,6 +194,12 @@ Four tables ([database.md](database.md#tables)):
 - **`signin_failures`:** whose password was tried and when, at most 10 rows a person. A name that is nobody's leaves no
   row, since people type passwords there by mistake.
 - **`pending_signins`:** a sign-in that Google hasn't answered yet, for 10 minutes.
+- **`oauth_clients`:** an assistant's registration: its name, its return addresses and, when it has one, its secret as
+  it is: it opens nothing without a token. One without a connection goes after 30 days.
+- **`oauth_requests`:** a request that nobody has answered yet, for 10 minutes.
+- **`oauth_grants`:** a connection: whose, which assistant, since when, last used.
+- **`oauth_tokens`:** its codes and tokens until they expire, used refresh tokens included, to notice a second use. Only
+  their SHA-256.
 
 Old rows are deleted as new ones come. Google's own tokens are read once and never stored.
 
@@ -183,11 +215,16 @@ The web app writes one JSON line on stdout, with the time, the username, the rou
 
 - a page or form refused because the role doesn't allow it, or because the form comes from another site or an earlier
   session, is too long or can't be read (403, 413, 400);
+- an assistant that wasn't registered for its return address, with its name and that address, without its query (400);
+- a code or a refresh token used a second time, or of a connection that has ended, with the assistant's name (400);
+- an assistant's request that couldn't be answered, because too many waited or the database failed (503);
 - a sign-in that failed, with the reason (400, 403), or was put off because too many came at once (503). The username is
   in the reason only when it is somebody's: "wrong password for ada", else "no such username";
 - an error (500).
 
-It writes none for a sign-in, a page opened without a session, which leads to the login page, an address that doesn't
-exist (404), a wrong method (405), a sign-in cancelled at Google or a change that a rule forbids, which the page itself
-explains. A line never holds what a form held, a cookie, an email address or an error's own message, which could quote
-them: for an error, its type and the line of code.
+It writes none for a sign-in, an assistant allowed, refused or disconnected, a page opened without a session, which
+leads to the login page, an address that doesn't exist (404), a wrong method (405), a sign-in cancelled at Google or a
+change that a rule forbids, which the page itself explains. A line never holds what a form held, a cookie, a token, a
+code, an email address or an error's own message, which could quote them: for an error, its type and the line of code.
+
+The calls of the assistants have lines of their own: [mcp.md](mcp.md#running-the-service-admin), "Logs".

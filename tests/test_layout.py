@@ -31,7 +31,7 @@ ALLOWED = {
     "figures": {"llm", "storage", "common", "config"},     # llm: the kinds of an analysis's fields, its trigger
     "operations": {"figures", "llm", "storage", "common", "config"},
     "dashboard": {"figures", "operations", "llm", "storage", "common", "config"},   # llm: validate an edited analysis
-    "mcpserver": {"figures", "operations", "storage", "config"},
+    "mcpserver": {"figures", "operations", "accounts", "storage", "config"},
     "accounts": {"storage", "config"},
     "web": {"accounts", "storage", "config"},
 }

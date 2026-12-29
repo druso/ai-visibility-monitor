@@ -6,12 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 
 import pytest
+from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
 from starlette.testclient import TestClient
 
 import mcp_server
 from accounts import database, passwords, people, roles
 from conftest import DATABASES, accounts_database, signed_in
-from mcpserver import server
+from mcpserver import oauth, server
 from web import app as web, browser
 
 HOST = "geo.orchardhall.example"
@@ -19,7 +20,8 @@ ORIGIN = f"https://{HOST}"
 TOKENS = {"kiosk": "k" * 40}
 FORMS = {"/people": {"username": "cleo", "role": "reader", "password": "yes"},
          "/people/bea/change": {"role": "editor", "google_email": ""}, "/people/bea/reset": {},
-         "/people/bea/remove": {"confirm": "bea"}, "/logout": {}, "/account": {"current": "x", "new": "y"}}
+         "/people/bea/remove": {"confirm": "bea"}, "/logout": {}, "/account": {"current": "x", "new": "y"},
+         "/account/disconnect": {"connection": "1"}, "/connect": {"request": "x", "answer": "allow"}}
 SIGNING_IN = ("/login", "/login/google", "/login/google/callback")   # test_signin.py
 
 
@@ -64,15 +66,18 @@ def names(con):
 
 def test_every_route_declares_what_it_needs():
     """The route table of the whole service, whoever added the route."""
-    routes = server.http_app(TOKENS, [HOST], pages=web.endpoints(web.Site(ORIGIN))).routes
+    routes = server.http_app(oauth.SignIn(TOKENS, ORIGIN), [HOST], pages=web.endpoints(web.Site(ORIGIN))).routes
     declared = (*roles.PERMISSIONS, web.SIGNED_IN, web.PUBLIC)
     undeclared = [r.path for r in routes if getattr(r.endpoint, "needs", None) not in declared]
-    assert undeclared == ["/mcp", "/health"]   # the first has the token's gate, the second says "ok" to anyone
+    # Where an assistant signs in, for anyone (test_assistants.py); /mcp, for whoever has a token; "ok", for anyone.
+    assert undeclared == ["/.well-known/oauth-authorization-server", "/authorize", "/token", "/register", "/revoke",
+                          "/mcp", "/.well-known/oauth-protected-resource/mcp", "/health"]
     gate, = (r for r in routes if r.path == "/mcp")
-    assert isinstance(gate.app, server.TokenGate)
+    assert isinstance(gate.app, RequireAuthMiddleware) and gate.app.required_scopes == ["geo"]
     assert {r.path for r in routes if getattr(r.endpoint, "needs", None) == web.PUBLIC} == {
         "/static/style.css", "/login", "/login/google", "/login/google/callback"}
-    assert {r.path for r in routes if getattr(r.endpoint, "needs", None) == web.SIGNED_IN} == {"/account", "/logout"}
+    assert {r.path for r in routes if getattr(r.endpoint, "needs", None) == web.SIGNED_IN} == {
+        "/account", "/account/disconnect", "/logout"}
     assert {p.path for p in web.ROUTES if p.with_temporary} == {"/account", "/logout"}
     with pytest.raises(ValueError, match="no permission"):
         web.Page("/x", None, "everyone")
@@ -158,11 +163,14 @@ def test_mcp_keeps_its_gate_next_to_the_pages(client):
 
 
 def test_without_accounts_there_is_no_page(monkeypatch):
-    app = TestClient(server.http_app(TOKENS, [HOST]), base_url=ORIGIN)
+    app = TestClient(server.http_app(oauth.NamedTokens(TOKENS), [HOST]), base_url=ORIGIN)
     assert app.get("/health").text == "ok"
-    for path in ("/", "/people", "/static/style.css", "/mcp", "/anything"):
-        reply = app.get(path)
-        assert (reply.status_code, reply.text) == (401, "unauthorized")
+    for path in ("/", "/people", "/static/style.css", "/authorize", "/token", "/register", "/connect",
+                 "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp"):
+        assert app.get(path).status_code == 404, path
+    refused = app.get("/mcp")
+    assert (refused.status_code, refused.json()["error"]) == (401, "invalid_token")
+    assert "resource_metadata" not in refused.headers["www-authenticate"]
 
 
 # ---- Headers -------------------------------------------------------------------------------------------------------
