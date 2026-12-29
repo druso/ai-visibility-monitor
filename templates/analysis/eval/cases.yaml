@@ -1,4 +1,4 @@
-# Eval cases of this analysis: one entry per case, its text in cases/<id>.md. The two below are examples, on a made-up
+# Test cases of this analysis: one entry per case, its text in cases/<id>.md. The two below are examples, on a made-up
 # estate: replace them with yours. README.md in this folder: the principles and the problems the cases test.
 #
 # id:       the case's name and its text's file name. `--cases p1-` runs those whose id starts so.

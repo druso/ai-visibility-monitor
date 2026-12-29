@@ -1436,7 +1436,7 @@ def test_a_click_tries_again_the_lines_that_were_shown_or_none(con, azure, monke
     rows = retries.failed(con)
     with pytest.raises(ct.ConfigError, match="has changed"):           # a chosen line that is no longer there
         con.execute("UPDATE jobs SET status = 'done' WHERE id = ?", (ids[0],))
-        retries.again_as_shown(con, ED, rows[:1])
+        retries.again_as_shown(con, ED, [r for r in rows if r["id"] == ids[0]])
     fail(ids[2])
     assert retries.again_as_shown(con, ED, [r for r in rows if r["id"] == ids[1]]) == {"analysis": 1}   # others may change
     press(at.run(), "Try all 1 again")

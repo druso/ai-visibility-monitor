@@ -1,12 +1,12 @@
 """LLM analyses through Azure OpenAI, as job-queue tasks `analyse_answer` and `analyse_page` (tasks/analyse.py).
-Each analysis is a folder of analyses/ (analysis.yaml, prompt.md, schema.json; templates/analysis/README.md), runs on
-the answers and cited pages its trigger selects, for the prompts that have it switched on, and stores its replies in
+Each analysis (analysis.yaml, prompt.md, schema.json; templates/analysis/README.md) is in the database, runs on the
+answers and cited pages its trigger selects, for the prompts that have it switched on, and stores its replies in
 outputs / analysis_fields. docs/llm_analysis.md.
 
 tick.py works these tasks every 15 minutes: batch analyses as Azure batches (up to 24 h, each tick carries on from the
 last), sync-only analyses (`models` with only `sync`) through a pool of parallel calls. By hand:
 
-    python src/llm_analysis.py                    # load definitions, queue new items, poll batches, submit queued
+    python src/llm_analysis.py                    # queue new items, poll batches, submit queued
                                                   # jobs, run the sync analyses' jobs
     python src/llm_analysis.py --sync --limit 5   # run 5 jobs now through the sync models (tests)
     python src/llm_analysis.py --sync --workers 1 # ... one request at a time (default: config.LLM_SYNC)
@@ -21,10 +21,10 @@ last), sync-only analyses (`models` with only `sync`) through a pool of parallel
     python src/llm_analysis.py --analysis my_analysis --pin 3087 --version 1a2b3c4d5e   # this version's output counts
     python src/llm_analysis.py --analysis my_analysis --unpin p1120   # ... again that of the version made current last
 
-    python src/llm_analysis.py --eval my_analysis               # the eval cases (config/analyses/my_analysis/eval/), 3 runs
+    python src/llm_analysis.py --eval my_analysis               # its test cases on its current version, 3 runs
     python src/llm_analysis.py --eval my_analysis --variant config/analyses/my_analysis --variant <draft folder> \
                                [--runs 3] [--cases p2-,p7-] [--model gpt-4.1-mini-global-standard]
-                                                  # variants side by side; no database; report in data/eval/
+                                                  # variants side by side; report in data/eval/
     python src/llm_analysis.py --eval my_analysis --publish data/eval/my_analysis/<time>
                                                   # that run's pass rates become the dashboard's (logged)
     python src/llm_analysis.py --eval my_analysis --publish data/eval/my_analysis/<time> --analysis my_analysis_v2
@@ -142,11 +142,15 @@ def run_eval(args):
     cl = azure_openai.client()
     if cl is None:
         sys.exit(1)
+    con = db.connect()
+    db.seed(con)
     only = [c.strip() for c in args.cases.split(",")] if args.cases else None
     try:
-        md, out = evaluate.run(cl, args.eval, args.variant, runs=args.runs, only=only, model=args.model)
+        md, out = evaluate.run(cl, con, args.eval, args.variant, runs=args.runs, only=only, model=args.model)
     except (ValueError, definitions.DefinitionError) as e:
         sys.exit(f"Eval: {e}")
+    finally:
+        con.close()
     print(md)
     print(f"Results and report: {out}")
 
@@ -169,9 +173,9 @@ def main():
     ap.add_argument("--unpin", metavar="ITEM", help="let the version made current last count again for this item")
     ap.add_argument("--version", help="the version for --pin (--list shows them)")
     ap.add_argument("--prompts", help="`all` or prompt numbers and ranges, e.g. 1-25,48")
-    ap.add_argument("--eval", metavar="ANALYSIS", help="run the analysis's eval cases (no database)")
+    ap.add_argument("--eval", metavar="ANALYSIS", help="run the analysis's test cases, which the database has")
     ap.add_argument("--variant", action="append", help="eval: a prompt folder to score (repeat to compare; "
-                                                       "default: the analysis's own folder)")
+                                                       "default: the current version)")
     ap.add_argument("--runs", type=int, default=3, help="eval: runs per case (default 3)")
     ap.add_argument("--cases", help="eval: only the cases whose id starts with one of these, e.g. p2-,p7-")
     ap.add_argument("--model", help="eval: send every attempt to this deployment instead of the analysis's models")
@@ -187,12 +191,7 @@ def main():
         sys.exit("--pin and --version go together.")
 
     con = db.connect()
-    try:
-        loaded = analyse.sync_definitions(con)
-    except definitions.DefinitionError as e:
-        sys.exit(f"Bad analysis: {e}")
-    if new := [n for n, s in loaded.items() if s == "new"]:
-        print(f"New analysis versions loaded: {', '.join(new)}.")
+    db.seed(con)
     if args.status:
         return print_status(con)
     if args.list:

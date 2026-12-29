@@ -7,6 +7,7 @@ from dataclasses import replace
 import builders
 import pandas as pd
 import pytest
+import worlds
 import streamlit as st
 from conftest import DATABASES, database
 from test_mcp import call, error
@@ -19,7 +20,6 @@ from figures import sources as qs
 from operations import quality
 from operations import status as ops
 from storage import config_tables, db, false_matches
-from tasks import analyse
 
 HALL, RIVER, GATE = "Orchard Hall", "River Cabins", "The Gatehouse"   # ours; The Gatehouse has no official site
 SISTER = "our_other_brands"
@@ -52,7 +52,6 @@ ALIASES = {"guide2": ("guide.example/x2", "guide"), "walks-old": ("walks-old.exa
 def build(path):
     c = db.connect(path)
     db.seed(c)
-    analyse.sync_definitions(c)
     c.executemany("INSERT INTO domain_labels (domain, type, brand_id) VALUES (?, ?, (SELECT id FROM brands "
                   "WHERE name = ?))",
                   [("rivercabins.example", "official", RIVER), ("cabin-resale.example", "reseller", RIVER)])
@@ -386,15 +385,15 @@ def test_the_mcp_details_follow_the_perspective(path, stay, monkeypatch, tmp_pat
     assert call(path, "get_overview")["project"]["ours"][0] == HALL
     non_branded = sum(r["branded"] == 0 for r in call(path, "list_prompts", perspective=HALL)["rows"])
     assert call(path, "get_overview")["project"]["non_branded"] < non_branded
-    monkeypatch.setattr(tools.config, "PERSPECTIVE", HALL)
+    worlds.opens_on(monkeypatch, HALL)
     assert read() == hall and read(perspective=basis.US) == one
     after = call(path, "get_overview")["project"]
     assert (after["ours"], after["non_branded"]) == ([HALL], non_branded)
     for tool, args in (("get_page", page), ("get_answer", {"answer_id": 1}), ("list_prompts", {})):
         assert "one of our brands" in error(path, tool, perspective="Rosewood Gardens", **args)
-        monkeypatch.setattr(tools.config, "PERSPECTIVE", "Nobody")
-        assert "settings.yaml" in error(path, tool, **args)
-        monkeypatch.setattr(tools.config, "PERSPECTIVE", HALL)
+        worlds.opens_on(monkeypatch, "Nobody")
+        assert "default perspective" in error(path, tool, **args)
+        worlds.opens_on(monkeypatch, HALL)
 
 
 def render(path, tmp_path, monkeypatch, brand, code):
@@ -437,9 +436,12 @@ prompts.show_answer(f, common.q(answers.answer, f, 1), 'x')
     assert ("our other brands" in said) == (brand is not None)
 
 
-def test_the_group_of_our_other_brands_has_its_own_colour():
+def test_the_group_of_our_other_brands_has_its_own_colour(con, monkeypatch):
     from dashboard.views import common as c
-    assert c.GROUP_COLORS[SISTER] not in (*c.PALETTE, c.OTHER) and c.GROUP_COLORS["competitor"] == c.PALETTE[1]
+    monkeypatch.setattr(c, "q", lambda fn, *a: fn(con, *a))
+    colours = c.group_colors()
+    assert colours[SISTER] not in (*c.PALETTE, c.OTHER) and colours["competitor"] == c.PALETTE[1]
+    assert list(colours)[3:] == [g for g in config_tables.site_types(con).groups() if g != "other"][:len(c.PALETTE) - 2]
 
 
 def test_only_we_take_our_colour(con):
@@ -448,7 +450,7 @@ def test_only_we_take_our_colour(con):
     def colours(brand):
         slots = c._brand_slots(con, by(con, brand))
         return [slots[b] for b in (HALL, RIVER, "Rosewood Gardens")]
-    ours, sister, first = c.PALETTE[0], c.GROUP_COLORS[SISTER], c.PALETTE[1]
+    ours, sister, first = c.PALETTE[0], c.SISTER, c.PALETTE[1]
     assert colours(None) == [ours, ours, first]
     assert colours(HALL) == [ours, sister, first] and colours(RIVER) == [sister, ours, first]
 

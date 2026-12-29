@@ -9,7 +9,6 @@ import pytest
 
 import config
 from storage import config_tables, db
-from tasks import analyse
 
 
 @dataclass(frozen=True)
@@ -48,20 +47,17 @@ BICYCLES = World(
 WORLDS = [pytest.param(HALL, id="hall"), pytest.param(BICYCLES, id="bicycles")]
 
 
-def declare(monkeypatch, settings_file):
-    """The site types and words of this settings.yaml, for as long as the patch."""
-    target = {**{n: getattr(config, n) for n in config.OVERRIDABLE}, "DOMAIN_TYPES": config.ROLE_TYPES,
-              "PAGE_WORDS": {k: [] for k in config.PAGE_WORDS}}
-    assert not config.apply_settings(settings_file, target)
-    for name in ("DOMAIN_TYPES", "PAGE_WORDS"):
-        monkeypatch.setattr(config, name, target[name])
-
-
 def configure(monkeypatch, folder):
     """The configuration folder every reader uses, for as long as the patch."""
-    declare(monkeypatch, folder / "settings.yaml")
-    for name in ("BRANDS_FILE", "PROMPTS_FILE", "DOMAIN_TYPES_FILE", "ANALYSES_DIR"):
+    for name in ("BRANDS_FILE", "PROMPTS_FILE", "DOMAIN_TYPES_FILE", "TRACKING_FILE", "ANALYSES_DIR"):
         monkeypatch.setattr(config, name, folder / getattr(config, name).name)
+
+
+def opens_on(monkeypatch, name):
+    """The default perspective is this, for as long as the patch, in a database that other tests read too."""
+    stored = config_tables.setting
+    monkeypatch.setattr(config_tables, "setting", lambda con, key, default=None:
+                        name if key == "perspective" else stored(con, key, default))
 
 
 @contextmanager
@@ -87,7 +83,6 @@ def living_in(world):
 def build(c, w):
     """The database above in the empty, connected `c`, of a world living_in() is on."""
     db.seed(c)
-    analyse.sync_definitions(c, w.folder / "analyses")
     assert not config_tables.prompts_naming(c) & {r[0] for r in c.execute("SELECT id FROM prompts WHERE number <= 3")}
     run = builders.collection(c)
     gone, about, visit = f"{w.our_site}/gone", f"{w.our_site}/about", f"{w.rival_site}/visit"

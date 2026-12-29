@@ -8,7 +8,6 @@ import shutil
 import sys
 import time
 import zipfile
-from contextlib import contextmanager
 
 import builders
 import pytest
@@ -72,7 +71,7 @@ def test_a_paused_tick_records_its_heartbeat_and_does_nothing(con, monkeypatch, 
     monkeypatch.setattr(sys, "argv", ["tick.py"])
     monkeypatch.setenv("oxylab_key", "x")
     monkeypatch.setattr(tick, "tick", lambda *a: pytest.fail("a paused tick must not run"))
-    tick.main()   # a fresh database: the code version was never recorded, so it loads the definitions
+    tick.main()   # a fresh database: the code version was never recorded, so it has past data to look at
     assert "Paused" in capsys.readouterr().out
     beat = config_tables.heartbeat(con)
     assert beat["database"] == db.location() and beat["keys"]["oxylabs"] and beat["enabled"] is False
@@ -82,69 +81,38 @@ def test_a_paused_tick_records_its_heartbeat_and_does_nothing(con, monkeypatch, 
     assert [r["source"] for r in rows(con)] == ["tick"]   # nothing else logged while paused
 
 
-def test_a_paused_tick_loads_the_definitions_and_queues_nothing(con, monkeypatch, capsys, tmp_path):
+def test_a_paused_tick_reads_in_a_new_analysis_and_not_a_changed_one(con, monkeypatch, tmp_path):
+    root = shutil.copytree(config.ANALYSES_DIR, tmp_path / "analyses")
+    monkeypatch.setattr(config, "ANALYSES_DIR", root)
+    monkeypatch.setattr(sys, "argv", ["tick.py"])
     builders.answer(con, builders.collection(con), text="The Orchard Hall is lovely.")
     con.commit()
-    monkeypatch.setattr(sys, "argv", ["tick.py"])
-    current = lambda: con.execute("SELECT name, version FROM current_analyses ORDER BY name DESC").fetchall()   # noqa: E731
+    current = lambda: dict(con.execute("SELECT name, version FROM current_analyses").fetchall())   # noqa: E731
     tick.main()
-    first = [tuple(r) for r in current()]
-    assert [n for n, _ in first] == ["orchard_hall"] and "Analyses in use" not in capsys.readouterr().out
-    # a newer version made in the app: the folder holds an earlier one; and an analysis without a folder
-    for name in ("orchard_hall", "gone"):
-        builders.analysis(con, name, version="v9")
-    con.commit()
+    before = current()
+    assert list(before) == ["orchard_hall"]
+    prompt = root / "orchard_hall" / "prompt.md"
+    prompt.write_text(prompt.read_text(encoding="utf-8") + "\nBe brief.", encoding="utf-8")
+    shutil.copytree(root / "orchard_hall", root / "another")
     tick.main()
-    assert ("Analyses in use that differ from the configuration folder: orchard_hall (its folder holds an earlier "
-            "version), gone (no folder).") in capsys.readouterr().out
-    assert {tuple(r) for r in current()} == {("orchard_hall", "v9"), ("gone", "v9")}
+    after = current()
+    assert set(after) == {"orchard_hall", "another"} and after["orchard_hall"] == before["orchard_hall"]
     assert con.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
-
-
-def test_the_paused_load_holds_the_tick_lock(con, monkeypatch):
-    """A second process loading at the same moment would race it."""
-    held = []
-
-    @contextmanager
-    def lock():
-        held.append(True)
-        yield True
-        held.pop()
-    loads = []
-    monkeypatch.setattr(tick, "tick_lock", lock)
-    monkeypatch.setattr(tick.analyse, "load_definitions", lambda c: loads.append(bool(held)))
-    monkeypatch.setattr(sys, "argv", ["tick.py"])
-    tick.main()
-    tick.main()          # the second has no past data to bring up to date
-    assert loads == [True, True]
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-def test_a_views_file_the_database_refuses_does_not_end_the_tick(con, monkeypatch, capsys, tmp_path, enabled):
-    root = shutil.copytree(config.ANALYSES_DIR, tmp_path / "analyses")
-    (root / "orchard_hall" / "views.sql").write_text("CREATE VIEW broken AS SELECT FROM;", encoding="utf-8")
-    monkeypatch.setattr(tick.analyse.sync_definitions, "__defaults__", (root,))
-    if enabled:
-        config_tables.set_scheduler(con, "Tester", True)
-    for k in SECRETS:                                              # no key: nothing to collect with
-        monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr(sys, "argv", ["tick.py"])
-    tick.main()
-    out = capsys.readouterr().out
-    assert "Bad analysis, definitions not loaded (the previous ones stay in use): OperationalError" in out
-    assert con.execute("SELECT status FROM logs ORDER BY id DESC").fetchone()[0] == "ok"   # past data, or the tick
 
 
 def test_the_definitions_load_before_stored_replies_are_read(con, monkeypatch):
     """A reply kept from a tick that was killed is marked for the versions of this deploy."""
     for k in SECRETS:                                              # no key: nothing to collect with
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(sys, "argv", ["tick.py"])
+    config_tables.set_scheduler(con, "Tester", True)
     con.execute("DELETE FROM analyses")
+    con.commit()
     raw = {"results": [{"json": {"markdown_text": "Orchard Hall is lovely.", "response_text": "Orchard Hall is lovely.",
                                  "citations": []}}]}
     builders.received(con, builders.collection(con), raw, engine="gemini")
     con.commit()
-    tick.tick(con, False)
+    tick.main()
     assert con.execute("SELECT COUNT(*) FROM marks JOIN current_analyses v ON v.name = marks.analysis "
                        "AND v.version = marks.wanted_version").fetchone()[0]
 
@@ -191,6 +159,8 @@ def test_a_started_tick_runs_and_logs(con, monkeypatch):
 
 def test_checks_gate_the_start(con, monkeypatch):
     names = lambda cs: {c["check"]: c["ok"] for c in cs}   # noqa: E731
+    con.execute("DELETE FROM analyses")
+    con.commit()
     first = names(ops.checks(con))
     assert first["Dashboard reaches the database"] and not first["The database is Postgres"]
     assert not first["Tick service is running (heartbeat in the last 2 hours)"]
@@ -243,6 +213,8 @@ def test_the_keys_the_start_requires(con, monkeypatch, keys, analysis_on, missin
 def test_analyses_are_optional_for_the_start(con):
     """Seeded with brands, prompts and labels is enough; the LLM analyses check only warns (docs/deployment.md)."""
     by_name = lambda: {c["check"]: c for c in ops.checks(con)}   # noqa: E731
+    con.execute("DELETE FROM analyses")
+    con.commit()
     checks = by_name()
     assert checks["Configuration seeded"]["ok"] and checks["Configuration seeded"]["required"]
     llm = checks["LLM analyses"]

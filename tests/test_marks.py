@@ -258,6 +258,7 @@ def test_the_trigger_is_that_of_the_version_wanted(con, item_type):
 @ITEMS
 def test_a_renamed_brand_still_triggers_the_versions_that_name_it_as_before(con, item_type):
     item = record(con, item_type)
+    con.execute("DELETE FROM analyses WHERE name = 'orchard_hall'")
     new_version(con, "v2", {"trigger": "always"})   # a brand the current version names can't be renamed
     ct.save_analysis(con, ED, "plain", "v2", {**PLAIN, "applies_to": ["page"], "trigger": "always", "message": {}}, "", {})
     hall = next(b for b in ct.brands(con) if b["name"] == HALL)

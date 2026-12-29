@@ -1,25 +1,62 @@
 # Configuration
 
-What an instance tracks and how is kept in one **configuration folder**, apart from the code: the code is the same
-for every instance, the folder is the instance's own. The folder is `GEO_CONFIG_DIR` (an environment variable;
-default `config/` next to `src/`; in the Docker image `/app/config`).
+What an instance tracks and how is kept apart from the code, which is the same for every instance: **what it tracks in
+its database**, how it is deployed in one file, `settings.yaml`, and its keys in environment variables
+([Secrets](#secrets)). Files bring the tracked configuration into the database and take it out again; they live, with
+`settings.yaml`, in the **configuration folder**: `GEO_CONFIG_DIR` (an environment variable; default `config/` next to
+`src/`; in the Docker image `/app/config`).
 
-## The folder
+## Files and database
 
-| Path | What it holds | Without it |
-|---|---|---|
-| `brands.json` | seed of the `brands` table: `{name: {kind, patterns}}` ([database.md](database.md#tables)) | no brands until added in Configuration |
-| `prompts.csv` | seed of the `prompts` table and the analyses switched on per prompt; one row per prompt, no number or text twice | no prompts until added in Configuration |
-| `domain_types.csv` | seed of `domain_labels`: a domain's type and owner brand | domains are typed by the built-in rules only |
-| `analyses/<name>/` | the LLM analyses, one folder each ([llm_analysis.md](llm_analysis.md)); a new one starts from [`templates/analysis/`](../templates/analysis/README.md) | no LLM analysis |
-| `settings.yaml` | overrides of the settings in `src/config.py`, and the instance's [site types](#site-types) and [page-type words](#page-type-words) (below) | the code's defaults |
+| What | Its file in the folder | Edited in Configuration › | Without any |
+|---|---|---|---|
+| brands: name, kind, patterns, note | `brands.json`: `{name: {kind, patterns, note}}` ([database.md](database.md#tables)) | Brands | nothing is found in the answers |
+| prompts, and the analyses switched on for each | `prompts.csv`, one row per prompt, no number or text twice | Prompts, Analyses | nothing to collect |
+| domain labels: a site's type and brand | `domain_types.csv` | Domain labels | sites are typed by the built-in rules only |
+| LLM analyses ([llm_analysis.md](llm_analysis.md)): definition, prompt, schema, report settings, explanations | `analyses/<name>/`; a new one starts from [`templates/analysis/`](../templates/analysis/README.md) | Analyses (not the explanations) | no LLM analysis |
+| their test cases | `analyses/<name>/eval/` | files only | nothing to evaluate with |
+| [schedule](#schedule), [default perspective](#default-perspective), main analysis, [site types](#site-types), [page-type words](#page-type-words), the action rules' settings, notes on charts | [`tracking.yaml`](#trackingyaml) | Schedule, Brands, Analyses, Site types, Actions, Annotations | the code's defaults |
+| the pipeline's on/off switch, the published evaluations | none: database only | (Pipeline page; `llm_analysis.py --publish`) | paused; "not yet evaluated" |
+| how the instance is deployed: models, prices, limits, the scraper | [`settings.yaml`](#settingsyaml), read at every start | files only | the code's defaults |
 
-The seed files fill **empty** tables only, at the first start: after that the database is the source of truth, edited
-in the dashboard's Configuration page, and the files are its download format (Configuration › Downloads). A changed
-`domain_types.csv` can be [applied to a running database](#applying-the-labels-file). Analysis
-folders are loaded at every start: a changed folder becomes a new version of its analysis.
+- **The database holds the configuration.** Every reader uses it, and every change is in its change log, whether made in
+  the app or by an import.
+- **A file is read once.** At a start, what the database doesn't have yet is taken from its file: an empty table, a
+  setting that isn't stored, an analysis it doesn't know. From then on a changed file does nothing until it is
+  [imported](#importing-and-exporting). `settings.yaml` alone is read at every start.
+- **Every file is optional:** an instance can start from an empty folder and be set up entirely in the dashboard.
 
-Every file is optional: an instance can start from an empty folder and be set up entirely in the dashboard.
+### Importing and exporting
+
+```bash
+python src/configuration.py compare                                  # where the files and the database differ
+python src/configuration.py import --editor "Data team"              # add what the database lacks
+python src/configuration.py import --editor "Data team" --changed    # and take the files' version where they differ
+python src/configuration.py export --to <folder>                     # the database's configuration as files
+```
+
+```
+  new      prompt Which gardens are open in winter?: number 21, group_code A, group_name Gardens, weight 1.0, active 1
+  differs  brand Orchard Hall: kind: own_property → own
+  only in the database: domain label old-orchard.example
+1 new, 1 differ, 1 only in the database (SQLite data/geo.db). Nothing written.
+```
+
+Each takes the kinds to work on (`brands`, `prompts`, `labels`, `analyses`, `tracking`; all by default), and `compare`
+and `import` another folder with `--from`. They work on the database the environment names (`DATABASE_URL`, else the
+local one) and say which.
+
+- **An import** checks every file first, then writes all or nothing, through the same rules and change log as the
+  Configuration page, and ends by saying what it leads to: which figures change at once, how many past answers were read
+  otherwise, which analysis has a new version. It re-reads and re-analyses nothing.
+- **`--changed` overwrites what was edited in the app** since the files were written: read `compare` first.
+- **What only the database has stays,** so a row taken out of a file isn't deleted: do that in the app. A renamed brand
+  in a file is a new brand: rename in the app, then export.
+- **An export** gives the files an import reads, and brought in again it changes nothing. Comments, and files the core
+  doesn't read (an `eval/README.md`), aren't in it.
+- **In the app,** Configuration › Files downloads the same files and lists where the folder and the database differ.
+- **To keep the files as a record** in the instance's repository, export after a change in the app and commit. Nothing
+  depends on it.
 
 ### Checking the folder
 
@@ -40,26 +77,25 @@ warning: analyses/orchard_hall/report.yaml: unknown section 'future', ignored
 The exit code is 0 when it is valid (warnings allowed; an empty folder is valid), 1 with a problem, 2 when it could not
 run. An instance's `Dockerfile` runs it, so a bad folder is never deployed ([deployment.md](deployment.md#the-image)).
 
-- **What it checks:** the brands and their patterns; every row of the two CSV files; every setting, nested names and
-  kinds of value included; each analysis's definition, that its `report.yaml` names fields and values of its schema, and
-  that its eval cases load, fit the schema and build a request.
+- **What it checks:** the brands and their patterns; every row of the two CSV files; `tracking.yaml`; every setting,
+  nested names and kinds of value included; each analysis's definition, that its `report.yaml` names fields and
+  values of its schema, and that its test cases load, fit the schema and build a request.
 - **Warnings** are what the core ignores: a file or a report section it doesn't know (maybe misspelt), an eval
   expectation for a value the schema lacks. Without a `brands.json` (an instance set up in the app) one says that the
   brands other files name aren't checked.
-- **Its limits:** of an analysis's definition it shows the first problem only; the SQL of a `views.sql` isn't run (the
-  tick names one that the database refuses, and keeps the versions in use); what depends on a file that can't be read
-  isn't checked; and it reads the folder, not what was edited in the app since.
+- **Its limits:** of an analysis's definition it shows the first problem only; what depends on a file that can't be read
+  isn't checked; and it reads the folder, not the database
+  ([comparing the two](#importing-and-exporting)).
 
 ### A folder with a problem
 
-The seed applies the same rules, and checks every file it needs before it writes anything:
+A start applies the same rules, and checks every file it needs before it writes anything:
 
 | Database | Bad file | What happens |
 |---|---|---|
-| Fresh (no brands and no prompts) | a seed file, `report.yaml`, `explain.yaml` | nothing is written: the tick lists every problem and exits with 1, the dashboard shows them |
-| In use | one whose table has rows, or whose setting is stored | it isn't read |
-| In use | one whose table is empty, or whose setting isn't stored | it isn't loaded, a printed line names it, and the service goes on |
-| Any | an analysis's definition or its `views.sql` | the tick names it and keeps the version in use |
+| Fresh (no brands and no prompts) | any that it reads | nothing is written: the tick lists every problem and exits with 1, the dashboard shows them |
+| In use | one whose content the database has | it isn't read |
+| In use | one whose content the database lacks | it isn't loaded, a printed line names it, and the service goes on |
 | Any | `settings.yaml` | every service stops at its start, listing every problem: running without it could ignore a spending limit or robots.txt |
 
 **Who "we" are comes from the configuration only.** Our brands are those of kind `own` or `own_property`; our sites
@@ -70,57 +106,32 @@ and the sites of our other brands are shown as "our other brands": label each of
 to. The code names no brand, site or place of any instance; an instance
 can check that against its own names (testing.md, [Test data](testing.md#test-data)).
 
-**The default perspective.** The dashboard and the MCP server read "us" as our brands as one, unless `settings.yaml`
-sets `perspective` to one of our brands (kind `own` or `own_property`): then they open on that brand's perspective
-([overview.md](overview.md), "perspective"). Readers can still switch, to our brands as one too (in the MCP server,
-`perspective: "Our brands"`). Set it when one of your tracked brands must not count as "us" by default, e.g. a sister
-brand tracked to be told apart. The name is checked when figures are read: a name that is no brand, or a competitor,
-shows its error on the dashboard's data pages and as the MCP tools' error, rather than figures under an unintended
-"us". A rename in Configuration is followed; deleting the
-brand, or making it a competitor, is refused while `settings.yaml` names it. **After a rename,** commit together the new
-name in `settings.yaml` and the `brands.json` and `domain_types.csv` downloaded from Configuration › Downloads (and the
-analyses whose trigger names the brand): the files must agree, or [the check](#checking-the-folder) fails the build.
+## tracking.yaml
 
-## `settings.yaml`
-
-Each top-level key names a setting of `src/config.py` in lower case and overrides it:
-
-- a mapping merges key by key (a nested mapping too), so only what differs needs writing;
-- anything else (a list, a number, a text) replaces the default;
-- an unknown name, at any depth, or a value of another kind than the setting takes stops the start, and
-  [the check](#checking-the-folder), with a line for each. In `llm_models`, `llm_prices`, `llm_batch.enqueued_tokens`,
-  `llm_sync.workers`, `scraper.domain_routes`, `scraper.refetch_domains` and `domain_types` the names are yours.
-
-The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`, `perspective`,
-`provider_prices`, `schedule`, `tick`, `tasks`, `scraper`, `redirects`, `llm_models`, `llm_batch`, `llm_sync`, `llm_prices`,
-`llm_monthly_limit_usd` ([Spending](deployment.md#spending)), `domain_types`, `page_words`. What each
-means is in the comments of `src/config.py`.
-
-- **`locations`** takes one country, as a list: `[GB]`. The engines answer as users there. More than one is refused: no
-  figure tells countries apart, so they would be added up. Changing it later mixes both countries in one trend.
-- **`schedule`** is when collections open ([Schedule](#schedule)).
-- **`tasks.<task>.backoff_s`**: the seconds a job waits after its first failed try, doubled after each further one (1800
-  for the LLM tasks: [llm_analysis.md](llm_analysis.md#on-the-queue)); **`max_attempts`**: its tries, the first included.
+What we track and how it is read, beside the brands, prompts, labels and analyses. Every section is optional:
 
 ```yaml
-locations: [GB]                   # the engines answer as users in the United Kingdom
-llm_monthly_limit_usd: 10         # what the LLM analyses may spend on Azure a month (default: no limit)
-perspective: My Brand             # the dashboard and the MCP server open on this brand of ours (default: all ours as one)
-
-tasks:
-  analyse_answer:
-    batch_models: [gpt-4.1-mini-batch-eu]    # your Azure deployment names; each must start with
-    sync_models: [gpt-4.1-mini-eu]           # a key of llm_models (gpt-5, gpt-6, gpt-4.1), or add one there
-  analyse_page:
-    batch_models: [gpt-4.1-mini-batch-eu]
-    sync_models: [gpt-4.1-mini-eu]
-
-scraper:
-  since: "2026-01-15"             # only pages cited by answers of collections on or after this date
-  domain_routes:                  # sites known to refuse a direct request: the route to start with
-    hard-to-read.example: oxylabs_js    # direct, oxylabs or oxylabs_js (with JavaScript); direct without Oxylabs
-  refetch_days: 30                # fetch a page that is cited again after 30 days (default: never)
+schedule: {every: 7 days, start: "2027-01-04T17:45:00+00:00"}
+perspective: My Brand                 # default: our brands as one
+main_analysis: my_analysis            # default: the first analysis that has a report.yaml
+domain_types:                         # default: the roles' own types only
+  magazine: {group: press}
+page_words:
+  product_paths: [bikes]
+actions: {min_answers: 20}            # what differs from config_tables.ACTION_DEFAULTS
+annotations:                          # notes on the trend charts
+- {date: 2027-02-01, text: New website}
+- {date: 2027-02-10, engine: gemini, text: A new model}
 ```
+
+### Default perspective
+
+The dashboard and the MCP server read "us" as our brands as one, unless `perspective` (in the app: Configuration ›
+Brands) names one of our brands (kind `own` or `own_property`): then they open on that brand's perspective
+([overview.md](overview.md), "perspective"). Readers can still switch, to our brands as one too (in the MCP server,
+`perspective: "Our brands"`). Set it when one of your tracked brands must not count as "us" by default, e.g. a sister
+brand tracked to be told apart. A rename is followed; deleting the brand, or making it a competitor, is refused until
+another default is chosen.
 
 ### Schedule
 
@@ -137,9 +148,8 @@ schedule:
   (and, for whole weeks, the weekday) of the collections of a provider that has none scheduled yet.
 - **A `start` at or before a provider's last scheduled collection changes nothing** for that provider: it goes on
   counting from that collection. To move the hour or the weekday, give a `start` later than it.
-- **The app wins.** Configuration › Schedule sets both, and what is saved there (the stored start included) is used
-  instead of this file: afterwards change it there. Before saving, the page says when the next collection would open.
-  What was stored meanwhile by a tick or another editor isn't overwritten: the page shows it and asks to look again.
+- **In the app,** Configuration › Schedule says, before saving, when the next collection would open. What was stored
+  meanwhile by a tick or another editor isn't overwritten: the page shows it and asks to look again.
 - **Changing `every`** counts on from each provider's last scheduled collection; **changing `start`** moves the
   rhythm only as above, and a collection by hand never does. The exact rule: [deployment.md](deployment.md#the-tick).
 - **What it costs:** every collection asks every active prompt on every engine, and its answers go through the LLM
@@ -175,27 +185,15 @@ domain_types:                                    # a maker of bicycles
   the order they are declared, the first six with a colour of their own on the Sources chart. `ours`, `competitor`,
   `third_party`, `our_other_brands` (shown as `our other brands`, which can't be one either) and `untracked brand site`
   can't be groups: the figures use them for sites shown by owner.
-- **A type that isn't declared** is refused in `domain_types.csv` and in Configuration › Domain labels. One that the
-  database already has is kept: its sites are third parties in the group `other`, without a role, and every start, the
+- **A type that isn't declared** is refused in `domain_types.csv` and in Configuration › Domain labels. A label that
+  has one all the same is kept: its sites are third parties in the group `other`, without a role, and every start, the
   tick's summary and Configuration › Domain labels name it with its number of labels.
-- **A changed declaration** applies at the next start of each service: a type's group to every figure, its role to new
-  answers. `python src/redo.py light` applies it to the past ones ([database.md](database.md#light-analysis)).
-
-**To rename or replace a type,** change it in `settings.yaml` and in `domain_types.csv`, deploy, then apply the file:
-
-#### Applying the labels file
-
-`src/labels.py` brings a database that already has labels up to `domain_types.csv`, through the same checks and change
-log as the Configuration page:
-
-```bash
-python src/labels.py --dry-run --changed                # what it would add and change
-python src/labels.py --editor "Data team"               # adds the domains without a label
-python src/labels.py --editor "Data team" --changed     # and gives the others the file's type, brand and note
-```
-
-`--changed` overwrites what was edited in the app since the file was downloaded: read the dry run first. Labels that are
-only in the database are never touched.
+- **Changing them** (Configuration › Site types, or an import): a type's group applies to every figure at once, the past
+  ones too; its role to new answers. The page shows, before saving a role or the words, how many stored listings would be
+  read otherwise. `python src/redo.py light`, or the button there, applies them to the past
+  ([database.md](database.md#light-analysis)).
+- **A type that labels use** can't be deleted. To replace one, declare the new type, give its labels the new type, then
+  delete the old one.
 
 ### Page-type words
 
@@ -212,7 +210,50 @@ page_words:
 ```
 
 They are plain words, matched whole and in any case, not patterns: write the singular and the plural where both occur. A
-word YAML reads as something else (`on`, `no`) needs quotes. A change applies as one of the types does.
+word YAML reads as something else (`on`, `no`) needs quotes. A change is read by new
+answers, as a type's role is.
+
+## settings.yaml
+
+How the instance is deployed. It is read at every start of every service, never stored.
+
+
+Each top-level key names a setting of `src/config.py` in lower case and overrides it:
+
+- a mapping merges key by key (a nested mapping too), so only what differs needs writing;
+- anything else (a list, a number, a text) replaces the default;
+- an unknown name, at any depth, or a value of another kind than the setting takes stops the start, and
+  [the check](#checking-the-folder), with a line for each. In `llm_models`, `llm_prices`, `llm_batch.enqueued_tokens`,
+  `llm_sync.workers`, `scraper.domain_routes` and `scraper.refetch_domains` the names are yours.
+
+The settings that can be overridden: `locations`, `samples_per_prompt`, `max_attempts`, `engines`,
+`provider_prices`, `tick`, `tasks`, `scraper`, `redirects`, `llm_models`, `llm_batch`, `llm_sync`, `llm_prices`,
+`llm_monthly_limit_usd` ([Spending](deployment.md#spending)). What each means is in the comments of
+`src/config.py`. What [`tracking.yaml`](#trackingyaml) holds is refused here.
+
+- **`locations`** takes one country, as a list: `[GB]`. The engines answer as users there. More than one is refused: no
+  figure tells countries apart, so they would be added up. Changing it later mixes both countries in one trend.
+- **`tasks.<task>.backoff_s`**: the seconds a job waits after its first failed try, doubled after each further one (1800
+  for the LLM tasks: [llm_analysis.md](llm_analysis.md#on-the-queue)); **`max_attempts`**: its tries, the first included.
+
+```yaml
+locations: [GB]                   # the engines answer as users in the United Kingdom
+llm_monthly_limit_usd: 10         # what the LLM analyses may spend on Azure a month (default: no limit)
+
+tasks:
+  analyse_answer:
+    batch_models: [gpt-4.1-mini-batch-eu]    # your Azure deployment names; each must start with
+    sync_models: [gpt-4.1-mini-eu]           # a key of llm_models (gpt-5, gpt-6, gpt-4.1), or add one there
+  analyse_page:
+    batch_models: [gpt-4.1-mini-batch-eu]
+    sync_models: [gpt-4.1-mini-eu]
+
+scraper:
+  since: "2026-01-15"             # only pages cited by answers of collections on or after this date
+  domain_routes:                  # sites known to refuse a direct request: the route to start with
+    hard-to-read.example: oxylabs_js    # direct, oxylabs or oxylabs_js (with JavaScript); direct without Oxylabs
+  refetch_days: 30                # fetch a page that is cited again after 30 days (default: never)
+```
 
 ### Proxy and robots.txt
 

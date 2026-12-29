@@ -43,7 +43,7 @@ def render(f=None):
                 "perspective only that brand's sites are ours; those of our other brands are a group of their own, "
                 "**our other brands**. Third-party sites are grouped by type:")
     groups = {}
-    for t, d in config.DOMAIN_TYPES.items():
+    for t, d in c.q(config_tables.site_types).items():
         groups.setdefault(d["group"], []).append(t)
     st.dataframe(pd.DataFrame([{"group": g, "domain types": ", ".join(ts)} for g, ts in groups.items()]),
                  hide_index=True, width="stretch")

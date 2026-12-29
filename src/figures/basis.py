@@ -20,7 +20,6 @@ from dataclasses import dataclass, field, replace
 
 import pandas as pd
 
-import config
 from common import urls
 from figures import frame, stats
 from storage import config_tables, health
@@ -271,11 +270,11 @@ def our_sites(con, f, domains):
     """Which of these domains, only linked to, are our own sites: by today's labels, the most specific one of each
     (common.urls.most_specific()), a type of the role official and a brand that is us. A site an answer has is what it
     was then (source_details, answer_sites)."""
-    labels, kinds = config_tables.labels(con), config_tables.brand_kinds(con)
+    labels, kinds, types = config_tables.labels(con), config_tables.brand_kinds(con), config_tables.site_types(con)
     out = set()
     for d in set(domains):
         type_, brand = labels.get(urls.most_specific(d, labels), (None, None))
-        if config.role(type_) == "official" and brand in kinds and is_ours(f, brand, kinds[brand]):
+        if types.role(type_) == "official" and brand in kinds and is_ours(f, brand, kinds[brand]):
             out.add(d)
     return out
 

@@ -23,9 +23,10 @@ def _us(f):
 def mix_chart(mix):
     # Groups without a colour of their own (untracked brands' sites, resellers, those beyond the palette) fold into
     # "other" here; the table keeps them apart.
-    mix = mix.assign(group=mix["group"].where(mix["group"].isin(list(c.GROUP_COLORS)), config.OTHER_GROUP))
+    colors = c.group_colors()
+    mix = mix.assign(group=mix["group"].where(mix["group"].isin(list(colors)), config.OTHER_GROUP))
     mix = mix.groupby(["engine", "group"], as_index=False)[["sites", "share"]].sum()
-    order = [g for g in (*c.GROUP_COLORS, config.OTHER_GROUP) if g in set(mix["group"])]
+    order = [g for g in (*colors, config.OTHER_GROUP) if g in set(mix["group"])]
     mix = mix.assign(group_rank=mix["group"].map({g: i for i, g in enumerate(order)}),
                      group=mix["group"].replace(c.OWNER_LABELS))
     labels = [c.OWNER_LABELS.get(g, g) for g in order]
@@ -33,7 +34,7 @@ def mix_chart(mix):
         y=alt.Y("engine:N", title=None),
         x=alt.X("share:Q", stack="normalize", axis=alt.Axis(format="%"), title="Share of cited sites"),
         color=alt.Color("group:N", sort=labels, title=None, legend=alt.Legend(orient="bottom"),
-                        scale=alt.Scale(domain=labels, range=[c.GROUP_COLORS.get(g, c.OTHER) for g in order])),
+                        scale=alt.Scale(domain=labels, range=[colors.get(g, c.OTHER) for g in order])),
         order=alt.Order("group_rank:Q"),
         tooltip=["engine:N", "group:N", "sites:Q", alt.Tooltip("share:Q", format=".0%")]
     ).properties(height=alt.Step(34)), width="stretch")

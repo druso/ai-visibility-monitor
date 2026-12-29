@@ -8,7 +8,7 @@ import builders
 import config
 from builders import FakeAzure
 from conftest import DATABASES, database, external
-from storage import alerts, config_tables, db, false_matches, marks, retries
+from storage import alerts, config_files, config_tables, db, false_matches, marks, retries
 
 HEADER = "number,group_code,group_name,text,external_id,analyses\n"
 
@@ -42,7 +42,7 @@ def test_csv_seeds_prompts_and_switches_of_an_empty_table_only(tmp_path, prompts
 
 
 def test_prompts_csv_switches_orchard_hall_on_everywhere():
-    rows = config_tables.read_prompts_file(config.PROMPTS_FILE)
+    rows = config_files.read_prompts_file(config.PROMPTS_FILE)
     assert len(rows) == 20 and all(r["analyses"] == ["orchard_hall"] for r in rows)
 
 
@@ -72,7 +72,6 @@ def con(request, tmp_path):
     with database(request.param, tmp_path / "t.db") as c:
         db.seed(c)
         c.execute("DELETE FROM prompt_analyses")   # the CSV switched every prompt on; tests set their own
-        analyse.sync_definitions(c, ANALYSES)
         yield c
 
 
@@ -158,7 +157,7 @@ def test_stopper_vetoes(con, tmp_path):
     text = (folder / "analysis.yaml").read_text().replace("# stopper:", "stopper:").replace(
         "#   brands: [The Gatehouse]", "  brands: [Rosewood Gardens]")
     (folder / "analysis.yaml").write_text(text)
-    assert analyse.sync_definitions(con, tmp_path / "analyses") == {"orchard_hall": "new"}
+    builders.load_analyses(con, tmp_path / "analyses")
     run = builders.collection(con, "2026-11-12")
     add_answer(con, run, 1, TEXT)                         # names Rosewood Gardens too: stopped
     only = add_answer(con, run, 2, "The Orchard Hall is near the station.")
@@ -355,8 +354,7 @@ def test_a_new_version_is_worked_next_to_the_one_before(con, fake, tmp_path):
     folder = tmp_path / "analyses" / "orchard_hall"
     shutil.copytree(ANALYSES / "orchard_hall", folder)
     (folder / "prompt.md").write_text((folder / "prompt.md").read_text() + "\nBe brief.")
-    assert analyse.sync_definitions(con, tmp_path / "analyses") == {"orchard_hall": "new"}
-    assert analyse.sync_definitions(con, tmp_path / "analyses") == {"orchard_hall": "unchanged"}
+    builders.load_analyses(con, tmp_path / "analyses")
     new = analyse.definition(con, "orchard_hall")["version"]
     second = add_answer(con, builders.collection(con, "2026-11-13"), 1, TEXT)
     assert swept(con) == [first, second]
@@ -365,8 +363,7 @@ def test_a_new_version_is_worked_next_to_the_one_before(con, fake, tmp_path):
     assert {r["answer_id"]: r["version"] for r in con.execute("SELECT * FROM current_outputs")} == \
            {first: old, second: new}
     assert ["Be brief." in b["messages"][0]["content"] for b in fake.bodies] == [False, True]
-    # The files changed back to the old content: that version is known, so nothing changes (the app's save stays).
-    assert analyse.sync_definitions(con, ANALYSES)["orchard_hall"] == "older"
+    db.seed(con)                                 # its folder holds the older content: it isn't read again
     assert analyse.definition(con, "orchard_hall")["version"] == new
 
 
@@ -671,7 +668,7 @@ def add_analysis(con, tmp_path, name, models):
     start, end = cfg.index("models:"), cfg.index("quote_fields:")
     lines = "".join(f"  {m}: [{', '.join(v)}]\n" for m, v in models.items())
     (folder / "analysis.yaml").write_text(cfg[:start] + "models:\n" + lines + cfg[end:])
-    analyse.sync_definitions(con, root)
+    builders.load_analyses(con, root)
     return analyse.definition(con, name)
 
 
@@ -709,7 +706,7 @@ def luna(con, tmp_path):
     shutil.copytree(ANALYSES / "orchard_hall", folder)
     cfg = (folder / "analysis.yaml").read_text().replace("  batch: [gpt-4.1-mini-global-batch]\n", "")
     (folder / "analysis.yaml").write_text(cfg.replace("gpt-4.1-mini-global-standard", LUNA))
-    analyse.sync_definitions(con, root)
+    builders.load_analyses(con, root)
     return analyse.definition(con, "orchard_hall")
 
 
@@ -1130,7 +1127,6 @@ def test_a_run_by_hand_says_how_many_jobs_wait_and_until_when(con, sync_fake, lu
     import llm_analysis
     item_answers(con, 3)
     monkeypatch.setattr(llm_analysis.db, "connect", lambda: con)
-    monkeypatch.setattr(llm_analysis.analyse, "sync_definitions", lambda c: {})
     monkeypatch.setattr("sys.argv", ["llm_analysis.py"])
     sync_fake.script = refuse(OUTAGES["503"])
     llm_analysis.main()

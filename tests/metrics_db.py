@@ -2,7 +2,6 @@
 test_mcp.py."""
 import builders
 from storage import config_tables, db, false_matches
-from tasks import analyse
 
 # Window: 4 weeks to 2026-11-08 (2026-10-12 .. 2026-11-08). Non-branded prompt 1, branded prompt B.
 #   A1 chatgpt  done       "Orchard Hall, then Rosewood Gardens"  cites orchardhall.com (ours) and rosewoodgardens.com
@@ -21,7 +20,6 @@ def build(path):
     """The fixture database at `path` (SQLite; None: the app's database), committed; returns an open connection to it."""
     c = db.connect(path)
     db.seed(c)
-    analyse.sync_definitions(c)
     naming = config_tables.prompts_naming(c)
     numbers = dict(c.execute("SELECT number, id FROM prompts ORDER BY number").fetchall())
     branded = next(n for n, i in numbers.items() if i in naming)

@@ -3,15 +3,17 @@ Run with:  .venv/bin/pytest"""
 import pytest
 
 from analysis import domains
+from common.site_types import Types
 from common.urls import in_domains, most_specific
-from storage import config_tables
+from storage import config_files
 
-BRANDS = list(config_tables.read_brands_file())
+BRANDS = list(config_files.read_brands_file())
+TYPES = Types(config_files.read_tracking_file()["domain_types"])
 
 
 @pytest.fixture(scope="module")
 def labels():
-    return config_tables.read_labels_file()
+    return config_files.read_labels_file()
 
 
 def write_csv(tmp_path, *rows):
@@ -26,7 +28,7 @@ def test_the_csv_loads_and_names_only_tracked_brands(labels):
     assert labels["orchardhall.com"] == ("official", "Orchard Hall")
     assert labels["glassdome.eu"] == ("official", "Ashby Botanic Park")
     assert {b for _, b in labels.values() if b} <= set(BRANDS)
-    assert {t for t, _ in labels.values()} <= set(config_tables.label_types())
+    assert {t for t, _ in labels.values()} <= set(TYPES.of_labels())
 
 
 @pytest.mark.parametrize("row, error", [
@@ -37,12 +39,12 @@ def test_the_csv_loads_and_names_only_tracked_brands(labels):
 def test_a_bad_row_fails_with_its_line(tmp_path, row, error):
     p = write_csv(tmp_path, "b.eu,forum,,hand,", row)
     with pytest.raises(ValueError, match=f"line 3: .*{error}"):
-        config_tables.read_labels_file(p, BRANDS)
+        config_files.read_labels_file(p, BRANDS, types=TYPES)
 
 
 def test_a_domain_listed_twice_fails(tmp_path):
     with pytest.raises(ValueError, match="line 3: a.eu is listed twice"):
-        config_tables.read_labels_file(write_csv(tmp_path, "a.eu,forum,,hand,", "A.eu,review,,hand,"))
+        config_files.read_labels_file(write_csv(tmp_path, "a.eu,forum,,hand,", "A.eu,review,,hand,"))
 
 
 # ---- Matching and rules -------------------------------------------------------------------------------------------
@@ -119,10 +121,10 @@ def test_fold():
     assert domains.fold("Ridgeway Arboretum") == "ridgewayarboretum"
 
 
-@pytest.mark.parametrize("type_, kind, owner", [
+@pytest.mark.parametrize("role, kind, owner", [
     ("official", "own", "ours"), ("official", "own_property", "ours"), ("official", "competitor", "competitor"),
-    ("official", None, "third_party"), ("reseller", "own", "third_party"), ("review", None, "third_party"),
+    ("official", None, "third_party"), ("reseller", "own", "third_party"), (None, None, "third_party"),
     ("unclassified", None, "third_party"),
 ])
-def test_owner(type_, kind, owner):
-    assert domains.owner(type_, kind) == owner
+def test_owner(role, kind, owner):
+    assert domains.owner(role, kind) == owner

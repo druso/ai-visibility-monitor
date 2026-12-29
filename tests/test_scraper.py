@@ -487,6 +487,7 @@ def test_a_fetched_page_is_done_until_refetched_by_hand(scon):
 
 
 def test_an_alias_of_a_fetched_page_adds_no_version(scon):
+    scon.execute("DELETE FROM prompt_analyses")
     target = cited_page(scon, "https://guide.example/best-gardens")
     fetched(scon, target, LISTICLE)
     alias = cited_page(scon, "https://guide.example/old-gardens")   # its canonical link is /best-gardens

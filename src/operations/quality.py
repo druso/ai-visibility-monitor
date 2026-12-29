@@ -1,6 +1,6 @@
 """Data quality (Operations): what may skew the figures. Scraping by domain, how far the LLM analyses are and their
 rejections, false matches per brand, answers without sources or brands per engine, engine
-quotes found on the cited page, agreement with the hand-checked set (the eval cases). No Streamlit."""
+quotes found on the cited page, agreement with the hand-checked set (the test cases). No Streamlit."""
 import json
 
 import pandas as pd
@@ -138,7 +138,7 @@ def page_quotes(con, f):
 
 
 def evaluation(con):
-    """The pass rates on the eval cases, per analysis and field (settings `eval.<analysis>`): analysis, field,
+    """The pass rates on the test cases, per analysis and field (settings `eval.<analysis>`): analysis, field,
     pass rate, version measured, current (that version is the analysis's current one), date; empty until published."""
     current = {r[0]: r[1] for r in con.execute("SELECT name, version FROM current_analyses")}
     rows = []

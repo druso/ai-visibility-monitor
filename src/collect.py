@@ -25,7 +25,7 @@ from collection import reading, redirects, replies
 from extraction.store import write_coverage
 from storage import config_tables, db, logs, schedule
 from storage.lock import tick_lock
-from tasks import analyse
+import tasks  # noqa: F401  (registers the queue tasks)
 
 
 def main():
@@ -55,7 +55,6 @@ def collect(con, args):
     if args.dry_run:
         replies.open_collections(con, providers, "manual", replies.now(), _numbers(args.prompts), dry_run=True)
         return
-    analyse.load_definitions(con)   # what is read below is marked for the versions that are current then
     reading.read_received(con)
     if not args.resume:
         opened = replies.open_collections(con, providers, "manual", replies.now(), _numbers(args.prompts))

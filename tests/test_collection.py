@@ -574,7 +574,7 @@ def run_cli(con, monkeypatch, *args):
 
 def test_by_hand_the_definitions_load_before_replies_are_read(con, oxy, monkeypatch):
     """An answer is marked for the analyses as it is read, never later."""
-    assert not one(con, "SELECT COUNT(*) FROM analyses")
+    con.execute("DELETE FROM analyses")
     read = reading.read
     monkeypatch.setattr(reading, "read", lambda c, *a: (seen.append(one(c, "SELECT COUNT(*) FROM analyses")),
                                                         read(c, *a))[1])
