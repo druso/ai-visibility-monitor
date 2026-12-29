@@ -2,15 +2,13 @@
 The rules are in accounts/people.py; what they refuse is shown on the page the form came from."""
 from datetime import datetime, timezone
 
-import anyio.to_thread
-from starlette.responses import RedirectResponse
-
 from accounts import database, passwords, people, roles
+from web.browser import to
 
 
 async def show(visit, refused=None):
     everyone = await database.run(people.everyone)
-    return visit.render("people.html", 400 if refused else 200, people=[_described(p) for p in everyone],
+    return visit.render("people.html", 400 if refused else 200, people=[described(p) for p in everyone],
                         roles=list(roles.ROLES), refused=refused, form=visit.form)
 
 
@@ -22,14 +20,14 @@ async def add(visit):
                            await _hashed(password), visit.form.get("google_email"), visit.site.token_names)
     except people.Refused as e:
         return await show(visit, str(e))
-    return _password_page(visit, username, password) if password else _to("/people")
+    return _password_page(visit, username, password) if password else to("/people")
 
 
 async def show_one(visit, refused=None):
     person = await database.run(people.find, visit.request.path_params["username"])
     if person is None:
-        return visit.render("message.html", 404, title="Not found", text="There is no such person.")
-    return visit.render("person.html", 400 if refused else 200, person=_described(person), roles=list(roles.ROLES),
+        return visit.not_found("There is no such person.")
+    return visit.render("person.html", 400 if refused else 200, person=described(person), roles=list(roles.ROLES),
                         refused=refused)
 
 
@@ -39,13 +37,14 @@ async def change(visit):
                            visit.form.get("role"), visit.form.get("google_email"))
     except people.Refused as e:
         return await show_one(visit, str(e))
-    return _to("/people")
+    return to("/people")
 
 
 async def reset(visit):
     username, password = visit.request.path_params["username"], passwords.temporary()
     try:
-        await database.run(people.reset, visit.session.username, username, await _hashed(password))
+        await database.run(people.reset, visit.session.username, username, await _hashed(password),
+                           visit.session.id_hash)
     except people.Refused as e:
         return await show_one(visit, str(e))
     return _password_page(visit, username, password)
@@ -59,12 +58,12 @@ async def remove(visit):
         await database.run(people.remove, visit.session.username, username)
     except people.Refused as e:
         return await show_one(visit, str(e))
-    return _to("/people")
+    return to("/people")
 
 
 async def _hashed(password):
-    """Hashed in a worker thread, before a connection is opened."""
-    return await anyio.to_thread.run_sync(passwords.hashed, password) if password else None
+    """Hashed before a connection is opened. It waits its turn even when the line of the sign-ins is full."""
+    return await passwords.line.run(passwords.hashed, password) if password else None
 
 
 def _password_page(visit, username, password):
@@ -72,11 +71,7 @@ def _password_page(visit, username, password):
     return visit.render("password.html", username=username, password=password, days=people.TEMPORARY.days)
 
 
-def _to(path):
-    return RedirectResponse(path, status_code=303)
-
-
-def _described(person):
+def described(person):
     """A person as the templates show them."""
     until, last = person["password_temporary_until"], person["last_signin_at"]
     ways = []

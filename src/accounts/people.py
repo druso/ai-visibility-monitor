@@ -1,12 +1,13 @@
-"""The people of an instance: add, change, reset a password, remove. The rules are here, for the web page and for
-`src/people.py` alike, and every change is a line in config_changes, without the email address.
+"""The people of an instance: add, change, reset a password, remove; and a person's own new password. The rules are
+here, for the web pages and for `src/people.py` alike, and every change is a line in config_changes, without the email
+address.
 
 Every function that changes something first makes itself the only writer of `accounts`, then checks, then writes: two
 admins at once can't both remove the other. The caller commits."""
 import re
 from datetime import datetime, timedelta, timezone
 
-from accounts import roles
+from accounts import passwords, roles, sessions
 from storage import config_tables, db
 
 CLI = "cli"   # whoever runs src/people.py, in the change log
@@ -81,13 +82,48 @@ def change(con, by, username, role, google_email):
         _log(con, by, username, old, find(con, username), **({"google_email": "changed"} if email_changed else {}))
 
 
-def reset(con, by, username, password_hash):
-    """Replace a person's password with a temporary one (its hash)."""
+def reset(con, by, username, password_hash, keep=None):
+    """Replace a person's password with a temporary one (its hash). Their sessions end and their failed tries are
+    forgotten. `keep`: the id_hash of the session that asks. When it is their own it stays, but opens nothing else until
+    they choose a password."""
     _lock(con, by)
     old = _existing(con, username)
     con.execute("UPDATE accounts SET password_hash = ?, password_temporary_until = ? WHERE id = ?",
                 (password_hash, _temporary_until(), old["id"]))
+    sessions.end_all(con, old["id"], keep)
+    con.execute("UPDATE sessions SET must_choose = 1 WHERE account_id = ?", (old["id"],))
+    con.execute("DELETE FROM signin_failures WHERE account_id = ?", (old["id"],))
     _log(con, by, username, old, find(con, username), password="reset")
+
+
+def check_new_password(con, session, current, new):
+    """Refused unless this may be the person's new password, given that `current` is the one they have."""
+    if len(new) < passwords.MIN_LENGTH:
+        raise Refused(f"A password has {passwords.MIN_LENGTH} characters or more.")
+    if new.strip().lower() == session.username:
+        raise Refused("Your password can't be your username.")
+    person = find(con, session.username)
+    if person and person["password_temporary_until"] and new == current:
+        raise Refused("Choose a password other than the temporary one.")
+
+
+def choose_password(con, session, former_hash, password_hash):
+    """The password a person chose (its hash), once they have given the one they had, whose hash was `former_hash`.
+    Their other sessions end."""
+    db.lock_table(con, "accounts")
+    account = con.execute("SELECT password_hash, password_temporary_until FROM accounts WHERE id = ?",
+                          (session.account_id,)).fetchone()
+    if not account or account["password_hash"] != former_hash:
+        raise Refused("Your account was changed meanwhile. Sign in again.")
+    until = account["password_temporary_until"]
+    if until and until <= datetime.now(timezone.utc).isoformat(timespec="seconds"):
+        raise Refused("Your temporary password has expired. Ask an admin for a new one.")
+    con.execute("UPDATE accounts SET password_hash = ?, password_temporary_until = NULL WHERE id = ?",
+                (password_hash, session.account_id))
+    sessions.end_all(con, session.account_id, session.id_hash)
+    con.execute("UPDATE sessions SET must_choose = 0 WHERE account_id = ?", (session.account_id,))
+    person = find(con, session.username)
+    _log(con, session.username, session.username, person, person, password="chosen")
 
 
 def remove(con, by, username):

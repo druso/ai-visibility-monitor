@@ -117,7 +117,7 @@ tick, spending, deploy checks, logs and backups, with Railway as a worked exampl
 | [development.md](docs/development.md) | Code layout, conventions and the rules each package relies on |
 | [testing.md](docs/testing.md) | Tests on SQLite and Postgres, release checks, brand neutrality, CI, pinned dependencies |
 | [mcp.md](docs/mcp.md) | The read-only MCP server: using it, running it, its database roles |
-| [accounts.md](docs/accounts.md) | People and their roles, the web app, the first admin, what is stored |
+| [accounts.md](docs/accounts.md) | People and their roles, signing in, the Google client, the first admin, what is stored |
 | [templates/analysis/README.md](templates/analysis/README.md) | How to write an LLM analysis |
 
 ## Licence

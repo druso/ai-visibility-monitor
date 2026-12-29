@@ -12,14 +12,15 @@ import mcp_server
 from accounts import database, passwords, people, roles
 from conftest import DATABASES, accounts_database, signed_in
 from mcpserver import server
-from web import app as web
+from web import app as web, browser
 
 HOST = "geo.orchardhall.example"
 ORIGIN = f"https://{HOST}"
 TOKENS = {"kiosk": "k" * 40}
 FORMS = {"/people": {"username": "cleo", "role": "reader", "password": "yes"},
          "/people/bea/change": {"role": "editor", "google_email": ""}, "/people/bea/reset": {},
-         "/people/bea/remove": {"confirm": "bea"}}
+         "/people/bea/remove": {"confirm": "bea"}, "/logout": {}, "/account": {"current": "x", "new": "y"}}
+SIGNING_IN = ("/login", "/login/google", "/login/google/callback")   # test_signin.py
 
 
 @pytest.fixture(params=DATABASES)
@@ -40,7 +41,7 @@ class Browser:
     """A person signed in: get() and post() with their cookie, and forms with their session's token."""
 
     def __init__(self, client, con, username="ada", role=roles.ADMIN):
-        self.client, self.cookie = client, {"cookie": f"{web.COOKIE}={signed_in(con, username, role)}"}
+        self.client, self.cookie = client, {"cookie": f"{browser.SESSION}={signed_in(con, username, role)}"}
         self.csrf = con.execute("SELECT csrf FROM sessions s JOIN accounts a ON a.id = s.account_id "
                                 "WHERE username = ?", (username,)).fetchone()[0]
         con.commit()
@@ -64,11 +65,15 @@ def names(con):
 def test_every_route_declares_what_it_needs():
     """The route table of the whole service, whoever added the route."""
     routes = server.http_app(TOKENS, [HOST], pages=web.endpoints(web.Site(ORIGIN))).routes
-    undeclared = [r.path for r in routes if getattr(r.endpoint, "needs", None) not in (*roles.PERMISSIONS, web.PUBLIC)]
+    declared = (*roles.PERMISSIONS, web.SIGNED_IN, web.PUBLIC)
+    undeclared = [r.path for r in routes if getattr(r.endpoint, "needs", None) not in declared]
     assert undeclared == ["/mcp", "/health"]   # the first has the token's gate, the second says "ok" to anyone
     gate, = (r for r in routes if r.path == "/mcp")
     assert isinstance(gate.app, server.TokenGate)
-    assert {r.path for r in routes if getattr(r.endpoint, "needs", None) == web.PUBLIC} == {"/static/style.css"}
+    assert {r.path for r in routes if getattr(r.endpoint, "needs", None) == web.PUBLIC} == {
+        "/static/style.css", "/login", "/login/google", "/login/google/callback"}
+    assert {r.path for r in routes if getattr(r.endpoint, "needs", None) == web.SIGNED_IN} == {"/account", "/logout"}
+    assert {p.path for p in web.ROUTES if p.with_temporary} == {"/account", "/logout"}
     with pytest.raises(ValueError, match="no permission"):
         web.Page("/x", None, "everyone")
     with pytest.raises(TypeError):
@@ -83,15 +88,19 @@ def test_who_may_open_what(client, con, role, opens):
     before = names(con)
     if role != roles.ADMIN:
         assert not opens & {roles.PEOPLE}
-    for page in web.ROUTES:
+    last = web.Page("/logout", None, web.SIGNED_IN, "POST")   # out of its place, as it ends the session
+    for page in [*(p for p in web.ROUTES if p.path not in (*SIGNING_IN, "/logout")), last]:
         path = page.path.replace("{username}", "bea")
         if page.method == "GET":
             reply = who.get(path) if who else client.get(path)
         else:
             reply = who.post(path, **FORMS[path]) if who else client.post(path, headers={"origin": ORIGIN},
                                                                          data=FORMS[path])
-        want = {200, 303} if page.needs in {web.PUBLIC, *opens} else {403} if role else {401}
-        assert reply.status_code in want, (page, reply.status_code)
+        to_login = reply.status_code == 303 and reply.headers["location"].startswith("/login")
+        if page.needs == web.PUBLIC or role and page.needs in {web.SIGNED_IN, *opens}:
+            assert reply.status_code in (200, 303, 400) and (not to_login or path == "/logout"), page
+        else:
+            assert reply.status_code == 403 if role else to_login, page
     assert (names(con) == before) == (role != roles.ADMIN)
 
 
@@ -109,7 +118,8 @@ def test_a_changed_role_and_a_removal_count_at_the_next_request(client, con):
     assert ada.post("/people/bob/change", role="reader", google_email="bob@orchardhall.example").status_code == 303
     assert (bob.get("/people").status_code, bob.get("/").status_code) == (403, 200)
     assert ada.post("/people/bob/remove", confirm="bob").status_code == 303
-    assert bob.get("/").status_code == 401
+    gone = bob.get("/")
+    assert (gone.status_code, gone.headers["location"]) == (303, "/login")
 
 
 def test_a_form_from_elsewhere_is_refused(client, con):
@@ -159,7 +169,7 @@ def test_without_accounts_there_is_no_page(monkeypatch):
 
 def test_headers_on_pages_redirects_and_errors(client, con, monkeypatch):
     ada = Browser(client, con)
-    replies = {200: ada.get("/"), 401: client.get("/"), 404: client.get("/nothing"), 405: client.post("/"),
+    replies = {200: ada.get("/"), 404: client.get("/nothing"), 405: client.post("/"),
                303: ada.post("/people/bea/remove", confirm="bea"), 403: ada.post("/people", None)}
     monkeypatch.setattr(database, "connect", lambda: 1 / 0)
     replies[500] = ada.get("/")

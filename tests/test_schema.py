@@ -100,7 +100,7 @@ def test_a_changed_schema_has_a_new_version():
     """A database that has db.SCHEMA_VERSION is not touched at start, so a change to either file without a new number
     would never reach it. Failing here: raise SCHEMA_VERSION, then put the new hash next to it."""
     sql = "".join(re.sub(r"--[^\n]*", "", s) for s in (LITE, PG))
-    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (11, "dcf7bad5b205")
+    assert (db.SCHEMA_VERSION, hashlib.sha256(" ".join(sql.split()).encode()).hexdigest()[:12]) == (12, "ae17d02dc314")
 
 
 def test_a_copy_takes_every_table_but_those_a_database_gets_at_its_start():
@@ -112,7 +112,7 @@ def test_changed_account_tables_have_a_new_version():
     """What a service that signs people in compares with the database. Failing here: set ACCOUNTS_VERSION to the new
     SCHEMA_VERSION, then put the new hash next to it."""
     tables = repr([(name, parse(LITE)[0][name]) for name in db.PRIVATE])
-    assert (db.ACCOUNTS_VERSION, hashlib.sha256(tables.encode()).hexdigest()[:12]) == (11, "798c457e6b49")
+    assert (db.ACCOUNTS_VERSION, hashlib.sha256(tables.encode()).hexdigest()[:12]) == (12, "836392d86785")
 
 
 @pytest.fixture(params=DATABASES)

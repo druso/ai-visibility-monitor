@@ -81,9 +81,27 @@ CREATE TABLE IF NOT EXISTS sessions (
     id_hash     TEXT PRIMARY KEY,      -- SHA-256 of the cookie's value, which is stored nowhere
     account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     csrf        TEXT NOT NULL,         -- what every form of the session carries
+    must_choose INTEGER NOT NULL,      -- 1 = signed in with a temporary password: opens nothing else until one is chosen
     created_at  TEXT NOT NULL,         -- UTC ISO 8601, as the next two
     seen_at     TEXT NOT NULL,
     expires_at  TEXT NOT NULL
+);
+
+-- A try at a person's password that failed, or is under way. Those of the last minutes are counted (accounts/signin.py).
+CREATE TABLE IF NOT EXISTS signin_failures (
+    id          INTEGER PRIMARY KEY,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    at          TEXT NOT NULL          -- UTC ISO 8601
+);
+CREATE INDEX IF NOT EXISTS ix_signin_failures_account ON signin_failures(account_id);
+
+-- A sign-in with Google that hasn't come back yet; it is deleted when it does.
+CREATE TABLE IF NOT EXISTS pending_signins (
+    state_hash  TEXT PRIMARY KEY,      -- SHA-256 of what Google sends back with the browser
+    verifier    TEXT NOT NULL,         -- PKCE's, sent to Google with the code
+    nonce       TEXT NOT NULL,         -- what Google's ID token must repeat
+    next        TEXT NOT NULL,         -- the path to go on to
+    expires_at  TEXT NOT NULL          -- UTC ISO 8601
 );
 
 -- Collected: what we bought -------------------------------------------------
