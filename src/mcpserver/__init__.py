@@ -3,7 +3,7 @@ src/mcp_server.py. The tools, by group: findings.py, content.py, setup.py, healt
 their inputs in scope.py (read by figures/inputs.py), the form of a reply in reply.py. What an assistant reads of them: descriptions.py. The server:
 server.py.
 
-GRANTED is every table and view the tools read: the read-only Postgres role gets SELECT on these and nothing else
+GRANTED is every table and view the tools and the web app's pages read: the read-only Postgres role gets SELECT on these and nothing else
 (role_sql()), and the server doesn't start without one of them (missing_grants()). A test runs every tool on SQLite
 recording the tables read and fails on one outside this list: add it here, then run the role's SQL again on production
 before the release that needs it."""
@@ -17,6 +17,7 @@ GRANTED = (
     "analysis_fields", "current_answers", "source_details", "current_analyses", "current_outputs",
     "mark_outputs", "mark_states", "marks", "outputs", "eval_cases", "brand_notes", "config_changes",
     "jobs", "redo_requests", "light_versions",
+    "logs",   # of the web app's pages for editors only: no tool reads it
     "ads", "ad_brands", "products", "product_brands", "offers", "places", "place_brands", "search_queries",
 )
 GROUP = "geo_mcp"   # holds the grants; each person logs in with their own role in it

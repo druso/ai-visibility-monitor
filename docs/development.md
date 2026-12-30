@@ -28,7 +28,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
 | `storage/` | Connection and schemas (`db.py`), configuration tables (`config_tables.py`), their files (`config_files.py`: reading them, and a start's; `config_exchange.py`: export, compare, import), when the next collection opens (`schedule.py`), what failed and trying it again (`retries.py`), requests about the past (`redo_requests.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
 | `common/` | URL normalisation (`url_key`), brand matching, the site types and their rules (`site_types.py`), the light analysis's version (`light_rules.py`), helpers several layers share. |
 | `figures/` | Every figure, for the dashboard and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `evidence`, `compare`. |
-| `operations/` | How the instance runs and is set up, no Streamlit: readiness, collections, costs and queue (`status.py`), what the Configuration page shows (`setup.py`), what may skew the figures (`quality.py`). |
+| `operations/` | How the instance runs and is set up, no Streamlit: readiness, collections, costs and queue (`status.py`), what the Configuration page shows (`setup.py`), the sections of the configuration and the views of the pipeline's health as the web app and the MCP tools show them (`sections.py`, `health.py`), what may skew the figures (`quality.py`). |
 | `dashboard/` | The Streamlit pages (`views/`). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the tools by group (`findings.py`, `content.py`, `setup.py`, `health.py`; listed in `tools.py`), their inputs (`scope.py`), the form of a reply (`reply.py`), their descriptions and permissions (`descriptions.py`), the role's tables, who calls and how an assistant signs a person in (`oauth.py`). |
 | `accounts/` | Who may sign in ([accounts.md](accounts.md)): `people.py` (add, change, reset, remove, a new password, and the rules), `roles.py`, `passwords.py`, `signin.py` (the steps of a sign-in on the database), `google.py`, `sessions.py`, `grants.py` (the assistants a person connected, their codes and tokens), `line.py` (the waiting line of slow work), `database.py` (their own connection and database role). |
@@ -679,7 +679,7 @@ MCP server too.
 - **Nothing stays out of reach unnoticed:** `tests/test_mcp_coverage.py` fails when a table, a setting or a function that
   a page reads with is neither read by a tool nor listed there with its reason.
 - **A tool reading a new table** fails `tests/test_mcp.py` (an SQLite authorizer records the tables read) until the
-  table is in `mcpserver.GRANTED`; then the role's grants are re-run ([mcp.md](mcp.md#the-database-roles)).
+  table is in `mcpserver.GRANTED` (a table only a page reads is added there by hand); then the role's grants are re-run ([mcp.md](mcp.md#the-database-roles)).
 - Each call opens `db.connect_readonly()` (no schema step) when one of the few places is free (`storage/readers.py`).
 - **A reply has a `link`** (`reply.Link`, from `inputs.address()`) when a page of the web app shows the same.
 - `mcp_server.py` never runs in `logs.capture()`: its tools' connection can't write.
@@ -689,8 +689,8 @@ MCP server too.
 
 ## Web pages
 
-The pages of the web app that show the data: `web/about.py`, `prompts.py`, `answers.py`, `pages.py`, their templates and
-`static/style.css`.
+The pages of the web app that show the data: `web/about.py`, `prompts.py`, `answers.py`, `pages.py`, `configuration.py`,
+their templates and `static/style.css`.
 
 - **They read what the tools read,** through the same functions of `figures/` and `operations/`, on the same kind of
   connection and out of the same few places (`web/reading.py`, `storage/readers.py`). A page's function gives its template
@@ -701,6 +701,9 @@ The pages of the web app that show the data: `web/about.py`, `prompts.py`, `answ
   it, and `asked.link()` makes the next address. So a filter form is a plain form sent with GET.
 - **Adding a page:** its line in `web.app.ROUTES`, and its line in `SAME` (`tests/test_web_reading.py`), which holds it to
   the tool that says the same. Without the second a test fails.
+- **Configuration** shows what `operations/sections.py` (a section's values, and what needs attention) and
+  `operations/health.py` (the views of Health) return, as `get_config` and `get_health` do: a new value or table there
+  appears in both, in the generic tables of `_configuration.html`. Only the run logs have no tool, on purpose.
 - **No script.** The content policy forbids scripts, inline style and anything from another site: folding is `<details>`,
   sorting a link.
 - **Words from outside** (answers, pages, titles, what an analysis quotes) are escaped by the templates. Only an answer's

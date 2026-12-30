@@ -17,8 +17,9 @@ import mcp_server
 from accounts import passwords, roles
 from figures import inputs
 from mcpserver import reply
-from storage import db, readers
-from web import address, browser, reading, text
+from operations import sections
+from storage import config_tables as ct, db, readers
+from web import address, browser, configuration, reading, text
 
 HOST = "geo.orchardhall.example"
 ORIGIN = f"https://{HOST}"
@@ -34,10 +35,11 @@ HOSTILE = """# Big <script>alert(1)</script>
 """
 
 
-def pages(con, monkeypatch, role=roles.READER):
+def pages(con, monkeypatch, role=roles.READER, name="ada", dashboard=None):
     """get(path) as someone signed in: the reply."""
+    monkeypatch.setenv("dashboard_url", dashboard or "")
     client = TestClient(mcp_server.http_app({}, HOST), base_url=ORIGIN, follow_redirects=False)
-    cookie = {"cookie": f"{browser.SESSION}={signed_in(con, 'ada', role)}"}
+    cookie = {"cookie": f"{browser.SESSION}={signed_in(con, name, role)}"}
     return lambda path: client.get(path, headers=cookie)
 
 
@@ -56,6 +58,13 @@ def world(request, tmp_path_factory):
             c.execute("UPDATE page_texts SET title = '<i>Bad</i>' WHERE page_id = ?", (bad,))
             builders.source(c, ids["bad"], bad)
             c.execute("UPDATE sources SET title = '<u>x</u>' WHERE answer_id = ?", (ids["bad"],))
+            ct.put_label(c, "ben", "bad.example", "official", "Rosewood Gardens", "<script>alert(3)</script>")
+            ct.put_annotation(c, "ben", "2026-11-03", "The gate was <b>repainted</b>.")
+            ct.put_setting(c, "ann", "actions", {"min_answers": 3})
+            for i in range(3):
+                c.execute("INSERT INTO logs (source, started_at, finished_at, status, summary, text) VALUES ('tick', ?, ?, 'ok', "
+                          "'2 pages read', ?)", (f"2026-11-0{i + 1}T10:00:00", f"2026-11-0{i + 1}T10:05:00",
+                                                 f"run {i}: <script>alert(4)</script>" + "." * 60_000))
             c.commit()
             ids["bad_page"] = bad
             get = pages(c, mp)
@@ -140,9 +149,44 @@ def _page(con, ids, page):
     assert all(f'/answers/{r["answer"]}"' in page for r in out["cited_by"]["rows"]) and out["cited_by"]["rows"]
 
 
+def _same_rows(page, rows):
+    """Every value of the tool's rows is in the page, written as text."""
+    said = words(page)
+    for r in rows:
+        for v in r.values():
+            assert not isinstance(v, (str, int)) or isinstance(v, bool) or " ".join(str(text.when(v)).split()) in said, v
+
+
+def _configuration(con, ids, page):
+    out, said = tool(con, "get_config")["sections"], words(page)
+    assert all(f'href="/configuration/{name}"' in page for name in out) and len(out) == len(sections.VALUES)
+    assert all(line in said for lines in out.values() for line in lines if line != "Nothing needs attention here.")
+
+
+def _section(con, ids, page):
+    out = tool(con, "get_config", section="sites", limit=500)
+    _same_rows(page, out["rows"])
+    assert out["rows"] and all(k.replace("_", " ") in words(page) for k in out["page_words"])
+
+
+def _health(con, ids, page):
+    out = tool(con, "get_health")
+    _same_rows(page, out["rows"])
+    assert out["rows"] and all(line in words(page) for line in out["not_ok"]) and db.location() not in page
+
+
+def _history(con, ids, page):
+    out = tool(con, "get_history", limit=50)
+    assert [int(i) for i in re.findall(r"change=(\d+)", page)] == [r["change"] for r in out["rows"]] and out["rows"]
+    assert all(" ".join(line.split()) in words(page) for r in out["rows"] for line in r["changed"])
+
+
 SAME = {"/": ("/", _about), "/prompts": (f"/prompts?end={END}", _prompts),
         "/answers": (f"/answers?end={END}&words=Orchard+Hall", _answers), "/answers/{answer}": ("/answers/{a1}", _answer),
-        "/pages/{page}": ("/pages/{wall}", _page)}
+        "/pages/{page}": ("/pages/{wall}", _page), "/configuration": ("/configuration", _configuration),
+        "/configuration/{section}": ("/configuration/sites", _section),
+        "/configuration/health": ("/configuration/health", _health),
+        "/configuration/history": ("/configuration/history", _history)}
 
 
 @pytest.mark.parametrize("path", SAME)
@@ -180,6 +224,28 @@ def test_a_tools_link_opens_the_same(con, get, name, given):
         assert all(f"{r['k']}/{r['n']}" in words(page.text) for r in out["rows"])
 
 
+SETUP_CALLS = [("get_config", {}), *[("get_config", {"section": s, "show": show}) for s in sections.VALUES
+                                     for show in ("values", "to_review")],
+               ("get_config", {"section": "sites", "item": "bad.example"}), ("get_config", {"section": "prompts", "item": "1"}),
+               *[("get_health", {"view": v}) for v in configuration.VIEWS],
+               ("get_health", {"view": "collection", "collection": 1, "compare_to": 2}),
+               ("get_health", {"view": "costs", "since": "2026-11-01"}), ("get_health", {"since": "2026-11-03"}),
+               ("get_history", {"section": "sites", "item": "bad.example", "editor": "ben", "since": "2020-01-01"}),
+               ("get_history", {"change": 1})]
+
+
+@pytest.mark.parametrize("name, given", SETUP_CALLS)
+def test_a_link_about_the_set_up_opens_the_same(con, get, name, given):
+    out = tool(con, name, **given)
+    page = get(out["link"].removeprefix(ORIGIN))
+    assert page.status_code == 200, page.text
+    if name != "get_history":
+        _same_rows(page.text, out.get("rows", []))
+    for line in (*out.get("not_ok", ()), *out.get("notes", ()), *(x for x in out.get("to_review", ()) if "Nothing" not in x)):
+        assert line in words(page.text)
+    assert not re.search(r"\bget_[a-z]+|\bNaN\b|<script", page.text.split("<main", 1)[1])
+
+
 def test_a_figure_with_no_page_of_its_own_has_no_link(con):
     for given in ({"measures": ["visibility"]}, {"measures": ["visibility"], "by": ["prompt", "brand"]},
                   {"measures": ["ai_answer_rate"], "by": ["prompt"]},
@@ -211,7 +277,13 @@ def test_a_page_never_read_says_why(get, ids):
     ("/answers?fields=nope.x=1", "unknown analysis"), ("/answers?words=OR", "words: "), ("/answers?from_row=900", "past the end"),
     ("/answers?words=a%00b", "no text has"), ("/answers?branded=maybe", "branded is one of"),
     ("/prompts?branded=both", "branded is one of"), ("/prompts?sort=rate", "sort is one of"),
-    ("/answers?end=yesterday", "YYYY-MM-DD"), ("/answers?page=99999999999999", "whole number"), ("/?x=1", "no filter 'x'")])
+    ("/answers?end=yesterday", "YYYY-MM-DD"), ("/answers?page=99999999999999", "whole number"), ("/?x=1", "no filter 'x'"),
+    ("/configuration/brands?item=Oak", "no brand 'Oak'"), ("/configuration/actions?item=x", "has no items"),
+    ("/configuration/sites?show=to_review&item=x", "leave item out"), ("/configuration/sites?from_row=900", "past the end"),
+    ("/configuration/health?view=x", "view is one of"), ("/configuration/health?since=2026-11-01&view=quality", "since goes with"),
+    ("/configuration/health?collection=1", "go with view collection"),
+    ("/configuration/health?view=collection&collection=999", "no collection 999"),
+    ("/configuration/history?since=x", "YYYY-MM-DD"), ("/configuration/history?section=x", "section is one of")])
 def test_a_wrong_address_says_what_is_right(get, capsys, path, says):
     page = get(path)
     assert page.status_code == 400 and says in words(page.text) and "<b>x" not in page.text
@@ -220,7 +292,8 @@ def test_a_wrong_address_says_what_is_right(get, capsys, path, says):
 
 
 def test_what_is_not_there(get, ids):
-    for path in ("/answers/999", "/answers/x", "/answers/99999999999999999999", "/pages/999", "/pages/-1"):
+    for path in ("/answers/999", "/answers/x", "/answers/99999999999999999999", "/pages/999", "/pages/-1", "/configuration/x",
+                 "/configuration/history?change=99999"):
         assert get(path).status_code == 404, path
     assert get(f"/pages/{ids['wall']}?version=999").status_code == 400
     assert get(f"/pages/{ids['wall']}?from_char=900000").status_code == 400
@@ -297,6 +370,11 @@ def test_an_answer_is_shown_formatted_with_its_brands_marked(get, ids):
     assert re.search(r'<a href="https://good.example/[^"]*" rel="noreferrer noopener nofollow">good</a>', article)
 
 
+def test_a_time_is_said_to_the_minute():
+    assert text.when("2026-11-02T08:01:59+00:00") == "2026-11-02 08:01" and text.when("at 2026-11-02T08:01") == "at 2026-11-02T08:01"
+    assert text.when(3) == 3
+
+
 def test_a_snippets_words_are_strong():
     assert text.snippet("old **roses** <b> **") == "old <strong>roses</strong> &lt;b&gt; **"
     assert text.snippet(None) == ""
@@ -309,7 +387,12 @@ def test_the_line_says_what_is_wrong(con, get, monkeypatch):
     monkeypatch.setattr(reading.health, "alerts", lambda con: [{"engine": "gemini", "state": "no sources"}])
     monkeypatch.setattr(reading.retries, "failed", lambda con: [{}, {}])
     said = words(get("/answers").text)
-    assert "Sources lost in it: Gemini: no sources." in said and "2 pieces of work failed for good." in said
+    assert "Sources lost in it: Gemini: no sources." in said and "2 pieces of work failed for good" in said
+
+
+CONFIGURATION = ("/configuration", "/configuration/history", *[f"/configuration/{s}{q}" for s in sections.VALUES
+                                                                 for q in ("", "?show=to_review")],
+                 *[f"/configuration/health?view={v}" for v in configuration.VIEWS])
 
 
 @pytest.mark.parametrize("seeded", [False, True])
@@ -321,7 +404,7 @@ def test_an_empty_database_opens(tmp_path, monkeypatch, seeded):
             run = builders.collection(c, ended_at=None)
             builders.reply(c, run)
         get = pages(c, monkeypatch)
-        for path in ("/", "/prompts", "/answers"):
+        for path in ("/", "/prompts", "/answers", *CONFIGURATION):
             page = get(path)
             assert page.status_code == 200 and "No collection has ended yet." in page.text, page.text
             assert ("is under way" in page.text) == seeded
@@ -334,7 +417,7 @@ def test_an_ended_collection_without_answers_opens(tmp_path, monkeypatch):
         db.seed(c)
         builders.reply(c, builders.collection(c), status="failed", attempts=5)
         get = pages(c, monkeypatch)
-        for path in ("/", "/prompts", "/answers"):
+        for path in ("/", "/prompts", "/answers", *CONFIGURATION):
             assert get(path).status_code == 200, path
 
 
@@ -354,3 +437,49 @@ def test_the_pages_and_the_tools_share_the_connections(world, monkeypatch):
 def test_a_perspective_is_kept_from_page_to_page(get):
     page = get(f"/answers?end={END}&perspective=Orchard+Hall").text
     assert "seen as Orchard Hall" in words(page) and re.search(r'href="/answers/\d+\?perspective=Orchard\+Hall"', page)
+
+
+# ---- Configuration -----------------------------------------------------------------------------------------------------
+
+def test_the_run_logs_are_for_those_who_configure(world, monkeypatch):
+    con, _, get = world
+    assert "Run logs" not in get("/configuration").text
+    first = con.execute("SELECT MIN(id) FROM logs").fetchone()[0]
+    for path in ("/configuration/logs", f"/configuration/logs/{first}"):
+        assert get(path).status_code == 403
+    for name, role in (("eve", roles.EDITOR), ("adam", roles.ADMIN)):
+        see = pages(con, monkeypatch, role, name)
+        con.commit()
+        listed = see("/configuration/logs").text
+        assert "Run logs" in listed and [int(i) for i in re.findall(r'href="/configuration/logs/(\d+)"', listed)] == [
+            first + 2, first + 1, first]
+        one = see(f"/configuration/logs/{first}").text
+        assert "run 0: &lt;script&gt;alert(4)" in one and "Characters 1 to 50000 of" in one and "2 pages read" in one
+        assert see(f"/configuration/logs/{first}?from_char=50000").status_code == 200
+        assert see(f"/configuration/logs/{first}?from_char=900000").status_code == 400
+        assert see("/configuration/logs/999").status_code == see("/configuration/logs/x").status_code == 404
+
+
+def test_the_runs_go_on_page_by_page(world, monkeypatch):
+    con, _, _ = world
+    monkeypatch.setattr(configuration, "ROWS", 2)
+    see = pages(con, monkeypatch, roles.EDITOR, "eli")
+    con.commit()
+    assert "Next" in see("/configuration/logs").text
+    last = see("/configuration/logs?from_row=2").text
+    assert len(re.findall(r'href="/configuration/logs/\d+"', last)) == 1 and "Previous" in last and "Next" not in last
+    assert see("/configuration/logs?from_row=3").status_code == 400
+
+
+def test_who_may_configure_is_told_where(world, monkeypatch):
+    con, _, get = world
+    assert "Changes are made in" not in get("/configuration").text
+    see = pages(con, monkeypatch, roles.EDITOR, "edna", "https://dashboard.orchardhall.example")
+    con.commit()
+    assert '<a href="https://dashboard.orchardhall.example">the dashboard</a>' in see("/configuration/brands").text
+
+
+def test_one_change_is_given_before_and_after(con, get):
+    change = tool(con, "get_history", section="sites", item="bad.example")["rows"][0]["change"]
+    page = get(f"/configuration/history?change={change}").text
+    assert "It wasn't there." in page and "&lt;script&gt;alert(3)" in page and "by ben" not in page and "ben" in words(page)

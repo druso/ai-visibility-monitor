@@ -53,7 +53,7 @@ PAGE_FUNCTIONS_LEFT_OUT = {
     "operations.setup.test_patterns": "the preview of an edit",
     # Left out on purpose.
     "operations.status.batches": "Azure's batch files", "operations.status.logs": "run logs, for editors on the web",
-    "operations.status.log_text": "run logs, for editors on the web",
+    "operations.status.log": "run logs, for editors on the web",
 }
 
 

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% import "_configuration.html" as c with context %}
+{% import "_filters.html" as filters with context %}
+{% set here = "configuration" %}
+{% block title %}Health{% endblock %}
+{% block width %}broad{% endblock %}
+{% block main %}
+{{ c.heading("health") }}
+<nav class="tabs small">
+  {% for name, label in views.items() %}
+  <a href="/configuration/health{{ "" if name == "status" else "?view=" ~ name }}"{% if view == name %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% if found is none %}
+<p>There is nothing to show until the first collection.</p>
+{% else %}
+{% if dated %}
+<details class="filters"{% if asked.since %} open{% endif %}>
+  <summary>From a day on</summary>
+  <form method="get" action="/configuration/health">
+    <input type="hidden" name="view" value="{{ view }}">
+    <label>From <input type="date" name="since" value="{{ asked.since or '' }}"></label>
+    <button>Show</button> <a href="{{ asked.link(since=None, from_row=None) }}">Clear</a>
+  </form>
+</details>
+{% endif %}
+<p class="hint">Times are UTC.</p>
+{% if f %}<p>{{ filters.window(f) }}</p>{% endif %}
+{% for line in notes %}<p class="note">{{ line }}</p>{% endfor %}
+{% if found %}{{ c.facts(found) }}{% endif %}
+{% set links = {"collection": "/configuration/health?view=collection&collection="} if view == "status" else {} %}
+{% if list %}
+<h2>{{ about }}</h2>
+{{ c.listed(asked, list, links) }}
+{% endif %}
+{% for name, table in tables.items() %}
+<h2>{{ c.words(name) }}</h2>
+{{ c.listed(asked, table) }}
+{% endfor %}
+{% endif %}
+{% endblock %}

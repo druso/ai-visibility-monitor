@@ -23,7 +23,7 @@ from accounts.google import Client
 from figures import definitions
 from figures.fields import CannotAnswer
 from storage import db
-from web import about, account, address, answers, browser, connect, pages, people, prompts, signin, text
+from web import about, account, address, answers, browser, configuration, connect, pages, people, prompts, signin, text
 
 HERE = Path(__file__).parent
 PUBLIC = "public"         # what a route declares that anyone may open
@@ -44,7 +44,7 @@ HTTPS_ONLY = {"strict-transport-security": "max-age=31536000"}
 _templates = jinja2.Environment(loader=jinja2.FileSystemLoader(HERE / "templates"), autoescape=True,
                                 undefined=jinja2.StrictUndefined, trim_blocks=True, lstrip_blocks=True)
 _templates.globals |= {"engine_names": definitions.ENGINE_NAMES, "is_web": text.is_web, "view": address.VIEW}
-_templates.filters["snippet"] = text.snippet
+_templates.filters |= {"snippet": text.snippet, "when": text.when}
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,7 @@ class Site:
     token_names: tuple = ()   # of the MCP tokens: no person may have one of these names
     google: Client | None = None   # None: this instance has no sign-in with Google
     connect: Callable = db.connect_readonly   # what the pages that show the data read on
+    dashboard: str | None = None   # the dashboard's address, where the configuration is changed
 
     @property
     def host(self):
@@ -134,6 +135,12 @@ ROUTES = (
     Page("/answers", answers.show, roles.READ),
     Page("/answers/{answer}", answers.show_one, roles.READ),
     Page("/pages/{page}", pages.show_one, roles.READ),
+    Page("/configuration", configuration.show, roles.READ),
+    Page("/configuration/health", configuration.show_health, roles.READ),
+    Page("/configuration/history", configuration.show_history, roles.READ),
+    Page("/configuration/logs", configuration.show_logs, roles.CONFIGURE),
+    Page("/configuration/logs/{log}", configuration.show_log, roles.CONFIGURE),
+    Page("/configuration/{section}", configuration.show_section, roles.READ),   # after those with a name of their own
     Page("/people", people.show, roles.PEOPLE),
     Page("/people", people.add, roles.PEOPLE, "POST"),
     Page("/people/{username}", people.show_one, roles.PEOPLE),

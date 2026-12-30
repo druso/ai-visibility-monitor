@@ -256,6 +256,7 @@ def changes(con, limit=200, table=None):
 # The sections of the configuration as people name them, and what each holds: tables, and keys of the settings table (one
 # that ends in "." begins the key of an analysis's own). WORK: what was asked to run again, no configuration.
 WORK = "work"
+SHORT = 160   # characters of a value in a list of changes
 SECTIONS = {
     "brands": (("brands", "false_matches"), ("perspective",)),
     "prompts": (("prompts", "prompt_analyses"), ()),
@@ -299,6 +300,21 @@ def before_and_after(con, ids):
     marks_ = ",".join("?" * len(ids)) or "NULL"
     return {r["id"]: tuple(json.loads(v) if v else None for v in (r["old"], r["new"])) for r in con.execute(
         f"SELECT id, old, new FROM config_changes WHERE id IN ({marks_})", list(ids))}
+
+
+def what_changed(before, after):
+    """What a change did, a line per value that differs."""
+    if before is None or after is None:
+        return [f"{'added' if before is None else 'deleted'}: {_short(after if before is None else before)}"]
+    if isinstance(before, dict) and isinstance(after, dict):
+        return [f"{k}: {_short(before.get(k))} → {_short(after.get(k))}" for k in dict.fromkeys([*before, *after])
+                if before.get(k) != after.get(k)]
+    return [f"{_short(before)} → {_short(after)}"]
+
+
+def _short(value):
+    text = "none" if value is None else value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= SHORT else text[:SHORT] + " […]"
 
 
 def last_changes(con, table):

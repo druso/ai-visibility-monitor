@@ -65,6 +65,12 @@ def snippet(text):
     return Markup("").join(Markup("<strong>{}</strong>").format(p) if i % 2 else escape(p) for i, p in enumerate(parts))
 
 
+def when(value):
+    """A stored time (ISO 8601, UTC) to the minute, as people read it; anything else as it is."""
+    found = isinstance(value, str) and re.fullmatch(r"(\d{4}-\d\d-\d\d)T(\d\d:\d\d)(:[\d.]+)?(\+00:00|Z)?", value)
+    return f"{found[1]} {found[2]}" if found else value
+
+
 def is_web(address):
     """Whether a value is an address to link to."""
     return isinstance(address, str) and _is_web(address)

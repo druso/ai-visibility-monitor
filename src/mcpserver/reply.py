@@ -4,8 +4,7 @@ every tool, so that none can forget)."""
 import json
 from dataclasses import dataclass
 
-from figures import basis
-from mcpserver import jsonify
+from figures import basis, jsonify
 
 MAX_CHARS = 15_000          # of a whole reply
 PART, MAX_PART = 5_000, 12_000   # characters of a long text: by default, at most
