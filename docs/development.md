@@ -32,7 +32,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
 | `dashboard/` | The Streamlit pages (`views/`). |
 | `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the tools by group (`findings.py`, `content.py`, `setup.py`, `health.py`; listed in `tools.py`), their inputs (`scope.py`), the form of a reply (`reply.py`), their descriptions and permissions (`descriptions.py`), the role's tables, who calls and how an assistant signs a person in (`oauth.py`). |
 | `accounts/` | Who may sign in ([accounts.md](accounts.md)): `people.py` (add, change, reset, remove, a new password, and the rules), `roles.py`, `passwords.py`, `signin.py` (the steps of a sign-in on the database), `google.py`, `sessions.py`, `grants.py` (the assistants a person connected, their codes and tokens), `line.py` (the waiting line of slow work), `database.py` (their own connection and database role). |
-| `web/` | The server-rendered web app, served by the MCP service: `app.py` (routes, guard, headers), `browser.py` (cookies, the path to go on to, the content policy), one module per page, `templates/` (Jinja2), `static/`. |
+| `web/` | The server-rendered web app, served by the MCP service: `app.py` (routes, guard, headers), `browser.py` (cookies, the path to go on to, the content policy), `address.py` and `reading.py` (what a page is asked, and its connection), `text.py` (words from outside as HTML), one module per page, `templates/` (Jinja2), `static/`. |
 
 - **Imports are absolute** from `src/` (`from storage import db`), never relative. Package modules are imported,
   never run: none has `if __name__ == "__main__"`. A script's folder goes first on `sys.path`, so a runnable module
@@ -62,7 +62,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
   | `instance` | `llm`, `storage`, `analysis`, `common`, `config` |
   | `mcpserver` | `figures`, `operations`, `accounts`, `storage`, `config` |
   | `accounts` | `storage`, `config` |
-  | `web` | `accounts`, `storage`, `config` |
+  | `web` | `figures`, `operations`, `accounts`, `storage`, `config` |
 
   `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `figures/` and `operations/`
   never import Streamlit. When it fails, move the code to the right layer; don't widen the rule.
@@ -588,8 +588,8 @@ MCP server too.
   other threads.
 - **Perspective:** `Filters.perspective` and `basis.with_perspective()` make "us" one brand of ours with its own
   branded prompts. `Filters` are built in two places: the sidebar (`views.common.sidebar_filters()`, options from
-  `basis.perspective_options()`) and the MCP server (`mcpserver/scope.py`: `filters()`, and `no_window()` for the tools without
-  a window); both start from the instance's default, `config_tables.default_perspective()`. Label "us" with `basis.us(f)`, never `basis.US`.
+  `basis.perspective_options()`) and `figures/inputs.py`, for the MCP server and the web app (`filters()`, and `no_window()`
+  where there is no window); both start from the instance's default, `config_tables.default_perspective()`. Label "us" with `basis.us(f)`, never `basis.US`.
   LLM figures show only under a perspective the analysis is about (`metrics.analysis_applies()`).
 - **One function per rule**, all in `figures/basis.py`. Every reader asks it, the detail views too (they take `f`):
 
@@ -666,8 +666,9 @@ MCP server too.
   inputs, wording, order. A new metric or analysis field needs nothing here: `get_figures` and `get_data_model` take it
   from `figures/`.
 - **What every reply shares is in one place:** `reply.py` (whose view and which window first, rows that go on from
-  `next_from`, texts in parts, no reply over 15,000 characters) and `scope.py` (the filters, and errors that say what to
-  ask instead: raise `reply.Invalid`, or `figures.CannotAnswer` from below).
+  `next_from`, texts in parts, no reply over 15,000 characters) and `scope.py` (the filters as inputs,
+  read by `figures/inputs.py`). An error says what to ask instead: raise `reply.Invalid`, or `fields.CannotAnswer` in
+  `figures/`.
 - **Adding a tool:** the function in its group, a line in `tools.py`, and in `descriptions.py` its description, its
   permission (`NEEDS`) and whether it can carry web text (`WEB_TEXT`); without one of the last two the server doesn't
   start. The descriptions and the instructions were tested with fresh assistants on real questions: change them with
@@ -679,11 +680,34 @@ MCP server too.
   a page reads with is neither read by a tool nor listed there with its reason.
 - **A tool reading a new table** fails `tests/test_mcp.py` (an SQLite authorizer records the tables read) until the
   table is in `mcpserver.GRANTED`; then the role's grants are re-run ([mcp.md](mcp.md#the-database-roles)).
-- Each call opens `db.connect_readonly()` (no schema step).
+- Each call opens `db.connect_readonly()` (no schema step) when one of the few places is free (`storage/readers.py`).
+- **A reply has a `link`** (`reply.Link`, from `inputs.address()`) when a page of the web app shows the same.
 - `mcp_server.py` never runs in `logs.capture()`: its tools' connection can't write.
 - Hosted, it also serves the web app ([Access](#access)): `mcp_server.http_app()` puts the two together, with the
   signing in of assistants. Without accounts, `server.http_app()` serves `/mcp` alone, for the named tokens.
 - `mcp` is pinned exactly (v2 API, `MCPServer`, not FastMCP).
+
+## Web pages
+
+The pages of the web app that show the data: `web/about.py`, `prompts.py`, `answers.py`, `pages.py`, their templates and
+`static/style.css`.
+
+- **They read what the tools read,** through the same functions of `figures/` and `operations/`, on the same kind of
+  connection and out of the same few places (`web/reading.py`, `storage/readers.py`). A page's function gives its template
+  a dict; `reading.show()` adds the line above every page: the latest collection, one under way, the engines that lost
+  their sources, work that failed for good.
+- **What is asked is in the address,** under the names of the tools' inputs: `/answers?brand=…&engines=…&weeks=8`, a list
+  as its name repeated. `web/address.py` reads it, `figures/inputs.py` turns it into `Filters` or says what is wrong with
+  it, and `asked.link()` makes the next address. So a filter form is a plain form sent with GET.
+- **Adding a page:** its line in `web.app.ROUTES`, and its line in `SAME` (`tests/test_web_reading.py`), which holds it to
+  the tool that says the same. Without the second a test fails.
+- **No script.** The content policy forbids scripts, inline style and anything from another site: folding is `<details>`,
+  sorting a link.
+- **Words from outside** (answers, pages, titles, what an analysis quotes) are escaped by the templates. Only an answer's
+  text is formatted, by `web/text.py`: HTML in it is shown as text, images aren't loaded, only `http` and `https` addresses
+  become links.
+- **"Won" and "lost"** on Prompts are `stats.change()`'s verdict and nothing looser: a prompt with fewer than 30 answers in
+  either window only shows both counts.
 
 ## Documentation
 

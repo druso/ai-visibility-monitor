@@ -11,7 +11,6 @@ import inspect
 import json
 import re
 import sys
-import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -27,12 +26,10 @@ from accounts import roles
 from figures.fields import CannotAnswer
 from mcpserver import descriptions, oauth, tools
 from mcpserver.reply import Invalid, Rows, render
-from storage import db
+from storage import db, readers
 
 CALL_LOG = config.DATA_DIR / "mcp_calls.jsonl"   # stdio only; None over HTTP (the container's disk is temporary)
 LOG_STREAM = sys.stderr                           # stdio: stdout is the MCP channel; HTTP: stdout
-MAX_OPEN = 3   # calls (so connections) open at once per process: three processes fit in a login's limit (role_sql())
-_slots = threading.BoundedSemaphore(MAX_OPEN)
 
 
 # The connection a tool runs on, by the permission it declares (descriptions.NEEDS). A tool can't choose: what reads
@@ -80,11 +77,11 @@ def _rows(result):
     return len(found.rows) if isinstance(found, Rows) else None
 
 
-def wrap(fn, needs, web=descriptions.NEVER, connections=CONNECTIONS, calling=local):
+def wrap(fn, needs, web=descriptions.NEVER, connections=CONNECTIONS, calling=local, site=None):
     """The tool as MCP sees it: fn's parameters without `con`. `needs`: the permission it declares, which the role of
     `calling()` must have and which gives the connection it runs on. `web`: whether its replies carry web text
-    (descriptions.WEB_TEXT), which the log says of each. At most MAX_OPEN calls run at once in the process;
-    the others wait their turn (the logged ms include the wait)."""
+    (descriptions.WEB_TEXT), which the log says of each. `site`: the address of the web app, for the replies' links. The
+    calls wait their turn for a connection (storage/readers.py); the logged ms include the wait."""
     connect = connections[needs]
     sig = inspect.signature(fn)
     public = sig.replace(parameters=list(sig.parameters.values())[1:])
@@ -100,13 +97,9 @@ def wrap(fn, needs, web=descriptions.NEVER, connections=CONNECTIONS, calling=loc
             ended("refused")
             raise ToolError(f"Your role, {caller.role}, doesn't allow this. Ask an admin.")
         try:
-            with _slots:
-                con = connect()
-                try:
-                    result = fn(con, **kwargs)
-                    text, marked = render(result)
-                finally:
-                    con.close()
+            with readers.connection(connect) as con:
+                result = fn(con, **kwargs)
+                text, marked = render(result, site)
         except (Invalid, CannotAnswer) as e:
             ended("invalid", error=str(e))
             raise ToolError(str(e)) from e
@@ -122,15 +115,15 @@ def wrap(fn, needs, web=descriptions.NEVER, connections=CONNECTIONS, calling=loc
     return run
 
 
-def build(connections=CONNECTIONS, calling=local, **settings):
-    """The server with its tools. `settings`: more arguments of MCPServer()."""
+def build(connections=CONNECTIONS, calling=local, site=None, **settings):
+    """The server with its tools. `site`: of wrap(). `settings`: more arguments of MCPServer()."""
     server = MCPServer("geo", instructions=descriptions.INSTRUCTIONS, **settings)
     for fn in tools.TOOLS:
         needs = descriptions.NEEDS[fn.__name__]
         server.tool(name=fn.__name__, description=descriptions.TOOLS[fn.__name__],
                     annotations=ToolAnnotations(readOnlyHint=needs == roles.READ, openWorldHint=False),
                     structured_output=False)(
-            wrap(fn, needs, descriptions.WEB_TEXT[fn.__name__], connections, calling))
+            wrap(fn, needs, descriptions.WEB_TEXT[fn.__name__], connections, calling, site))
     return server
 
 
@@ -160,14 +153,14 @@ async def health(_request):
     return PlainTextResponse("ok")
 
 
-def http_app(access, hosts, connections=CONNECTIONS, pages=()):
+def http_app(access, hosts, connections=CONNECTIONS, pages=(), site=None):
     """The hosted app: the server over streamable HTTP at /mcp (stateless, JSON replies). `access`: who may call it, an
     oauth.NamedTokens or an oauth.SignIn. `hosts`: the public host names the SDK's DNS-rebinding check accepts
     (Railway's domain). `pages`: the web app's (path, method, endpoint) (web.app.endpoints()), each with a guard of its
-    own."""
+    own; `site`: their address."""
     from mcp.server.transport_security import TransportSecuritySettings
     allowed = [h for host in hosts for h in (host, f"{host}:*")]
-    mcp = build(connections, hosted, **access.settings())
+    mcp = build(connections, hosted, site, **access.settings())
     for path, method, endpoint in [("/health", "GET", health), *pages]:
         mcp.custom_route(path, methods=[method])(endpoint)
     return oauth.protect(mcp.streamable_http_app(

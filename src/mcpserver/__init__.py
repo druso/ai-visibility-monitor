@@ -1,6 +1,6 @@
 """The read-only MCP server: everything worth reading in the database as tools for an assistant. Entry script
 src/mcp_server.py. The tools, by group: findings.py, content.py, setup.py, health.py, listed in tools.py. What they share:
-their inputs in scope.py, the form of a reply in reply.py. What an assistant reads of them: descriptions.py. The server:
+their inputs in scope.py (read by figures/inputs.py), the form of a reply in reply.py. What an assistant reads of them: descriptions.py. The server:
 server.py.
 
 GRANTED is every table and view the tools read: the read-only Postgres role gets SELECT on these and nothing else
@@ -32,7 +32,7 @@ def missing_grants(con):
 def role_sql(name=None):
     """The SQL creating the group role and its grants on the database it is run on (idempotent), and with `name` the
     login role geo_mcp_<name> with a generated password (10 connections: three servers sharing the login, each with
-    at most server.MAX_OPEN open). Run with the admin URL (docs/mcp.md, "The database roles")."""
+    at most readers.MAX_OPEN open). Run with the admin URL (docs/mcp.md, "The database roles")."""
     lines = [
         "-- Read-only access for the MCP server. Run with the admin URL.",
         "DO $$ BEGIN",

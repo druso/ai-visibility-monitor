@@ -982,5 +982,5 @@ def test_exports_hold_no_assistant(client, con, tmp_path):
 
 
 def test_the_pages_tell_how_to_connect(client, con):
-    page = Browser(client, con).get("/").text
+    page = Browser(client, con).get("/account").text
     assert f"claude mcp add --transport http --scope user geo {RESOURCE}</pre>" in page and "Bearer" not in page

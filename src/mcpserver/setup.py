@@ -6,7 +6,8 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 import config
-from figures import actions as actions_, analyses as analyses_, basis, compare, metrics
+from figures import actions as actions_, analyses as analyses_, basis, compare, inputs, metrics
+from figures.fields import CannotAnswer
 from mcpserver import scope
 from mcpserver.reply import MAX_PART, Invalid, carries_web_text, head, part, rows
 from operations import quality, setup, status as ops
@@ -132,9 +133,9 @@ def _review_brands(con):
         said.append(f"{len(missing)} names that an analysis found and no brand's patterns match.")
         found["rows"] = missing
     try:
-        flags = quality.false_match_flags(con, scope.filters(con))
+        flags = quality.false_match_flags(con, inputs.filters(con))
         flags = flags[~flags["confirmed"].astype(bool)].drop(columns=["confirmed", "by"])
-    except Invalid:   # no collection has ended yet
+    except CannotAnswer:   # no collection has ended yet
         flags = []
     if len(flags):
         said.append(f"{len(flags)} mentions of the last 4 weeks that the main analysis takes for something else and nobody has "
@@ -174,7 +175,7 @@ def _review_analyses(con):
 
 
 def _review_actions(con):
-    off = actions_.rules_off(con, scope.no_window(con))
+    off = actions_.rules_off(con, inputs.no_window(con))
     return [f"{r['rule']}: {r['plain']}." for r in off], {}
 
 
@@ -297,7 +298,7 @@ def compare_analyses(con, first: Annotated[str, Field(description="an analysis, 
     if sides[0] == sides[1]:
         raise Invalid(f"first and second are the same: name another analysis, or a version of {sides[0][0]}: "
                       f"{', '.join(_versions(con, sides[0][0]))}")
-    f = scope.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
+    f = inputs.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
     item_type = about.removesuffix("s")
     items, found, others, table = compare.summary(con, f, first, second, item_type)
     if field and field not in found:
@@ -338,7 +339,7 @@ def get_history(con, section: Annotated[Literal["brands", "prompts", "sites", "a
                 change: Annotated[int | None, Field(description="one change in full, by its number")] = None,
                 limit: scope.Limit = 20, from_row: scope.FromRow = 0, from_char: scope.FromChar = 0,
                 max_chars: scope.MaxChars = 5000):
-    scope.is_since(since)
+    inputs.is_since(since)
     found = setup.history(con, section, item, editor, since)
     if change is not None:
         row = next((r for r in setup.history(con) if r["id"] == change), None)

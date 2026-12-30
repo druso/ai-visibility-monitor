@@ -1,0 +1,5 @@
+<h1>Prompts and answers</h1>
+<nav class="tabs">
+  <a href="{{ asked.link('/prompts', view) }}"{% if tab == "prompts" %} aria-current="page"{% endif %}>Prompts</a>
+  <a href="{{ asked.link('/answers', view) }}"{% if tab == "answers" %} aria-current="page"{% endif %}>Answers</a>
+</nav>

@@ -1,4 +1,4 @@
-"""What every MCP reply has in common (mcpserver/reply.py) and the inputs the tools share (mcpserver/scope.py)."""
+"""What every MCP reply has in common (mcpserver/reply.py) and the inputs the tools share (figures/inputs.py)."""
 import json
 
 import metrics_db
@@ -6,8 +6,8 @@ import pandas as pd
 import pytest
 import worlds
 
-from figures import basis, fields
-from mcpserver import reply, scope
+from figures import basis, fields, inputs
+from mcpserver import reply
 from mcpserver.reply import Invalid
 from storage import db
 
@@ -89,7 +89,7 @@ def test_web_text_is_told_to_the_server_and_not_shown():
 # ---- The shared inputs -----------------------------------------------------------------------------------------------
 
 def test_the_defaults_are_the_pages(con):
-    f = scope.filters(con)
+    f = inputs.filters(con)
     assert (f.provider, f.weeks, f.end, f.branded, f.perspective) == ("oxylabs", 4, "2026-11-09", 0, None)
     assert reply.head(f, prompts=[1])["prompts"] == "non-branded"   # a filter of that name hides nothing
     assert reply.head(f, compared=True, engines=None, groups=["A"]) == {
@@ -100,7 +100,7 @@ def test_the_defaults_are_the_pages(con):
 def test_every_filter_reaches_the_figures(con):
     page = con.execute("SELECT id FROM pages WHERE domain = 'guide.example'").fetchone()[0]
     number, prompt = con.execute("SELECT number, id FROM prompts ORDER BY number DESC").fetchone()
-    f = scope.filters(con, engines=["gemini"], prompts=[number], brand=["Rosewood Gardens", basis.US], branded="both",
+    f = inputs.filters(con, engines=["gemini"], prompts=[number], brand=["Rosewood Gardens", basis.US], branded="both",
                       site=["guide.example"], page=[page], fields=["orchard_hall.prominence=key"], weeks=2, end="2026-11-08")
     assert (f.engines, f.prompts, f.brands, f.branded, f.sites, f.pages, f.weeks) == (
         ("gemini",), (prompt,), ("Rosewood Gardens", basis.US), None, ("guide.example",), (page,), 2)
@@ -114,15 +114,15 @@ def test_every_filter_reaches_the_figures(con):
     ({"prompts": [999]}, "no prompt 999: the numbers go from 1 to"),
     ({"brand": ["Nobody"]}, "Rosewood Gardens"),
     ({"site": ["example"]}, "it has guide.example"),
-    ({"site": ["nowhere.test"]}, "get_sources lists the sites"),
+    ({"site": ["nowhere.test"]}, "The lists of sources"),
     ({"page": [999]}, "no page 999"),
     ({"end": "last week"}, "YYYY-MM-DD"), ({"end": "2026-13-01"}, "YYYY-MM-DD"),
     ({"perspective": "Rosewood Gardens"}, "one of our brands"),
     ({"perspective": "River Cabins", "brand": [basis.US]}, "pass perspective 'Our brands'"),
 ])
 def test_what_is_not_there_is_answered_with_what_is(con, given, says):
-    with pytest.raises(Invalid, match=says):
-        scope.filters(con, **given)
+    with pytest.raises(fields.CannotAnswer, match=says):
+        inputs.filters(con, **given)
 
 
 @pytest.mark.parametrize("field, says", [
@@ -130,22 +130,22 @@ def test_what_is_not_there_is_answered_with_what_is(con, given, says):
     ("orchard_hall.prominence=nope", "key")])
 def test_a_wrong_field_is_answered_with_the_right_ones(con, field, says):
     with pytest.raises(fields.CannotAnswer, match=says):
-        scope.filters(con, fields=[field])
+        inputs.filters(con, fields=[field])
 
 
 def test_the_projects_perspective_is_used_unless_another_is_asked_for(con, monkeypatch):
     worlds.opens_on(monkeypatch, "River Cabins")
-    assert scope.filters(con).perspective == scope.no_window(con).perspective == "River Cabins"
-    assert scope.filters(con, perspective=basis.US).perspective is None
+    assert inputs.filters(con).perspective == inputs.no_window(con).perspective == "River Cabins"
+    assert inputs.filters(con, perspective=basis.US).perspective is None
     worlds.opens_on(monkeypatch, "Nobody")
-    with pytest.raises(Invalid, match="one of our brands"):
-        scope.filters(con)
+    with pytest.raises(fields.CannotAnswer, match="one of our brands"):
+        inputs.filters(con)
 
 
 def test_without_a_collection_only_the_view_is_known(tmp_path):
     c = db.connect(tmp_path / "empty.db")
     db.seed(c)
-    with pytest.raises(Invalid, match="no collection has ended"):
-        scope.filters(c)
-    assert scope.no_window(c).perspective is None
+    with pytest.raises(fields.CannotAnswer, match="no collection has ended"):
+        inputs.filters(c)
+    assert inputs.no_window(c).perspective is None
     c.close()

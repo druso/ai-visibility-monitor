@@ -13,7 +13,7 @@ gets code or a database password; and **locally**, over stdio from a checkout, f
 ## Using it (each person, once)
 
 You need an account on the instance: an admin adds you ([accounts.md](accounts.md#people)). `<server>` is the service's
-address; its home page shows these steps with the address filled in.
+address; the account page shows these steps with the address filled in.
 
 **Claude Code.** In a terminal:
 
@@ -94,6 +94,8 @@ collection, by default), `engines`, `groups`, `prompts` (by number), `brand` (an
   Ask for the window and the `n` of any figure you plan to repeat.
 - **Figures** come as `k` of `n` with a 95% interval (none on share of voice and citation share). `change` says in words
   whether the difference from the window before is significant; `significant_changes` lists those that are.
+- **`link`**, on an instance with accounts, is the page of the web app that shows the same, with its filters. Not every
+  figure has one.
 - **`notes`** are sentences to say with the figures: few answers, prompts that name us, the prompts that ask to compare us
   with a competitor (no figure of the others has them), a set-up that changed between the two windows (which prompts and
   engines weren't in every collection; not how much of a change comes from it:
@@ -208,7 +210,7 @@ Anyone may register an assistant, but the answer goes only to an address of the 
   that can write more than the accounts or lacks a grant. Start command
   `python src/mcp_server.py --http` (without it the image starts the dashboard); health check path `/health`. It opens a
   fresh connection per call and keeps no pool, so a platform can put it to sleep when idle (Railway: Serverless).
-- At most 3 calls run at once per server process (`server.MAX_OPEN`, local servers too); the others wait their turn,
+- At most 3 calls and web pages read at once per process (`storage/readers.py`, local servers too); the others wait their turn,
   and the duration in the log includes the wait.
 - **Named tokens:** names lowercase (`[a-z][a-z0-9_]*`, up to 32 characters), tokens at least 32 characters, no name or
   token twice. `/mcp` needs `Authorization: Bearer <token>`: a named token, compared in constant time with each and

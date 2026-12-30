@@ -33,7 +33,7 @@ ALLOWED = {
     "dashboard": {"figures", "operations", "llm", "storage", "common", "config"},   # llm: validate an edited analysis
     "mcpserver": {"figures", "operations", "accounts", "storage", "config"},
     "accounts": {"storage", "config"},
-    "web": {"accounts", "storage", "config"},
+    "web": {"figures", "operations", "accounts", "storage", "config"},
 }
 FIRST_PARTY = {p.stem for p in SRC.glob("*.py")} | {p.name for p in SRC.iterdir() if (p / "__init__.py").exists()}
 
