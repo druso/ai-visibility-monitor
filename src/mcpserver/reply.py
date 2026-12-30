@@ -92,11 +92,12 @@ def _text(out):
     return json.dumps(out, ensure_ascii=False, separators=(",", ":"), default=str)   # compact: fewer tokens
 
 
-def render(out):
+def render(out, site=None):
     """(the reply's text, whether its tool marked it as carrying web text). Rows under "rows" and the Part under "text"
-    stand at the top level; Rows under any other name are {rows, given, total, next_from}. Over MAX_CHARS the longest rows
+    stand at the top level; Rows under any other name are {rows, given, total, next_from}. `site`: the web app's address, for
+    a Link. Over MAX_CHARS the longest rows
     lose their last ones, then the text its end, until it fits."""
-    out = dict(out)
+    out = {k: v if not isinstance(v, Link) else site + v.path for k, v in out.items() if site or not isinstance(v, Link)}
     web = out.pop(WEB_TEXT, False)
     lists = [v for v in out.values() if isinstance(v, Rows)]
     while True:
@@ -121,6 +122,13 @@ def render(out):
         _, longest = max(lengths, key=lambda x: x[0])
         while over > 0 and len(longest.rows) > 1:
             over -= len(_text(longest.rows.pop())) + 1
+
+
+@dataclass
+class Link:
+    """The page of the web app that shows the same (figures.inputs.address()). render() leaves it out where the service
+    has no pages."""
+    path: str
 
 
 class TooLong(RuntimeError):

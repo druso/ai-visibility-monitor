@@ -24,6 +24,17 @@ def read_by(con, analysis, ids, item_type="answer"):
                                       f"({','.join('?' * len(ids))})", [analysis, *ids])} if ids else set()
 
 
+def unread_notes(con, names, ids, item_type):
+    """A sentence per analysis filtered on (its fields' names) that hasn't read all of these answers or page texts, the ones
+    the filter chose from."""
+    ids, notes = {int(i) for i in ids if not pd.isna(i)}, []
+    for analysis in dict.fromkeys(fields.ask(con, name).field.analysis for name in names):
+        if left := len(ids) - len(read_by(con, analysis, ids, item_type)):
+            notes.append(f"{analysis} hasn't read {left} of the {len(ids)} {item_type}s this was looked for in: one that isn't "
+                         "here may just not have been read.")
+    return notes
+
+
 def column(con, asked, ids, item_type="answer"):
     """{item id: what the output that counts for it says of a field (fields.Asked; with a value, only that)}: a text, or
     a list of texts for a field that can have several, `value — "quote"`, a stance's as `item: value — "quote"`. An item

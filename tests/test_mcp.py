@@ -28,7 +28,7 @@ from conftest import mcp_reader, needs_postgres, postgres
 from figures import basis
 from llm import evaluate
 from mcpserver import GRANTED, descriptions, jsonify, missing_grants, oauth, role_sql, server, setup, tools
-from storage import config_tables, db, export
+from storage import config_tables, db, export, readers
 
 ROOT = Path(__file__).parent.parent
 
@@ -263,12 +263,12 @@ class _Limited:
 
     def __call__(self):
         with self.lock:
-            if self.open == server.MAX_OPEN:
+            if self.open == readers.MAX_OPEN:
                 self.refused.set()
                 raise ConnectionError("too many connections")
             self.open += 1
             self.peak = max(self.peak, self.open)
-            if self.open == server.MAX_OPEN:
+            if self.open == readers.MAX_OPEN:
                 self.full.set()
         return self
 
@@ -285,12 +285,12 @@ def test_parallel_calls_wait_for_a_free_connection(call_log):
     def tool(con):
         con.hold()
         return {}
-    connect, calls = _Limited(), 4 * server.MAX_OPEN
+    connect, calls = _Limited(), 4 * readers.MAX_OPEN
     run_tool = server.wrap(tool, roles.READ, connections={roles.READ: connect})
     with ThreadPoolExecutor(calls) as pool:
         futures = [pool.submit(run_tool) for _ in range(calls)]
     assert [f.exception() for f in futures] == [None] * calls
-    assert (connect.peak, connect.open) == (server.MAX_OPEN, 0)
+    assert (connect.peak, connect.open) == (readers.MAX_OPEN, 0)
     assert [json.loads(line)["outcome"] for line in call_log.read_text().splitlines()] == ["ok"] * calls
 
 
@@ -314,7 +314,7 @@ def test_a_call_that_raises_frees_its_slot(path, fails):
     results = []
 
     def calls():
-        for _ in range(server.MAX_OPEN + 1):
+        for _ in range(readers.MAX_OPEN + 1):
             with pytest.raises(server.ToolError):
                 failing()
         results.append(wrap(works, connect)())
@@ -359,7 +359,7 @@ def test_role_sql_grants_select_only():
 @pytest.mark.parametrize("name", ["x", "service"])
 def test_every_login_has_room_for_three_servers(name):
     assert "CONNECTION LIMIT 10 " in role_sql(name)
-    assert 3 * server.MAX_OPEN <= 10
+    assert 3 * readers.MAX_OPEN <= 10
 
 
 class _Writable:

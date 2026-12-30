@@ -1,0 +1,62 @@
+{# The filter form of a list, folded away. Every field has the name of its tool's input. #}
+{% macro several(label, name, options, chosen) %}
+<fieldset>
+  <legend>{{ label }}</legend>
+  <div class="options">
+  {% for value, text in options %}
+    <label class="check"><input type="checkbox" name="{{ name }}" value="{{ value }}"{% if value in chosen %} checked{% endif %}> {{ text }}</label>
+  {% endfor %}
+  </div>
+</fieldset>
+{% endmacro %}
+
+{% macro more(label, name, chosen, hint, type="text") %}
+<fieldset>
+  <legend>{{ label }}</legend>
+  {% for value in chosen %}
+  <label class="check"><input type="checkbox" name="{{ name }}" value="{{ value }}" checked> {{ value }}</label>
+  {% endfor %}
+  <input name="{{ name }}" aria-label="{{ label }}" placeholder="{{ hint }}"{% if type == "number" %} inputmode="numeric"{% endif %}>
+</fieldset>
+{% endmacro %}
+
+{% macro view(asked, f, choices) %}
+<label>Window
+  <select name="weeks">
+    {% for w in choices.weeks %}<option value="{{ w }}"{% if w == f.weeks %} selected{% endif %}>{{ w }} week{{ "" if w == 1 else "s" }}</option>{% endfor %}
+  </select>
+</label>
+<label>Ending with the week of
+  <input type="date" name="end" value="{{ asked.end or '' }}">
+</label>
+<p class="hint">Empty: the latest collection.</p>
+{% if choices.perspectives | length > 1 %}
+<label>Seen as
+  <select name="perspective">
+    {% for p in choices.perspectives %}<option value="{{ '' if p == choices.default_perspective else p }}"{% if p == us %} selected{% endif %}>{{ p }}</option>{% endfor %}
+  </select>
+</label>
+{% endif %}
+{% if choices.providers | length > 1 %}
+<label>Data source
+  <select name="provider">
+    {% for p in choices.providers %}<option{% if p == f.provider %} selected{% endif %}>{{ p }}</option>{% endfor %}
+  </select>
+</label>
+{% endif %}
+{% set names = [] %}{% for e in choices.engines %}{% set _ = names.append((e, engine_names.get(e, e))) %}{% endfor %}
+{{ several("Engines", "engines", names, asked.engines or []) }}
+{{ several("Prompt groups", "groups", choices.groups, asked.groups or []) }}
+{% set prompts = [] %}{% for n, text in choices.prompts %}{% set _ = prompts.append((n, n ~ ": " ~ text)) %}{% endfor %}
+{{ several("Prompts", "prompts", prompts, asked.prompts or []) }}
+{% endmacro %}
+
+{% macro window(f) %}{{ f.weeks }} week{{ "" if f.weeks == 1 else "s" }}, {{ f.window.start }} to {{ f.window.end }}{% endmacro %}
+
+{% macro chosen(asked, names) %}
+{% for name in names if asked[name] %}
+{% for value in (asked[name] if asked[name] is iterable and asked[name] is not string else [asked[name]]) %}
+<span class="chip">{{ {"engines": "engine", "groups": "group", "prompts": "prompt", "brand": "names", "site": "cites", "page": "cites page", "fields": "analysis"}.get(name, name) }}: {{ engine_names.get(value, value) }}</span>
+{% endfor %}
+{% endfor %}
+{% endmacro %}

@@ -1,0 +1,29 @@
+{# What an analysis returned, or a card: any shape of values. #}
+{% macro web(address, text=None) %}<a href="{{ address }}" rel="noreferrer noopener nofollow">{{ text or address }}</a>{% endmacro %}
+
+{% macro value(v, means={}) %}
+{%- if v is mapping %}
+<dl>{% for k, x in v.items() if x is not none and x != [] %}<dt>{{ k | replace("_", " ") }}</dt><dd>{% if means.get(k) %}<small>{{ means[k] }}</small><br>{% endif %}{{ value(x) }}</dd>{% endfor %}</dl>
+{%- elif v is iterable and v is not string %}
+{% if v %}<ul>{% for x in v %}<li>{{ value(x) }}</li>{% endfor %}</ul>{% else %}none{% endif %}
+{%- elif v is boolean %}{{ "yes" if v else "no" }}
+{%- elif v is none %}not given
+{%- elif is_web(v) %}{{ web(v) }}
+{%- else %}{{ v }}
+{%- endif %}
+{% endmacro %}
+
+{% macro analyses(results) %}
+{% if results %}
+<h2>What the analyses found</h2>
+{% for r in results %}
+<details{% if loop.first %} open{% endif %}>
+  <summary>{{ r.analysis }} <small>version {{ r.version }}, {{ r.model }}</small></summary>
+  {% if not r.needed %}<p class="note">No longer needed: it is in no figure.</p>{% elif r.out_of_step %}<p class="note">Made from what the record no longer says.</p>{% endif %}
+  {{ value(r.output, r.means) }}
+</details>
+{% endfor %}
+{% endif %}
+{% endmacro %}
+
+{% macro owner(name) %}{{ {"ours": "ours", "competitor": "a competitor's", "our_other_brands": "another brand of ours", "third_party": "a third party's"}.get(name, name) }}{% endmacro %}

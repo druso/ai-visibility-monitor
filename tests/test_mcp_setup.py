@@ -10,7 +10,7 @@ from conftest import DATABASES, database
 from tool_calls import call
 
 import config
-from figures import basis, compare
+from figures import basis, compare, fields
 from mcpserver import setup as setup_
 from mcpserver.reply import Invalid
 from operations import collection, setup
@@ -215,7 +215,7 @@ def test_a_change_says_what_differs_and_is_given_in_full(con):
     assert added["changed"][0].startswith("added: ")
     with pytest.raises(Invalid, match="no change 99999"):
         call(con, "get_history", change=99999)
-    with pytest.raises(Invalid, match="YYYY-MM-DD"):
+    with pytest.raises(fields.CannotAnswer, match="YYYY-MM-DD"):
         call(con, "get_history", since="last week")
 
 
@@ -272,7 +272,7 @@ def test_what_failed_says_why(con):
     ({"view": "collection", "collection": 999}, "no collection 999"), ({"collection": 1}, "go with view collection"),
     ({"view": "quality", "since": "2026-11-01"}, "since goes with"), ({"since": "x"}, "YYYY-MM-DD")])
 def test_a_wrong_question_about_health_says_what_to_ask(con, given, said):
-    with pytest.raises(Invalid, match=said):
+    with pytest.raises((Invalid, fields.CannotAnswer), match=said):
         call(con, "get_health", **given)
 
 
@@ -307,6 +307,6 @@ def test_every_view_answers_on_an_empty_database(tmp_path, monkeypatch):
             config_(c, section, show=show)
     assert config_(c)["sections"] and call(c, "get_history")["rows"] == []
     for tool, given in (("get_health", {"view": "collection"}), ("get_health", {"view": "quality"}), ("get_analysis_setup", {})):
-        with pytest.raises(Invalid, match="yet"):
+        with pytest.raises((Invalid, fields.CannotAnswer), match="yet"):
             call(c, tool, **given)
     c.close()

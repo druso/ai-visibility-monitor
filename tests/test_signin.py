@@ -393,7 +393,7 @@ def test_with_a_temporary_password_nothing_opens_until_they_choose_their_own(new
     for page in web.ROUTES:
         if page.needs == web.PUBLIC or page.with_temporary:
             continue
-        path = page.path.replace("{username}", "bea")
+        path = re.sub(r"{\w+}", "bea", page.path)
         if page.method == "GET":
             reply, want = client.get(path), browser.with_next("/account", path)
         else:
@@ -402,7 +402,7 @@ def test_with_a_temporary_password_nothing_opens_until_they_choose_their_own(new
         assert (reply.status_code, reply.headers["location"]) == (303, want), page
     assert [p["username"] for p in people.everyone(con)] == ["ada", "bea"]
     page = client.get("/account?next=/people/bea").text
-    assert 'name="next" value="/people/bea"' in page and "<nav>" not in page and 'action="/logout"' in page
+    assert 'name="next" value="/people/bea"' in page and "<nav" not in page and 'action="/logout"' in page
     for new_one, again, says in ((PASSWORD, PASSWORD, "other than the temporary"), ("short", "short", "12 characters"),
                                  (OWN, OWN + "x", "not the same")):
         refused = post(client, "/account", csrf=token, current=PASSWORD, new=new_one, again=again)

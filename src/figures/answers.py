@@ -1,6 +1,8 @@
 """Answers: the prompt × engine grid, one answer with everything about it (the answer inspector), full-text search.
 No Streamlit."""
 import json
+import re
+from contextlib import suppress
 from dataclasses import replace
 
 import pandas as pd
@@ -23,19 +25,40 @@ def prompt_grid(con, f):
                                      "share", "first_brand"])
     h = basis.hits(con, f)
     us = set(h.loc[h["brand"] == basis.us(f), "answer_id"])
-    first = h[(h["first_pos"] == 1) & (h["brand"] != basis.US)][["answer_id", "brand"]]
-    ans = ans.assign(named=ans["answer_id"].isin(us)).merge(first, on="answer_id", how="left")
+    ans = ans.assign(named=ans["answer_id"].isin(us))
     g = ans.groupby(["prompt_id", "engine"])
     out = g.agg(n=("answer_id", "nunique"), k=("named", "sum")).reset_index()
-    top = (ans.dropna(subset=["brand"]).groupby(["prompt_id", "engine"])["brand"]
-           .agg(lambda s: s.value_counts().index[0]).rename("first_brand"))
-    out = out.merge(top, on=["prompt_id", "engine"], how="left")
+    out = out.merge(first_named(con, f), on=["prompt_id", "engine"], how="left")
     out["share"] = out["k"] / out["n"]
     latest = ans.sort_values(["due_at", "answer_id"]).drop_duplicates("prompt_id", keep="last")
     out = out.merge(latest[["prompt_id", "branded"]], on="prompt_id")   # as its latest answer was read
     texts = prompts(con, f)[["prompt_id", "number", "text", "group_code"]]
     out = texts.merge(out, on="prompt_id").sort_values(["number", "engine"], ignore_index=True)
     return out[["prompt_id", "number", "text", "group_code", "branded", "engine", "n", "k", "first_brand", "share"]]
+
+
+def first_named(con, f, by=("prompt_id", "engine")):
+    """The brand most often named first per group of `by`: its columns and first_brand; no row where none was named."""
+    first = basis.hits(con, f)
+    first = first[(first["first_pos"] == 1) & (first["brand"] != basis.US)][["answer_id", "brand"]]
+    named = basis.answers(con, f).merge(first, on="answer_id")
+    return named.groupby(list(by))["brand"].agg(lambda s: s.value_counts().index[0]).rename("first_brand").reset_index()
+
+
+def brand_spans(text, brands):
+    """Where a text names these brands ([{name, patterns}]), as [(start, end, name)] in its order: of two that overlap, the
+    longer."""
+    found = []
+    for b in brands:
+        for p in b["patterns"]:
+            with suppress(re.error):
+                found += [(m.start(), m.end(), b["name"]) for m in re.finditer(p, text, re.I) if m.end() > m.start()]
+    keep, taken = [], set()
+    for s in sorted(found, key=lambda s: (s[0] - s[1], s[0])):
+        if taken.isdisjoint(range(s[0], s[1])):
+            keep.append(s)
+            taken.update(range(s[0], s[1]))
+    return sorted(keep)
 
 
 def prompts(con, f):

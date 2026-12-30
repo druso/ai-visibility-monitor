@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 import config
-from figures import basis
+from figures import basis, inputs
 from mcpserver import scope
 from mcpserver.reply import Invalid, carries_web_text, head, rows
 from operations import collection as collection_, quality, status as ops
@@ -23,7 +23,7 @@ def get_health(con, view: Annotated[View, Field(description=(
                compare_to: Annotated[int | None, Field(description="view collection: another one, set beside it")] = None,
                since: Annotated[str | None, Field(description=f"ISO date: from this day on (views {', '.join(SINCE)})")] = None,
                limit: scope.Limit = 20, from_row: scope.FromRow = 0):
-    scope.is_since(since)
+    inputs.is_since(since)
     if since and view not in SINCE:
         raise Invalid(f"since goes with the views {', '.join(SINCE)}")
     if (collection is not None or compare_to is not None) and view != "collection":
@@ -60,14 +60,14 @@ def _status(con, since, limit, from_row):
 # ---- collection ------------------------------------------------------------------------------------------------------
 
 def _collection(con, id_, compare_to, limit):
-    f = scope.no_window(con)
+    f = inputs.no_window(con)
     reports = []
     for wanted in (id_, *([compare_to] if compare_to is not None else [])):
         row = collection_.pick(con, wanted)
         if row is None:
             raise Invalid(f"no collection {wanted}: view status lists them" if wanted is not None else "no collection yet")
         reports.append(collection_.report(con, f, row))
-    out, names = reports[0], scope.prompt_names(con)
+    out, names = reports[0], inputs.prompt_names(con)
     if compare_to is not None:
         out = collection_.side_by_side(*reports)
     notes = ["One collection gives counts and examples, not rates.",
@@ -109,7 +109,7 @@ def _analyses(con, since, limit, from_row):
 
 
 def _quality(con, _since, limit, from_row):
-    f = basis.every_prompt(scope.filters(con))
+    f = basis.every_prompt(inputs.filters(con))
     false = quality.false_matches(con, f)
     thin = ops.thin_pages(con)
     return {**head(f), "engines": rows(quality.answers_by_engine(con, f)),

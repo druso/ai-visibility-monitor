@@ -456,8 +456,7 @@ def test_only_we_take_our_colour(con):
 @pytest.mark.parametrize("brand, bold", [(None, {HALL, RIVER}), (HALL, {HALL}), (RIVER, {RIVER})])
 def test_an_answer_has_only_us_in_bold(con, monkeypatch, brand, bold):
     from dashboard.views import prompts
-    monkeypatch.setattr(prompts, "_brand_patterns", lambda: [
-        (b["name"], b["kind"], b["patterns"]) for b in config_tables.brands(con)])
+    monkeypatch.setattr(prompts.c, "q", lambda fn: fn(con))
     html = prompts.highlight(by(con, brand), "Orchard Hall, River Cabins, Rosewood Gardens.")
     marks = dict((name, style) for style, name in re.findall(r'<mark style="([^"]*)" title="([^"]*)"', html))
     assert set(marks) == {HALL, RIVER, "Rosewood Gardens"} and {b for b, s in marks.items() if s} == bold

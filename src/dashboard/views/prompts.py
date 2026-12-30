@@ -1,6 +1,5 @@
 """Prompts: where we win and lose, prompt by prompt, and the answer inspector."""
 import html
-import re
 
 import pandas as pd
 import streamlit as st
@@ -12,29 +11,13 @@ from figures import answers as qa
 from storage import config_tables
 
 
-def _brand_patterns():
-    return [(b["name"], b["kind"], b["patterns"]) for b in c.q(config_tables.brands)]
-
-
 def highlight(f, md, false_names=()):
     """The answer as HTML with today's tracked brands marked: us bold, false matches struck through."""
-    md = md or ""
-    spans = []   # (start, end, name, kind) of every match on the raw text
-    for name, kind, pats in _brand_patterns():
-        for p in pats:
-            try:
-                spans += [(x.start(), x.end(), name, kind) for x in re.finditer(p, md, re.I) if x.end() > x.start()]
-            except re.error:
-                pass
-    keep, taken = [], set()
-    for s in sorted(spans, key=lambda s: (s[0] - s[1], s[0])):    # longest first, then leftmost
-        if not taken.intersection(range(s[0], s[1])):
-            keep.append(s)
-            taken.update(range(s[0], s[1]))
-    out, pos = [], 0
-    for start, end, name, kind in sorted(keep):
+    md, brands = md or "", c.q(config_tables.brands)
+    kinds, out, pos = {b["name"]: b["kind"] for b in brands}, [], 0
+    for start, end, name in qa.brand_spans(md, brands):
         style = ("text-decoration: line-through; opacity: .6" if name in false_names else
-                 "font-weight: 600" if basis.is_ours(f, name, kind) else "")
+                 "font-weight: 600" if basis.is_ours(f, name, kinds[name]) else "")
         out += [html.escape(md[pos:start]),
                 f'<mark style="{style}" title="{html.escape(name)}">{html.escape(md[start:end])}</mark>']
         pos = end

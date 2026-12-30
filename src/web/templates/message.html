@@ -3,4 +3,5 @@
 {% block main %}
 <h1>{{ title }}</h1>
 <p>{{ text }}</p>
+{% if again is defined %}<p><a href="{{ again }}">Open this page without filters</a></p>{% endif %}
 {% endblock %}

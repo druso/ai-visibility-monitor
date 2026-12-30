@@ -287,6 +287,25 @@ def page_id(con, url):
     return row and row[0]
 
 
+def versions_of(con, page):
+    """The texts of a page (or of the page it is an alias of) that weren't replaced by a better reading, and those its
+    citations were read with."""
+    return [r[0] for r in con.execute(
+        "SELECT t.id FROM page_texts t JOIN pages p ON t.page_id = COALESCE(p.alias_of, p.id) WHERE p.id = ? "
+        "AND t.replaced_by IS NULL UNION SELECT l.text_id FROM sources s JOIN source_light l ON l.source_id = s.id "
+        "JOIN pages a ON a.id = s.page_id JOIN pages p ON COALESCE(p.alias_of, p.id) = COALESCE(a.alias_of, a.id) "
+        "WHERE p.id = ? AND l.text_id IS NOT NULL ORDER BY 1", (page, page))]
+
+
+def site_of(con, f, page_id):
+    """{owner, site_type} of a page's site, as for the latest answer that used it, or None when none that counts did."""
+    s = frame(con, "SELECT d.owner, d.domain_brand, d.type_group FROM source_details d JOIN pages p ON p.id = d.page_id "
+                   "WHERE p.id = ? OR p.alias_of = ? ORDER BY d.collected_on DESC, d.source_id DESC LIMIT 1",
+              (page_id, page_id))
+    return {"owner": basis.site_owner(f, s["owner"], s["domain_brand"]).iloc[0], "site_type": s["type_group"].iloc[0]} \
+        if len(s) else None
+
+
 def page(con, f, page_id, text_id=None):
     """A page in detail: page_context() of its current version, or of `text_id` (None if never fetched: the page row only), plus
     its LLM results (answers.outputs()) and facts (None if never fetched): its text's text_id, words and

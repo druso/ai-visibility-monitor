@@ -5,6 +5,14 @@ the service's own address, next to `/mcp`. It also connects **assistants**, such
 that person ([mcp.md](mcp.md)). The dashboard doesn't use accounts: it keeps its shared passwords
 ([deployment.md](deployment.md#variables)).
 
+The web app shows, to everyone who may read:
+
+- **About this project:** what it is for, how it works, how far it is.
+- **Prompts and answers:** each prompt and engine with how many answers name you, now and in the window before; the list of
+  answers with its search and filters; one answer, and one cited page, in full.
+
+The other figures, and everything that changes the configuration, are in the dashboard.
+
 There is no sign-up: an admin adds each person, who then signs in with a password, with Google, or either.
 
 ## Turning them on
