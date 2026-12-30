@@ -96,7 +96,7 @@ def test_who_may_open_what(client, con, role, opens):
     last = web.Page("/logout", None, web.SIGNED_IN, "POST")   # out of its place, as it ends the session
     for page in [*(p for p in web.ROUTES if p.path not in (*SIGNING_IN, "/logout")), last]:
         path = page.path.replace("{username}", "bea").replace("{answer}", "1").replace("{page}", "1") \
-            .replace("{section}", "brands").replace("{log}", "1")
+            .replace("{section}", "brands").replace("{log}", "1").replace("{dashboard}", "overview")
         if page.method == "GET":
             reply = who.get(path) if who else client.get(path)
         else:

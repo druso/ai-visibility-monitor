@@ -80,7 +80,7 @@ def calls():
 
 def run(path, calls_):
     async def go():
-        async with Client(server.build({roles.READ: lambda: db.connect_readonly(path)})) as c:
+        async with Client(server.build({**server.CONNECTIONS, roles.READ: lambda: db.connect_readonly(path)})) as c:
             return [await c.call_tool(name, args) for name, args in calls_]
     return [(r.is_error, r.content[0].text if r.content else "") for r in asyncio.run(go())]
 

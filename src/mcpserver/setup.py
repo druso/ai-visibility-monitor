@@ -6,8 +6,8 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from figures import analyses as analyses_, compare, inputs, metrics
-from mcpserver import scope
-from mcpserver.reply import MAX_PART, Invalid, Link, carries_web_text, head, part, rows
+from questions import scope
+from questions.reply import MAX_PART, Invalid, Link, carries_web_text, head, part, rows
 from operations import sections, setup
 from storage import config_tables
 
@@ -181,9 +181,9 @@ def _side(con, name):
 
 # ---- get_history -----------------------------------------------------------------------------------------------------
 
-def get_history(con, section: Annotated[Literal["brands", "prompts", "sites", "analyses", "actions", "schedule", "notes", "work"]
+def get_history(con, section: Annotated[Literal["brands", "prompts", "sites", "analyses", "actions", "schedule", "notes", "dashboards", "work"]
                                         | None, Field(description="work: what was asked to run again")] = None,
-                item: Annotated[str | None, Field(description="one brand, prompt (its number), site, analysis or setting")] = None,
+                item: Annotated[str | None, Field(description="one brand, prompt (its number), site, analysis, setting or dashboard")] = None,
                 editor: Annotated[str | None, Field(description="who made it")] = None,
                 since: Annotated[str | None, Field(description="ISO date: from this day on")] = None,
                 change: Annotated[int | None, Field(description="one change in full, by its number")] = None,

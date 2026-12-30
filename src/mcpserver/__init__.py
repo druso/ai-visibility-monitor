@@ -1,7 +1,8 @@
-"""The read-only MCP server: everything worth reading in the database as tools for an assistant. Entry script
-src/mcp_server.py. The tools, by group: findings.py, content.py, setup.py, health.py, listed in tools.py. What they share:
-their inputs in scope.py (read by figures/inputs.py), the form of a reply in reply.py. What an assistant reads of them: descriptions.py. The server:
-server.py.
+"""The MCP server: everything worth reading in the database as tools for an assistant, and the changes one can make. Entry script
+src/mcp_server.py. The tools, listed in tools.py: the questions of questions/, and those about the set-up (setup.py), the
+health (health.py) and the dashboards (boards.py); those that change something also use changing.py, on a role of their own
+(editor.py). Their inputs and the form of a reply: questions/scope.py, reply.py. What
+an assistant reads of them: descriptions.py. The server: server.py.
 
 GRANTED is every table and view the tools and the web app's pages read: the read-only Postgres role gets SELECT on these and nothing else
 (role_sql()), and the server doesn't start without one of them (missing_grants()). A test runs every tool on SQLite
@@ -10,7 +11,7 @@ before the release that needs it."""
 import secrets
 
 GRANTED = (
-    "prompts", "brands", "domain_labels", "settings", "annotations", "analyses", "prompt_analyses",
+    "prompts", "brands", "domain_labels", "settings", "annotations", "dashboards", "analyses", "prompt_analyses",
     "collections", "replies", "answers", "reply_redirects", "scheduler_state", "pages", "page_texts", "page_mentions",
     "sources", "quotes", "quote_checks", "organic_results", "mentions", "false_matches",
     "answer_light", "question_brands", "answer_sites", "source_light", "text_light", "domain_types",

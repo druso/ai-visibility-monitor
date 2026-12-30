@@ -23,9 +23,10 @@ from starlette.responses import PlainTextResponse
 
 import config
 from accounts import roles
+from changes import Refused
 from figures.fields import CannotAnswer
-from mcpserver import descriptions, oauth, tools
-from mcpserver.reply import Invalid, Rows, render
+from mcpserver import descriptions, editor, oauth, tools
+from questions.reply import Invalid, Rows, render
 from storage import db, readers
 
 CALL_LOG = config.DATA_DIR / "mcp_calls.jsonl"   # stdio only; None over HTTP (the container's disk is temporary)
@@ -34,7 +35,8 @@ LOG_STREAM = sys.stderr                           # stdio: stdout is the MCP cha
 
 # The connection a tool runs on, by the permission it declares (descriptions.NEEDS). A tool can't choose: what reads
 # runs on the role that can only read, whoever calls it.
-CONNECTIONS = {roles.READ: db.connect_readonly}
+CONNECTIONS = {roles.READ: db.connect_readonly, roles.CONFIGURE: editor.connect}
+GIVEN = ("con", "who")   # the parameters of a tool that the server fills in: its connection, and the caller's name
 
 
 @dataclass(frozen=True)
@@ -78,13 +80,13 @@ def _rows(result):
 
 
 def wrap(fn, needs, web=descriptions.NEVER, connections=CONNECTIONS, calling=local, site=None):
-    """The tool as MCP sees it: fn's parameters without `con`. `needs`: the permission it declares, which the role of
+    """The tool as MCP sees it: fn's parameters without GIVEN. `needs`: the permission it declares, which the role of
     `calling()` must have and which gives the connection it runs on. `web`: whether its replies carry web text
     (descriptions.WEB_TEXT), which the log says of each. `site`: the address of the web app, for the replies' links. The
     calls wait their turn for a connection (storage/readers.py); the logged ms include the wait."""
     connect = connections[needs]
     sig = inspect.signature(fn)
-    public = sig.replace(parameters=list(sig.parameters.values())[1:])
+    public = sig.replace(parameters=[p for n, p in sig.parameters.items() if n not in GIVEN])
 
     @functools.wraps(fn)
     def run(**kwargs):
@@ -98,9 +100,12 @@ def wrap(fn, needs, web=descriptions.NEVER, connections=CONNECTIONS, calling=loc
             raise ToolError(f"Your role, {caller.role}, doesn't allow this. Ask an admin.")
         try:
             with readers.connection(connect) as con:
-                result = fn(con, **kwargs)
+                given = {"con": con, "who": caller.who}
+                result = fn(**{n: given[n] for n in GIVEN if n in sig.parameters}, **kwargs)
                 text, marked = render(result, site)
-        except (Invalid, CannotAnswer) as e:
+                if needs != roles.READ:
+                    con.commit()   # last: whatever raises before leaves nothing behind
+        except (Invalid, CannotAnswer, Refused) as e:
             ended("invalid", error=str(e))
             raise ToolError(str(e)) from e
         except Exception as e:
@@ -111,7 +116,7 @@ def wrap(fn, needs, web=descriptions.NEVER, connections=CONNECTIONS, calling=loc
 
     del run.__wrapped__   # MCP must read the public signature, not fn's
     run.__signature__ = public
-    run.__annotations__ = {k: v for k, v in fn.__annotations__.items() if k != "con"} | {"return": str}
+    run.__annotations__ = {k: v for k, v in fn.__annotations__.items() if k not in GIVEN} | {"return": str}
     return run
 
 
@@ -121,7 +126,8 @@ def build(connections=CONNECTIONS, calling=local, site=None, **settings):
     for fn in tools.TOOLS:
         needs = descriptions.NEEDS[fn.__name__]
         server.tool(name=fn.__name__, description=descriptions.TOOLS[fn.__name__],
-                    annotations=ToolAnnotations(readOnlyHint=needs == roles.READ, openWorldHint=False),
+                    annotations=ToolAnnotations(readOnlyHint=needs == roles.READ, openWorldHint=False,
+                                                destructiveHint=fn.__name__ == descriptions.APPLIES),
                     structured_output=False)(
             wrap(fn, needs, descriptions.WEB_TEXT[fn.__name__], connections, calling, site))
     return server

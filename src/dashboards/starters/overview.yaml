@@ -1,0 +1,12 @@
+title: Overview
+description: How present we are in the answers, and against whom.
+pinned: true
+position: 1
+modules:
+  - {shows: figure, title: Visibility, width: half, measures: [visibility]}
+  - {shows: figure, title: Share of voice, width: half, measures: [share_of_voice]}
+  - {shows: figure, title: Answers citing our sites, width: half, measures: [domain_citation_rate]}
+  - {shows: figure, title: Searches with an AI answer, width: half, measures: [ai_answer_rate]}
+  - {shows: trend, title: Visibility over time, measures: [visibility], top: 5}
+  - {shows: breakdown, title: Where we are visible, note: Visibility by prompt group and engine., measures: [visibility], by: [group, engine]}
+  - {shows: breakdown, title: Every brand, measures: [visibility, first_mention, share_of_voice], by: [brand], sort: rate, limit: 100}

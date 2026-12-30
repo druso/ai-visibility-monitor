@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% import "_filters.html" as filters with context %}
+{% set here = "dashboard:" ~ board.key if board.pinned else "dashboards" %}
+{% block title %}{{ board.title }}{% endblock %}
+{% block width %}broad{% endblock %}
+{% block main %}
+<h1>{{ board.title }}</h1>
+{% if board.description %}<p>{{ board.description }}</p>{% endif %}
+{% if not f %}
+<p>There is nothing to show until the first collection has ended.</p>
+{% else %}
+<p>{{ filters.window(f) }} · seen as {{ us }} {{ filters.chosen(asked, ["engines", "groups", "prompts"]) }}</p>
+<details class="filters">
+  <summary>Change filters</summary>
+  <form method="get" action="{{ asked.path }}">
+    {{ filters.view(asked, f, choices) }}
+    <button>Show</button> <a href="{{ asked.path }}">Clear</a>
+  </form>
+</details>
+<div class="board">
+{% for m in modules %}
+{% set module, found = m.answer.module, m.answer.found %}
+<section class="module{{ " half" if module.get("width") == "half" }}">
+  <h2>{{ module.get("title") or "A module" }}</h2>
+  {% if module.get("note") %}<p class="hint">{{ module.note }}</p>{% endif %}
+  {% if m.answer.problem %}
+  <p class="note">{{ m.answer.problem }}</p>
+  {% else %}
+  {% if found and found.get("prompts") == "branded" %}<p class="hint">Prompts that name us.</p>{% elif found and found.get("prompts") == "both" %}<p class="hint">Prompts that name us and those that don't.</p>{% endif %}
+  {% include "modules/" ~ m.is ~ ".html" %}
+  {% if m.answer.explained or (found and found.get("notes")) %}
+  <details class="about">
+    <summary>How to read this</summary>
+    {% for name, said in m.answer.explained %}<p><strong>{{ name }}:</strong> {{ said }}</p>{% endfor %}
+    {% for note in (found or {}).get("notes") or [] %}<p>{{ note }}</p>{% endfor %}
+  </details>
+  {% endif %}
+  {% endif %}
+</section>
+{% endfor %}
+</div>
+{% endif %}
+{% if may(permissions.CONFIGURE) %}<p class="hint">To change it, ask your assistant: this dashboard is called <code>{{ board.key }}</code>. <a href="/configuration/history?section=dashboards&amp;item={{ board.key }}">Its history</a></p>{% endif %}
+{% endblock %}

@@ -16,8 +16,8 @@ import config
 SRC = Path(__file__).parent
 
 # Tables in foreign-key order, for copy(). Not answers_fts (SQLite only), which export.build_export() fills.
-TABLES = ["prompts", "brands", "brand_notes", "domain_types", "domain_labels", "settings", "annotations",
-          "config_changes", "analyses", "eval_cases", "prompt_analyses", "collections", "replies", "redo_requests",
+TABLES = ["prompts", "brands", "brand_notes", "domain_types", "domain_labels", "settings", "annotations", "dashboards",
+          "config_changes", "prepared_changes", "analyses", "eval_cases", "prompt_analyses", "collections", "replies", "redo_requests",
           "answers", "reply_redirects",
           "scheduler_state", "pages", "page_texts", "sources", "quotes", "organic_results", "products", "offers", "ads",
           "places", "search_queries", "coverage", "light_versions", "answer_light", "question_brands", "mentions",
@@ -31,7 +31,7 @@ PRIVATE = ["accounts", "sessions", "signin_failures", "pending_signins", "oauth_
 
 # The version of schema.sql and schema_pg.sql: raise it with every change to either (tests/test_schema.py). A database
 # that has it is left alone at start; one with a lower version, or none, gets the schema applied (ensure_schema()).
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 ACCOUNTS_VERSION = 13   # the one that last changed a PRIVATE table: what a service that signs people in needs at least
 SCHEMA_LOCK_ID = 7_465_302   # advisory lock: one process at a time applies the schema (lock.LOCK_ID is the tick's)
 # Applying it waits this long for each lock, since every other query on a table queues behind a waiting ALTER; then it
@@ -99,10 +99,10 @@ def connect_readonly(path=None):
     return con
 
 
-def connect_accounts(url=None):
-    """A connection for the PRIVATE tables that never touches the schema either: to Postgres at `url`, whose role may
-    write only these (accounts/database.py), with the timeouts of connect_readonly(); without one, to the SQLite
-    file."""
+def connect_writer(url=None):
+    """A connection of the hosted service that writes, and never touches the schema either: to Postgres at `url`, whose
+    role may write only some tables (service_role.py), with the timeouts of connect_readonly(); without one, to the
+    SQLite file."""
     if url:
         return _connect_service(url)
     con = _open_sqlite(Path(config.DB_PATH), "rw")
@@ -241,8 +241,9 @@ def ensure_schema(con, where):
 
 def _apply_sqlite(con):
     """Not one transaction (executescript commits as it goes): every step can run again, the version comes last."""
+    is_new = not has_table(con, "dashboards")
     con.executescript((SRC / "schema.sql").read_text())
-    _add_role_types(con)
+    _fill(con, is_new)
     _record_version(con)
     con.commit()
 
@@ -259,8 +260,9 @@ def _apply_postgres(con):
             con.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_S}s'")
             con.execute("SELECT pg_advisory_xact_lock(?)", (SCHEMA_LOCK_ID,))
             if schema_version(con) < SCHEMA_VERSION:   # another process may just have applied it
+                is_new = not has_table(con, "dashboards")
                 con.raw.execute((SRC / "schema_pg.sql").read_text())
-                _add_role_types(con)
+                _fill(con, is_new)
                 _record_version(con)
             con.commit()
             return
@@ -272,10 +274,13 @@ def _apply_postgres(con):
                      f"again once it has finished.") from refused
 
 
-def _add_role_types(con):
-    """The roles' own site types, with the schema: its view gives no owner without them."""
-    from storage import config_tables
+def _fill(con, dashboards_are_new):
+    """What comes with the schema: the roles' own site types, without which its view gives no owner, and with their table
+    the starter dashboards; a later schema brings back none that was deleted."""
+    from storage import config_tables, dashboards
     config_tables.add_role_types(con)
+    if dashboards_are_new:
+        dashboards.add_starters(con)
 
 
 def _record_version(con):
@@ -360,12 +365,12 @@ def pipeline(con):
 
 def copy(src, dst, tables=None, convert=None):
     """Copy tables (default: every one of TABLES, so none of PRIVATE) from one database to another, keeping ids and the
-    columns both have. Every table of dst must be empty, but for the site types that the schema brings. `convert` maps (table, column) to a function applied to
-    that column's values. Returns {table: rows}."""
+    columns both have. Every table of dst must be empty, but for the site types and dashboards that the schema
+    brings. `convert` maps (table, column) to a function applied to that column's values. Returns {table: rows}."""
     counts, convert = {}, convert or {}
     for table in TABLES:
-        if table == "domain_types":
-            dst.execute("DELETE FROM domain_types")
+        if table in ("domain_types", "dashboards"):
+            dst.execute(f"DELETE FROM {table}")
         elif dst.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:
             raise SystemExit(f"The target database already has rows in {table}; copy only into an empty database.")
     for table in tables or TABLES:

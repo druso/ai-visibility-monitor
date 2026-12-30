@@ -16,7 +16,7 @@ import config
 import mcp_server
 from accounts import passwords, roles
 from figures import inputs
-from mcpserver import reply
+from questions import reply
 from operations import sections
 from storage import config_tables as ct, db, readers
 from web import address, browser, configuration, reading, text
@@ -104,7 +104,7 @@ def words(page):
 
 def _about(con, ids, page):
     out = tool(con, "get_overview")
-    assert out["link"] == f"{ORIGIN}/"
+    assert out["link"] == f"{ORIGIN}/about"
     for part in (f"{out['tracked']['prompts']} questions", f"{out['tracked']['non_branded']} don't name us",
                  f"{out['collected']['collections']}, from {out['collected']['first_collected']} to "
                  f"{out['collected']['last_collected']}", f"Answers {out['collected']['answers']}"):
@@ -181,7 +181,26 @@ def _history(con, ids, page):
     assert all(" ".join(line.split()) in words(page) for r in out["rows"] for line in r["changed"])
 
 
-SAME = {"/": ("/", _about), "/prompts": (f"/prompts?end={END}", _prompts),
+def _dashboards(con, ids, page):
+    out = tool(con, "get_dashboard")["dashboards"]
+    assert out and all(f'href="/dashboards/{d["key"]}"' in page and d["title"] in words(page) for d in out)
+
+
+def _dashboard(con, ids, page):
+    """Every figure of every module is on the page, as many times as its tool gives it."""
+    out, said = tool(con, "get_dashboard", dashboard="overview", figures=True, end=END), words(page)
+    for i, module in enumerate(out["modules"], 1):
+        rows = out[f"module_{i}"]["rows"]
+        assert module["title"] in said and rows
+        if module["shows"] != "trend":
+            assert all(f"{r['k']}/{r['n']}" in said and f"{r['rate'] * 100:.0f}%" in said for r in rows if r["n"])
+        else:
+            assert page.count('class="dot"') == sum(r["n"] > 0 for r in rows)
+
+
+SAME = {"/": (f"/?end={END}", _dashboard), "/dashboards": ("/dashboards", _dashboards),
+        "/dashboards/{dashboard}": (f"/dashboards/overview?end={END}", _dashboard), "/about": ("/about", _about),
+        "/prompts": (f"/prompts?end={END}", _prompts),
         "/answers": (f"/answers?end={END}&words=Orchard+Hall", _answers), "/answers/{answer}": ("/answers/{a1}", _answer),
         "/pages/{page}": ("/pages/{wall}", _page), "/configuration": ("/configuration", _configuration),
         "/configuration/{section}": ("/configuration/sites", _section),
@@ -395,6 +414,9 @@ CONFIGURATION = ("/configuration", "/configuration/history", *[f"/configuration/
                  *[f"/configuration/health?view={v}" for v in configuration.VIEWS])
 
 
+BOARDS = ("/dashboards/overview", "/dashboards/sources", "/dashboards/actions")
+
+
 @pytest.mark.parametrize("seeded", [False, True])
 def test_an_empty_database_opens(tmp_path, monkeypatch, seeded):
     monkeypatch.setattr(config, "DATABASE_URL", None)   # the shared Postgres fixture may be open
@@ -404,7 +426,7 @@ def test_an_empty_database_opens(tmp_path, monkeypatch, seeded):
             run = builders.collection(c, ended_at=None)
             builders.reply(c, run)
         get = pages(c, monkeypatch)
-        for path in ("/", "/prompts", "/answers", *CONFIGURATION):
+        for path in ("/", "/about", "/dashboards", *BOARDS, "/prompts", "/answers", *CONFIGURATION):
             page = get(path)
             assert page.status_code == 200 and "No collection has ended yet." in page.text, page.text
             assert ("is under way" in page.text) == seeded
@@ -417,7 +439,7 @@ def test_an_ended_collection_without_answers_opens(tmp_path, monkeypatch):
         db.seed(c)
         builders.reply(c, builders.collection(c), status="failed", attempts=5)
         get = pages(c, monkeypatch)
-        for path in ("/", "/prompts", "/answers", *CONFIGURATION):
+        for path in ("/", "/about", "/dashboards", *BOARDS, "/prompts", "/answers", *CONFIGURATION):
             assert get(path).status_code == 200, path
 
 
@@ -477,6 +499,9 @@ def test_who_may_configure_is_told_where(world, monkeypatch):
     see = pages(con, monkeypatch, roles.EDITOR, "edna", "https://dashboard.orchardhall.example")
     con.commit()
     assert '<a href="https://dashboard.orchardhall.example">the dashboard</a>' in see("/configuration/brands").text
+    history = "/configuration/history?section=dashboards&amp;item=overview"
+    assert history in see("/dashboards/overview").text and history not in get("/dashboards/overview").text
+    assert see(html.unescape(history)).status_code == 200
 
 
 def test_one_change_is_given_before_and_after(con, get):

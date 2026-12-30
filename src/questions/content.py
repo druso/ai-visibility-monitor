@@ -7,9 +7,9 @@ import pandas as pd
 from pydantic import Field
 
 from figures import answers as answers_, basis, columns as columns_, inputs, raw, sources as sources_
-from mcpserver import scope
-from mcpserver.findings import notes_of, with_columns
-from mcpserver.reply import Invalid, Link, head, part, rows
+from questions import scope
+from questions.findings import notes_of, with_columns
+from questions.reply import Invalid, Link, head, part, rows
 
 PLACES = 15          # that get_raw shows at once of what it finds
 STATUS = {"read": sources_.READ, "not_read": sources_.NOT_READ, "any": None}

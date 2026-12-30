@@ -1,0 +1,6 @@
+title: Actions
+description: What to do next, ranked, with the evidence.
+pinned: true
+position: 3
+modules:
+  - {shows: actions, title: What to do next, limit: 25}

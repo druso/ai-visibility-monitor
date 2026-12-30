@@ -57,6 +57,18 @@ CREATE TABLE IF NOT EXISTS annotations (
     text        TEXT NOT NULL
 );
 
+-- The dashboards (docs/dashboards.md): what each module asks, as saved. The core's starters are written once, with this
+-- table; from then on they are the instance's own.
+CREATE TABLE IF NOT EXISTS dashboards (
+    key         TEXT PRIMARY KEY,      -- in the address; never changes
+    title       TEXT NOT NULL,
+    description TEXT,
+    weeks       INTEGER NOT NULL,      -- the window it opens on
+    pinned      INTEGER NOT NULL,      -- 1 = in the menu
+    position    INTEGER NOT NULL,      -- its place among the others
+    modules     TEXT NOT NULL          -- JSON: a list of modules (dashboards/modules.py)
+);
+
 -- Every configuration change made in the app (or by a seed): who, when, which row, before and after (JSON).
 CREATE TABLE IF NOT EXISTS config_changes (
     id          INTEGER PRIMARY KEY,
@@ -66,6 +78,19 @@ CREATE TABLE IF NOT EXISTS config_changes (
     key         TEXT NOT NULL,         -- the row's key (brand name, domain, setting key, prompt id, …)
     old         TEXT,                  -- NULL = added
     new         TEXT                   -- NULL = deleted
+);
+
+-- A change an assistant prepared, until apply_change does it (src/changes.py): what it was when prepared and what it would
+-- become (JSON). Old ones are removed when another is prepared.
+CREATE TABLE IF NOT EXISTS prepared_changes (
+    id          INTEGER PRIMARY KEY,
+    at          TEXT NOT NULL,         -- UTC ISO 8601
+    editor      TEXT NOT NULL,         -- who prepared it: nobody else may apply it
+    table_name  TEXT NOT NULL,         -- as in config_changes, with the next three
+    key         TEXT NOT NULL,
+    old         TEXT,
+    new         TEXT,
+    applied_at  TEXT                   -- NULL = not applied
 );
 
 -- People (docs/accounts.md). These tables never leave the database: db.PRIVATE keeps them out of every export and copy.

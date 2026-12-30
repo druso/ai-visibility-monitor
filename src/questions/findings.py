@@ -9,8 +9,8 @@ from pydantic import Field
 import config
 from figures import actions as actions_, answers as answers_, ask, basis, columns as columns_, definitions, fields as fields_, metrics
 from figures import inputs, jsonify, sources as sources_, windows
-from mcpserver import scope
-from mcpserver.reply import Invalid, Link, carries_web_text, head, rows
+from questions import scope
+from questions.reply import Invalid, Link, carries_web_text, head, rows
 from operations import status as ops
 from storage import config_tables, health
 
@@ -18,6 +18,8 @@ MAIN = ("visibility", "share_of_voice", "domain_citation_rate", "ai_answer_rate"
 SHOWN_PROMPTS = 5     # that a note names
 NOT_ANALYSED = "(not analysed)"
 EVERY_PROMPT = ("ai_answer_rate",)       # metrics that read every prompt, whatever `branded` says
+FIGURES = ("k", "n", "rate", "mean", "lo", "hi", "prev_n", "prev_rate", "prev_mean", "change", "small", "by_construction",
+           "page_id")   # the columns of a row that say how much; the others, of what
 SHOWN_CHANGES = 30
 SHOWN_ANSWERS = 10     # behind an action
 KINDS = {"one": "one of a list", "yes_no": "yes or no", "several": "several from a list", "stances": "a stance per item",
@@ -35,7 +37,7 @@ def get_overview(con):
            "collects_every": status["collect_every"], "next_collection": status["next_collection"],
            "running": status["enabled"], "under_way": health.under_way_line(con),
            "analyses": project["analyses"], "main_analysis": config_tables.main_analysis(con),
-           "core_version": config.core_version(), "link": Link("/")}
+           "core_version": config.core_version(), "link": Link("/about")}
     if not project["collections"]:
         return {**out, "us": basis.us(own), "be_careful": ["No collection has ended yet, so there are no figures."]}
     f = inputs.filters(con)
@@ -175,20 +177,22 @@ def _sorted(df, sort):
     return df.loc[order.sort_values(list(order.columns), kind="stable").index]
 
 
+def named(row, but=()):
+    """What a row of figures is about: its measure, value, brand and splits, in the reply's order; `but` some."""
+    return " · ".join(str(v) for k, v in row.items() if k not in FIGURES and k not in but)
+
+
 def _changes_in_words(con, df, name_measure):
     """Every significant change as a sentence, however many rows were asked for (SHOWN_CHANGES of them)."""
     if df.empty:
         return []
     df = _shown(con, df.copy(), name_measure)
-    figures = {"k", "n", "rate", "mean", "lo", "hi", "prev_n", "prev_rate", "prev_mean", "change", "small",
-               "by_construction", "page_id"}
-    what = [c for c in df.columns if c not in figures]
 
     def line(r):
         average = "mean" in r and pd.notna(r["mean"])
         then, now = (f"{r['prev_mean']:.2f}", f"{r['mean']:.2f}") if average else (f"{r['prev_rate']:.1%}", f"{r['rate']:.1%}")
-        named = " · ".join(str(r[c]) for c in what if pd.notna(r[c]))
-        return f"{named + ': ' if named else ''}{r['change']}, {then} to {now}"
+        what = named({k: v for k, v in r.items() if pd.notna(v)})
+        return f"{what + ': ' if what else ''}{r['change']}, {then} to {now}"
     lines = [line(r) for r in df.head(SHOWN_CHANGES).to_dict("records")]
     return lines + ([f"and {len(df) - SHOWN_CHANGES} more: sort by change"] if len(df) > SHOWN_CHANGES else [])
 

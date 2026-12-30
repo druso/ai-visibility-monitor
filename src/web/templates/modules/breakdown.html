@@ -1,0 +1,19 @@
+{% import "_figures.html" as figures %}
+{% if m.bars is defined %}
+{% if m.bars %}{{ figures.bars(m.bars, m.share) }}{% else %}<p>No answers with these filters.</p>{% endif %}
+{% elif not m.table.rows %}
+<p>No answers with these filters.</p>
+{% else %}
+<table class="stack">
+  <thead><tr><th>{{ m.table.by | capitalize }}</th>{% for h in m.table.heads.values() %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for name, cells in m.table.rows.items() %}
+  <tr><td class="text">{{ name }}</td>
+    {% for head, label in m.table.heads.items() %}{% set r = cells.get(head) %}
+    <td data-label="{{ label }}">{% if r %}{{ figures.number(r.get("rate", r.get("mean")), m.share) }} <small>{{ figures.counts(r) }}</small>{{ figures.change(r) }}{% else %}none{% endif %}</td>
+    {% endfor %}</tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if found.rows.total > found.rows.rows | length %}<p class="hint">{{ found.rows.rows | length }} of {{ found.rows.total }} figures.</p>{% endif %}

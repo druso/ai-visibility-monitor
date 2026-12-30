@@ -74,7 +74,7 @@ when `develop` holds unreleased work, that fix starts from `main` and is merged 
    ([Deploy checks](#deploy-checks)); then deploy the others.
 
 **When the MCP server or its web app reads more tables** (`mcpserver.GRANTED` changed since the instance's release), its service comes
-last: first the services that apply the schema, then the SQL of the read-only role again
+last: first the services that apply the schema, then the SQL of the read-only role again, and of the editors' where there is one
 ([mcp.md](mcp.md#the-database-roles)), then the MCP service, which doesn't start while a grant is missing.
 
 ### Upgrading the schema
@@ -154,7 +154,9 @@ itself for a moment, so on Postgres:
    "Sign in with Google", create the instance's Google client and set its two variables
    ([accounts.md](accounts.md#google)). Assistants sign in at the same address and need no setting
    ([mcp.md](mcp.md#signing-in)): `mcp_public_host` must be the one people use.
-6. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
+6. Optionally, changing the dashboards from an assistant: run the SQL of `python src/mcp_server.py --role-sql editor`, set
+   `editor_database_url` on the MCP service and redeploy it.
+7. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
 
 **Locally**, `docker compose up -d --build` runs the image as two containers: the dashboard and a tick every 15
 minutes (`docker-compose.yml`), on Postgres if `.env` sets `DATABASE_URL`, otherwise on SQLite in `./data`, shared by
@@ -175,7 +177,7 @@ doesn't set (never committed;
 |---|---|---|
 | dashboard | `DATABASE_URL` | `app_password`, `admin_password`, `GEO_CONFIG_DIR` |
 | ticker | `DATABASE_URL`; the key of at least one collecting provider: `oxylab_key`, `brightdata_key`; with an LLM analysis switched on, `AZURE_OPENAI_ENDPOINT` and `AZURE_API_KEY` | `GEO_CONFIG_DIR` |
-| MCP server | `mcp_database_url` (a read-only role), `mcp_public_host`, `PORT`; `mcp_tokens`, `accounts_database_url` or both ([mcp.md](mcp.md#running-the-service-admin)) | `google_client_id` and `google_client_secret`, both or neither ([accounts.md](accounts.md#google)); `dashboard_url`: the dashboard's address, with `https://`, for the web app's links to it |
+| MCP server | `mcp_database_url` (a read-only role), `mcp_public_host`, `PORT`; `mcp_tokens`, `accounts_database_url` or both ([mcp.md](mcp.md#running-the-service-admin)) | `google_client_id` and `google_client_secret`, both or neither ([accounts.md](accounts.md#google)); `dashboard_url`: the dashboard's address, with `https://`, for the web app's links to it; `editor_database_url`: changes from an assistant ([mcp.md](mcp.md#the-database-roles)) |
 
 - **Passwords.** Without `app_password` the dashboard is open to anyone with its address. Without `admin_password`
   anyone with the app password can edit the configuration and start or pause the pipeline.
@@ -186,7 +188,7 @@ doesn't set (never committed;
   fetches and lookups that a direct request can't make.
 - **The MCP service** gets no provider, Azure or admin keys, and reads the database through a read-only role, never the
   admin URL ([mcp.md](mcp.md)). With `accounts_database_url` it has a second one, which writes the accounts and adds to
-  the change log. It never applies the schema: after a release that changes the account tables, it starts once the
+  the change log; with `editor_database_url` a third, for what editors change from an assistant. It never applies the schema: after a release that changes the account tables, it starts once the
   dashboard or the ticker has and, when a table is new, once the SQL of `--role-sql accounts` was run again
   ([mcp.md](mcp.md#the-database-roles)). It must be reachable from the internet for assistants that run elsewhere, such
   as Claude on the web.

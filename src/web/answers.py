@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from figures import answers, ask, basis, columns, inputs
 from figures.fields import CannotAnswer
-from storage import config_tables
+from storage import config_tables, health
 from web import address, reading, text
 
 ROWS = 50   # a page of the list
@@ -17,7 +17,7 @@ async def show(visit):
 
 def read(con, asked):
     common = {"asked": asked, "kinds": address.KINDS, "sorts": SORTS, "branded": asked.get("branded", "both")}
-    if not reading.ended(con):
+    if not health.any_ended(con):
         return {**common, "f": None}
     f, words, start = reading.filters(con, asked, "both"), asked.get("words"), asked.get("from_row", 0)
     try:

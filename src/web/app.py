@@ -23,7 +23,8 @@ from accounts.google import Client
 from figures import definitions
 from figures.fields import CannotAnswer
 from storage import db
-from web import about, account, address, answers, browser, configuration, connect, pages, people, prompts, signin, text
+from web import (about, account, address, answers, browser, configuration, connect, dashboards, pages, people, prompts, reading,
+                 signin, text)
 
 HERE = Path(__file__).parent
 PUBLIC = "public"         # what a route declares that anyone may open
@@ -69,10 +70,12 @@ class Visit:
     request: Request
     session: sessions.Session | None = None   # None on a public page
     form: dict = field(default_factory=dict)  # a POST's fields
+    pinned: tuple = ()                        # the dashboards in the menu
 
     def render(self, template, status=200, **values):
         page = _templates.get_template(template).render(
-            session=self.session, site=self.site, may=self.may, permissions=roles, **values)
+            session=self.session, site=self.site, may=self.may, permissions=roles, pinned=self.pinned,
+            **values)
         return HTMLResponse(page, status)
 
     def may(self, permission):
@@ -130,7 +133,10 @@ ROUTES = (
     Page("/account/disconnect", account.disconnect, SIGNED_IN, "POST"),
     Page("/connect", connect.show, roles.READ),
     Page("/connect", connect.answer, roles.READ, "POST"),
-    Page("/", about.show, roles.READ),
+    Page("/", dashboards.home, roles.READ),
+    Page("/dashboards", dashboards.show, roles.READ),
+    Page("/dashboards/{dashboard}", dashboards.show_one, roles.READ),
+    Page("/about", about.show, roles.READ),
     Page("/prompts", prompts.show, roles.READ),
     Page("/answers", answers.show, roles.READ),
     Page("/answers/{answer}", answers.show_one, roles.READ),
@@ -196,6 +202,8 @@ async def _answer(visit):
         if visit.session and not hmac.compare_digest(visit.form.get("csrf", "").encode(),
                                                      visit.session.csrf.encode()):
             return visit.refuse(403, "This form is from an earlier session. Open the page again and retry.")
+    if visit.session and not visit.session.must_choose and visit.may(roles.READ):
+        visit.pinned = await reading.pinned(visit.site.connect)
     return await page.show(visit)
 
 

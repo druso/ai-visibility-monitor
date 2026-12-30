@@ -85,7 +85,7 @@ class Stdout:
 
 def edits():
     """The connection of the tools that need `configure`, as an editing role would have it."""
-    return db.connect_postgres(config.DATABASE_URL) if db.is_postgres() else db.connect_accounts()
+    return db.connect_postgres(config.DATABASE_URL) if db.is_postgres() else db.connect_writer()
 
 
 CONNECTIONS = {**server.CONNECTIONS, roles.CONFIGURE: edits}
@@ -662,7 +662,7 @@ def test_a_tool_that_says_it_reads_cannot_write(client, con, monkeypatch):
     if db.is_postgres():   # ... and with the hosted service's role, also when the transaction isn't read-only
         import psycopg
         with mcp_reader(config.DATABASE_URL) as (url, _):
-            c = db.connect_accounts(url)
+            c = db.connect_writer(url)
             c.execute("SET TRANSACTION READ WRITE")
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 sneak(c)
@@ -672,7 +672,7 @@ def test_a_tool_that_says_it_reads_cannot_write(client, con, monkeypatch):
 
 def test_a_tool_without_a_permission_or_a_connection_stops_the_start(con, monkeypatch):
     with pytest.raises(KeyError):
-        server.build()   # no connection for `configure`: no tool of the core needs it
+        server.build({roles.READ: db.connect_readonly})   # none for `configure`
     monkeypatch.setattr(descriptions, "NEEDS", {})
     with pytest.raises(KeyError):
         server.build()

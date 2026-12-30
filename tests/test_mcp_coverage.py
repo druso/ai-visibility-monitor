@@ -22,6 +22,7 @@ TABLES_LEFT_OUT = {
     "coverage": "which cards each parser can read: for rates of ads and products, which no tool gives yet",
     "domains": "which route a site needs, for the scraper",
     "logs": "run logs, for editors on the web",
+    "prepared_changes": "what waits for apply_change, which reads it on a connection of its own",
     "llm_batches": "Azure's batch files: what they did is in jobs and marks",
     "schema_version": "the database's own version",
 }
@@ -140,14 +141,14 @@ def _reading_code():
 def test_every_function_a_page_reads_with_is_reached_by_a_tool():
     names, functions = _reading_code()
     # get_figures finds a metric by its key.
-    reached, todo = set(), [*_named_in("mcpserver"), *(f"{f.__module__}.{f.__name__}" for k, f in metrics.METRICS.items()
+    reached, todo = set(), [*_named_in("mcpserver"), *_named_in("questions"), *(f"{f.__module__}.{f.__name__}" for k, f in metrics.METRICS.items()
                                                        if k != "headline_rate")]
     while todo:
         name = todo.pop()
         if name in names and name not in reached:
             reached.add(name)
             todo += names[name]
-    missing = {n for n in _named_in("dashboard/views") | _named_in("web") if n in functions} - reached
+    missing = {n for n in _named_in("dashboard/views") | _named_in("web") | _named_in("dashboards") if n in functions} - reached
     assert "figures.sources.top_domains" in reached and len(functions) > 100   # the search itself works
     assert sorted(missing - set(PAGE_FUNCTIONS_LEFT_OUT)) == [], "a page reads with it and no tool does"
     assert sorted(set(PAGE_FUNCTIONS_LEFT_OUT) - missing) == [], "left out here, though reached or gone"
