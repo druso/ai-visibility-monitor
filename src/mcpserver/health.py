@@ -5,8 +5,8 @@ import pandas as pd
 from pydantic import Field
 
 from figures import inputs
-from mcpserver import scope
-from mcpserver.reply import Link, carries_web_text, head, rows
+from questions import scope
+from questions.reply import Link, carries_web_text, head, rows
 from operations import health
 
 View = Literal["status", "collection", "failures", "analyses", "quality", "costs"]

@@ -1,0 +1,76 @@
+"""Charts as geometry: numbers in, positions out, drawn as SVG by the templates (no script and no inline style, which the
+content policy refuses). Colours are classes of the stylesheet, s1 to s6; s1 is always us."""
+from datetime import date
+
+WIDTH, HEIGHT = 720, 260
+LEFT, RIGHT, TOP, BOTTOM = 44, 170, 12, 26   # RIGHT: the lines' names
+LABEL_GAP = 15
+COLOURS = 6
+STEPS = (.02, .05, .1, .2, .25, .5, 1, 2, 5, 10, 20, 50, 100, 1000)
+
+
+def lines(series, marks=()):
+    """series: [{name, us, points: [(ISO week, value or None)]}], at least one point in all; marks: [{date, text}]. None
+    breaks a line."""
+    weeks = sorted({w for s in series for w, _ in s["points"]})
+    top, ticks = scale(max((v for s in series for _, v in s["points"] if v is not None), default=0))
+    first, last = _day(weeks[0]), _day(weeks[-1])
+
+    def x(day):
+        return round(LEFT + (WIDTH - LEFT - RIGHT) * ((_day(day) - first) / (last - first) if last > first else .5), 1)
+
+    def y(v):
+        return round(TOP + (HEIGHT - TOP - BOTTOM) * (1 - v / top), 1)
+    out = []
+    for s, css in zip(series, colours([s["us"] for s in series])):
+        dots = [{"x": x(w), "y": y(v), "week": w, "value": v} for w, v in s["points"] if v is not None]
+        if dots:
+            out.append({"name": s["name"], "css": css, "dots": dots, "path": _path(s["points"], x, y), "end": dots[-1]})
+    for s, place in zip(out, _apart([s["end"]["y"] for s in out])):
+        s["label_y"] = place
+    every = max(1, -(-len(weeks) // 6))
+    return {"width": WIDTH, "height": HEIGHT, "left": LEFT, "right": WIDTH - RIGHT, "bottom": HEIGHT - BOTTOM, "top": TOP,
+            "series": out, "ticks": [{"y": y(t), "value": t} for t in ticks],
+            "weeks": [{"x": x(w), "week": w} for w in weeks[::every]],
+            "marks": [{"x": x(m["date"]), **m} for m in marks if first <= _day(m["date"]) <= last]}
+
+
+def colours(us):
+    """A class per series, in order: ours s1, the others from s2 on; without any of ours, from s1 on."""
+    rest = iter([f"s{i}" for i in range(2 if any(us) else 1, COLOURS + 1)])
+    return ["s1" if mine else next(rest, f"s{COLOURS}") for mine in us]
+
+
+def scale(highest):
+    """(the top of the axis, its ticks from 0): at most six, on round numbers."""
+    step = next((s for s in STEPS if highest <= 5 * s), None) or highest / 5 or 1
+    n = max(1, -(-round(highest / step, 9) // 1))
+    ticks = [round(i * step, 4) for i in range(int(n) + 1)]
+    return ticks[-1], ticks
+
+
+def _path(points, x, y):
+    out, down = [], False
+    for w, v in points:
+        if v is not None:
+            out.append(f"{'L' if down else 'M'}{x(w)} {y(v)}")
+        down = v is not None
+    return " ".join(out)
+
+
+def _apart(places):
+    """The heights of the labels, moved until none covers another."""
+    order, out = sorted(range(len(places)), key=lambda i: places[i]), [0] * len(places)
+    floor = TOP
+    for i in order:
+        out[i] = floor = max(places[i], floor)
+        floor += LABEL_GAP
+    ceiling = HEIGHT - BOTTOM
+    for i in reversed(order):
+        out[i] = ceiling = min(out[i], ceiling)
+        ceiling -= LABEL_GAP
+    return [round(v, 1) for v in out]
+
+
+def _day(iso):
+    return date.fromisoformat(iso).toordinal()

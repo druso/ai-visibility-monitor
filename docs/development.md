@@ -30,7 +30,9 @@ the maintainer's tools, which are not in the image: `release_check.py`
 | `figures/` | Every figure, for the dashboard and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `evidence`, `compare`. |
 | `operations/` | How the instance runs and is set up, no Streamlit: readiness, collections, costs and queue (`status.py`), what the Configuration page shows (`setup.py`), the sections of the configuration and the views of the pipeline's health as the web app and the MCP tools show them (`sections.py`, `health.py`), what may skew the figures (`quality.py`). |
 | `dashboard/` | The Streamlit pages (`views/`). |
-| `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the tools by group (`findings.py`, `content.py`, `setup.py`, `health.py`; listed in `tools.py`), their inputs (`scope.py`), the form of a reply (`reply.py`), their descriptions and permissions (`descriptions.py`), the role's tables, who calls and how an assistant signs a person in (`oauth.py`). |
+| `questions/` | What can be asked of the data, for the tools and the dashboards alike: figures, sources and actions (`findings.py`), answers and pages (`content.py`), the inputs they share (`scope.py`), the form of a reply (`reply.py`). |
+| `dashboards/` | The web app's dashboards ([dashboards.md](dashboards.md)), nothing of how they are drawn: the kinds of module (`modules.py`), a whole one (`boards.py`), the notes' text (`text.py`), `starters/`. |
+| `mcpserver/` | The read-only MCP server ([mcp.md](mcp.md)): the tools by group (those of `questions/`, `setup.py`, `health.py`, `boards.py`; listed in `tools.py`), their descriptions and permissions (`descriptions.py`), the role's tables, who calls and how an assistant signs a person in (`oauth.py`). |
 | `accounts/` | Who may sign in ([accounts.md](accounts.md)): `people.py` (add, change, reset, remove, a new password, and the rules), `roles.py`, `passwords.py`, `signin.py` (the steps of a sign-in on the database), `google.py`, `sessions.py`, `grants.py` (the assistants a person connected, their codes and tokens), `line.py` (the waiting line of slow work), `database.py` (their own connection and database role). |
 | `web/` | The server-rendered web app, served by the MCP service: `app.py` (routes, guard, headers), `browser.py` (cookies, the path to go on to, the content policy), `address.py` and `reading.py` (what a page is asked, and its connection), `text.py` (words from outside as HTML), one module per page, `templates/` (Jinja2), `static/`. |
 
@@ -60,9 +62,11 @@ the maintainer's tools, which are not in the image: `release_check.py`
   | `dashboard` | `figures`, `operations`, `llm` (to validate an analysis edited in the app), `storage`, `common`, `config` |
   | `past` | `collection`, `tasks`, `analysis`, `storage` |
   | `instance` | `llm`, `storage`, `analysis`, `common`, `config` |
-  | `mcpserver` | `figures`, `operations`, `accounts`, `storage`, `config` |
+  | `questions` | `figures`, `operations`, `storage`, `config` |
+  | `dashboards` | `questions`, `figures`, `storage` |
+  | `mcpserver` | `dashboards`, `questions`, `figures`, `operations`, `accounts`, `storage`, `config` |
   | `accounts` | `storage`, `config` |
-  | `web` | `figures`, `operations`, `accounts`, `storage`, `config` |
+  | `web` | `dashboards`, `questions`, `figures`, `operations`, `accounts`, `storage`, `config` |
 
   `tests/test_layout.py` enforces the table, the no-`__main__` rule and that `figures/` and `operations/`
   never import Streamlit. When it fails, move the code to the right layer; don't widen the rule.
@@ -665,7 +669,7 @@ MCP server too.
 - **Tools read through `figures/` and `operations/`,** which the pages use too, and hold only what is about a reply:
   inputs, wording, order. A new metric or analysis field needs nothing here: `get_figures` and `get_data_model` take it
   from `figures/`.
-- **What every reply shares is in one place:** `reply.py` (whose view and which window first, rows that go on from
+- **What every reply shares is in one place,** `questions/`: `reply.py` (whose view and which window first, rows that go on from
   `next_from`, texts in parts, no reply over 15,000 characters) and `scope.py` (the filters as inputs,
   read by `figures/inputs.py`). An error says what to ask instead: raise `reply.Invalid`, or `fields.CannotAnswer` in
   `figures/`.
@@ -687,9 +691,24 @@ MCP server too.
   signing in of assistants. Without accounts, `server.http_app()` serves `/mcp` alone, for the named tokens.
 - `mcp` is pinned exactly (v2 API, `MCPServer`, not FastMCP).
 
+## Dashboards on the web
+
+[dashboards.md](dashboards.md) says what they are. `dashboards/` answers them, `web/` draws them.
+
+- **A module is a question of `questions/` saved with its inputs.** It never holds SQL, HTML or code, and its inputs are read
+  from the question's own signature: a new filter or metric is there for the modules too, with nothing to add.
+- **Adding a kind of module:** a `Kind` in `KINDS` (`dashboards/modules.py`: its question, the inputs it settles or narrows,
+  what to do before and after asking), its drawing in `DRAWN` (`web/draw.py`, only when the template needs more than the
+  reply), its template `web/templates/modules/<name>.html`, a line in [dashboards.md](dashboards.md#modules). A test fails
+  while one has no template.
+- **Charts are SVG made on the server** (`web/charts.py`: positions only; the template writes the SVG), as pages take no
+  script; colours are classes of `style.css`, `s1` to `s6`, in a fixed order.
+- **Starters** (`dashboards/starters/*.yaml`) are written by the start that creates the table, never again. A test answers
+  each, on both databases.
+
 ## Web pages
 
-The pages of the web app that show the data: `web/about.py`, `prompts.py`, `answers.py`, `pages.py`, `configuration.py`,
+The pages of the web app that show the data: `web/dashboards.py`, `about.py`, `prompts.py`, `answers.py`, `pages.py`, `configuration.py`,
 their templates and `static/style.css`.
 
 - **They read what the tools read,** through the same functions of `figures/` and `operations/`, on the same kind of

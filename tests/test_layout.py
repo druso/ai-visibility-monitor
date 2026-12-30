@@ -31,9 +31,11 @@ ALLOWED = {
     "figures": {"llm", "storage", "common", "config"},     # llm: the kinds of an analysis's fields, its trigger
     "operations": {"figures", "analysis", "llm", "storage", "common", "config"},   # analysis: what a draft would read
     "dashboard": {"figures", "operations", "llm", "storage", "common", "config"},   # llm: validate an edited analysis
-    "mcpserver": {"figures", "operations", "accounts", "storage", "config"},
+    "questions": {"figures", "operations", "storage", "config"},
+    "dashboards": {"questions", "figures", "storage"},
+    "mcpserver": {"dashboards", "questions", "figures", "operations", "accounts", "storage", "config"},
     "accounts": {"storage", "config"},
-    "web": {"figures", "operations", "accounts", "storage", "config"},
+    "web": {"dashboards", "questions", "figures", "operations", "accounts", "storage", "config"},
 }
 FIRST_PARTY = {p.stem for p in SRC.glob("*.py")} | {p.name for p in SRC.iterdir() if (p / "__init__.py").exists()}
 
@@ -179,7 +181,7 @@ def test_a_role_is_named_in_one_module():
         name = str(path.relative_to(SRC))
         found[name] = {node.value for node in ast.walk(ast.parse(path.read_text()))
                        if isinstance(node, ast.Constant) and node.value in roles.ROLES}
-    for path in (SRC / "web" / "templates").iterdir():
+    for path in (SRC / "web" / "templates").rglob("*.html"):
         found[path.name] = {r for r in roles.ROLES
                             if re.search(rf"[\"']{r}[\"']|\broles\.{r}\b", path.read_text(), re.I)}
     assert {name for name, names in found.items() if names - ({"editor"} if name in EDITOR_COLUMN else set())} == {

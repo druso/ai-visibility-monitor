@@ -44,6 +44,7 @@ TOOLS = {
                   "read.",
     "get_page": "One web page: its text, the answers citing it, everything each analysis found on it.",
     "get_raw": "What was received: a provider's reply or a page's HTML.",
+    "get_dashboard": "The dashboards people see on the web: the list, or one with its modules and, if asked, their figures.",
     "get_config": "How the project is set up: brands, prompts, sites and their labels, analyses, actions, schedule, notes, what "
                   "only a deploy can change; and what needs attention (show to_review: sites without a label, brands that may "
                   "be missing).",
@@ -74,6 +75,7 @@ WEB_TEXT = {
     "find_pages": ALWAYS,
     "get_page": ALWAYS,
     "get_raw": ALWAYS,
+    "get_dashboard": SOMETIMES,        # figures: those of its modules
     "get_config": SOMETIMES,           # the lists to review
     "get_analysis_setup": SOMETIMES,   # test cases
     "compare_analyses": SOMETIMES,     # a field: quotes

@@ -30,10 +30,6 @@ class Asked(dict):
         kept = {k: v for k, v in self.items() if only is None or k in only}
         return address(path or self.path, **{**kept, **changes})
 
-    def view(self):
-        """What inputs.filters() takes of them."""
-        return {k: v for k, v in self.items() if k in (*VIEW, *SAID, "branded")}
-
 
 def read(request, *names, path=None, **choices):
     """The Asked of a request whose page takes `names`, and `choices`: a name with the values it may have. An empty value
@@ -54,6 +50,11 @@ def read(request, *names, path=None, **choices):
         elif value not in given.setdefault(name, []):
             given[name].append(value)
     return Asked(path or request.url.path, given)
+
+
+def view(asked):
+    """What inputs.filters() takes of these inputs."""
+    return {k: v for k, v in asked.items() if k in (*VIEW, *SAID, "branded")}
 
 
 def _whole(name, value):

@@ -1,4 +1,4 @@
-"""The first page: what the project is for, how it works, how far it is, what to be careful about (get_overview)."""
+"""About this project: what the project is for, how it works, how far it is, what to be careful about (get_overview)."""
 import config
 from figures import definitions, inputs
 from operations import status

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% set here = "dashboards" %}
+{% block title %}Dashboards{% endblock %}
+{% block main %}
+<h1>Dashboards</h1>
+{% if boards %}
+<table class="stack">
+  <thead><tr><th>Dashboard</th><th>About</th><th>In the menu</th></tr></thead>
+  <tbody>
+  {% for d in boards %}
+  <tr><td><a href="/dashboards/{{ d.key }}">{{ d.title }}</a></td><td>{{ d.description or "" }}</td><td data-label="In the menu">{{ "yes" if d.pinned else "no" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>There is none.</p>
+{% endif %}
+{% endblock %}

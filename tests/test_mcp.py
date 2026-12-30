@@ -158,6 +158,8 @@ EVERY_CALL = [
     ("get_page", {"page": 3, "include": ["cited_by", "links", "versions", "analyses"]}),
     ("get_page", {"url": "https://wall.example/roses"}), ("get_raw", {"kind": "reply", "id": 1}),
     ("get_raw", {"kind": "page_html", "id": 5, "find": "Wall"}),
+    ("get_dashboard", {}), *[("get_dashboard", {"dashboard": d, "figures": True, **END}) for d in ("overview", "sources", "actions")],
+    ("get_dashboard", {"dashboard": "overview", "module": 5, **END}),
     ("get_config", {}), *[("get_config", {"section": s, "show": show}) for s in sections.VALUES for show in ("values", "to_review")],
     ("get_analysis_setup", {"analysis": "visits"}), ("get_analysis_setup", {"analysis": "visits", "compare_to": "old"}),
     ("get_analysis_setup", {"analysis": "visits", "include": ["test_cases", "schema"]}),

@@ -1,7 +1,7 @@
 # Asking an assistant about the data (MCP server)
 
 `geo` is a read-only MCP server that gives an AI assistant, such as Claude Code or Claude on the web, the tracking data:
-15 tools (`src/mcpserver/`, entry `src/mcp_server.py`) on the dashboard's own figures and definitions. The assistant can
+16 tools (`src/mcpserver/`, entry `src/mcp_server.py`) on the dashboard's own figures and definitions. The assistant can
 answer "how visible is our brand on Gemini this month, and is that a change?", show the answers and pages behind it, and
 say how the project is set up and whether it runs. It can't change anything: no configuration, no collection, no free
 SQL.
@@ -22,7 +22,7 @@ claude mcp add --transport http --scope user geo https://<server>/mcp
 ```
 
 Then `claude mcp login geo`, or in Claude Code `/mcp` › `geo` › **Authenticate**. The browser opens: sign in, then
-**Allow**. `/mcp` then shows `geo` connected with 15 tools.
+**Allow**. `/mcp` then shows `geo` connected with 16 tools.
 
 **Claude on the web, desktop and phone.** On claude.ai, in the settings, add a custom connector with the address
 `https://<server>/mcp`, then **Connect**: sign in, then **Allow**. On a plan for a team, an owner may have to add the
@@ -79,6 +79,7 @@ token away.
 | `compare_analyses` | two analyses, or two versions of one (`name@version`), on the same items: agreement, differences, cost |
 | `get_health` | whether it runs, how a collection went, failures, progress of the analyses, data quality, costs (`view`) |
 | `get_history` | who changed what in the set-up, and when |
+| `get_dashboard` | the [dashboards](dashboards.md) people see on the web: the list, or one with its modules and what they show |
 
 What the assistant is told about each, and how to read figures, is in `mcpserver/descriptions.py`; the inputs describe
 themselves. Everything stored is within reach but the accounts, the run logs, Azure's batch files and a few technical
