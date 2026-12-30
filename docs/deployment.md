@@ -73,6 +73,10 @@ when `develop` holds unreleased work, that fix starts from `main` and is merged 
 4. Deploy one instance, the one where a problem matters least, and check its next tick
    ([Deploy checks](#deploy-checks)); then deploy the others.
 
+**When the MCP server reads more tables** (`mcpserver.GRANTED` changed since the instance's release), its service comes
+last: first the services that apply the schema, then the SQL of the read-only role again
+([mcp.md](mcp.md#the-database-roles)), then the MCP service, which doesn't start while a grant is missing.
+
 ### Upgrading the schema
 
 The first process of a new release to connect applies its schema, if it is newer than the database's
@@ -322,10 +326,15 @@ label of their own. Fewer than 10 answers aren't judged, nor is an engine that c
 Redirects that failed count as lost sources. The thresholds are `config.SOURCE_HEALTH`. Nothing is stored: a collection
 whose replies are read again by a repaired parser stops being flagged by itself.
 
+**Unusually low.** A loss that is there from the first collection can't show against an engine's own past. So a collection
+where under half of an engine's answers cite a source (`low_share`; at least 10 answers) is also marked "unusually low",
+from the first one on. It isn't a state, flags nothing and moves no median: the MCP server's `get_overview` and
+`get_health` say it, as something to check. It finds a parser that misses the sources, not a partial loss.
+
 Where it shows: a banner per flagged engine on the Pipeline page (naming its Google redirects never looked up or failed,
 a usual cause: [configuration.md](configuration.md#proxy-and-robotstxt)), a warning check, the **Source health** table
 of the last 8 collections per engine, the tick's summary, a note on the Overview and Sources pages when a flagged
-collection falls in the window, and the MCP server's `get_overview` ([mcp.md](mcp.md#using-it-each-person-once)). When
+collection falls in the window, and the MCP server's `get_overview` and `get_health` ([mcp.md](mcp.md#reading-a-reply)). When
 it fires: open a few of the collection's answers for that engine (Explorer), compare with the provider's raw reply, and
 check the redirects and the parser ([development.md](development.md#extraction)). After fixing the parser, `python
 src/redo.py extraction` reads the stored replies again.

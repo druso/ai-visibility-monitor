@@ -247,6 +247,7 @@ SOURCE_HEALTH = {
     "min_answers": 10,      # answers a collection needs to be judged, or to count in a baseline
     "fall": 0.65,           # flagged under this share of the baseline (with sources, or sources per answer)
     "min_share": 0.2,       # judged only if it usually cites in at least this share of answers
+    "low_share": 0.5,       # "unusually low" under it, whatever the engine's past: every engine measured cites in more
 }
 
 # The page scraper (src/tasks/fetch_page.py, src/scraping/). The scrape list is pages cited (not only listed)

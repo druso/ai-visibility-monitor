@@ -368,28 +368,26 @@ def test_no_answer_cites_anything(con):
 # ---- The MCP server and the pages ---------------------------------------------------------------------------------------
 
 def test_the_mcp_details_follow_the_perspective(path, stay, monkeypatch, tmp_path):
-    from mcpserver import server, tools
+    from mcpserver import server
     monkeypatch.setattr(server, "CALL_LOG", tmp_path / "calls.jsonl")
-    monkeypatch.setattr(tools.config, "DATABASE_URL", None)   # `path` is SQLite; the shared Postgres fixture may be open
-    page = {"page_id": stay}
+    monkeypatch.setattr("config.DATABASE_URL", None)   # `path` is SQLite; the shared Postgres fixture may be open
+    page, answer = {"page": stay}, {"answer": 1, "include": ["sources"]}
 
     def read(**kw):
-        p, a, l = call(path, "get_page", **page, **kw), call(path, "get_answer", answer_id=1, **kw), \
-            call(path, "list_prompts", **kw)
-        assert p["us"] == a["us"] == l["us"]
-        owners = {s["domain"]: s["owner"] for s in a["sources"]}
-        return p["us"], p["facts"]["names_us"], owners["rivercabins.example"], \
-            next(r["branded"] for r in l["rows"] if r["number"] == 3)
-    one, hall = (basis.US, True, "ours", 1), (HALL, False, SISTER, 0)
+        p, a = call(path, "get_page", **page, **kw), call(path, "get_answer", **answer, **kw)
+        assert p["us"] == a["us"]
+        owners = {s["url"].split("/")[2]: s["owner"] for s in a["sources"]["rows"]}
+        return p["us"], bool(p.get("names_us")), owners["rivercabins.example"]
+    one, hall = (basis.US, True, "ours"), (HALL, False, SISTER)
     assert read() == one and read(perspective=HALL) == hall
-    assert call(path, "get_overview")["project"]["ours"][0] == HALL
-    non_branded = sum(r["branded"] == 0 for r in call(path, "list_prompts", perspective=HALL)["rows"])
-    assert call(path, "get_overview")["project"]["non_branded"] < non_branded
+    before = call(path, "get_overview")
+    assert before["tracked"]["ours"][0] == HALL and before["us"] == basis.US
     worlds.opens_on(monkeypatch, HALL)
     assert read() == hall and read(perspective=basis.US) == one
-    after = call(path, "get_overview")["project"]
-    assert (after["ours"], after["non_branded"]) == ([HALL], non_branded)
-    for tool, args in (("get_page", page), ("get_answer", {"answer_id": 1}), ("list_prompts", {})):
+    after = call(path, "get_overview")
+    assert (after["tracked"]["ours"], after["us"]) == ([HALL], HALL)
+    assert after["tracked"]["non_branded"] > before["tracked"]["non_branded"]   # those naming only a sister brand
+    for tool, args in (("get_page", page), ("get_answer", answer), ("get_sources", {})):
         assert "one of our brands" in error(path, tool, perspective="Rosewood Gardens", **args)
         worlds.opens_on(monkeypatch, "Nobody")
         assert "default perspective" in error(path, tool, **args)

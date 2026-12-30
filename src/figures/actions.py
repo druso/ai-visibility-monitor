@@ -108,8 +108,9 @@ def _weak(report, section):
 
 
 def rules_off(con, f):
-    """The rules that list nothing for the setting they lack, in RULES' order: [{rule, reason}], the reason to be read
-    after "<rule> is". `strengthen_page` is off only for its part on brand values, unless its lever is 0."""
+    """The rules that list nothing for the setting they lack, in RULES' order: [{rule, reason, plain}]: the reason to be
+    read after "<rule> is", and in words that name no setting. `strengthen_page` is off only for its part on brand
+    values, unless its lever is 0."""
     analysis, report, why = page_analysis(con, f)
     declared = _declared(con, analysis, report)
 
@@ -126,11 +127,24 @@ def rules_off(con, f):
             return f"off{part or ' for this analysis'} (`{section}.weak: []`)"
         return None
 
+    def plain(key):
+        if not levers[key]:
+            return "switched off by an editor"
+        section, what = {"lift_on_page": ("headline", "which values count as weak"), "counter_risk": (
+            "risks", "which field lists the risks"), "strengthen_page": ("stances", "which stances count as weak")}[key]
+        if why:
+            said = "no analysis of the cited pages is about us, or none is set up for it"
+        elif section in report and not declared[section]:
+            said = "the analysis no longer has the field it reads"
+        else:
+            said = f"nobody has set {what}"
+        return f"{'partly ' if key == 'strengthen_page' else ''}switched off, because {said}"
+
     reasons = {"lift_on_page": reason("headline"), "counter_risk": reason("risks"),
                "strengthen_page": reason("stances", " for brand values")}
     levers = config_tables.actions_settings(con)["levers"]
     reasons.update({k: "off: its lever is 0 (Configuration › Actions)" for k, lever in levers.items() if not lever})
-    return [{"rule": k, "reason": reasons[k]} for k in RULES if reasons.get(k)]
+    return [{"rule": k, "reason": reasons[k], "plain": plain(k)} for k in RULES if reasons.get(k)]
 
 
 class Context:
@@ -156,6 +170,12 @@ class Context:
         self.declared = _declared(con, self.analysis, self.report)
         self.fields = self._fields(vids) if self.analysis else pd.DataFrame(
             columns=["text_id", "record", "position", "field", "value"])
+        # Per page text, so that a rule reads no whole table for each of its pages.
+        self._on = dict(iter(self.named.groupby("text_id")))
+        self._us = set(self.named.loc[basis.is_ours(f, self.named["brand"], self.named["kind"]), "text_id"]) \
+            if len(self.named) else set()
+        self._found = dict(iter(self.fields.groupby(["text_id", "record"])))
+        self._by_id = {a.answer_id: a for a in self.answers.itertuples()}
 
     def _uses(self):
         """Cited sources of the window's answers, with the page they resolve to (an alias's target): answer_id,
@@ -201,16 +221,18 @@ class Context:
             answer_ids=("answer_id", lambda r: sorted(set(r)))).reset_index()
 
     def brands_on(self, vid):
-        return self.named[self.named["text_id"] == vid]
+        return self._on.get(vid, self.named.iloc[0:0])
 
     def names_us(self, vid):
-        b = self.brands_on(vid)
-        return bool(basis.is_ours(self.f, b["brand"], b["kind"]).any())
+        return vid in self._us
+
+    def found(self, vid, record):
+        """What the analysis found on a page text, in one record: rows of position, field, value."""
+        return self._found.get((vid, record), self.fields.iloc[0:0])
 
     def page_field(self, vid, record, field):
-        r = self.fields[(self.fields["text_id"] == vid) & (self.fields["record"] == record)
-                        & (self.fields["field"] == field)]
-        return r["value"].tolist()
+        r = self.found(vid, record)
+        return r.loc[r["field"] == field, "value"].tolist()
 
     def facts(self, vid):
         if vid is None or pd.isna(vid) or int(vid) not in self.versions.index:
@@ -225,18 +247,17 @@ class Context:
             if x)
 
     def action(self, key, subject, subject_key, title, answer_ids, gap, detail, type_, facts="", **extra):
-        ans = self.answers[self.answers["answer_id"].isin(answer_ids)]
-        prompts = sorted(set(ans["prompt_id"]))
-        weight = float(self.answers.drop_duplicates("prompt_id").set_index("prompt_id").loc[prompts, "weight"].mean()) \
-            if prompts else 1.0
+        ans = [self._by_id[i] for i in sorted(set(answer_ids))]
+        weights = {a.prompt_id: a.weight for a in ans}
+        weight = sum(weights.values()) / len(weights) if weights else 1.0
         influence = len(ans) / len(self.answers) if len(self.answers) else 0.0
         lever = float(self.s["levers"][key])
         return {"id": hashlib.sha1(f"{key}|{subject_key}".encode()).hexdigest()[:12], "rule": key, "type": type_,
                 "subject": subject, "title": title, "detail": detail, "facts": facts,
                 "weight": round(weight, 3), "influence": round(influence, 3), "gap": round(gap, 3), "lever": lever,
                 "score": round(weight * influence * gap * lever, 4),
-                "prompts": sorted(int(n) for n in set(ans["number"])), "engines": sorted(set(ans["engine"])),
-                "answer_ids": [int(r) for r in sorted(set(ans["answer_id"]))], "answers": len(ans),
+                "prompts": sorted({int(a.number) for a in ans}), "engines": sorted({a.engine for a in ans}),
+                "answer_ids": [int(a.answer_id) for a in ans], "answers": len(ans),
                 "page_id": None, "url": None, "domain": None, "prompt_id": None, "number": None, "engine": None,
                 **extra}
 
@@ -313,14 +334,17 @@ def counter_risk(ctx):
     enum, quote = r["enum"], ctx.report["risks"].get("quote")
     out = []
     for _, p in ctx.third_party_pages().iterrows():
-        rows = ctx.fields[(ctx.fields["text_id"] == p["text_id"]) & (ctx.fields["record"] == r["record"])]
-        items = rows.pivot_table(index="position", columns="field", values="value", aggfunc="first")
-        if enum not in items:   # none listed, or read by a version with another schema
+        items = {}
+        for x in ctx.found(p["text_id"], r["record"]).sort_values("position").itertuples():
+            if isinstance(x.value, str):
+                items.setdefault(x.position, {}).setdefault(x.field, x.value)
+        items = [x for x in items.values() if enum in x]
+        if not items:   # none listed, or read by a version with another schema
             continue
-        items = items.dropna(subset=[enum])
-        risks = [f"{x[enum]}: “{x.get(quote, '')}”" for _, x in items.iterrows()] if quote else sorted(set(items[enum]))
+        named = sorted({x[enum] for x in items})
+        risks = [f"{x[enum]}: “{x.get(quote, '')}”" for x in items] if quote else named
         out.append(ctx.page_action(
-            "counter_risk", p, f"Counter {', '.join(sorted(set(items[enum])))} on {p['domain']}", 1.0,
+            "counter_risk", p, f"Counter {', '.join(named)} on {p['domain']}", 1.0,
             f"Used by {_answers(p['answers'])}; raises " + "; ".join(risks), "earned"))
     return out
 
@@ -378,8 +402,8 @@ def strengthen_page(ctx):
         v = ctx.versions.loc[int(vid)]
         reasons, missing = [], []
         if st:
-            rows = ctx.fields[(ctx.fields["text_id"] == vid) & (ctx.fields["record"] == st["record"])
-                              & ctx.fields["field"].str.endswith(f".{st['enum']}")]
+            rows = ctx.found(vid, st["record"])
+            rows = rows[rows["field"].astype(str).str.endswith(f".{st['enum']}")]
             missing = sorted(f"{x.split('.')[0]} ({val})" for x, val in zip(rows["field"], rows["value"])
                              if val in weak)
             if missing:

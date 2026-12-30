@@ -150,7 +150,7 @@ def test_any_field_splits_any_figure(con):
     assert kn(rows(con, "visits.verdict=good", ["visits.flaws"]), "visits.flaws") == {"price": (0, 1), "(none)": (1, 1)}
     assert kn(rows(con, "visits.verdict=good", ["visits.worth", "engine"]), "visits.worth", "engine") == {
         ("true", "chatgpt"): (0, 1), ("false", "gemini"): (1, 1)}
-    named = rows(con, "visibility", ["visits.verdict"], replace(F, brand="Rosewood Gardens"))
+    named = rows(con, "visibility", ["visits.verdict"], replace(F, brands=("Rosewood Gardens",)))
     assert kn(named, "visits.verdict") == {"good": (1, 2), "mixed": (1, 1)}
     assert kn(rows(con, "visits.verdict=good", ["brand"]), "brand") == {
         "Our brands": (1, 2), "Orchard Hall": (1, 2), "Rosewood Gardens": (1, 2), "Hidden Garden": (1, 1)}
@@ -172,7 +172,7 @@ def test_filters_all_hold_and_one_fields_values_are_any(con):
     assert count(where(con, "visits.score>=8")) == 1 and count(where(con, "visits.score>8")) == 0
     assert count(replace(F, sites=("guide.example", "orchardhall.com"))) == 2
     assert count(replace(where(con, "visits.verdict=good"), sites=("orchardhall.com",))) == 0
-    assert count(replace(F, brand=basis.US)) == 2 and count(replace(F, brand="Hidden Garden")) == 1
+    assert count(replace(F, brands=(basis.US,))) == 2 and count(replace(F, brands=("Hidden Garden",))) == 1
     page = con.execute("SELECT id FROM pages WHERE url LIKE '%guide%'").fetchone()[0]
     assert count(replace(F, pages=(page,))) == 1
     first = con.execute("SELECT id FROM prompts WHERE number = 1").fetchone()[0]
@@ -186,7 +186,7 @@ def test_a_filter_without_a_value_is_refused(con):
 
 
 def test_the_brand_filter_says_whose_figure_or_which_answers(con):
-    rose = replace(F, brand="Rosewood Gardens")
+    rose = replace(F, brands=("Rosewood Gardens",))
     assert kn(rows(con, "visibility", f=rose), "brand") == {"Rosewood Gardens": (2, 4)}
     assert kn(rows(con, "visits.verdict=good", f=rose), "value") == {"good": (1, 2)}
     assert kn(rows(con, "visibility"), "brand") == {basis.US: (2, 4)}
@@ -198,7 +198,7 @@ def test_the_brand_filter_says_whose_figure_or_which_answers(con):
     (["visibility"], ["visits.score"], F, "past a threshold"), (["visibility"], ["visits.topics"], F, "not fixed"),
     (["visibility"], ["visits.visit"], F, "one of its items"), (["visibility"], ["visits.verdict=good"], F, "filter on it"),
     (["visits.verdict"], ["visits.verdict"], F, "split by itself"), (["visibility"], (), replace(F, branded=None), "never pooled"),
-    (["ai_answer_rate"], ["brand"], F, "without an answer"), (["organic_top_rate"], (), replace(F, brand="Orchard Hall"), "without an answer"),
+    (["ai_answer_rate"], ["brand"], F, "without an answer"), (["organic_top_rate"], (), replace(F, brands=("Orchard Hall",)), "without an answer"),
     (["site_citation_rate"], (), F, "needs sites"), (["page_citation_rate"], (), F, "needs pages"),
     (["orchard_hall.prominence"], (), replace(F, perspective="River Cabins"), "from the perspective")])
 def test_what_cannot_be_answered_says_what_to_ask(con, measures, by, f, said):
@@ -229,7 +229,7 @@ KEPT = [["visits.score>=8"], ["visits.verdict=good", "visits.verdict=mixed"], ["
 def battery(con):
     page = con.execute("SELECT id FROM pages WHERE url LIKE '%guide%'").fetchone()[0]
     prompt = con.execute("SELECT id FROM prompts WHERE number = 1").fetchone()[0]
-    narrow = replace(F, brand=basis.US, sites=("guide.example",), pages=(page,), prompts=(prompt,))
+    narrow = replace(F, brands=(basis.US,), sites=("guide.example",), pages=(page,), prompts=(prompt,))
     asked = [(F, m, by, "answers") for m, by in QUESTIONS]
     asked += [(where(con, *texts, f=f), ["visits.verdict", "visits.topics"], ["engine"], about)
               for texts in KEPT for f in (F, narrow) for about in ("answers", "pages")]

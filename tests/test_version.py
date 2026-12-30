@@ -6,11 +6,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tool_calls import call
 
 import config
 import mcp_server
 import tick
-from mcpserver import tools
 from operations import status as ops
 from storage import config_tables, db
 
@@ -135,7 +135,7 @@ def test_an_older_heartbeat_reads_unknown(con, monkeypatch):
 
 def test_the_mcp_server_says_it(con, monkeypatch, capsys):
     run_as(monkeypatch, "v1.2.3")
-    assert tools.get_overview(con)["core_version"] == "v1.2.3"
+    assert call(con, "get_overview")["core_version"] == "v1.2.3"
     monkeypatch.setenv("mcp_database_url", "")
     mcp_server.check(http=True)
     assert "; core v1.2.3, instance commit abcdef0" in capsys.readouterr().err

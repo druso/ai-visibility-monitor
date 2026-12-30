@@ -1,4 +1,4 @@
-"""Examples: the raw items behind a figure, for the Examples page and the MCP server's get_examples. Three kinds:
+"""Examples: the raw items behind a figure, for the Examples page. Three kinds:
 
 - brand:     answers naming a brand (or "us"), naming it first, or not naming it; with the brand order and the text
              around the first match. Its figure: visibility or first-mention rate.

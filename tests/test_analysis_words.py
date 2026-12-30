@@ -128,21 +128,23 @@ def test_methodology_without_filters(world, page, tmp_path):
     assert not at.exception, [e.value for e in at.exception]
 
 
-def test_the_tool_names_the_rules_that_are_off(world):
+def test_the_tool_says_which_rules_are_off_without_a_settings_name(world):
     out = call(config.DB_PATH, "get_actions", end=END)
-    assert out["rules_off"] == [] and out["analysis_used"] == world.analysis and out["total"] == 9
+    assert out["not_in_this_list"] == [] and out["total"] == 9
     store(f"report.{world.analysis}", without(stored(world), "headline", "weak"))
     out = call(config.DB_PATH, "get_actions", end=END)
-    assert out["rules_off"] == [{"rule": "lift_on_page", "reason": f"off: the report of `{world.analysis}` names no "
-                                                                   "weak value (`headline.weak`)"}]
-    assert out["total"] == 8 and "lift_on_page" not in out["rules"]
+    said, = out["not_in_this_list"]
+    assert said.startswith("lift_on_page (") and said.endswith("because nobody has set which values count as weak")
+    assert out["total"] == 8 and "lift_on_page" not in out["actions_per_rule"]
 
 
 def test_the_tools_read_either_analysis(world):
-    out = call(config.DB_PATH, "get_analysis", end=END)
-    assert out["report"] == stored(world)
-    for field in out["fields"]:
-        call(config.DB_PATH, "get_analysis", end=END, field=field["name"])
+    main, = [a for a in call(config.DB_PATH, "get_data_model")["analyses"] if a["main"]]
+    assert main["analysis"] == world.analysis
+    for field in main["fields"]:
+        if "items" not in field:
+            call(config.DB_PATH, "get_figures", measures=[field["field"]], end=END)
+        call(config.DB_PATH, "find_answers", columns=[field["field"]], end=END)
 
 
 # ---- Brand candidates ------------------------------------------------------------------------------------------------

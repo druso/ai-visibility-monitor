@@ -9,7 +9,7 @@ import pytest
 from figures import basis, compare
 from figures import actions as qa
 from figures import answers as qans
-from mcpserver import tools
+from tool_calls import call
 from operations import quality as qq
 from operations import setup as qc
 from storage import config_tables, false_matches, marks
@@ -77,14 +77,11 @@ def test_an_unknown_setting_falls_back_to_the_first_by_name(con, main_is):
 
 def test_readers_follow_the_main_analysis(con, main_is):
     assert qa.actions(con, F).attrs["analysis"] == "orchard_hall"
-    assert tools.get_analysis(con)["analysis"] == "orchard_hall"
-    assert tools.get_overview(con)["main_analysis"] == "orchard_hall"
-    key = tools.get_metric(con, "headline_rate", mode="window")
+    assert call(con, "get_analysis_setup")["analysis"] == call(con, "get_overview")["main_analysis"] == "orchard_hall"
     main_is(LUNA)
     assert qa.actions(con, F).attrs["analysis"] == LUNA
-    assert tools.get_analysis(con)["analysis"] == LUNA
-    assert tools.get_metric(con, "headline_rate", mode="window") != key   # A1 is key for orchard_hall, passing for luna
-    assert tools.get_analysis(con, analysis="orchard_hall")["analysis"] == "orchard_hall"   # still asked by name
+    assert call(con, "get_analysis_setup")["analysis"] == call(con, "get_overview")["main_analysis"] == LUNA
+    assert call(con, "get_analysis_setup", analysis="orchard_hall")["analysis"] == "orchard_hall"   # still asked by name
 
 
 def test_shared_readers_read_the_main_analysis_once(con, main_is):
