@@ -1,5 +1,6 @@
 """A whole dashboard: its settings checked, its modules answered."""
 import re
+from dataclasses import replace
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -7,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from dashboards import modules
 from figures.fields import CannotAnswer
 from figures.inputs import MAX_WEEKS
+from questions.reply import WEB_TEXT, carries_web_text
 from storage import dashboards
 
 MAX_MODULES = 12
@@ -39,10 +41,24 @@ def problems(key, board):
     return out
 
 
-def answers(con, board, view=None):
-    """[modules.Answer] of its modules, in order. view: the inputs of the page, by name (VIEW)."""
+def answers(con, board, view=None, skip=()):
+    """[modules.Answer] of its modules, in order, None for one of `skip`. view: the inputs of the page, by name (VIEW)."""
     view = {"weeks": board["weeks"], **{k: v for k, v in (view or {}).items() if v is not None}}
-    return [modules.answer(con, m, view) for m in board["modules"]]
+    return [None if m in skip else modules.answer(con, m, view) for m in board["modules"]]
+
+
+def short(shown, most=None):
+    """What modules show, in short, for a reply: {"module_1": rows or the problem} of {1: modules.Answer}; `most` rows of
+    each."""
+    out, web = {}, False
+    for i, found in shown.items():
+        said = found.said()
+        web |= said.pop(WEB_TEXT, False)
+        if "rows" in said:
+            out[f"module_{i}"] = replace(said["rows"], rows=said["rows"].rows[:most])
+        elif found.problem:
+            out[f"module_{i}"] = said
+    return carries_web_text(out) if web else out
 
 
 def one(con, key):

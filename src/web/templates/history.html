@@ -14,7 +14,7 @@
 <h3>After</h3>
 {% if after is none %}<p>It was deleted.</p>{% else %}<pre>{{ after }}</pre>{% endif %}
 {% else %}
-<p>Who changed what in the configuration, latest first. Times are UTC.
+<p>Who changed what in the configuration and the dashboards, latest first. Times are UTC.
   {%- for name in ("section", "item", "editor", "since") if asked[name] %} <span class="chip">{{ name }}: {{ asked[name] }}</span>{% endfor %}</p>
 <details class="filters">
   <summary>Change filters</summary>
@@ -23,7 +23,7 @@
       <select name="section"><option value="">all</option>{% for s in sections %}<option value="{{ s }}"{% if s == asked.section %} selected{% endif %}>{{ "work asked to run again" if s == "work" else s }}</option>{% endfor %}</select>
     </label>
     <label>Item <input name="item" value="{{ asked.item or '' }}"></label>
-    <p class="hint">One brand, prompt (its number), site, analysis or setting.</p>
+    <p class="hint">One brand, prompt (its number), site, analysis, setting or dashboard.</p>
     <label>By
       <select name="editor"><option value="">anyone</option>{% for e in editors %}<option{% if asked.editor and e | lower == asked.editor | lower %} selected{% endif %}>{{ e }}</option>{% endfor %}</select>
     </label>

@@ -22,6 +22,7 @@ TABLES_LEFT_OUT = {
     "coverage": "which cards each parser can read: for rates of ads and products, which no tool gives yet",
     "domains": "which route a site needs, for the scraper",
     "logs": "run logs, for editors on the web",
+    "prepared_changes": "what waits for apply_change, which reads it on a connection of its own",
     "llm_batches": "Azure's batch files: what they did is in jobs and marks",
     "schema_version": "the database's own version",
 }

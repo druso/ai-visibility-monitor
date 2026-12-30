@@ -16,6 +16,25 @@ the Streamlit dashboard is another thing and doesn't show them.
 - **Figures, lists of answers and actions link** to the answers and pages behind them. Under each module, what its
   measures mean.
 
+## Changing one
+
+Editors and admins ask their assistant; the web only shows. For example: "Add a dashboard with why people hesitate, by engine",
+"Put the sources first in the menu", "Undo what I did to the overview". On a dashboard they see its key, to name it, and a link
+to its history.
+
+- **A preview first, then `apply_change`.** Nobody approves a dashboard: the assistant may apply it at once. How the steps work:
+  [mcp.md](mcp.md#changing-something).
+- **What is left out stays as it is,** but `modules` is always the whole list. The preview names each module added, changed, moved and
+  removed, and gives what the new and changed ones show.
+- **Refused,** with the module and the reason: a metric, field, filter or setting that doesn't exist, a question that can't be answered
+  or drawn, more than 12 modules, a note with HTML, an image or an outside link. Before the first collection has ended only the form
+  is checked.
+- **Said, not refused:** a module that shows nothing today, figures on fewer than 30 answers, an analysis that can't be read from
+  another of your brands, another page the app would open on.
+- **A copy** (`copy_from`) takes the title, description, window and modules of another dashboard, or of a starter as this release
+  ships it: `starter:overview`. That is how an instance gets a newer starter, or a deleted one back.
+- **Every earlier state can be restored,** a deleted dashboard too, from the change log.
+
 Assistants read them with `get_dashboard` ([mcp.md](mcp.md#the-tools)): the list and the kinds of module, one dashboard
 as it is stored, or what its modules show.
 

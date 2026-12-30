@@ -63,7 +63,7 @@ def run(path, calls, reads=None, connections=None):
         return con
 
     async def go():
-        async with Client(server.build(connections or {roles.READ: connect})) as c:
+        async with Client(server.build({**server.CONNECTIONS, roles.READ: connect, **(connections or {})})) as c:
             out = []
             for name, args in calls:
                 r = await c.call_tool(name, args)
@@ -172,7 +172,7 @@ SQLITE_ONLY = {"answers_fts"}   # full-text search; on Postgres answers.answer_t
 
 
 def test_every_tool_answers_and_reads_only_granted_tables(full):
-    assert {t for t, _ in EVERY_CALL} == {fn.__name__ for fn in tools.TOOLS}
+    assert {t for t, _ in EVERY_CALL} == {t for t, needs in descriptions.NEEDS.items() if needs == roles.READ}
     reads = set()
     results = run(full, EVERY_CALL, reads)
     assert [(c, text) for c, (err, text) in zip(EVERY_CALL, results) if err] == []
@@ -334,7 +334,8 @@ def test_a_call_that_raises_frees_its_slot(path, fails):
 def test_every_tool_is_described_and_declares_itself():
     names = [f.__name__ for f in tools.TOOLS]
     assert names == list(descriptions.TOOLS) == list(descriptions.NEEDS) == list(descriptions.WEB_TEXT)
-    assert set(descriptions.NEEDS.values()) == {roles.READ}
+    assert {t for t, needs in descriptions.NEEDS.items() if needs != roles.READ} == {"edit_dashboard", "apply_change", "undo_change"}
+    assert set(descriptions.NEEDS.values()) == set(server.CONNECTIONS)
     assert set(descriptions.WEB_TEXT.values()) <= {descriptions.NEVER, descriptions.SOMETIMES, descriptions.ALWAYS}
 
 
@@ -435,7 +436,8 @@ def http_url(path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    app = server.http_app(oauth.NamedTokens(TOKENS), ["127.0.0.1"], {roles.READ: lambda: db.connect_readonly(path)})
+    app = server.http_app(oauth.NamedTokens(TOKENS), ["127.0.0.1"],
+                          {**server.CONNECTIONS, roles.READ: lambda: db.connect_readonly(path)})
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False))
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
@@ -536,6 +538,7 @@ def test_http_refuses_any_role_that_can_write(monkeypatch):
 
 def test_every_granted_view_is_granted_again_after_the_schema_recreates_it():
     sql = (ROOT / "src" / "storage" / "schema_pg.sql").read_text()
-    for view in re.findall(r"CREATE VIEW (\w+)", sql):
-        if view in GRANTED:
-            assert re.search(rf"CREATE VIEW {view}\b.*?GRANT SELECT ON {view} TO geo_mcp", sql, re.S), view
+    again = sql[sql.index("-- Dropping a view drops its grants"):]
+    assert "'geo_mcp', 'geo_editor'" in again and "CREATE VIEW" not in again
+    granted = set(re.findall(r"\w+", again[again.index("GRANT SELECT ON"):]))
+    assert set(re.findall(r"CREATE VIEW (\w+)", sql)) & set(GRANTED) <= granted

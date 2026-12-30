@@ -31,9 +31,10 @@ ALLOWED = {
     "figures": {"llm", "storage", "common", "config"},     # llm: the kinds of an analysis's fields, its trigger
     "operations": {"figures", "analysis", "llm", "storage", "common", "config"},   # analysis: what a draft would read
     "dashboard": {"figures", "operations", "llm", "storage", "common", "config"},   # llm: validate an edited analysis
+    "changes": {"operations", "storage"},     # knows no kind of change: each comes from its own layer
     "questions": {"figures", "operations", "storage", "config"},
-    "dashboards": {"questions", "figures", "storage"},
-    "mcpserver": {"dashboards", "questions", "figures", "operations", "accounts", "storage", "config"},
+    "dashboards": {"changes", "questions", "figures", "storage"},
+    "mcpserver": {"changes", "dashboards", "questions", "figures", "operations", "accounts", "storage", "config"},
     "accounts": {"storage", "config"},
     "web": {"dashboards", "questions", "figures", "operations", "accounts", "storage", "config"},
 }
@@ -167,8 +168,9 @@ def test_one_module_says_which_record_needs_which_analysis():
                 and gone.search(p.read_text())]
 
 
-# Whose edits a table says, in the column `editor`: not the role.
-EDITOR_COLUMN = {"accounts/database.py", "dashboard/views/common.py", "dashboard/views/configuration.py",
+# Whose edits a table says, in the column `editor`, or the database role of that name (mcp_server.py): not the role of a
+# person.
+EDITOR_COLUMN = {"changes.py", "mcp_server.py", "storage/service_role.py", "dashboard/views/common.py", "dashboard/views/configuration.py",
                  "dashboard/views/pipeline.py", "mcpserver/setup.py", "operations/setup.py", "redo.py",
                  "storage/redo_requests.py", "web/configuration.py", "history.html"}
 

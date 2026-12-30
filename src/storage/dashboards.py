@@ -17,9 +17,18 @@ def starters():
 
 def add_starters(con):
     """Writes them. The caller commits."""
-    con.executemany("INSERT INTO dashboards (key, title, description, weeks, pinned, position, modules) VALUES (?,?,?,?,?,?,?)",
-                    [(key, d["title"], d["description"], d["weeks"], int(d["pinned"]), d["position"],
-                      json.dumps(d["modules"], ensure_ascii=False)) for key, d in starters().items()])
+    for key, dashboard in starters().items():
+        put(con, key, dashboard)
+
+
+def put(con, key, dashboard):
+    """Writes one whole, in place of the one with this key; None deletes it. The caller commits, and logs it."""
+    con.execute("DELETE FROM dashboards WHERE key = ?", (key,))
+    if dashboard is not None:
+        d = dashboard
+        con.execute("INSERT INTO dashboards (key, title, description, weeks, pinned, position, modules) VALUES (?,?,?,?,?,?,?)",
+                    (key, d["title"], d["description"], d["weeks"], int(d["pinned"]), d["position"],
+                     json.dumps(d["modules"], ensure_ascii=False)))
 
 
 def listed(con):

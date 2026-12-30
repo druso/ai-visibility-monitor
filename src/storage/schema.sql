@@ -80,6 +80,19 @@ CREATE TABLE IF NOT EXISTS config_changes (
     new         TEXT                   -- NULL = deleted
 );
 
+-- A change an assistant prepared, until apply_change does it (src/changes.py): what it was when prepared and what it would
+-- become (JSON). Old ones are removed when another is prepared.
+CREATE TABLE IF NOT EXISTS prepared_changes (
+    id          INTEGER PRIMARY KEY,
+    at          TEXT NOT NULL,         -- UTC ISO 8601
+    editor      TEXT NOT NULL,         -- who prepared it: nobody else may apply it
+    table_name  TEXT NOT NULL,         -- as in config_changes, with the next three
+    key         TEXT NOT NULL,
+    old         TEXT,
+    new         TEXT,
+    applied_at  TEXT                   -- NULL = not applied
+);
+
 -- People (docs/accounts.md). These tables never leave the database: db.PRIVATE keeps them out of every export and copy.
 
 -- A person who may sign in. role is one of accounts/roles.py, checked there and not here.

@@ -1,7 +1,7 @@
 # Asking an assistant about the data (MCP server)
 
 `geo` is a read-only MCP server that gives an AI assistant, such as Claude Code or Claude on the web, the tracking data:
-16 tools (`src/mcpserver/`, entry `src/mcp_server.py`) on the dashboard's own figures and definitions. The assistant can
+19 tools (`src/mcpserver/`, entry `src/mcp_server.py`) on the dashboard's own figures and definitions. The assistant can
 answer "how visible is our brand on Gemini this month, and is that a change?", show the answers and pages behind it, and
 say how the project is set up and whether it runs. It can't change anything: no configuration, no collection, no free
 SQL.
@@ -22,7 +22,7 @@ claude mcp add --transport http --scope user geo https://<server>/mcp
 ```
 
 Then `claude mcp login geo`, or in Claude Code `/mcp` › `geo` › **Authenticate**. The browser opens: sign in, then
-**Allow**. `/mcp` then shows `geo` connected with 16 tools.
+**Allow**. `/mcp` then shows `geo` connected with 19 tools.
 
 **Claude on the web, desktop and phone.** On claude.ai, in the settings, add a custom connector with the address
 `https://<server>/mcp`, then **Connect**: sign in, then **Allow**. On a plan for a team, an owner may have to add the
@@ -78,8 +78,11 @@ token away.
 | `get_analysis_setup` | one LLM analysis: prompt, schema, trigger, versions and what changed between two, test cases and scores |
 | `compare_analyses` | two analyses, or two versions of one (`name@version`), on the same items: agreement, differences, cost |
 | `get_health` | whether it runs, how a collection went, failures, progress of the analyses, data quality, costs (`view`) |
-| `get_history` | who changed what in the set-up, and when |
+| `get_history` | who changed what in the set-up and the dashboards, and when |
 | `get_dashboard` | the [dashboards](dashboards.md) people see on the web: the list, or one with its modules and what they show |
+| `edit_dashboard` | *editors:* prepares a new dashboard, a change, a copy or a deletion |
+| `apply_change` | *editors:* does what was prepared; the only tool that changes anything |
+| `undo_change` | *editors:* prepares going back to before a change of `get_history` |
 
 What the assistant is told about each, and how to read figures, is in `mcpserver/descriptions.py`; the inputs describe
 themselves. Everything stored is within reach but the accounts, the run logs, Azure's batch files and a few technical
@@ -88,6 +91,21 @@ tables: `tests/test_mcp_coverage.py` lists them with the reasons.
 **The filters** are the same in every tool with a window: `weeks` and `end` (4 ISO weeks ending with the latest
 collection, by default), `engines`, `groups`, `prompts` (by number), `brand` (answers naming it), `site`, `page`,
 `fields` (what an analysis found: `analysis.field=value`), `provider`, `perspective`, and `branded`.
+
+### Changing something
+
+Only dashboards so far ([dashboards.md](dashboards.md#changing-one)). It takes a person with the role editor or admin
+([accounts.md](accounts.md#roles)) who signed in from their assistant: the named tokens and the local server only read. On Postgres
+it also needs `editor_database_url` ([The database roles](#the-database-roles)); without it these tools say what is missing.
+
+1. **Prepare.** `edit_dashboard` and `undo_change` change nothing. They check what is asked, and answer with a number (`prepared`),
+   what would change, what it would show and what to be careful about (`be_careful`).
+2. **Apply.** `apply_change` with that number does it: once, within 24 hours, and only for the person who prepared it. If the
+   thing was changed in between, it is refused and has to be prepared again.
+3. **History.** Every change is a line of the log with the whole value before and after: `get_history`, and Configuration ›
+   History on the web. Its number there (`change`) isn't the one it was prepared under.
+4. **Undo.** `undo_change` takes the number of the log and prepares the state from before it. Later changes of the same thing go
+   too, and the preview names them. An undo is a change like any other, so it can be undone.
 
 ### Reading a reply
 
@@ -205,10 +223,10 @@ Anyone may register an assistant, but the answer goes only to an address of the 
   variable, `accounts_database_url` (the URL of the login `geo_accounts_service`, below, on the private host), and
   `mcp_tokens` becomes optional. Without that variable, it has named tokens only: no pages and no signing in from an
   assistant. For sign-in with Google, two more: `google_client_id` and `google_client_secret`
-  ([accounts.md](accounts.md#google)).
+  ([accounts.md](accounts.md#google)). For changes from an assistant, `editor_database_url` (the login `geo_editor_service`, below).
 - It refuses to start without the host, with only one of the two Google settings, with a malformed token, with neither
-  tokens nor accounts, on a database role that can write or lacks a grant (it names the tables), or on an accounts' role
-  that can write more than the accounts or lacks a grant. Start command
+  tokens nor accounts, on a database role that can write or lacks a grant (it names the tables), or on an accounts' or
+  editors' role that can write more than it should or lacks a grant. Start command
   `python src/mcp_server.py --http` (without it the image starts the dashboard); health check path `/health`. It opens a
   fresh connection per call and keeps no pool, so a platform can put it to sleep when idle (Railway: Serverless).
 - At most 3 calls and web pages read at once per process (`storage/readers.py`, local servers too); the others wait their turn,
@@ -283,7 +301,7 @@ instance's `.env` first
 `.venv/bin/python -c "import psycopg,sys; psycopg.connect(sys.argv[1], autocommit=True).execute(open('role.sql').read())" "${RAILWAY_DB:?}"`.
 The file holds a password: delete it once run. Remove a login with `DROP ROLE geo_mcp_<name>;`. The view
 `source_details` is dropped and recreated whenever the schema is applied, which a new schema version does
-([development.md](development.md#database-code)); `schema_pg.sql` grants it to `geo_mcp` again each time. What
+([development.md](development.md#database-code)); `schema_pg.sql` grants it to `geo_mcp` and `geo_editor` again each time. What
 only the view reads (`domain_types`) needs no grant.
 
 **The accounts' role, which writes them.** Group `geo_accounts` reads and writes the account tables (`db.PRIVATE`), adds
@@ -298,8 +316,20 @@ the service doesn't start, and says which grants are missing. `accounts` is ther
 Run again, it leaves an existing login and its password as they are. Remove the login with `DROP ROLE
 geo_accounts_service;`; to change its password, run the SQL again after that.
 
-**If this login leaks,** whoever has it and reaches the database can make themselves an admin of the instance, or change
+**If the accounts' login leaks,** whoever has it and reaches the database can make themselves an admin of the instance, or change
 and remove anyone, or make an assistant's token for them. They can also add false lines to the change log, under any
 name. Some figures read that log: a brand's former names, and since when an analysis is on for a prompt. They can't read
 or change the collected data, the configuration itself, or the log's existing lines. Drop the login, create it again,
 and check the People page and the change log.
+
+**The editors' role, which writes what an assistant may change.** Group `geo_editor` reads what the tools' role reads, writes the
+tables of `mcpserver.editor.WRITES` (the dashboards and the prepared changes), adds lines to `config_changes`, and can do nothing
+else. Its login, `geo_editor_service`, is the hosted service's (`editor_database_url`), with the limits of the accounts' one.
+`python src/mcp_server.py --role-sql editor > role.sql` writes its SQL, to run the same way, after the release's schema, and again
+after a release that adds a table to `GRANTED` or to `WRITES`: until then a service with `editor_database_url` doesn't start,
+and says which grants are missing. So `editor`, like `accounts`, is no name for a developer's login. The reading tools never use
+it: a tool's connection follows from the permission it declares.
+
+**If the editors' login leaks,** whoever has it and reaches the database can read what the tools read, change and delete
+dashboards, and add false lines to the change log, under any name. A dashboard holds no code, and a note's links are cut when
+shown. Drop the login, create it again, and check the dashboards against the change log.

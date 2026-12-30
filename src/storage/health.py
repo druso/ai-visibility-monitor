@@ -211,3 +211,8 @@ def describe(row):
                                                     (row["redirects_failed"], "failed")) if n]
     return "; ".join([f"{row['engine']}: {row['state']} in collection {row['collection_id']} "
                       f"({schedule.minute(row['due_at'])}, {row['provider']}): {figures(row)}", *lost])
+
+
+def any_ended(con):
+    """Whether a collection has ended, so that there are figures."""
+    return con.execute("SELECT 1 FROM collections WHERE ended_at IS NOT NULL LIMIT 1").fetchone() is not None
