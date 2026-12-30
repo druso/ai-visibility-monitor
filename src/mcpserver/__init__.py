@@ -1,6 +1,7 @@
-"""The read-only MCP server: everything worth reading in the database as tools for an assistant. Entry script
+"""The MCP server: everything worth reading in the database as tools for an assistant, and the changes one can make. Entry script
 src/mcp_server.py. The tools, listed in tools.py: the questions of questions/, and those about the set-up (setup.py), the
-health (health.py) and the dashboards (boards.py). Their inputs and the form of a reply: questions/scope.py, reply.py. What
+health (health.py) and the dashboards (boards.py); those that change something also use changing.py, on a role of their own
+(editor.py). Their inputs and the form of a reply: questions/scope.py, reply.py. What
 an assistant reads of them: descriptions.py. The server: server.py.
 
 GRANTED is every table and view the tools and the web app's pages read: the read-only Postgres role gets SELECT on these and nothing else

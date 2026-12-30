@@ -19,7 +19,7 @@ import people as command
 from accounts import database, passwords, people, roles, sessions
 from conftest import DATABASES, accounts_database, mcp_reader, needs_postgres, signed_in
 from mcpserver import GRANTED
-from storage import db, export
+from storage import db, export, service_role
 
 HASH = "scrypt$32768$8$3$c2FsdA==$a2V5"
 
@@ -199,8 +199,8 @@ def test_a_session_ends_with_its_time_and_its_account(con, acting):
 def test_the_accounts_role_writes_its_tables_and_nothing_else(tmp_path):
     import psycopg
     with accounts_database("postgres", tmp_path) as con, mcp_reader(config.DATABASE_URL) as (reader_url, _):
-        role = db.connect_accounts(database.url())
-        reader = db.connect_accounts(reader_url)
+        role = db.connect_writer(database.url())
+        reader = db.connect_writer(reader_url)
         try:
             database.check(role)
             assert not mcp_server.writable(role) and mcp_server.writable(con)
@@ -225,7 +225,7 @@ def test_the_accounts_role_writes_its_tables_and_nothing_else(tmp_path):
                                    "WHERE attrelid IN (SELECT oid FROM pg_class "
                                    "WHERE relnamespace = 'public'::regnamespace) "
                                    "AND attacl IS NOT NULL AND has_column_privilege(attrelid, attnum, p)").fetchall()
-            assert {tuple(r) for r in columns} == {("config_changes", c, "INSERT") for c in database.LOG_COLUMNS}
+            assert {tuple(r) for r in columns} == {("config_changes", c, "INSERT") for c in service_role.LOG_COLUMNS}
             for sql in ("INSERT INTO config_changes (id, at, editor, table_name, key) VALUES (9, '1', 'a', 'b', 'c')",
                         "CREATE TABLE x (y integer)", "SELECT * FROM config_changes", "SELECT * FROM prompts"):
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):

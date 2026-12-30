@@ -17,7 +17,7 @@ The web app shows, to everyone who may read:
   **Run logs**: what each run of the pipeline printed.
 - **About this project:** what it is for, how it works, how far it is.
 
-These pages only show. The other figures, and everything that changes the configuration, are in the dashboard; with
+These pages only show; the dashboards are changed from an assistant. The other figures, and everything that changes the configuration, are in the Streamlit dashboard; with
 `dashboard_url` set, Configuration links to it.
 
 There is no sign-up: an admin adds each person, who then signs in with a password, with Google, or either.
@@ -43,7 +43,8 @@ Steps for a hosted instance: [deployment.md](deployment.md#services), "First-tim
   for a role, so a new role, or a permission moved, is an edit there and nowhere else. Renaming a role also needs the
   accounts that have it updated (`accounts.role`).
 - An account whose role the code doesn't know may do nothing. The People page shows it, and an admin gives it another.
-- No page or tool asks for `configure` yet: the configuration is edited in the dashboard.
+- What `configure` opens so far: the Run logs, and changing the [dashboards](dashboards.md#changing-one) from an assistant. The rest of
+  the configuration is edited in the Streamlit dashboard.
 - **Your account** (`/account`) and signing out are for everyone with an account, whatever the role.
 
 How access is enforced: [development.md](development.md#access).

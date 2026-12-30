@@ -1,4 +1,4 @@
-"""The read-only MCP server: the tracking data as tools for an assistant; hosted, also the web app (web/).
+"""The MCP server: the tracking data as tools for an assistant; hosted, also the web app (web/).
 
 Hosted (`--http`, e.g. a Railway service of its own): streamable HTTP at /mcp, for the named tokens of the secret
 `mcp_tokens` ("name:token,...") and, once the instance has accounts (docs/accounts.md), for the assistants that people
@@ -8,13 +8,15 @@ the protocol) and data/mcp_calls.jsonl.
 
 It reads `mcp_database_url` when set (a read-only role geo_mcp_<name>, see docs/mcp.md), else the app's
 usual database (DATABASE_URL, or SQLite data/geo.db), and refuses to start on a Postgres role that can write, or that can't
-read a table of a tool. The accounts have a connection of their own: `accounts_database_url`, or the same SQLite file.
+read a table of a tool. The accounts and the tools that change something each have a connection of their own:
+`accounts_database_url` and `editor_database_url`, or the same SQLite file.
 
     python src/mcp_server.py                   # stdio (Claude Code does this)
     python src/mcp_server.py --http            # the hosted server on 0.0.0.0:$PORT (default 8000)
     python src/mcp_server.py --check [--http]  # the start-up checks only, then exit
     python src/mcp_server.py --role-sql [NAME] # print the SQL creating the read-only role (and NAME's login)
     python src/mcp_server.py --role-sql accounts   # ... the accounts' role and its login
+    python src/mcp_server.py --role-sql editor     # ... the role of the tools that change something, and its login
 """
 import argparse
 import os
@@ -24,7 +26,7 @@ import sys
 
 import config
 from accounts import database as accounts, google, people, roles
-from mcpserver import missing_grants, oauth, role_sql, server
+from mcpserver import editor, missing_grants, oauth, role_sql, server
 from storage import db
 from web import app as web
 
@@ -103,6 +105,7 @@ def check(http=False):
         con.close()
     if http:
         check_accounts()
+        check_editor()
     else:
         n = behind_main()
         if n:
@@ -134,6 +137,33 @@ def check_accounts():
     if same:
         say(f"warning: {', '.join(same)}: a token and a person have the same name, so the logs can't tell them apart; "
             "rename the token in mcp_tokens")
+
+
+def check_editor():
+    """The same for the tools that change something. Does nothing where they are off, and on SQLite, where they use the
+    same file."""
+    if not db.is_postgres():
+        return
+    if not editor.on():
+        return say("no changes from an assistant (editor_database_url is unset): the tools only read")
+    check_url("editor_database_url", editor.url())
+    try:
+        con = editor.connect()
+        try:
+            too_much, missing = writable(con), editor.missing(con)
+        finally:
+            con.close()
+    except Exception as e:   # noqa: BLE001: any connection error ends here, with its reason
+        sys.exit(f"mcp_server: can't use the editors' database (editor_database_url): {type(e).__name__}: {e}")
+    if too_much:
+        sys.exit(f"mcp_server: editor_database_url's role can write more than it needs; it must be {editor.LOGIN} "
+                 "(python src/mcp_server.py --role-sql editor), never the admin URL")
+    if missing:
+        sys.exit(f"mcp_server: the role of editor_database_url lacks {', '.join(missing)}: run the SQL of "
+                 "`python src/mcp_server.py --role-sql editor` with the admin URL")
+
+
+ROLES_THAT_WRITE = {"accounts": accounts.role_sql, "editor": editor.role_sql}   # --role-sql <name>
 
 
 def token_names():
@@ -212,12 +242,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--role-sql", nargs="?", const="", metavar="NAME",
                     help="print the SQL for the read-only role (and NAME's login role), or with the name "
-                         "`accounts` for the accounts' role and its login, then exit")
+                         "`accounts` or `editor` for the role that writes for these and its login, then exit")
     ap.add_argument("--http", action="store_true", help="serve over streamable HTTP (the hosted service)")
     ap.add_argument("--check", action="store_true", help="run the start-up checks, then exit")
     args = ap.parse_args()
     if args.role_sql is not None:
-        print(accounts.role_sql() if args.role_sql == "accounts" else role_sql(args.role_sql or None), end="")
+        writes = ROLES_THAT_WRITE.get(args.role_sql)
+        print(writes() if writes else role_sql(args.role_sql or None), end="")
         return
     check(http=args.http)
     settings = http_settings() if args.http else None

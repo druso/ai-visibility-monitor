@@ -16,6 +16,7 @@ import pytest
 
 import jobqueue
 import mcpserver
+from mcpserver import editor
 from conftest import needs_postgres, postgres
 from storage import db, export
 from storage.lock import tick_lock
@@ -197,22 +198,25 @@ def test_a_start_that_waited_for_another_to_apply_the_schema_applies_nothing(pg_
 
 
 @needs_postgres
-def test_the_mcp_role_keeps_the_view_when_the_schema_is_applied(pg_url, tmp_path, monkeypatch):
+@pytest.mark.parametrize("module, name", [(mcpserver, "geo_mcp"), (editor, "geo_editor")])
+def test_the_roles_keep_the_views_when_the_schema_is_applied(pg_url, tmp_path, monkeypatch, module, name):
     """The view is dropped and recreated: the role still reads it, and doesn't get the version's table. A role belongs
     to the whole server, so this one has a name of its own, in the schema file too."""
-    group = f"geo_mcp_test_{secrets.token_hex(6)}"
-    (tmp_path / "schema_pg.sql").write_text((db.SRC / "schema_pg.sql").read_text().replace("geo_mcp", group))
+    group = f"{name}_test_{secrets.token_hex(6)}"
+    (tmp_path / "schema_pg.sql").write_text((db.SRC / "schema_pg.sql").read_text().replace(name, group))
     monkeypatch.setattr(db, "SRC", tmp_path)
-    monkeypatch.setattr(mcpserver, "GROUP", group)
+    monkeypatch.setattr(module, "GROUP", group)
+    monkeypatch.setattr(module, "LOGIN", f"{group}_service", raising=False)
     con = db.connect()
     try:
-        con.raw.execute(mcpserver.role_sql())
+        con.raw.execute(module.role_sql())
         con.execute("DELETE FROM schema_version")
         con.commit()
         db.ensure_schema(con, "test")
         assert db.schema_version(con) == db.SCHEMA_VERSION
         con.execute(f"SET ROLE {group}")
-        con.execute("SELECT * FROM source_details").fetchall()
+        for view in ("current_answers", "source_details", "current_analyses", "mark_outputs", "current_outputs", "mark_states"):
+            con.execute(f"SELECT * FROM {view}").fetchall()
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             con.execute("SELECT * FROM schema_version")
     finally:
@@ -220,6 +224,7 @@ def test_the_mcp_role_keeps_the_view_when_the_schema_is_applied(pg_url, tmp_path
         con.execute("RESET ROLE")
         con.execute(f"GRANT {group} TO CURRENT_USER")   # only a superuser may do the next without it
         con.execute(f"DROP OWNED BY {group}")   # its grants, which would keep the role
+        con.execute(f"DROP ROLE IF EXISTS {group}_service")
         con.execute(f"DROP ROLE {group}")
         con.commit()
         con.close()

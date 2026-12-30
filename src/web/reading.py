@@ -46,11 +46,6 @@ def part(rows, start, size):
     return {"rows": jsonify.value(shown), "start": start, "size": size, "total": len(rows)}
 
 
-def ended(con):
-    """Whether there is anything to show a figure of."""
-    return con.execute("SELECT 1 FROM collections WHERE ended_at IS NOT NULL LIMIT 1").fetchone() is not None
-
-
 def choices(con, f, asked):
     """What the filter form of a list offers beside what is chosen."""
     options, default = basis.perspective_options(con)

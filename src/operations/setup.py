@@ -265,6 +265,7 @@ SECTIONS = {
     "actions": ((), ("actions",)),
     "schedule": ((), ("schedule", "scheduler")),
     "notes": (("annotations",), ()),
+    "dashboards": (("dashboards",), ()),
 }
 
 
@@ -307,9 +308,45 @@ def what_changed(before, after):
     if before is None or after is None:
         return [f"{'added' if before is None else 'deleted'}: {_short(after if before is None else before)}"]
     if isinstance(before, dict) and isinstance(after, dict):
-        return [f"{k}: {_short(before.get(k))} → {_short(after.get(k))}" for k in dict.fromkeys([*before, *after])
-                if before.get(k) != after.get(k)]
+        return [line for k in dict.fromkeys([*before, *after]) if before.get(k) != after.get(k)
+                for line in _of_key(k, before.get(k), after.get(k))]
     return [f"{_short(before)} → {_short(after)}"]
+
+
+def _of_key(key, before, after):
+    lists = isinstance(before, list) and isinstance(after, list) and before and after
+    if lists and all(isinstance(x, dict) and "title" in x for x in [*before, *after]):
+        return [f"{key}: {said}" for said in _titled(before, after)]
+    return [f"{key}: {_short(before)} → {_short(after)}"]
+
+
+def _titled(before, after):
+    """What a change did to a list of things with a title, such as the modules of a dashboard: each that is added, removed,
+    changed or in another place. The same thing in both lists: all alike, or else the title, or else all but the title."""
+    pairs, left, new = {}, list(range(len(before))), list(range(len(after)))
+    for alike in (lambda a, b: a == b, lambda a, b: a["title"] == b["title"],
+                  lambda a, b: {**a, "title": None} == {**b, "title": None}):
+        for j in list(new):
+            if (i := next((i for i in left if alike(before[i], after[j])), None)) is not None:
+                pairs[j] = i
+                left.remove(i)
+                new.remove(j)
+    out = [f"removed “{before[i]['title']}”" for i in left] + [f"added “{after[j]['title']}”, place {j + 1}" for j in new]
+    stayed = _longest_rising([pairs[j] for j in sorted(pairs)])
+    for j, i in sorted(pairs.items()):
+        if before[i] != after[j]:
+            out.append(f"changed “{before[i]['title']}”: {'; '.join(what_changed(before[i], after[j]))}")
+        if i not in stayed:
+            out.append(f"moved “{after[j]['title']}” to place {j + 1}")
+    return out
+
+
+def _longest_rising(numbers):
+    """The longest run of numbers that rise, leaving others out: what kept its order."""
+    best = []   # for each number, the longest run that ends with it
+    for n in numbers:
+        best.append(max((run for run in best if run[-1] < n), key=len, default=[]) + [n])
+    return max(best, key=len, default=[])
 
 
 def _short(value):

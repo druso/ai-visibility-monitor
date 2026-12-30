@@ -153,6 +153,19 @@ def accounts_writer(url):
 
 
 @contextmanager
+def editor_writer(url):
+    """The same for the role of the tools that change something, made by mcpserver.editor.role_sql()."""
+    from mcpserver import editor
+    group = f"geo_editor_test_{secrets.token_hex(6)}"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(editor, "GROUP", group)
+        mp.setattr(editor, "LOGIN", f"{group}_service")
+        sql = editor.role_sql()
+    with _login(url, sql, f"{group}_service", group) as login_url:
+        yield login_url
+
+
+@contextmanager
 def _login(url, sql, login, group):
     admin = db.connect_postgres(url)
     try:

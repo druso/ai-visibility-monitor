@@ -64,6 +64,10 @@ class Answer:
     asked: dict = field(default_factory=dict)       # the inputs its question was given, the page's among them
     explained: list = field(default_factory=list)   # [(name, text)]: what its measures mean
 
+    def said(self):
+        """As a reply gives it."""
+        return {"problem": self.problem} if self.problem else dict(self.found or {})
+
 
 # ---- What the kinds add to their question ------------------------------------------------------------------------------
 
@@ -149,6 +153,20 @@ def _form(kind):
 
 
 FORMS = {name: _form(kind) for name, kind in KINDS.items()}
+
+
+def described():
+    """What each kind takes, for whoever writes a module: its question's inputs by name, and what it says of its own."""
+    lines = []
+    for name, kind in KINDS.items():
+        fields = {n: f for n, f in FORMS[name].model_fields.items() if n not in COMMON}
+        own = [f"{n}: {fields[n].description}" for n in kind.own if fields[n].description]
+        lines.append(f"- {name}: {kind.about}" + (f"; as {kind.asks.__name__}" if kind.asks else "") + ". Takes "
+                     + ", ".join(n + ("*" if f.is_required() else "") for n, f in fields.items())
+                     + (f" ({'; '.join(own)})" if own else ""))
+    return ("the whole list, in order: one left out is removed. Each is {shows, title, note, width: full or half, and what its "
+            "kind takes, under the names and with the values of the tool it asks as} (* needed; the window and the perspective "
+            "are the page's):\n" + "\n".join(lines))
 
 
 def read(module):

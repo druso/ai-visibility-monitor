@@ -2,6 +2,7 @@
 prompt and engine). A prompt is "won" or "lost" only when the figures' own test finds a change."""
 import config
 from figures import answers, ask, basis, definitions, stats, windows
+from storage import health
 from web import address, reading
 
 NON_BRANDED, BRANDED, _ = address.KINDS
@@ -16,7 +17,7 @@ async def show(visit):
 
 def read(con, asked):
     common = {"asked": asked, "sorts": SORTS, "branded": asked.get("branded", NON_BRANDED), "kinds": (NON_BRANDED, BRANDED)}
-    if not reading.ended(con):
+    if not health.any_ended(con):
         return {**common, "f": None}
     f = reading.filters(con, asked, NON_BRANDED)
     cells = _rows(ask.figures(con, f, ["visibility"], ["prompt", "engine"]))

@@ -3,7 +3,7 @@
 from dashboards import boards, text
 from figures import basis
 from questions.reply import PROMPTS
-from storage import dashboards
+from storage import dashboards, health
 from web import about, address, draw, reading
 
 
@@ -30,7 +30,7 @@ def read(con, asked, key):
     if board is None:
         return None
     common = {"asked": asked, "board": board}
-    if not reading.ended(con):
+    if not health.any_ended(con):
         return {**common, "f": None}
     f = reading.filters(con, {"weeks": board["weeks"], **asked}, "non-branded")
     return {**common, "f": f, "us": basis.us(f), "choices": reading.choices(con, f, asked), "prompts_read": PROMPTS,

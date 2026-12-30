@@ -17,7 +17,7 @@ SRC = Path(__file__).parent
 
 # Tables in foreign-key order, for copy(). Not answers_fts (SQLite only), which export.build_export() fills.
 TABLES = ["prompts", "brands", "brand_notes", "domain_types", "domain_labels", "settings", "annotations", "dashboards",
-          "config_changes", "analyses", "eval_cases", "prompt_analyses", "collections", "replies", "redo_requests",
+          "config_changes", "prepared_changes", "analyses", "eval_cases", "prompt_analyses", "collections", "replies", "redo_requests",
           "answers", "reply_redirects",
           "scheduler_state", "pages", "page_texts", "sources", "quotes", "organic_results", "products", "offers", "ads",
           "places", "search_queries", "coverage", "light_versions", "answer_light", "question_brands", "mentions",
@@ -99,10 +99,10 @@ def connect_readonly(path=None):
     return con
 
 
-def connect_accounts(url=None):
-    """A connection for the PRIVATE tables that never touches the schema either: to Postgres at `url`, whose role may
-    write only these (accounts/database.py), with the timeouts of connect_readonly(); without one, to the SQLite
-    file."""
+def connect_writer(url=None):
+    """A connection of the hosted service that writes, and never touches the schema either: to Postgres at `url`, whose
+    role may write only some tables (service_role.py), with the timeouts of connect_readonly(); without one, to the
+    SQLite file."""
     if url:
         return _connect_service(url)
     con = _open_sqlite(Path(config.DB_PATH), "rw")
