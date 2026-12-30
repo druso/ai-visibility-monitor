@@ -96,7 +96,7 @@ def test_all_passed(core, instance, commands, capsys):
     assert neutral_options["NEUTRAL_WORDS"] == "5 passed in 1.00s" and checked != core   # what the first one printed
     core_run, folder_run, instance_run = commands.ran[-3:]
     assert "-n" in core_run[0]
-    assert core_run[1] == {"cwd": checked, "limit": 600,
+    assert core_run[1] == {"cwd": checked, "limit": release_check.CORE_LIMIT_S,
                            "TEST_DATABASE_URL": "postgresql://postgres:test@127.0.0.1:5999/geo_test"}
     assert folder_run[0][1:] == ("src/check_config.py", str(instance / "config")) and folder_run[1] == {"cwd": checked}
     options = instance_run[1]
