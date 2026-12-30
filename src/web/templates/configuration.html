@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% import "_configuration.html" as c with context %}
+{% set here = "configuration" %}
+{% block title %}Configuration{% endblock %}
+{% block main %}
+{{ c.heading("sections") }}
+<p>{% if running %}The pipeline is running: it collects {{ every }}. Next: {{ next or "not planned" }}{{ " UTC" if next and next != "at once" }}.{% else %}The pipeline is paused: nothing is collected.{% endif %}</p>
+{{ c.change_it() }}
+<table class="stack">
+  <thead><tr><th>Section</th><th>Needs attention</th></tr></thead>
+  <tbody>
+  {% for name, said in sections.items() %}
+  <tr>
+    <td class="text"><a href="/configuration/{{ name }}">{{ name | capitalize }}</a></td>
+    <td>{% if said %}<ul>{% for line in said %}<li>{{ line }}</li>{% endfor %}</ul>{% else %}<small>nothing</small>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

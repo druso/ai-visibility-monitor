@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% import "_configuration.html" as c with context %}
+{% set here = "configuration" %}
+{% block title %}{{ "Change " ~ one.id if one else "History" }}{% endblock %}
+{% block width %}broad{% endblock %}
+{% block main %}
+{{ c.heading("history") }}
+{% if one %}
+<p><a href="{{ asked.link(change=None) }}">All changes</a></p>
+<h2>Change {{ one.id }}</h2>
+{{ c.facts({"item": one.item, "section": one.section, "when": one.at, "by": one.editor, "table": one.table}) }}
+<h3>Before</h3>
+{% if before is none %}<p>It wasn't there.</p>{% else %}<pre>{{ before }}</pre>{% endif %}
+<h3>After</h3>
+{% if after is none %}<p>It was deleted.</p>{% else %}<pre>{{ after }}</pre>{% endif %}
+{% else %}
+<p>Who changed what in the configuration, latest first. Times are UTC.
+  {%- for name in ("section", "item", "editor", "since") if asked[name] %} <span class="chip">{{ name }}: {{ asked[name] }}</span>{% endfor %}</p>
+<details class="filters">
+  <summary>Change filters</summary>
+  <form method="get" action="/configuration/history">
+    <label>Section
+      <select name="section"><option value="">all</option>{% for s in sections %}<option value="{{ s }}"{% if s == asked.section %} selected{% endif %}>{{ "work asked to run again" if s == "work" else s }}</option>{% endfor %}</select>
+    </label>
+    <label>Item <input name="item" value="{{ asked.item or '' }}"></label>
+    <p class="hint">One brand, prompt (its number), site, analysis or setting.</p>
+    <label>By
+      <select name="editor"><option value="">anyone</option>{% for e in editors %}<option{% if asked.editor and e | lower == asked.editor | lower %} selected{% endif %}>{{ e }}</option>{% endfor %}</select>
+    </label>
+    <label>From <input type="date" name="since" value="{{ asked.since or '' }}"></label>
+    <button>Show</button> <a href="/configuration/history">Clear</a>
+  </form>
+</details>
+{% if not list.total %}
+<p>No change like this.</p>
+{% else %}
+<p>{{ list.total }} change{{ "" if list.total == 1 else "s" }}{% if list.total > list.rows | length %}, {{ list.start + 1 }} to {{ list.start + list.rows | length }} shown{% endif %}.</p>
+<table class="stack">
+  <thead><tr><th>When</th><th>By</th><th>Section</th><th>Item</th><th>What changed</th></tr></thead>
+  <tbody>
+  {% for r in list.rows %}
+  <tr>
+    <td data-label="When"><a href="{{ asked.link(change=r.id) }}">{{ r.at | when }}</a></td>
+    <td data-label="By">{{ r.editor }}</td>
+    <td data-label="Section">{{ r.section }}</td>
+    <td class="text">{{ r.item }}</td>
+    <td><ul>{% for line in r.changed %}<li>{{ line }}</li>{% endfor %}</ul></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{{ c.pager(asked, list) }}
+{% endif %}
+{% endif %}
+{% endblock %}

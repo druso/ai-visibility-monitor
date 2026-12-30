@@ -10,8 +10,13 @@ The web app shows, to everyone who may read:
 - **About this project:** what it is for, how it works, how far it is.
 - **Prompts and answers:** each prompt and engine with how many answers name you, now and in the window before; the list of
   answers with its search and filters; one answer, and one cited page, in full.
+- **Configuration:** each section (brands, prompts, sites, analyses, actions, schedule, notes, deployment) as it is, with
+  what needs attention in it; **Health**: what runs, how a collection went, what failed, how far the LLM analyses are,
+  what may skew the figures, what it costs; **History**: who changed what, and when. To those who may configure, also the
+  **Run logs**: what each run of the pipeline printed.
 
-The other figures, and everything that changes the configuration, are in the dashboard.
+These pages only show. The other figures, and everything that changes the configuration, are in the dashboard; with
+`dashboard_url` set, Configuration links to it.
 
 There is no sign-up: an admin adds each person, who then signs in with a password, with Google, or either.
 

@@ -305,7 +305,7 @@ def render(f=None):
                              key="logs_table")
         rows = event.selection.rows if event and event.selection else []
         if rows:
-            st.code(_fresh(ops.log_text, int(logs.iloc[rows[0]]["id"])) or "(empty)", language=None)
+            st.code(_fresh(ops.log, int(logs.iloc[rows[0]]["id"]))["text"] or "(empty)", language=None)
         else:
             st.caption("Select a run to read its output.")
 

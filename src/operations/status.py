@@ -292,14 +292,16 @@ def thin_pages(con):
                  (config.SCRAPER["min_words"],))
 
 
-def logs(con, limit=50):
-    return frame(con, "SELECT id, source, started_at, finished_at, status, summary FROM logs ORDER BY id DESC LIMIT ?",
-                 (limit,))
+def logs(con, limit=50, start=0):
+    return frame(con, "SELECT id, source, started_at, finished_at, status, summary FROM logs ORDER BY id DESC LIMIT ? OFFSET ?",
+                 (limit, start))
 
 
-def log_text(con, log_id):
-    row = con.execute("SELECT text FROM logs WHERE id = ?", (log_id,)).fetchone()
-    return row[0] if row else None
+def log(con, log_id):
+    """One run with its whole output, or None."""
+    row = con.execute("SELECT id, source, started_at, finished_at, status, summary, text FROM logs WHERE id = ?",
+                      (log_id,)).fetchone()
+    return row and dict(row)
 
 
 def project(con, f=None):

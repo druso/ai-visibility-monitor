@@ -8,8 +8,8 @@ from pydantic import Field
 
 import config
 from figures import actions as actions_, answers as answers_, ask, basis, columns as columns_, definitions, fields as fields_, metrics
-from figures import inputs, sources as sources_, windows
-from mcpserver import jsonify, scope
+from figures import inputs, jsonify, sources as sources_, windows
+from mcpserver import scope
 from mcpserver.reply import Invalid, Link, carries_web_text, head, rows
 from operations import status as ops
 from storage import config_tables, health

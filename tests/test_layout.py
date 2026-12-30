@@ -168,7 +168,7 @@ def test_one_module_says_which_record_needs_which_analysis():
 # Whose edits a table says, in the column `editor`: not the role.
 EDITOR_COLUMN = {"accounts/database.py", "dashboard/views/common.py", "dashboard/views/configuration.py",
                  "dashboard/views/pipeline.py", "mcpserver/setup.py", "operations/setup.py", "redo.py",
-                 "storage/redo_requests.py"}
+                 "storage/redo_requests.py", "web/configuration.py", "history.html"}
 
 
 def test_a_role_is_named_in_one_module():

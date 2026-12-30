@@ -3,7 +3,8 @@
 import anyio.to_thread
 
 import config
-from figures import basis, definitions, inputs
+from figures import basis, definitions, inputs, jsonify
+from figures.fields import CannotAnswer
 from storage import config_tables, health, readers, retries, schedule
 
 WEEKS = (1, 2, 4, 8, 12)
@@ -26,6 +27,14 @@ def state(con):
     return {"latest": last and schedule.shown(con)(last), "under_way": health.under_way_line(con),
             "lost": [f"{definitions.ENGINE_NAMES.get(r['engine'], r['engine'])}: {r['state']}" for r in health.alerts(con)],
             "failed": len(retries.failed(con))}
+
+
+def part(rows, start, size):
+    """A page of a list (dicts or a DataFrame), as plain values: what the template `table` takes."""
+    if start and start >= len(rows):
+        raise CannotAnswer(f"from_row {start} is past the end: there are {len(rows)} rows, counted from 0")
+    shown = rows[start:start + size] if isinstance(rows, list) else rows.iloc[start:start + size]
+    return {"rows": jsonify.value(shown), "start": start, "size": size, "total": len(rows)}
 
 
 def ended(con):

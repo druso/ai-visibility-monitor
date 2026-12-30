@@ -27,7 +27,9 @@ from accounts import roles
 from conftest import mcp_reader, needs_postgres, postgres
 from figures import basis
 from llm import evaluate
-from mcpserver import GRANTED, descriptions, jsonify, missing_grants, oauth, role_sql, server, setup, tools
+from figures import jsonify
+from mcpserver import GRANTED, descriptions, missing_grants, oauth, role_sql, server, tools
+from operations import sections
 from storage import config_tables, db, export, readers
 
 ROOT = Path(__file__).parent.parent
@@ -156,7 +158,7 @@ EVERY_CALL = [
     ("get_page", {"page": 3, "include": ["cited_by", "links", "versions", "analyses"]}),
     ("get_page", {"url": "https://wall.example/roses"}), ("get_raw", {"kind": "reply", "id": 1}),
     ("get_raw", {"kind": "page_html", "id": 5, "find": "Wall"}),
-    ("get_config", {}), *[("get_config", {"section": s, "show": show}) for s in setup.VALUES for show in ("values", "to_review")],
+    ("get_config", {}), *[("get_config", {"section": s, "show": show}) for s in sections.VALUES for show in ("values", "to_review")],
     ("get_analysis_setup", {"analysis": "visits"}), ("get_analysis_setup", {"analysis": "visits", "compare_to": "old"}),
     ("get_analysis_setup", {"analysis": "visits", "include": ["test_cases", "schema"]}),
     ("compare_analyses", {"first": "visits", "second": "orchard_hall", **END}),
@@ -174,6 +176,7 @@ def test_every_tool_answers_and_reads_only_granted_tables(full):
     assert [(c, text) for c, (err, text) in zip(EVERY_CALL, results) if err] == []
     tables = {t for t in reads if not t.startswith("sqlite_") and not t.startswith(tuple(SQLITE_ONLY))}
     assert tables <= set(GRANTED), f"read but not granted: {sorted(tables - set(GRANTED))}"
+    assert "logs" not in tables   # granted for the web app's editors only
 
 
 @needs_postgres
@@ -341,8 +344,8 @@ def test_the_texts_name_only_tools_that_exist():
     assert named - set(descriptions.TOOLS) <= {"find_answers", "list_values"}, named - set(descriptions.TOOLS)
 
 
-def test_the_role_never_reads_people_or_logs():
-    assert not {*db.PRIVATE, "logs", "llm_batches"} & set(GRANTED)
+def test_the_role_never_reads_people_or_batches():
+    assert not {*db.PRIVATE, "llm_batches"} & set(GRANTED)
 
 
 def test_role_sql_grants_select_only():

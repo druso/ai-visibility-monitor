@@ -24,6 +24,7 @@
   {% if may(permissions.READ) %}
   <a href="/"{% if here == "about" %} aria-current="page"{% endif %}>About this project</a>
   <a href="/prompts"{% if here == "prompts" %} aria-current="page"{% endif %}>Prompts and answers</a>
+  <a href="/configuration"{% if here == "configuration" %} aria-current="page"{% endif %}>Configuration</a>
   {% endif %}
   {% if may(permissions.PEOPLE) %}<a href="/people">People</a>{% endif %}
 </nav>
@@ -34,7 +35,7 @@
   {%- if state.latest %}Latest collection: {{ state.latest }}.{% else %}No collection has ended yet.{% endif %}
   {%- if state.under_way %} {{ state.under_way }}{% endif %}
   {%- if state.lost %} <strong>Sources lost in it: {{ state.lost | join("; ") }}.</strong>{% endif %}
-  {%- if state.failed %} {{ state.failed }} piece{{ "" if state.failed == 1 else "s" }} of work failed for good.{% endif %}
+  {%- if state.failed %} <a href="/configuration/health?view=failures">{{ state.failed }} piece{{ "" if state.failed == 1 else "s" }} of work failed for good</a>.{% endif %}
 </p>
 {% endif %}
 {% block main %}{% endblock %}
