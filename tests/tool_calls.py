@@ -1,7 +1,8 @@
 """An MCP tool called on an open connection, without a server: what it returns, written out as the server does."""
 import json
 
-from mcpserver import descriptions, reply, tools
+from mcpserver import descriptions, tools
+from questions import reply
 
 TOOLS = {fn.__name__: fn for fn in tools.TOOLS}
 

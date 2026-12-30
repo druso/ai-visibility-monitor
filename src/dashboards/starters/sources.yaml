@@ -1,0 +1,14 @@
+title: Sources
+description: The sites and pages the assistants rely on.
+pinned: true
+position: 2
+modules:
+  - {shows: figure, title: Answers citing our sites, width: half, measures: [domain_citation_rate]}
+  - {shows: figure, title: Answers citing a page that names us, width: half, measures: [brand_supporting_citation_rate]}
+  - {shows: sources, title: Whose sites are cited, view: mix, limit: 100}
+  - {shows: sources, title: The sites cited most, view: sites, limit: 15}
+  - {shows: sources, title: The pages cited most, view: pages, limit: 15}
+  - {shows: sources, title: Pages of others and the brands they name, view: gaps, limit: 15}
+  - {shows: figure, title: Our site among Google's first results, width: half, measures: [organic_top_rate]}
+  - {shows: figure, title: Cited when ranking there, width: half, measures: [cited_when_ranking]}
+  - {shows: figure, title: Cited when not ranking there, width: half, measures: [cited_when_not_ranking]}

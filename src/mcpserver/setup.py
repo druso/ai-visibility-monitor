@@ -6,8 +6,8 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from figures import analyses as analyses_, compare, inputs, metrics
-from mcpserver import scope
-from mcpserver.reply import MAX_PART, Invalid, Link, carries_web_text, head, part, rows
+from questions import scope
+from questions.reply import MAX_PART, Invalid, Link, carries_web_text, head, part, rows
 from operations import sections, setup
 from storage import config_tables
 

@@ -1,4 +1,4 @@
-"""The MCP tools for findings (mcpserver/findings.py): their figures are figures.ask's, and a reply says what a reader must
+"""The MCP tools for findings (questions/findings.py): their figures are figures.ask's, and a reply says what a reader must
 know beside them."""
 import metrics_db
 import pytest
@@ -6,7 +6,7 @@ from conftest import DATABASES, database
 from tool_calls import call
 
 from figures import ask, basis, definitions, fields, metrics
-from mcpserver.reply import Invalid
+from questions.reply import Invalid
 from storage import db
 
 END = "2026-11-08"

@@ -25,7 +25,7 @@ import config
 from accounts import roles
 from figures.fields import CannotAnswer
 from mcpserver import descriptions, oauth, tools
-from mcpserver.reply import Invalid, Rows, render
+from questions.reply import Invalid, Rows, render
 from storage import db, readers
 
 CALL_LOG = config.DATA_DIR / "mcp_calls.jsonl"   # stdio only; None over HTTP (the container's disk is temporary)

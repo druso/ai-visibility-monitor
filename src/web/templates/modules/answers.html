@@ -1,0 +1,10 @@
+{% import "_values.html" as values with context %}
+{% for r in found.rows.rows %}
+<div class="item">
+  <p><a href="/answers/{{ r.answer }}">{{ r.prompt }}</a> <small>{{ engine_names.get(r.engine, r.engine) }}, {{ r.date }}</small></p>
+  {% for name in module.get("columns") or [] if r.get(name) %}<blockquote>{{ values.value(r[name]) }}</blockquote>{% endfor %}
+</div>
+{% else %}
+<p>No answers with these filters.</p>
+{% endfor %}
+{% if found.rows.total > found.rows.rows | length %}<p class="hint">{{ found.rows.rows | length }} of <a href="{{ found.link.path }}">{{ found.rows.total }} answers</a>.</p>{% endif %}

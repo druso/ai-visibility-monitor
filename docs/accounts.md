@@ -7,13 +7,15 @@ that person ([mcp.md](mcp.md)). The dashboard doesn't use accounts: it keeps its
 
 The web app shows, to everyone who may read:
 
-- **About this project:** what it is for, how it works, how far it is.
+- **Dashboards** ([dashboards.md](dashboards.md)): the main figures, the sources and the actions to start with. The app opens
+  on the first one.
 - **Prompts and answers:** each prompt and engine with how many answers name you, now and in the window before; the list of
   answers with its search and filters; one answer, and one cited page, in full.
 - **Configuration:** each section (brands, prompts, sites, analyses, actions, schedule, notes, deployment) as it is, with
   what needs attention in it; **Health**: what runs, how a collection went, what failed, how far the LLM analyses are,
   what may skew the figures, what it costs; **History**: who changed what, and when. To those who may configure, also the
   **Run logs**: what each run of the pipeline printed.
+- **About this project:** what it is for, how it works, how far it is.
 
 These pages only show. The other figures, and everything that changes the configuration, are in the dashboard; with
 `dashboard_url` set, Configuration links to it.

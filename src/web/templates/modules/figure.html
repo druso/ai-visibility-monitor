@@ -1,0 +1,11 @@
+{% import "_figures.html" as figures %}
+{% if not m.row %}
+<p>No answers with these filters.</p>
+{% else %}
+{% set r = m.row %}
+<p class="figure">{{ figures.number(r.get("rate", r.get("mean")), m.share) }}{{ figures.change(r) }}</p>
+<p class="hint">{% if m.link %}<a href="{{ m.link }}">{{ figures.counts(r) }}</a>{% else %}{{ figures.counts(r) }}{% endif %}
+  {%- if "lo" in r %} · likely {{ figures.number(r.lo, m.share) }} to {{ figures.number(r.hi, m.share) }}{% endif %}
+  {%- if r.get("prev_n") %} · before: {{ figures.number(r.get("prev_rate", r.get("prev_mean")), m.share) }}
+  {%- if r.change not in ("up", "down") %}, {{ r.change }}{% endif %}{% endif %}</p>
+{% endif %}

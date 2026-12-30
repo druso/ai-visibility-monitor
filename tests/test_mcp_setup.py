@@ -12,7 +12,7 @@ from tool_calls import call
 import config
 from figures import basis, compare, fields
 from mcpserver import setup as setup_
-from mcpserver.reply import Invalid
+from questions.reply import Invalid
 from operations import collection, sections, setup
 from storage import config_tables as ct, db, health
 

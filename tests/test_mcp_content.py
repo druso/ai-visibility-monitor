@@ -1,4 +1,4 @@
-"""The MCP tools for sources, actions and content (mcpserver/findings.py, content.py), and the reading code under them:
+"""The MCP tools for sources, actions and content (questions/findings.py, content.py), and the reading code under them:
 words in answers and pages, columns of analysis fields, what was received."""
 import gzip
 import json
@@ -12,7 +12,7 @@ from tool_calls import call
 
 from common.words import BadSearch, Term, parse
 from figures import actions, columns, fields, raw, sources
-from mcpserver.reply import Invalid
+from questions.reply import Invalid
 
 END = "2026-11-08"
 LONG = "Roses climb the old wall. " * 2_000   # 52,000 characters

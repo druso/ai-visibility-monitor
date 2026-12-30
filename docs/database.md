@@ -359,6 +359,7 @@ Two kinds of derived data:
 | `settings` | setting | `key`, `value` (JSON); the keys are below |
 | `eval_cases` | test case of an analysis | `analysis`, `case_id`, `position` (their order), `expected` (JSON: its entry of `cases.yaml`), `front` (JSON: its text's front matter), `text` ([llm_analysis.md](llm_analysis.md#test-cases)). The MCP server's role can't read it |
 | `annotations` | note on trend charts | `date`, `engine` (NULL = all), `text`. The trend charts also mark each analysis version's creation (`analyses.created_at`) |
+| `dashboards` | dashboard of the web app | `key` (in its address), `title`, `description`, `weeks` (the window it opens on), `pinned` and `position` (in the menu), `modules` (JSON list: [dashboards.md](dashboards.md#modules)). The starters are written once, with the table |
 | `config_changes` | configuration change, retry, version set by hand, or change to an account | `at`, `editor`, `table_name`, `key`, `old`, `new` (JSON; NULL = added / deleted) |
 
 The `settings` keys:

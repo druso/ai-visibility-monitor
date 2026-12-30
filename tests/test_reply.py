@@ -1,4 +1,4 @@
-"""What every MCP reply has in common (mcpserver/reply.py) and the inputs the tools share (figures/inputs.py)."""
+"""What every MCP reply has in common (questions/reply.py) and the inputs the tools share (figures/inputs.py)."""
 import json
 
 import metrics_db
@@ -7,8 +7,8 @@ import pytest
 import worlds
 
 from figures import basis, fields, inputs
-from mcpserver import reply
-from mcpserver.reply import Invalid
+from questions import reply
+from questions.reply import Invalid
 from storage import db
 
 
