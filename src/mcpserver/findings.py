@@ -8,9 +8,9 @@ from pydantic import Field
 
 import config
 from figures import actions as actions_, answers as answers_, ask, basis, columns as columns_, definitions, fields as fields_, metrics
-from figures import sources as sources_, windows
-from mcpserver import jsonify, scope
-from mcpserver.reply import Invalid, carries_web_text, head, rows
+from figures import inputs, jsonify, sources as sources_, windows
+from mcpserver import scope
+from mcpserver.reply import Invalid, Link, carries_web_text, head, rows
 from operations import status as ops
 from storage import config_tables, health
 
@@ -27,7 +27,7 @@ KINDS = {"one": "one of a list", "yes_no": "yes or no", "several": "several from
 # ---- get_overview ----------------------------------------------------------------------------------------------------
 
 def get_overview(con):
-    own = scope.no_window(con)
+    own = inputs.no_window(con)
     project, status = ops.project(con, own), ops.status(con)
     out = {"tracked": {k: project[k] for k in ("prompts", "non_branded", "ours", "our_other_brands", "competitors")}
            | {"engines": config.ENGINES, "countries": config.LOCATIONS},
@@ -35,10 +35,10 @@ def get_overview(con):
            "collects_every": status["collect_every"], "next_collection": status["next_collection"],
            "running": status["enabled"], "under_way": health.under_way_line(con),
            "analyses": project["analyses"], "main_analysis": config_tables.main_analysis(con),
-           "core_version": config.core_version()}
+           "core_version": config.core_version(), "link": Link("/")}
     if not project["collections"]:
         return {**out, "us": basis.us(own), "be_careful": ["No collection has ended yet, so there are no figures."]}
-    f = scope.filters(con)
+    f = inputs.filters(con)
     found = ask.figures(con, f, list(MAIN))
     careful = [health.describe(r) for r in health.flagged(con, f.provider, f.window.start, f.window.end)]
     careful += health.unusually_low(con)
@@ -123,7 +123,7 @@ def get_figures(con, measures: Annotated[list[str], Field(min_length=1, descript
                 brand: scope.WhoseBrand = None, site: scope.Site = None, page: scope.Page = None,
                 fields: scope.Fields = None, weeks: scope.Weeks = 4, end: scope.End = None,
                 provider: scope.Provider = None, perspective: scope.Perspective = None):
-    f = scope.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
+    f = inputs.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
     by = by or []
     found = ask.figures(con, f, measures, by, about, compare)
     compared = "change" in found["rows"]
@@ -131,6 +131,11 @@ def get_figures(con, measures: Annotated[list[str], Field(min_length=1, descript
                   fields=fields),
            **({"measure": measures[0]} if len(measures) == 1 else {}),
            **({"about": "the cited pages, not the answers"} if about == "pages" else {})}
+    if measures == ["visibility"] and by and set(by) <= {"prompt", "engine"} and "prompt" in by and not (brand or site or page
+                                                                                                         or fields):
+        out["link"] = Link(inputs.address("/prompts", weeks=weeks, end=f.end, provider=provider, perspective=perspective,
+                                          engines=engines, groups=groups, prompts=prompts,
+                                          branded=None if branded == "non-branded" else branded))
     if compared:
         out["significant_changes"] = _changes_in_words(con, found["significant"], len(measures) > 1)
         out["changes_tested"] = found["tests"]
@@ -143,7 +148,7 @@ def _shown(con, df, name_measure=True):
     """The rows as a reply shows them: prompts and pages named, and nothing said that says nothing."""
     df = df.drop(columns=[c for c in ("prev_k", *([] if name_measure else ["measure"])) if c in df])
     if "prompt" in df:
-        df["prompt"] = df["prompt"].map(scope.prompt_names(con))
+        df["prompt"] = df["prompt"].map(inputs.prompt_names(con))
     if "page_id" in df:
         df.insert(df.columns.get_loc("page_id") + 1, "url", df["page_id"].map(dict(
             con.execute("SELECT id, url FROM pages").fetchall())))
@@ -201,7 +206,7 @@ def _notes(con, f, found, measures, by=()):
         notes.append(f"These prompts name {basis.us(f)}, so their answers name it by construction.")
     if f.branded == 0 and ("brand" in by or f.brands):
         if both := answers_.comparing(con, f, [b for b in f.brands or () if b != basis.us(f)]):
-            names = scope.prompt_names(con)
+            names = inputs.prompt_names(con)
             notes.append("Not in these figures: the prompts that ask to compare us with a competitor. For who is preferred, read "
                          f"their answers too (find_answers, prompts): {'; '.join(names[i] for i in both[:SHOWN_PROMPTS])}"
                          + (f"; and {len(both) - SHOWN_PROMPTS} more" if len(both) > SHOWN_PROMPTS else ""))
@@ -242,7 +247,7 @@ def get_sources(con, view: Annotated[Literal["sites", "pages", "mix", "gaps"], F
                       "find_pages lists the pages of both, counted apart")
     if columns and view not in ("pages", "gaps"):
         raise Invalid("columns are read on a page: take view pages or gaps")
-    f = scope.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
+    f = inputs.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
     last = from_row + limit if sort == "answers" else None
     if view == "sites":
         df = sources_.top_domains(con, f, limit=last)
@@ -267,7 +272,7 @@ def get_sources(con, view: Annotated[Literal["sites", "pages", "mix", "gaps"], F
         df = with_columns(con, df, columns, "text_id", "page").drop(columns="text_id", errors="ignore")
     out = {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),
            "view": view, "answers_citing_a_source": len(basis.answers_citing(con, f)),
-           **notes_of(unread_notes(con, scope.field_names(fields), basis.answers(con, replace(f, fields=None))["answer_id"],
+           **notes_of(columns_.unread_notes(con, inputs.field_names(fields), basis.answers(con, replace(f, fields=None))["answer_id"],
                                    "answer")),
            "rows": rows(df, start=from_row, total=total)}
     return carries_web_text(out) if columns else out
@@ -290,17 +295,6 @@ def notes_of(notes):
     return {"notes": notes} if notes else {}
 
 
-def unread_notes(con, columns, ids, item_type):
-    """A sentence per analysis filtered on that hasn't read all of these answers or page texts, the ones the filter chose
-    from."""
-    ids, notes = {int(i) for i in ids if not pd.isna(i)}, []
-    for analysis in dict.fromkeys(fields_.ask(con, name).field.analysis for name in columns or []):
-        if left := len(ids) - len(columns_.read_by(con, analysis, ids, item_type)):
-            notes.append(f"{analysis} hasn't read {left} of the {len(ids)} {item_type}s this was looked for in: one that isn't "
-                         "here may just not have been read.")
-    return notes
-
-
 # ---- get_actions -----------------------------------------------------------------------------------------------------
 
 def get_actions(con, type: Annotated[str | None, Field(description=f"one of {', '.join(actions_.TYPES)}")] = None,
@@ -313,7 +307,7 @@ def get_actions(con, type: Annotated[str | None, Field(description=f"one of {', 
         raise Invalid(f"unknown type {type!r}: {', '.join(actions_.TYPES)}")
     if rule and rule not in actions_.RULES:
         raise Invalid(f"unknown rule {rule!r}: {', '.join(actions_.RULES)}")
-    f = scope.filters(con, weeks, end, provider, perspective, engines, groups, prompts, "non-branded", brand, site, page, fields)
+    f = inputs.filters(con, weeks, end, provider, perspective, engines, groups, prompts, "non-branded", brand, site, page, fields)
     df = actions_.actions(con, f)
     off, by_rule = df.attrs["rules_off"], df["rule"].value_counts().to_dict()
     df = df[(df["rule"] == rule if rule else True) & (df["type"] == type if type else True)] if rule or type else df

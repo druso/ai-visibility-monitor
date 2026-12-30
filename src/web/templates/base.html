@@ -7,16 +7,11 @@
 <link rel="stylesheet" href="/static/style.css">
 {% block head %}{% endblock %}
 </head>
-<body>
+<body{% if session and not session.must_choose %} class="with-nav"{% endif %}>
+{% set here = here | default("") %}
 <header>
   <strong>AI Visibility Monitor</strong>
   {% if session %}
-  {% if not session.must_choose %}
-  <nav>
-    <a href="/">Home</a>
-    {% if may(permissions.PEOPLE) %}<a href="/people">People</a>{% endif %}
-  </nav>
-  {% endif %}
   <a class="who" href="/account">{{ session.username }}</a>
   <form method="post" action="/logout">
     <input type="hidden" name="csrf" value="{{ session.csrf }}">
@@ -24,7 +19,25 @@
   </form>
   {% endif %}
 </header>
-<main>
+{% if session and not session.must_choose %}
+<nav class="side">
+  {% if may(permissions.READ) %}
+  <a href="/"{% if here == "about" %} aria-current="page"{% endif %}>About this project</a>
+  <a href="/prompts"{% if here == "prompts" %} aria-current="page"{% endif %}>Prompts and answers</a>
+  <a href="/configuration"{% if here == "configuration" %} aria-current="page"{% endif %}>Configuration</a>
+  {% endif %}
+  {% if may(permissions.PEOPLE) %}<a href="/people">People</a>{% endif %}
+</nav>
+{% endif %}
+<main class="{% block width %}{% endblock %}">
+{% if state is defined %}
+<p class="state">
+  {%- if state.latest %}Latest collection: {{ state.latest }}.{% else %}No collection has ended yet.{% endif %}
+  {%- if state.under_way %} {{ state.under_way }}{% endif %}
+  {%- if state.lost %} <strong>Sources lost in it: {{ state.lost | join("; ") }}.</strong>{% endif %}
+  {%- if state.failed %} <a href="/configuration/health?view=failures">{{ state.failed }} piece{{ "" if state.failed == 1 else "s" }} of work failed for good</a>.{% endif %}
+</p>
+{% endif %}
 {% block main %}{% endblock %}
 </main>
 </body>

@@ -34,6 +34,7 @@ PAGE_FUNCTIONS_LEFT_OUT = {
     "figures.analyses.occurrence": FIGURES, "figures.analyses.stances": FIGURES, "figures.analyses.top_values": FIGURES,
     "figures.analyses.page_coverage": "get_health: analyses", "figures.metrics.coverage": "get_health: analyses",
     "figures.answers.prompt_answers": "find_answers: prompts", "figures.answers.prompt_grid": FIGURES + ": by prompt and engine",
+    "figures.answers.first_named": FIGURES + ": first_mention by prompt and brand",
     "figures.answers.prompts": "get_config: prompts", "figures.evidence.brand_answers": "find_answers: brand",
     "figures.evidence.citations": "find_answers: site, page", "figures.evidence.field_items": "find_answers: fields",
     "figures.metrics.brand_rate": FIGURES, "figures.metrics.field_rate": FIGURES,
@@ -45,13 +46,14 @@ PAGE_FUNCTIONS_LEFT_OUT = {
     "operations.status.replies": "get_health: collection, engines", "operations.status.source_health": "get_health: collection",
     "operations.status.source_health_alerts": "get_health: status",
     # Of the pages only.
+    "figures.answers.brand_spans": "the brands marked in an answer's text",
     "figures.basis.light_versions": "whether a window mixes readings: get_config to_review counts the past answers",
     "figures.basis.perspective_options": "a selector", "figures.definitions.tooltip": "a hover text: get_data_model item",
     "operations.setup.read_otherwise": "the preview of an edit", "operations.setup.suggest_pattern": "a form's first value",
     "operations.setup.test_patterns": "the preview of an edit",
     # Left out on purpose.
     "operations.status.batches": "Azure's batch files", "operations.status.logs": "run logs, for editors on the web",
-    "operations.status.log_text": "run logs, for editors on the web",
+    "operations.status.log": "run logs, for editors on the web",
 }
 
 
@@ -145,7 +147,7 @@ def test_every_function_a_page_reads_with_is_reached_by_a_tool():
         if name in names and name not in reached:
             reached.add(name)
             todo += names[name]
-    missing = {n for n in _named_in("dashboard/views") if n in functions} - reached
+    missing = {n for n in _named_in("dashboard/views") | _named_in("web") if n in functions} - reached
     assert "figures.sources.top_domains" in reached and len(functions) > 100   # the search itself works
     assert sorted(missing - set(PAGE_FUNCTIONS_LEFT_OUT)) == [], "a page reads with it and no tool does"
     assert sorted(set(PAGE_FUNCTIONS_LEFT_OUT) - missing) == [], "left out here, though reached or gone"

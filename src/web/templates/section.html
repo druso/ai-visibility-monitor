@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% import "_configuration.html" as c with context %}
+{% set here = "configuration" %}
+{% block title %}{{ section | capitalize }}{% endblock %}
+{% block width %}broad{% endblock %}
+{% block main %}
+{{ c.heading("sections") }}
+<p><a href="/configuration">All sections</a>{% if asked.item or asked.show == "to_review" %} · <a href="/configuration/{{ section }}">{{ section | capitalize }}</a>{% endif %}</p>
+<h2>{{ section | capitalize }}{% if asked.item %}: {{ asked.item }}{% endif %}</h2>
+{% if not asked.item %}
+{% for line in said %}<p class="note">{{ line }}</p>{% endfor %}
+{% if has_list and asked.show != "to_review" %}<p><a href="{{ asked.link(show='to_review', from_row=None) }}">The list behind this</a></p>{% endif %}
+{% endif %}
+{% if asked.show == "to_review" %}
+{% if not said %}<p>Nothing needs attention here.</p>{% endif %}
+{% for name, found in tables.items() %}
+{% if name != "rows" %}<h3>{{ c.words(name) }}</h3>{% endif %}
+{{ c.listed(asked, found) }}
+{% endfor %}
+{% else %}
+{% if section != "deployment" %}{{ c.change_it() }}{% endif %}
+{% if values %}{{ c.facts(values) }}{% endif %}
+{% if list %}
+{% if asked.item %}{% for row in list.rows %}{{ c.facts(row) }}{% endfor %}
+{% else %}{{ c.listed(asked, list, {(list.rows[0] | first): "/configuration/" ~ section ~ "?item="} if list.rows else {}) }}{% endif %}
+{% endif %}
+{% if section != "deployment" %}<p><a href="{{ asked.link('/configuration/history', ['item'], section=section) }}">Who changed {{ "it" if asked.item else "this section" }}, and when</a></p>{% endif %}
+{% endif %}
+{% endblock %}

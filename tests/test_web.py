@@ -95,7 +95,8 @@ def test_who_may_open_what(client, con, role, opens):
         assert not opens & {roles.PEOPLE}
     last = web.Page("/logout", None, web.SIGNED_IN, "POST")   # out of its place, as it ends the session
     for page in [*(p for p in web.ROUTES if p.path not in (*SIGNING_IN, "/logout")), last]:
-        path = page.path.replace("{username}", "bea")
+        path = page.path.replace("{username}", "bea").replace("{answer}", "1").replace("{page}", "1") \
+            .replace("{section}", "brands").replace("{log}", "1")
         if page.method == "GET":
             reply = who.get(path) if who else client.get(path)
         else:
@@ -103,7 +104,8 @@ def test_who_may_open_what(client, con, role, opens):
                                                                          data=FORMS[path])
         to_login = reply.status_code == 303 and reply.headers["location"].startswith("/login")
         if page.needs == web.PUBLIC or role and page.needs in {web.SIGNED_IN, *opens}:
-            assert reply.status_code in (200, 303, 400) and (not to_login or path == "/logout"), page
+            there = (404,) if path in ("/answers/1", "/pages/1", "/configuration/logs/1") else (200, 303, 400)   # an empty database
+            assert reply.status_code in there and (not to_login or path == "/logout"), page
         else:
             assert reply.status_code == 403 if role else to_login, page
     assert (names(con) == before) == (role != roles.ADMIN)

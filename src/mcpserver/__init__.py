@@ -1,9 +1,9 @@
 """The read-only MCP server: everything worth reading in the database as tools for an assistant. Entry script
 src/mcp_server.py. The tools, by group: findings.py, content.py, setup.py, health.py, listed in tools.py. What they share:
-their inputs in scope.py, the form of a reply in reply.py. What an assistant reads of them: descriptions.py. The server:
+their inputs in scope.py (read by figures/inputs.py), the form of a reply in reply.py. What an assistant reads of them: descriptions.py. The server:
 server.py.
 
-GRANTED is every table and view the tools read: the read-only Postgres role gets SELECT on these and nothing else
+GRANTED is every table and view the tools and the web app's pages read: the read-only Postgres role gets SELECT on these and nothing else
 (role_sql()), and the server doesn't start without one of them (missing_grants()). A test runs every tool on SQLite
 recording the tables read and fails on one outside this list: add it here, then run the role's SQL again on production
 before the release that needs it."""
@@ -17,6 +17,7 @@ GRANTED = (
     "analysis_fields", "current_answers", "source_details", "current_analyses", "current_outputs",
     "mark_outputs", "mark_states", "marks", "outputs", "eval_cases", "brand_notes", "config_changes",
     "jobs", "redo_requests", "light_versions",
+    "logs",   # of the web app's pages for editors only: no tool reads it
     "ads", "ad_brands", "products", "product_brands", "offers", "places", "place_brands", "search_queries",
 )
 GROUP = "geo_mcp"   # holds the grants; each person logs in with their own role in it
@@ -32,7 +33,7 @@ def missing_grants(con):
 def role_sql(name=None):
     """The SQL creating the group role and its grants on the database it is run on (idempotent), and with `name` the
     login role geo_mcp_<name> with a generated password (10 connections: three servers sharing the login, each with
-    at most server.MAX_OPEN open). Run with the admin URL (docs/mcp.md, "The database roles")."""
+    at most readers.MAX_OPEN open). Run with the admin URL (docs/mcp.md, "The database roles")."""
     lines = [
         "-- Read-only access for the MCP server. Run with the admin URL.",
         "DO $$ BEGIN",

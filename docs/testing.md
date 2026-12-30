@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_test .venv/bin/p
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
   `test_current_answers.py`, `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_schedule.py`,
   `test_health.py`, `test_objects.py`, `test_sites.py`, `test_perspective.py`, `test_own_sites.py`,
-  `test_setup_changes.py`, `test_accounts.py`, `test_web.py`, `test_signin.py`, `test_assistants.py`: collection end to
+  `test_setup_changes.py`, `test_accounts.py`, `test_web.py`, `test_web_reading.py`, `test_signin.py`, `test_assistants.py`: collection end to
   end, the LLM queue and its batches, every dashboard metric and search, the recorded costs and the Azure limit, the
   rhythm of the collections, source health per engine, products, ads and places, videos and threads, the figures under
   one brand's perspective, what changed in our own set-up, accounts, the web app, signing in and connecting an

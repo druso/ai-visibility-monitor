@@ -11,7 +11,8 @@ from mcp.client.client import Client
 
 from accounts import roles
 from figures import basis, metrics, windows
-from mcpserver import server, setup
+from mcpserver import server
+from operations import sections
 from storage import db
 
 END = "2026-11-08"
@@ -66,7 +67,7 @@ def calls():
     out = [("get_overview", {}), ("get_data_model", {}), ("get_raw", {"kind": "reply", "id": 1}), ("get_page", {"page": 1}),
            ("get_answer", {"answer": 1}), ("get_analysis_setup", {}), ("compare_analyses", {"first": "a", "second": "b"}),
            ("get_history", {}), ("get_config", {})]
-    out += [("get_config", {"section": s, "show": show}) for s in setup.VALUES for show in ("values", "to_review")]
+    out += [("get_config", {"section": s, "show": show}) for s in sections.VALUES for show in ("values", "to_review")]
     out += [("get_health", {"view": v}) for v in ("status", "collection", "failures", "analyses", "quality", "costs")]
     for p in PERSPECTIVES:
         extra = {"perspective": p} if p else {}

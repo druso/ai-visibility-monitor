@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 import config
-from accounts import database as accounts, google, people
+from accounts import database as accounts, google, people, roles
 from mcpserver import missing_grants, oauth, role_sql, server
 from storage import db
 from web import app as web
@@ -201,8 +201,10 @@ def serve_http(tokens, host, client):
 
 def http_app(tokens, host, client=None, connections=server.CONNECTIONS):
     """The hosted service of an instance with accounts: the MCP server, its sign-in and the web app at one address."""
-    site = web.Site(web.origin(host), tuple(sorted(tokens)), client)
-    return web.Headers(server.http_app(oauth.SignIn(tokens, site.origin), [host], connections, web.endpoints(site)),
+    site = web.Site(web.origin(host), tuple(sorted(tokens)), client, connections[roles.READ],
+                    config.secret("dashboard_url"))
+    return web.Headers(server.http_app(oauth.SignIn(tokens, site.origin), [host], connections, web.endpoints(site),
+                                       site.origin),
                        https=site.origin.startswith("https:"))
 
 

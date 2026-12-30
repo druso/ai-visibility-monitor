@@ -73,7 +73,7 @@ when `develop` holds unreleased work, that fix starts from `main` and is merged 
 4. Deploy one instance, the one where a problem matters least, and check its next tick
    ([Deploy checks](#deploy-checks)); then deploy the others.
 
-**When the MCP server reads more tables** (`mcpserver.GRANTED` changed since the instance's release), its service comes
+**When the MCP server or its web app reads more tables** (`mcpserver.GRANTED` changed since the instance's release), its service comes
 last: first the services that apply the schema, then the SQL of the read-only role again
 ([mcp.md](mcp.md#the-database-roles)), then the MCP service, which doesn't start while a grant is missing.
 
@@ -175,7 +175,7 @@ doesn't set (never committed;
 |---|---|---|
 | dashboard | `DATABASE_URL` | `app_password`, `admin_password`, `GEO_CONFIG_DIR` |
 | ticker | `DATABASE_URL`; the key of at least one collecting provider: `oxylab_key`, `brightdata_key`; with an LLM analysis switched on, `AZURE_OPENAI_ENDPOINT` and `AZURE_API_KEY` | `GEO_CONFIG_DIR` |
-| MCP server | `mcp_database_url` (a read-only role), `mcp_public_host`, `PORT`; `mcp_tokens`, `accounts_database_url` or both ([mcp.md](mcp.md#running-the-service-admin)) | `google_client_id` and `google_client_secret`, both or neither ([accounts.md](accounts.md#google)) |
+| MCP server | `mcp_database_url` (a read-only role), `mcp_public_host`, `PORT`; `mcp_tokens`, `accounts_database_url` or both ([mcp.md](mcp.md#running-the-service-admin)) | `google_client_id` and `google_client_secret`, both or neither ([accounts.md](accounts.md#google)); `dashboard_url`: the dashboard's address, with `https://`, for the web app's links to it |
 
 - **Passwords.** Without `app_password` the dashboard is open to anyone with its address. Without `admin_password`
   anyone with the app password can edit the configuration and start or pause the pipeline.
@@ -408,7 +408,8 @@ fires in production, read its tick log first.
 ## Logs and backups
 
 **Logs.** The tick and the CLI scripts copy everything they print into a `logs` row
-([development.md](development.md#logs)); deployed, it also goes to the service's log stream. Every Azure batch is an
+([development.md](development.md#logs)), shown in the web app's Configuration › Run logs and on the Pipeline page;
+deployed, it also goes to the service's log stream. Every Azure batch is an
 `llm_batches` row with its request and result lines. The Pipeline page's **Download the logs** is a zip of both
 (`logs/runs/`, `batches/`), not the database. It carries no keys (the heartbeat records only which keys a service sees),
 so the app password is enough to download it. A few months of weekly collections make about 10 MB zipped. To read it

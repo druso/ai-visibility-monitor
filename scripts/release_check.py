@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = f"geo-release-{os.getpid()}"   # this run's containers and images: NAME-0, NAME-1, ...
 # The names of the secrets: none reaches a check, not even of a commit whose own tests don't drop them
 SECRETS = re.findall(r"^(\w+)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.M)
-CORE_LIMIT_S = 600
+CORE_LIMIT_S = 1500                   # under POSTGRES_LIFE_S
 LIMIT_S = 300                         # every other command
 CLEANUP_LIMIT_S = 60
 POSTGRES_LIFE_S = 1800                # the container ends by itself after this, whatever happens here

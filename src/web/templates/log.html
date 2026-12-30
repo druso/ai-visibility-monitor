@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% import "_configuration.html" as c with context %}
+{% set here = "configuration" %}
+{% block title %}Run {{ log.id }}{% endblock %}
+{% block width %}broad{% endblock %}
+{% block main %}
+{{ c.heading("logs") }}
+<p><a href="/configuration/logs">All runs</a></p>
+<h2>Run {{ log.id }}: {{ log.source }}</h2>
+{{ c.facts({"status": log.status, "started": log.started_at, "finished": log.finished_at, "summary": log.summary}) }}
+{% if length %}
+<p class="hint">Characters {{ start + 1 }} to {{ start + text | length }} of {{ length }}</p>
+<pre>{{ text }}</pre>
+<p class="pager">
+  {% if start %}<a href="{{ asked.link(from_char=[start - part, 0] | max) }}">Previous part</a>{% endif %}
+  {% if start + text | length < length %}<a href="{{ asked.link(from_char=start + part) }}">Next part</a>{% endif %}
+</p>
+{% else %}<p>It printed nothing yet.</p>{% endif %}
+{% endblock %}

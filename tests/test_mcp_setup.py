@@ -10,10 +10,10 @@ from conftest import DATABASES, database
 from tool_calls import call
 
 import config
-from figures import basis, compare
+from figures import basis, compare, fields
 from mcpserver import setup as setup_
 from mcpserver.reply import Invalid
-from operations import collection, setup
+from operations import collection, sections, setup
 from storage import config_tables as ct, db, health
 
 END = "2026-11-08"
@@ -62,7 +62,7 @@ def config_(con, *section, **given):
 
 def test_the_sections_say_what_needs_attention(con):
     out = config_(con)["sections"]
-    assert list(out) == list(setup_.VALUES)
+    assert list(out) == list(sections.VALUES)
     assert "visits: its test scores are of version old, not of new in use." in out["analyses"]
     assert out["schedule"] == ["The pipeline is paused: nothing is collected."] and out["notes"] == [setup_.NOTHING]
     assert any("cited sites have no label" in line for line in out["sites"])
@@ -84,7 +84,7 @@ def test_values_are_the_tables_with_who_changed_them_last(con):
 
 
 def test_every_row_of_a_section_is_given_once(con):
-    every = [r["site"] for r in setup_._sites(con)["rows"]]
+    every = [r["site"] for r in sections.VALUES["sites"](con)["rows"]]
     seen, start = [], 0
     while start is not None:
         out = config_(con, "sites", limit=2, from_row=start)
@@ -111,7 +111,7 @@ def test_to_review_gives_the_list_behind_a_line(con):
     ({"section": "actions", "item": "x"}, "has no items"), ({"section": "sites", "show": "to_review", "item": "x"}, "leave item out"),
     ({"section": "sites", "from_row": 9999}, "past the end")])
 def test_a_wrong_question_about_the_set_up_says_what_to_ask(con, given, said):
-    with pytest.raises(Invalid, match=said):
+    with pytest.raises((Invalid, fields.CannotAnswer), match=said):
         config_(con, **given)
 
 
@@ -215,7 +215,7 @@ def test_a_change_says_what_differs_and_is_given_in_full(con):
     assert added["changed"][0].startswith("added: ")
     with pytest.raises(Invalid, match="no change 99999"):
         call(con, "get_history", change=99999)
-    with pytest.raises(Invalid, match="YYYY-MM-DD"):
+    with pytest.raises(fields.CannotAnswer, match="YYYY-MM-DD"):
         call(con, "get_history", since="last week")
 
 
@@ -272,7 +272,7 @@ def test_what_failed_says_why(con):
     ({"view": "collection", "collection": 999}, "no collection 999"), ({"collection": 1}, "go with view collection"),
     ({"view": "quality", "since": "2026-11-01"}, "since goes with"), ({"since": "x"}, "YYYY-MM-DD")])
 def test_a_wrong_question_about_health_says_what_to_ask(con, given, said):
-    with pytest.raises(Invalid, match=said):
+    with pytest.raises((Invalid, fields.CannotAnswer), match=said):
         call(con, "get_health", **given)
 
 
@@ -302,11 +302,11 @@ def test_every_view_answers_on_an_empty_database(tmp_path, monkeypatch):
     c = db.connect(tmp_path / "empty.db")
     for view in ("status", "failures", "analyses", "costs"):
         call(c, "get_health", view=view)
-    for section in setup_.VALUES:
+    for section in sections.VALUES:
         for show in ("values", "to_review"):
             config_(c, section, show=show)
     assert config_(c)["sections"] and call(c, "get_history")["rows"] == []
     for tool, given in (("get_health", {"view": "collection"}), ("get_health", {"view": "quality"}), ("get_analysis_setup", {})):
-        with pytest.raises(Invalid, match="yet"):
+        with pytest.raises((Invalid, fields.CannotAnswer), match="yet"):
             call(c, tool, **given)
     c.close()

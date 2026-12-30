@@ -6,10 +6,10 @@ from typing import Annotated, Literal
 import pandas as pd
 from pydantic import Field
 
-from figures import answers as answers_, basis, raw, sources as sources_
+from figures import answers as answers_, basis, columns as columns_, inputs, raw, sources as sources_
 from mcpserver import scope
-from mcpserver.findings import notes_of, unread_notes, with_columns
-from mcpserver.reply import Invalid, head, part, rows
+from mcpserver.findings import notes_of, with_columns
+from mcpserver.reply import Invalid, Link, head, part, rows
 
 PLACES = 15          # that get_raw shows at once of what it finds
 STATUS = {"read": sources_.READ, "not_read": sources_.NOT_READ, "any": None}
@@ -17,7 +17,7 @@ STATUS = {"read": sources_.READ, "not_read": sources_.NOT_READ, "any": None}
 
 def _columns(columns, fields):
     """The fields to show: those asked for, and those filtered on."""
-    return [*(columns or []), *scope.field_names(fields)]
+    return [*(columns or []), *inputs.field_names(fields)]
 
 
 def _searched(read, *args):
@@ -38,23 +38,27 @@ def find_answers(con, words: Annotated[str | None, Field(description=(
                  prompts: scope.Prompts = None, brand: scope.Brand = None, site: scope.Site = None, page: scope.Page = None,
                  fields: scope.Fields = None, weeks: scope.Weeks = 4, end: scope.End = None,
                  provider: scope.Provider = None, perspective: scope.Perspective = None):
-    f = scope.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
+    f = inputs.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
     df = _searched(answers_.listed, con, f, words, sort == "oldest")
     total = len(df)
     if total and from_row >= total:
         raise Invalid(f"from_row {from_row} is past the end: there are {total} rows, counted from 0")
     df = df.iloc[from_row:from_row + limit]
-    df = df.assign(prompt=df["prompt_id"].map(scope.prompt_names(con)), prompt_names_us=df["branded"] == 1)
+    df = df.assign(prompt=df["prompt_id"].map(inputs.prompt_names(con)), prompt_names_us=df["branded"] == 1)
     shown = ["answer_id", "collected_on", "engine", "prompt", "prompt_names_us", "names_us", *(["snippet"] if words else [])]
     df = with_columns(con, df[shown].rename(columns={"answer_id": "answer", "collected_on": "date"}),
                       _columns(columns, fields), "answer", "answer")
-    notes = unread_notes(con, scope.field_names(fields), answers_.listed(con, replace(f, fields=None), words)["answer_id"],
+    notes = columns_.unread_notes(con, inputs.field_names(fields), answers_.listed(con, replace(f, fields=None), words)["answer_id"],
                          "answer") if fields else []
     if words and not fields:
         notes.append("Words only show what is said. How often it is said, of all answers: get_figures on the analysis field "
                      "that records it (get_data_model lists them).")
     return {**head(f, words=words, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page,
                    fields=fields), **notes_of(notes), "rows": rows(df, start=from_row, total=total),
+            "link": Link(inputs.address("/answers", words=words, sort=None if sort == "newest" else sort, from_row=from_row,
+                                        branded=None if branded == "both" else branded, engines=engines, groups=groups,
+                                        prompts=prompts, brand=brand, site=site, page=page, fields=fields, weeks=weeks,
+                                        end=f.end, provider=provider, perspective=perspective)),
             "next": "get_answer reads one in full"}
 
 
@@ -62,13 +66,14 @@ def get_answer(con, answer: Annotated[int, Field(description="an answer's number
                include: Annotated[list[Literal["sources", "google_results", "cards", "analyses"]] | None, Field(description=(
                    "extras; default: sources and analyses. cards: ads, products, places and the searches it ran"))] = None,
                from_char: scope.FromChar = 0, max_chars: scope.MaxChars = 5000, perspective: scope.Perspective = None):
-    f = scope.no_window(con, perspective)
+    f = inputs.no_window(con, perspective)
     found = answers_.answer(con, f, answer)
     if found is None:
         raise Invalid(f"no answer {answer}: find_answers gives their numbers")
     a, include = found["answer"], include or ["sources", "analyses"]
     out = {"answer": answer, "us": basis.us(f), "date": a["collected_on"], "engine": a["engine"],
            "prompt": f"{a['number']}: {a['prompt']}", "prompt_names_us": bool(a["branded"]), "reply": a["reply_id"],
+           "link": Link(inputs.address(f"/answers/{answer}", perspective=perspective)),
            "text": part(a["answer_md"], from_char, max_chars)}
     if not a["has_answer"]:
         out["note"] = "Google showed no AI Overview for this search."
@@ -120,9 +125,9 @@ def find_pages(con, words: Annotated[str | None, Field(description=(
                perspective: scope.Perspective = None):
     if status != "read" and (words or fields):
         raise Invalid("words and fields are looked for in a page's text: take status read")
-    f = scope.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
+    f = inputs.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
     df = _searched(sources_.listed, con, f, words, STATUS[status])
-    notes = unread_notes(con, scope.field_names(fields), df.attrs["looked_in"], "page")
+    notes = columns_.unread_notes(con, inputs.field_names(fields), df.attrs["looked_in"], "page")
     if sort == "name":
         df = df.sort_values("url", ignore_index=True)
     total = len(df)
@@ -147,13 +152,15 @@ def get_page(con, page: Annotated[int | None, Field(description="the page's id")
                  "default: cited_by and analyses. links: those to our sites; versions: its earlier texts"))] = None,
              version: Annotated[int | None, Field(description="an earlier text, by its number in versions")] = None,
              from_char: scope.FromChar = 0, max_chars: scope.MaxChars = 5000, perspective: scope.Perspective = None):
-    f = scope.no_window(con, perspective)
+    f = inputs.no_window(con, perspective)
     page = _page_id(con, page, url)
-    if version is not None and version not in (known := _versions_of(con, page)):
+    if version is not None and version not in (known := sources_.versions_of(con, page)):
         raise Invalid(f"page {page} has no version {version}: {', '.join(map(str, known)) or 'it was never read'}")
     found = sources_.page(con, f, page, version)
     it, context, include = found["page"], found["context"], include or ["cited_by", "analyses"]
-    out = {"page": page, "url": it["url"], "us": basis.us(f)}
+    out = {"page": page, "url": it["url"], "us": basis.us(f), "link": Link(inputs.address(
+        f"/pages/{page}", version=version, from_char=from_char, perspective=perspective))}
+    out |= sources_.site_of(con, f, page) or {}
     if it["alias_of"]:
         out["same_page_as"] = it["alias_of"]
     if not context:
@@ -188,16 +195,6 @@ def _page_id(con, page, url):
     if not con.execute("SELECT 1 FROM pages WHERE id = ?", (page,)).fetchone():
         raise Invalid(f"no page {page}: find_pages and get_sources (view pages) give the ids")
     return page
-
-
-def _versions_of(con, page):
-    """The texts of a page (or of the page it is an alias of) that weren't replaced by a better reading, and those its
-    citations were read with."""
-    return [r[0] for r in con.execute(
-        "SELECT t.id FROM page_texts t JOIN pages p ON t.page_id = COALESCE(p.alias_of, p.id) WHERE p.id = ? "
-        "AND t.replaced_by IS NULL UNION SELECT l.text_id FROM sources s JOIN source_light l ON l.source_id = s.id "
-        "JOIN pages a ON a.id = s.page_id JOIN pages p ON COALESCE(p.alias_of, p.id) = COALESCE(a.alias_of, a.id) "
-        "WHERE p.id = ? AND l.text_id IS NOT NULL ORDER BY 1", (page, page))]
 
 
 # ---- As received -----------------------------------------------------------------------------------------------------
