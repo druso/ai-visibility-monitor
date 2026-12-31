@@ -280,11 +280,11 @@ RULES = {
         "that page), else publish. Brand gap 1. Verify with the domain citation rate on the prompt."),
     "strengthen_page": Definition(
         "Strengthen our page",
-        "A page of ours the answers use that is weak: brand values missing, old, or no question headings.",
+        "A page of ours the answers use that is weak: brand values missing, or old.",
         "Fires for a page on one of our sites (from a perspective: that brand's), cited by the window's answers and "
         "fetched, when its LLM analysis gives any brand value a stance that its report settings call weak "
         "(`stances.weak`; none: this part is off), or its latest date (modified, else published) is over `stale_months` "
-        "old, or it has no question headings (answer engines favour Q&A structure). Brand gap 0.5 + 0.1 per value "
+        "old. Brand gap 0.5 + 0.1 per value "
         "missing (max 1). Type: refresh. Verify with the share of answers that have the headline value, and the value stances."),
     "fix_broken_page": Definition(
         "Fix a broken page",
