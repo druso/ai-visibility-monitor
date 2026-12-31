@@ -201,7 +201,8 @@ def _dashboard(con, ids, page):
         rows = out[f"module_{i}"]["rows"]
         assert module["title"] in said and rows
         if module["shows"] != "trend":
-            assert all(f"{r['k']}/{r['n']}" in said and f"{r['rate'] * 100:.0f}%" in said for r in rows if r["n"])
+            of = " of " if module["shows"] == "figure" else "/"
+            assert all(f"{r['k']}{of}{r['n']}" in said and f"{r['rate'] * 100:.0f}%" in said for r in rows if r["n"])
         else:
             assert page.count('class="dot"') == sum(r["n"] > 0 for r in rows)
 
@@ -408,7 +409,7 @@ def test_up_and_down_only_where_the_test_finds_a_change(tmp_path, monkeypatch):
         c.commit()
         page = pages(c, monkeypatch)("/prompts?end=2026-11-05").text
     first, second = (words("<main" + row) for row in page.split("<tbody>")[1].split("</tr>")[:2])
-    assert "0/32 (32/32) down" in first and "0/8 (8/8)" in second and "down" not in second
+    assert "0/32 before 32/32 down" in first and "0/8 before 8/8" in second and "down" not in second
     assert "1 of the 2 prompts could be tested here" in words(page)
 
 

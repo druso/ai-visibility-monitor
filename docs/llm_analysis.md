@@ -355,8 +355,8 @@ week, a field starts in the first week with an answer whose version has it.
   about the page, the others about the answers citing it. No change is tested: the same page is often cited in both windows.
 
 **What comes with the figures.** Each says its change from the window before in words: `up`, `down`, `not significant`,
-`not tested` (too few answers, a figure without an interval, or one that can only be what it is: `by_construction`, such
-as our visibility among answers read because they name us) or `no earlier figure`. The significant ones are also listed
+`no test of change for this measure` (a figure without an interval, or one that can only be what it is: `by_construction`,
+such as our visibility among answers read because they name us), `too few answers to test a change` or `no earlier figure`. The significant ones are also listed
 apart, with how many were tested. The notes say how many figures rest on 30 answers or more, how many answers no
 analysis has read, and which splits put an answer in several groups. Two averages are compared with Welch's test.
 

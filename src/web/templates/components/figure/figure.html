@@ -3,13 +3,13 @@
 
 {% macro number(v, share=True) %}{% if v is none %}none{% elif share %}{{ "%.0f%%" | format(v * 100) }}{% else %}{{ "%.2f" | format(v) }}{% endif %}{% endmacro %}
 
-{% macro counts(r) %}{% if "k" in r %}{{ r.k }}/{{ r.n }}{% else %}{{ r.n }} answers{% endif %}{% if r.get("small") %}, few{% endif %}{% endmacro %}
+{% macro counts(r, of="/") %}{% if "k" in r %}{{ r.k }}{{ of }}{{ r.n }}{% else %}{{ r.n }} answers{% endif %}{% if r.get("small") %}, few{% endif %}{% endmacro %}
 
 {# One figure, large. link: the list it counts, or None. #}
 {% macro big(r, share, link=None) %}
 <p class="figure">{{ number(r.get("rate", r.get("mean")), share) }}{{ change(r) }}</p>
-<p class="hint">{% if link %}<a href="{{ link }}">{{ counts(r) }}</a>{% else %}{{ counts(r) }}{% endif %}
-  {%- if "lo" in r %} · likely {{ number(r.lo, share) }} to {{ number(r.hi, share) }}{% endif %}
+<p class="hint">{% if link %}<a href="{{ link }}">{{ counts(r, " of ") }}</a>{% else %}{{ counts(r, " of ") }}{% endif %}
+  {%- if "lo" in r %} · true rate likely {{ number(r.lo, share) }} to {{ number(r.hi, share) }}{% endif %}
   {%- if r.get("prev_n") %} · before: {{ number(r.get("prev_rate", r.get("prev_mean")), share) }}
   {%- if r.change not in ("up", "down") %}, {{ r.change }}{% endif %}{% endif %}</p>
 {% endmacro %}

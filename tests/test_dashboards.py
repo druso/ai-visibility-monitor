@@ -201,7 +201,7 @@ FULL = {"k": 40, "n": 80, "rate": .5, "lo": .39, "hi": .61, "prev_n": 80, "prev_
 
 
 @pytest.mark.parametrize("row", [FULL, {"k": 40, "n": 80, "rate": .5}, {"n": 80, "mean": 3.2}, {"k": 0, "n": 0},
-                                 {**{k: v for k, v in FULL.items() if k not in ("small", "lo", "hi")}, "change": "not tested"}])
+                                 {**{k: v for k, v in FULL.items() if k not in ("small", "lo", "hi")}, "change": "too few answers to test a change"}])
 @pytest.mark.parametrize("shows, given", [("figure", {}), ("breakdown", {"by": ["engine"]}), ("breakdown", {"by": ["engine", "group"]}),
                                           ("distribution", {})])
 def test_a_figure_is_drawn_whatever_a_reply_leaves_out(row, shows, given):

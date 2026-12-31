@@ -12,7 +12,7 @@
 {% if not f %}
 {{ no_collection() }}
 {% else %}
-{% call scope(f, us, asked, ["engines", "groups", "prompts"]) %}
+{% call scope(f, us, asked, ["engines", "groups", "prompts"], counted) %}
   <form method="get" action="{{ asked.path }}">
     {{ filters_of(asked, f, us, choices) }}
     <button>Show</button> <a href="{{ asked.path }}">Clear</a>
