@@ -383,8 +383,9 @@ def test_the_list_goes_on_page_by_page(get, monkeypatch):
 
 def test_prompts_are_sorted_as_asked(con, get):
     def order(sort):
-        return re.findall(r"<td>(\d+)</td>", get(f"/prompts?end={END}&sort={sort}").text)
-    assert order("number") == sorted(order("number"), key=int) and sorted(order("share")) == sorted(order("difference"))
+        return re.findall(r'data-label="Number">(\d+)</td>', get(f"/prompts?end={END}&sort={sort}").text)
+    assert order("number") == sorted(order("number"), key=int) != []
+    assert sorted(order("share")) == sorted(order("difference")) == sorted(order("number"))
 
 
 # ---- Up and down -------------------------------------------------------------------------------------------------------
