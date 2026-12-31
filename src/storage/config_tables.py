@@ -78,9 +78,10 @@ FOLDER_SETTINGS = {"report": "report.yaml", "explain": "explain.yaml"}
 
 # What a report says of an analysis's fields, for the action rules and the brand candidates.
 # section -> (the keys it needs, those it may have)
-REPORT_SECTIONS = {"headline": (("field", "value"), ("weak",)), "risks": (("field", "enum"), ("quote",)),
+REPORT_SECTIONS = {"headline": (("field", "value"), ("weak",)), "risks": (("field", "enum"), ("quote", "ignore")),
                    "stances": (("field",), ("weak",))}
-WEAK = "weak"                           # a section's key that is a list: the values worth improving
+# A section's keys that are lists of the field's values: the ones worth improving, the ones that make no action.
+LIST_KEYS = ("weak", "ignore")
 MISSED_BRANDS = "missed_brands_field"   # beside the sections: the field that lists brands the text search missed
 
 
@@ -122,9 +123,12 @@ def report_problems(value, fields=None):
             out.append(f"{section} must be a mapping ({', '.join(f'{r}: …' for r in required)})")
             continue
         wrong = [f"{section} needs {k}" for k in required if not _scalar(s.get(k))]
-        wrong += [f"{section}.{k} must be a text" for k in optional if k in s and k != WEAK and not _scalar(s[k])]
-        if WEAK in optional and WEAK in s and not (isinstance(s[WEAK], list) and all(map(_scalar, s[WEAK]))):
-            wrong.append(f"{section}.{WEAK} must be a list of values ([] when none is)")
+        for k in (k for k in optional if k in s):
+            if k not in LIST_KEYS:
+                if not _scalar(s[k]):
+                    wrong.append(f"{section}.{k} must be a text")
+            elif not (isinstance(s[k], list) and all(map(_scalar, s[k]))):
+                wrong.append(f"{section}.{k} must be a list of values ([] when none is)")
         out += wrong or ([] if fields is None else _report_misfits(section, s, fields))
     if MISSED_BRANDS in value:
         name = value[MISSED_BRANDS]
@@ -155,7 +159,7 @@ def _report_misfits(section, s, fields):
     if section == "headline":
         if not (f := find("enum", record="")):
             return [f"headline.field: the schema has no top-level field {s['field']!r} with fixed values"]
-        weak = s.get(WEAK, [])
+        weak = s.get("weak", [])
         return [*_not_among([s["value"]], f["values"], "headline.value", s["field"]),
                 *_not_among(weak, f["values"], "headline.weak", s["field"]),
                 *([f"headline.weak: {s['value']!r} is the headline value, not a weak one"]
@@ -163,12 +167,13 @@ def _report_misfits(section, s, fields):
     elif section == "stances":
         if not (f := find("stances")):
             return [f"stances.field: the schema has no object {s['field']!r} of objects with fixed values"]
-        return _not_among(s.get(WEAK, []), f["values"], "stances.weak", s["field"])
+        return _not_among(s.get("weak", []), f["values"], "stances.weak", s["field"])
     else:
         if not (f := find("occurrence", enum=s["enum"])):
             return [f"{section}: the schema has no list of objects {s['field']!r} whose {s['enum']!r} has fixed values"]
-        if "quote" in s and s["quote"] not in f["texts"]:
-            return [f"{section}.quote: {s['quote']!r} is no text field of {s['field']}"]
+        quote = ([f"{section}.quote: {s['quote']!r} is no text field of {s['field']}"]
+                 if "quote" in s and s["quote"] not in f["texts"] else [])
+        return [*quote, *_not_among(s.get("ignore", []), f["values"], f"{section}.ignore", s["field"])]
     return []
 
 

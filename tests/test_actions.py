@@ -9,7 +9,7 @@ import pytest
 
 import worlds
 from conftest import DATABASES, database
-from figures import basis, definitions
+from figures import ask, basis, definitions
 from figures import actions as qa
 from llm import flatten
 from storage import config_tables
@@ -165,6 +165,52 @@ def test_a_risk_without_its_value_is_left_out(con, world, found):
     (risk,) = df[df["rule"] == "counter_risk"].to_dict("records")
     assert risk["title"] == f"Counter {value} on blog.example" and "nan" not in risk["detail"]
     assert risk["detail"].endswith(f"raises {value}: “a”" if world is worlds.HALL else f"raises {value}")
+
+
+def second_risk(world):
+    """A risk of the world's analysis beside `price`."""
+    return "crowded" if world is worlds.HALL else "weight"
+
+
+def countered(con, world, settings, found, ignore):
+    """The actions against the risks of a page raising two, with `risks.ignore` as given (None: no key)."""
+    report = config_tables.setting(con, f"report.{world.analysis}")
+    if ignore is not None:
+        report["risks"]["ignore"] = ignore
+        settings(f"report.{world.analysis}", report)
+    record, _, enum, _ = world.risks[0]
+    found(flatten.flatten({record: [{enum: "price", "quote": "dear"}, {enum: second_risk(world), "quote": "so"}]}))
+    df, _ = fired(con)
+    assert "counter_risk" not in off(df)
+    return df[df["rule"] == "counter_risk"].to_dict("records")
+
+
+def test_an_ignored_risk_is_left_out_of_the_action(con, world, settings, found):
+    (risk,) = countered(con, world, settings, found, [second_risk(world)])
+    assert risk["title"] == "Counter price on blog.example"
+    assert risk["detail"].endswith("raises price: “dear”" if world is worlds.HALL else "raises price")
+
+
+def test_a_page_with_only_ignored_risks_gives_no_action(con, world, settings, found):
+    assert countered(con, world, settings, found, ["price", second_risk(world)]) == []
+
+
+@pytest.mark.parametrize("ignore", [None, []])
+def test_no_ignored_risk_leaves_every_one(con, world, settings, found, ignore):
+    (risk,) = countered(con, world, settings, found, ignore)
+    assert risk["title"] == f"Counter {', '.join(sorted(['price', second_risk(world)]))} on blog.example"
+
+
+def test_ignoring_a_risk_changes_no_figure(con, world, settings):
+    record, _, _, value = world.risks[0]
+
+    def counted():
+        return ask.figures(con, F, [f"{world.analysis}.{record}"])["rows"]
+    before = counted()
+    report = config_tables.setting(con, f"report.{world.analysis}")
+    report["risks"]["ignore"] = [value]
+    settings(f"report.{world.analysis}", report)
+    assert counted().equals(before) and before.loc[before["value"] == value, "k"].sum() > 0
 
 
 # ---- What turns a rule off -------------------------------------------------------------------------------------------

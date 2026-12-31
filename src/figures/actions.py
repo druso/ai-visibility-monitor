@@ -103,9 +103,9 @@ def _declared(con, analysis, report):
             for section, kind in KINDS.items() if section in report}
 
 
-def _weak(report, section):
-    """The values a section of the report calls weak, as the results store them."""
-    return {flatten.text(v) for v in report.get(section, {}).get("weak", [])}
+def _values(report, section, key):
+    """The values a list of a section of the report names (config_tables.LIST_KEYS), as the results store them."""
+    return {flatten.text(v) for v in report.get(section, {}).get(key, [])}
 
 
 def rules_off(con, f):
@@ -315,7 +315,7 @@ def get_onto_page(ctx):
 
 @rule("lift_on_page")
 def lift_on_page(ctx):
-    head, weak = ctx.declared.get("headline"), _weak(ctx.report, "headline")
+    head, weak = ctx.declared.get("headline"), _values(ctx.report, "headline", "weak")
     if not head or not weak:
         return []
     out = []
@@ -333,14 +333,15 @@ def counter_risk(ctx):
     if not (r := ctx.declared.get("risks")):
         return []
     enum, quote = r["enum"], ctx.report["risks"].get("quote")
+    ignored = _values(ctx.report, "risks", "ignore")
     out = []
     for _, p in ctx.third_party_pages().iterrows():
         items = {}
         for x in ctx.found(p["text_id"], r["record"]).sort_values("position").itertuples():
             if isinstance(x.value, str):
                 items.setdefault(x.position, {}).setdefault(x.field, x.value)
-        items = [x for x in items.values() if enum in x]
-        if not items:   # none listed, or read by a version with another schema
+        items = [x for x in items.values() if enum in x and x[enum] not in ignored]
+        if not items:   # none listed, all ignored, or read by a version with another schema
             continue
         named = sorted({x[enum] for x in items})
         risks = [f"{x[enum]}: “{x.get(quote, '')}”" for x in items] if quote else named
@@ -393,7 +394,7 @@ def own_the_source(ctx):
 
 @rule("strengthen_page")
 def strengthen_page(ctx):
-    st, weak = ctx.declared.get("stances"), _weak(ctx.report, "stances")
+    st, weak = ctx.declared.get("stances"), _values(ctx.report, "stances", "weak")
     cutoff = (date.fromisoformat(ctx.f.window.end) - timedelta(days=round(ctx.s["stale_months"] * 30.44))).isoformat()
     out = []
     for _, p in ctx.by_page(ctx.pages[ctx.pages["owner"] == "ours"]).iterrows():
