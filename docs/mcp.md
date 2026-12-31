@@ -80,7 +80,7 @@ token away.
 | `get_config` | the set-up by section, and what needs attention (`show: "to_review"`), dashboards that name something gone among it |
 | `get_analysis_setup` | one LLM analysis: prompt, schema, trigger, versions and what changed between two, test cases and scores |
 | `compare_analyses` | two analyses, or two versions of one (`name@version`), on the same items: agreement, differences, cost |
-| `get_health` | whether it runs, how a collection went, failures, progress of the analyses, data quality, costs (`view`) |
+| `get_health` | whether it runs and how the latest collection went per engine, how any collection went, failures, progress of the analyses, data quality, costs (`view`) |
 | `get_history` | who changed what in the set-up and the dashboards, and when |
 | `get_dashboard` | the [dashboards](dashboards.md) people see on the web: the list, or one with its modules and what they show |
 | `edit_dashboard` | *editors:* prepares a new dashboard, a change, a copy or a deletion |
@@ -118,7 +118,7 @@ with its counterpart in the same change.
 | Tool that reads | Page |
 |---|---|
 | `get_overview`, `find_answers`, `get_answer`, `find_pages`, `get_page`, `get_config`, `get_health`, `get_history`, `get_dashboard` | as above |
-| `get_sources`, `get_actions` | the dashboard modules that ask them; their replies have no `link`, since a dashboard can be changed or removed |
+| `get_sources`, `get_actions` | the dashboard modules that ask them; their replies have no `link` of their own, since a dashboard can be changed or removed. A row of `get_actions` links to its answers, where the list of answers can say which |
 | `get_figures` | Prompts for the questions that match it; any other can be put on a dashboard |
 | `get_analysis_setup` | none yet: a gap, to close with editing analyses |
 | `compare_analyses` | none: it is for checking an analysis |

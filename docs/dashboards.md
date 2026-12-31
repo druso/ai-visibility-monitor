@@ -12,17 +12,30 @@ way to draw its answer. A dashboard is a row of the database, not code, so each 
 - **The filters** (window, engines, prompt groups, prompts, perspective) fold out of the line above a dashboard that says
   what is shown. They hold for the whole page and are in its address, so a link shows the same thing to whoever may read. A module with filters of its own keeps them: it shows what
   both let through, and says so when that is nothing.
-- **A module that can't be answered** says why in its place; the others still show.
-- **Figures, bars, lists of answers and actions link** to the answers and pages behind them: the count beside a bar about what
-  an analysis found opens exactly the answers it counts, with the same filters. A bar about cited pages, an average, or one that
-  no filter of the list can say has no link. Under each module, what its measures mean.
-- **An action** says what to do and which figure would show that it worked.
+- **Our brands** and their total are marked in our colour and bold, in bars and tables; the total comes first, set apart.
+  Unless a module says `sort`, brands, sites, pages and what an analysis found go by their value, highest first, and
+  prompts, groups, engines and weeks keep their order. `get_figures` gives its rows in the same order, before any limit.
+- **A chart** names its lines at their ends where its box is wide, and under itself where it is narrow (a phone, a half-width
+  module), where the plot takes the whole width. A single line has no legend.
+- **A list of sources** shows a few columns of each: a page by its address, which links to the page as we read it; a site
+  linking to the answers that cite it; the engines only where not all of them cite. The rest is on the page's record and in
+  the tool.
+- **A module that can't be answered** says so in its place, with the reason folded for those who may configure; the others
+  still show. A figure of no answer says that none meets its measure's condition.
+- **Figures, bars, cells of tables, lists of answers and actions link** to the answers and pages behind them. Each of the two
+  counts of a figure is a link of its own, to exactly the answers it counts: those that count (`k`) and all that were asked
+  (`n`), with the same filters. Where no filter of the list of answers says that (a figure about cited pages or by week, a
+  share of units other than answers, an average's counterpart to `k`, the whole of an analysis that hasn't read every
+  answer), it is plain text. Under each module, what its measures mean.
+- **An action** says what to do in words (the question, the engine by its name), why, and which figure would show that it
+  worked. Opened, it links to all the answers it was made from, where the list of answers can say which they are, and shows
+  at most three of them.
 - **What an analysis found is written as words** ("too dear" for `too_dear`). The filters, the addresses and the tools keep the codes.
 - **A module without figures** says whether its analysis hasn't read any of these answers, or no answer passes its filters.
 
 ## Changing one
 
-Editors and admins ask their assistant; the web only shows. For example: "Add a dashboard with why people hesitate, by engine",
+Editors and admins ask their assistant, and the line that says so leads to how one is connected; the web only shows. For example: "Add a dashboard with why people hesitate, by engine",
 "Put the sources first in the menu", "Undo what I did to the overview". On a dashboard they see its key, to name it, and a link
 to its history.
 

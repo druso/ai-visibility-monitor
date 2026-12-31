@@ -12,6 +12,7 @@
   --muted: light-dark(#6d675d, #9f998e);
   --line: light-dark(#e6e1d7, #2e2c28);
   --line-strong: light-dark(#d6d0c3, #3b3833);
+  --line-control: light-dark(#888173, #767066);   /* the edge of a field or a button: 3:1 against what it lies on */
   --accent: light-dark(#2d5f52, #82c4ad);
   --accent-ink: light-dark(#ffffff, #10201b);
   --good: light-dark(#2a7047, #7fca98);
@@ -49,6 +50,11 @@ pre { padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 8px; b
   overflow-wrap: anywhere; }
 blockquote { margin: .35rem 0; padding-left: .9rem; color: var(--ink-2); border-left: 3px solid var(--line-strong); font-size: .93rem; }
 
+/* The way past the bar and the menu, for who goes through a page by keyboard: seen when it has the focus. */
+.skip { position: absolute; z-index: 1; top: .5rem; left: -100rem; padding: .6rem 1.25rem; background: var(--surface);
+  border: 1px solid var(--line-control); border-radius: 8px; }
+.skip:focus { left: .5rem; }
+
 /* ---- Layout: the bar on top, the menu under it or, on a wide screen, beside the page ---- */
 nav { display: flex; flex-wrap: wrap; gap: .25rem; }
 main { max-width: 48rem; margin: 0 auto; padding: 1.25rem; overflow-wrap: anywhere; }
@@ -72,11 +78,12 @@ td { overflow-wrap: break-word; }
 td a[href^=http], td li, td.long { overflow-wrap: anywhere; }
 td.long { min-width: 16rem; }
 td ul, .facts ul { margin: 0; padding-left: 1.1rem; }
-.count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.count, time { white-space: nowrap; }
+.count { font-variant-numeric: tabular-nums; }
 /* ---- Forms ---- */
 label { display: block; margin: .9rem 0 .25rem; color: var(--ink-2); font-size: .93rem; }
 input:not([type=checkbox], [type=hidden]), select { display: block; width: 100%; max-width: 24rem; min-height: 2.4rem;
-  margin-top: .25rem; padding: .4rem .65rem; color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong);
+  margin-top: .25rem; padding: .4rem .65rem; color: var(--ink); background: var(--surface); border: 1px solid var(--line-control);
   border-radius: 8px; font: inherit; }
 input::placeholder { color: var(--muted); opacity: 1; }
 input[type=checkbox] { accent-color: var(--accent); }
@@ -85,7 +92,7 @@ button { margin-top: .9rem; padding: .5rem 1rem; color: var(--accent-ink); backg
   border-radius: 8px; font: inherit; font-weight: 550; cursor: pointer; }
 button:hover { filter: brightness(1.08); }
 button.danger { color: var(--danger-ink); background: var(--danger); }
-button.plain { color: var(--ink); background: var(--surface); border-color: var(--line-strong); }
+button.plain { color: var(--ink); background: var(--surface); border-color: var(--line-control); }
 .choice { display: flex; gap: .75rem; }
 td form button { margin: 0; padding: .25rem .7rem; font-size: .87rem; }
 .or { margin: 1.5rem 0 0; color: var(--muted); }
@@ -106,6 +113,7 @@ dd { margin: 0 0 .5rem 1rem; }
 .module table { border: 0; box-shadow: none; }
 .module details { padding: 0; background: none; border: 0; }
 .module .action { padding: .6rem 0; border-top: 1px solid var(--line); border-radius: 0; margin: 0; }
+.action summary .why { display: block; margin-left: 1.1rem; color: var(--muted); font-size: .9rem; font-weight: 400; }
 .item + .item { border-top: 1px solid var(--line); }
 /* ---- The colour of a series or a bar ---- */
 .s1 { --mark: var(--s1); }
@@ -122,6 +130,13 @@ dd { margin: 0 0 .5rem 1rem; }
   .with-nav main { width: 100%; margin: 0; padding: 1.5rem 2.25rem 3.5rem; }
 }
 @media (max-width: 40rem) {
+  /* What is touched is 44px high; a link inside a line of text stays as it is. */
+  details { padding-block: 0; }
+  details[open] { padding-bottom: .6rem; }
+  summary { min-height: 44px; padding-block: .7rem; }
+  .module .action { padding: 0; }
+  .module .action[open] { padding-bottom: .6rem; }
+  .order a, .order strong { display: inline-block; min-height: 44px; padding-block: .6rem; }
   .module.half { grid-column: 1 / -1; }
   body:not(.with-nav) main { margin: 1rem; padding: 1rem 1.25rem 1.5rem; }
 }

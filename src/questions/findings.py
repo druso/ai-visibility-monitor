@@ -39,7 +39,9 @@ def get_overview(con):
            "analyses": project["analyses"], "main_analysis": config_tables.main_analysis(con),
            "core_version": config.core_version(), "link": Link("/about")}
     if not project["collections"]:
-        return {**out, "us": basis.us(own), "be_careful": ["No collection has ended yet, so there are no figures."]}
+        return {**out, "us": basis.us(own), "be_careful": [
+            "No collection has ended yet, so there are no figures. Collections start once the pipeline is started in the "
+            "settings app; get_health says whether it runs and how far it is."]}
     f = inputs.filters(con)
     found = ask.figures(con, f, list(MAIN))
     careful = [health.describe(r) for r in health.flagged(con, f.provider, f.window.start, f.window.end)]
@@ -142,7 +144,8 @@ def get_figures(con, measures: Annotated[list[str], Field(min_length=1, descript
     if compared:
         out["significant_changes"] = _changes_in_words(con, found["significant"], len(measures) > 1)
         out["changes_tested"] = found["tests"]
-    df = _sorted(_shown(con, found["rows"], len(measures) > 1), sort)
+    df = _shown(con, found["rows"], len(measures) > 1)
+    df = _sorted(df, sort) if sort else _ordered(df, by)
     out |= guide.point(out.get("significant_changes") and "Before saying why a figure moved: get_guide why_it_moved.",
                        ("brand" in by or brand) and "For us against competitors: get_guide competitors.")
     out |= {"notes": _notes(con, f, found, measures, by), "rows": rows(df, limit, from_row)}
@@ -162,8 +165,40 @@ def _shown(con, df, name_measure=True):
     return df
 
 
+KEPT = ("measure", "item", "prompt", "group", "engine")   # what a figure is of, that keeps its order
+
+
+def _ordered(df, by):
+    """The rows in the order they are read when none is asked for: prompts, groups, engines and measures as they come;
+    brands, sites, pages and what an analysis found by their value, highest first, within what is before them (our brands
+    as one ahead of each). By the first measure, so that several keep one order. A figure by week is left as it is."""
+    if df.empty or "week" in by:
+        return df
+    keys = [k for k in ("measure", "item") if k in df]
+    keys += [k for k in ("brand", "site", "page_id") if k in df and k not in by]
+    keys += [*by, *(["value"] if "value" in df and "value" not in by else [])]
+    n = df["n"].astype(float)
+    k = df["k"].astype(float) if "k" in df else df["mean"].astype(float) * n
+    if "mean" in df:
+        k = k.fillna(df["mean"].astype(float) * n)
+    counted = df.assign(_k=k, _n=n)
+    first = counted[counted["measure"] == counted["measure"].iloc[0]] if "measure" in df else counted
+    order = pd.DataFrame(index=df.index)
+    for i, key in enumerate(keys):
+        seen = pd.factorize(df[key])[0]
+        if key not in KEPT:
+            within = [x for x in keys[:i] if x != "measure"] + [key]
+            sums = first.groupby(within, dropna=False, sort=False)[["_k", "_n"]].sum().reset_index()
+            found = df[within].merge(sums, on=within, how="left").set_index(df.index)
+            order[f"{i}total"] = ~(df[key] == basis.US) if key == "brand" else True
+            order[f"{i}rate"] = -(found["_k"] / found["_n"])
+            order[f"{i}n"] = -found["_n"]
+        order[f"{i}seen"] = seen
+    return df.loc[order.sort_values(list(order.columns), kind="stable").index] if keys else df
+
+
 def _sorted(df, sort):
-    if sort is None or df.empty:
+    if df.empty:
         return df
     value = df["rate"] if "rate" in df else pd.Series(float("nan"), index=df.index)
     before = df["prev_rate"] if "prev_rate" in df else value
@@ -172,6 +207,8 @@ def _sorted(df, sort):
         before = before.astype(float).fillna(df["prev_mean"].astype(float)) if "prev_mean" in df else value
     if sort == "rate":
         order = pd.DataFrame({"a": -value.astype(float)})
+        if "brand" in df:
+            order["b"] = df["brand"] != basis.US   # before a brand of ours that says the same
     elif "change" not in df:
         raise Invalid("sort by change needs compare, and no split by week")
     else:
@@ -320,15 +357,35 @@ def get_actions(con, type: Annotated[str | None, Field(description=f"one of {', 
     off, by_rule = df.attrs["rules_off"], df["rule"].value_counts().to_dict()
     df = df[(df["rule"] == rule if rule else True) & (df["type"] == type if type else True)] if rule or type else df
     listed = [{"rule": a["rule"], "type": a["type"], "title": a["title"], "why": a["detail"], "facts": a["facts"],
-               "step": actions_.STEPS[a["rule"]][0], "check": actions_.STEPS[a["rule"]][1], "score": a["score"], "prompts": a["prompts"], "engines": a["engines"],
+               "step": actions_.STEPS[a["rule"]][0], "check": actions_.STEPS[a["rule"]][1], "score": a["score"],
+               "prompts": a["prompts"], "engines": a["engines"],
                "answers": a["answers"], "answer_ids": list(a["answer_ids"])[:SHOWN_ANSWERS], "page_id": a["page_id"],
                "url": a["url"]} for a in jsonify.records(df)[0]]
+    given = dict(weeks=weeks, end=f.end, provider=provider, perspective=perspective, engines=engines, groups=groups,
+                 prompts=prompts, brand=brand, site=site, page=page, fields=fields)
+    for a, found in list(zip(listed, df.to_dict("records")))[from_row:from_row + limit]:
+        a["link"] = _all_answers(con, found, given)
     shown = rows(listed, limit, from_row)
     out = {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),
            **guide.before_advice([a["rule"] for a in shown.rows]),
            "not_in_this_list": [f"{x['rule']} ({definitions.RULES[x['rule']].short}): {x['plain']}" for x in off],
            "actions_per_rule": by_rule, "rows": shown}
     return carries_web_text(out) if any(a["rule"] == "counter_risk" for a in out["rows"].rows) else out   # quotes the risk
+
+
+def _all_answers(con, action, given):
+    """The web page listing exactly an action's answers, None when no filter of the list says which they are: `given`, the
+    filters of the actions, narrowed to what the action is about."""
+    if action["subject"] == "page":
+        about = {"page": [int(action["page_id"])]}
+    elif action["subject"] == "domain":
+        about = {"site": [action["domain"]]}
+    else:
+        about = {"prompts": [int(action["number"])], "engines": [action["engine"]]}
+    asked = {**given, **about, "branded": "non-branded"}
+    if answers_.ids(con, inputs.filters(con, **asked)) != set(action["answer_ids"]):
+        return None
+    return Link(inputs.address("/answers", **asked))
 
 
 TOOLS = [get_overview, get_data_model, get_figures, get_sources, get_actions]

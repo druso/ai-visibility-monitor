@@ -80,7 +80,7 @@ the image either.
   `ENGINES` and its price in `config.PROVIDER_PRICES`, its branch in the provider's parser (`parse()`) with an entry in that module's
   `VERSION` and `COVERS`, a reply in `tests/test_contract.py`, which every parser must pass, and fixtures in
   `tests/fixtures/`; its row in [database.md](database.md#where-each-reply-gives-its-sources);
-  its name on the pages (`ENGINE_NAMES` in `definitions.py`). **Adding a queue task** = a module in `tasks/`, its import line in `tasks/__init__.py`, its
+  its name on the pages (`ENGINE_NAMES` in `figures/basis.py`). **Adding a queue task** = a module in `tasks/`, its import line in `tasks/__init__.py`, its
   rules in `config.TASKS`.
 
 ## Conventions

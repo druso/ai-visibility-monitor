@@ -1,20 +1,21 @@
 {% from "components/bars/bars.html" import bars %}
 {% from "components/figure/figure.html" import number, counts %}
 {% from "components/change/change.html" import change %}
-{% from "components/table/table.html" import table %}
+{% from "components/table/table.html" import table, own, row, mine %}
 {% from "components/empty/empty.html" import empty %}
 {% if m.bars is defined %}
 {% if m.bars %}{{ bars(m.bars, m.share) }}{% else %}{{ empty(m.nothing or "No answers with these filters.") }}{% endif %}
 {% elif not m.table.rows %}
 {{ empty(m.nothing or "No answers with these filters.") }}
 {% else %}
-{% set heads = [m.table.by | capitalize] + m.table.heads.values() | list %}
-{% call table(heads) %}
+{% set heads = [m.table.by | capitalize] %}
+{% for head, label in m.table.heads.items() %}{% set _ = heads.append(label) %}{% endfor %}
+{% call table(heads, ours=m.table.ours) %}
   {% for name, cells in m.table.rows.items() %}
-  <tr><td class="text">{{ name }}</td>
-    {% for head, label in m.table.heads.items() %}{% set r = cells.get(head) %}
-    <td data-label="{{ label }}">{% if r %}{{ number(r.get("rate", r.get("mean")), m.share) }} <small>{{ counts(r) }}</small>{{ change(r) }}{% else %}none{% endif %}</td>
-    {% endfor %}</tr>
+  {% call row(name in m.table.total) %}<td class="text">{% if name in m.table.ours %}{{ own(name) }}{% else %}{{ name }}{% endif %}</td>
+    {% for head, label in m.table.heads.items() %}{% set c = cells.get(head) %}{% set r = c.row if c else none %}
+    <td data-label="{{ label }}"{{ mine(head in m.table.ours) }}>{% if r %}{{ number(r.get("rate", r.get("mean")), m.share) }} <small>{{ counts(r, links=c.links) }}</small>{{ change(r) }}{% else %}none{% endif %}</td>
+    {% endfor %}{% endcall %}
   {% endfor %}
   {% endcall %}
 {% endif %}

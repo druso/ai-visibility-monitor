@@ -3,6 +3,6 @@
 {% set group = "Facts and words" %}
 {% set purpose = "What the analyses found on an answer or a page." %}
 {% set example1 %}
-{{ analyses([{"analysis": "orchard_hall", "version": "v2", "model": "assistant-large", "needed": true, "out_of_step": false, "output": {"prominence": "key"}, "means": {}}, {"analysis": "visits", "version": "v1", "model": "assistant-large", "needed": false, "out_of_step": false, "output": {"verdict": "good"}, "means": {}}]) }}
+{{ analyses([{"analysis": "orchard_hall", "version": "v2", "model": "assistant-large", "needed": true, "out_of_step": false, "output": {"prominence": "key"}, "means": {}, "main": [["prominence", [[none, "key", none, none]]], ["risks", [[none, "crowded", none, "busy by noon"]]]]}, {"analysis": "visits", "version": "v1", "model": "assistant-large", "needed": false, "out_of_step": false, "output": {"verdict": "good"}, "means": {}, "main": []}]) }}
 {% endset %}
 {% set examples = [("Two", example1)] %}

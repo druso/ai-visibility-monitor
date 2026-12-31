@@ -287,11 +287,11 @@ def two(tmp_path_factory):
 def test_every_change_is_written_out(two):
     out = ask.figures(two, F, ["visits.verdict", "share_of_voice"])
     said = out["rows"].set_index(out["rows"]["value"].fillna("voice"))["change"].to_dict()
-    assert said == {"good": "up", "bad": "down", "mixed": "no earlier figure", "voice": "not tested"}
+    assert said == {"good": "up", "bad": "down", "mixed": "no earlier figure", "voice": "no test of change for this measure"}
     assert out["tests"] == 2 and out["significant"]["value"].tolist() == ["good", "bad"]
     assert rows(two, "visibility")["change"].tolist() == ["not significant"]       # 100% in both
     split = rows(two, "visits.verdict=good", ["engine"]).set_index("engine")
-    assert split.loc["gemini", ["n", "small", "change"]].tolist() == [10, True, "not tested"]
+    assert split.loc["gemini", ["n", "small", "change"]].tolist() == [10, True, "too few answers to test a change"]
     assert split.loc["chatgpt", "change"] == "up"
 
 

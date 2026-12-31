@@ -1,14 +1,26 @@
-{# What the analyses found on an answer or a page, a fold each, the first open. #}
-{% from "components/value/value.html" import value %}
+{# What the analyses found on an answer or a page, each with its main fields as facts and their quotes, and all it
+   returned in a fold, which is open where there are none. #}
+{% from "components/value/value.html" import value, words %}
+{% from "components/facts/facts.html" import lines %}
 {% from "components/notice/notice.html" import note %}
 
 {% macro analyses(results) %}
 {% if results %}
 <h2>What the analyses found</h2>
 {% for r in results %}
-<details{% if loop.first %} open{% endif %}>
-  <summary>{{ r.analysis }} <small>version {{ r.version }}, {{ r.model }}</small></summary>
-  {% if not r.needed %}{% call note() %}No longer needed: it is in no figure.{% endcall %}{% elif r.out_of_step %}{% call note() %}Made from what the record no longer says.{% endcall %}{% endif %}
+{% if results | length > 1 %}<h3>{{ words(r.analysis) }}</h3>{% endif %}
+{% if not r.needed %}{% call note() %}No longer needed: it is in no figure.{% endcall %}{% elif r.out_of_step %}{% call note() %}Made from what the record no longer says.{% endcall %}{% endif %}
+{% if r.main %}
+{% call lines() %}
+  {% for field, rows in r.main %}
+  <dt>{{ words(field) }}</dt><dd>{% for item, said, about, quote in rows %}<div>{% if item %}{{ item }}: {% endif %}{{ said }}
+    {%- if about %} <small>about {{ about }}</small>{% endif %}{% if quote %} <q>{{ quote }}</q>{% endif %}</div>{% endfor %}</dd>
+  {% endfor %}
+{% endcall %}
+{% endif %}
+<details{% if not r.main and loop.first %} open{% endif %}>
+  <summary>Everything it returned</summary>
+  <p class="hint">{{ r.analysis }}, version {{ r.version }}, {{ r.model }}</p>
   {{ value(r.output, r.means) }}
 </details>
 {% endfor %}

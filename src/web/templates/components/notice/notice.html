@@ -1,6 +1,14 @@
 {# Something to read before the rest. #}
 {% macro note() %}<p class="note">{{ caller() }}</p>{% endmacro %}
 
+{# Such a line with the names it is about folded under it. #}
+{% macro listed_note(line, names) %}
+<details class="note">
+  <summary>{{ line }}</summary>
+  <ul>{% for name in names %}<li>{{ name }}</li>{% endfor %}</ul>
+</details>
+{% endmacro %}
+
 {# What a form was refused for, and what it did. #}
 {% macro refused(text) %}<p class="refused" role="alert">{{ text }}</p>{% endmacro %}
 

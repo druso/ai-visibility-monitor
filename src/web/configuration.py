@@ -3,7 +3,7 @@ who changed what (get_history), and for those who may configure, the output of t
 changed here: that is done in the settings app."""
 import pandas as pd
 
-from figures import inputs, jsonify
+from figures import basis, definitions, inputs, jsonify
 from figures.fields import CannotAnswer
 from operations import health, sections, setup, status
 from storage import schedule
@@ -69,10 +69,34 @@ def read_health(con, asked):
     found = health.view(con, view, asked.get("collection"), asked.get("compare_to"), asked.get("since"))
     f, about, notes = found.pop("f", None), found.pop("rows_are", None), found.pop("notes", [])
     tables = {k: found.pop(k) for k in [k for k, v in found.items() if isinstance(v, pd.DataFrame)]}
-    rows = tables.pop("rows", None)
-    return {**common, "f": f, "found": jsonify.value(found), "about": about, "notes": notes,
-            "tables": {k: reading.part(t, 0, len(t)) for k, t in tables.items()},
-            "list": None if rows is None else reading.part(rows, asked.get("from_row", 0), ROWS)}
+    rows, latest = tables.pop("rows", None), tables.pop("latest_collection", None)
+    return {**common, "f": f, "found": _readable(None, jsonify.value(found)), "about": about, "notes": notes,
+            "latest": None if latest is None or latest.empty else jsonify.records(latest)[0],
+            "tables": {k: _part(t, 0, len(t)) for k, t in tables.items()},
+            "list": None if rows is None else _part(rows, asked.get("from_row", 0), ROWS)}
+
+
+def _part(table, start, size):
+    part = reading.part(table, start, size)
+    return {**part, "rows": [_readable(None, r) for r in part["rows"]]}
+
+
+def _readable(key, v):
+    """A value of a health table as people read it: an engine by its name, whose a site is in words, a number rounded (a
+    cost to the cent, or finer under one; a share is left for the cell to write as %)."""
+    if isinstance(v, dict):
+        return {k: _readable(k, x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_readable(key, x) for x in v]
+    if key == "engine":
+        return basis.ENGINE_NAMES.get(v, v)
+    if key == "owner":
+        return definitions.OWNERS.get(v, v)
+    if not isinstance(v, float) or str(key).startswith("share") or key in ("rate", "citing_a_source"):
+        return v
+    if str(key).endswith(" USD"):
+        return round(v, 2 if abs(v) >= 0.01 else 4)
+    return int(v) if v.is_integer() else round(v, 1)
 
 
 # ---- History ---------------------------------------------------------------------------------------------------------
@@ -91,7 +115,14 @@ def read_history(con, asked):
         if row is None:
             return None
         before, after = setup.before_and_after(con, [number])[number]
-        return {"asked": asked, "one": row, "before": before, "after": after, "fields": _side_by_side(before, after)}
+        fields = [x for x in _side_by_side(before, after) if not (setup.empty(x[1]) and setup.empty(x[2]))]
+        out = {"asked": asked, "one": row, "before": before, "after": after, "fields": fields, "changed": [], "whole": []}
+        if before is None or after is None:
+            return out
+        differing = [x for x in fields if setup.differs(x[1], x[2])]
+        # A list of titled things, such as a dashboard's modules, is said in words alone.
+        return {**out, "changed": setup.what_changed(before, after), "whole": fields,
+                "fields": [] if any(setup.titled(was, now) for _, was, now in differing) else differing}
     inputs.is_since(asked.get("since"))
     found = reading.part(setup.history(con, asked.get("section"), asked.get("item"), asked.get("editor"), asked.get("since")),
                          asked.get("from_row", 0), ROWS)

@@ -1,4 +1,9 @@
 .wide { overflow-x: auto; }
+.own { color: var(--ink); font-weight: 750; }
+.own::before { content: ""; display: inline-block; width: .6rem; height: .6rem; margin-right: .35rem; background: var(--s1);
+  border-radius: 2px; }
+tr.total > td { border-bottom: 2px solid var(--line-strong); }
+.flag-said { display: none; }
 @media (max-width: 40rem) {
   .stack, .stack tbody { display: block; }
   .stack thead { display: none; }
@@ -6,5 +11,16 @@
   .stack tr:first-child { border-top: 0; }
   .stack td { display: inline-block; padding: .15rem 1rem .15rem 0; border: 0; }
   .stack td.text { display: block; font-weight: 600; }
+  .stack td.text small { font-weight: 400; }
+  .stack tr.lined { display: flex; flex-wrap: wrap; }
+  .stack tr.lined td { padding-right: .5rem; font-size: .8rem; }
+  .stack tr.lined td.text { order: 1; flex-basis: 100%; font-size: inherit; }
+  .stack td .flag-word { display: none; }
+  .stack td .flag-said { display: inline; }
+  .stack td:empty { display: none; }
   .stack td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-size: .85rem; }
+  .stack td.own-column { padding-left: .5rem; box-shadow: inset 3px 0 var(--s1); }
+  .stack td.own-column::before { color: var(--ink); font-weight: 750; }
+  .stack tr.total { border-bottom: 2px solid var(--line-strong); }
+  .stack tr.total > td { border-bottom: 0; }
 }

@@ -27,6 +27,8 @@ from storage import config_tables, health
 US = "Our brands"                      # the row standing for all our brands as one
 OUR_OTHER_BRANDS = "our_other_brands"  # under one brand, the owner of our other brands' sites (site_owner())
 GROUPABLE = ("engine", "group_code", "prompt_id", "number", "week")
+ENGINE_NAMES = {"chatgpt": "ChatGPT", "gemini": "Gemini", "google_ai_overview": "Google AI Overview",
+                "google_ai_mode": "Google AI Mode"}
 
 
 @dataclass(frozen=True)

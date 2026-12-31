@@ -1,4 +1,7 @@
 .pager { display: flex; gap: .75rem; }
-.pager a { padding: .35rem .8rem; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px;
+.pager a { padding: .35rem .8rem; background: var(--surface); border: 1px solid var(--line-control); border-radius: 8px;
   text-decoration: none; }
 .pager a:hover { border-color: var(--muted); }
+@media (max-width: 40rem) {
+  .pager a { display: inline-flex; align-items: center; min-height: 44px; }
+}

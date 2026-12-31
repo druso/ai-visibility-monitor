@@ -2,3 +2,5 @@
   background: var(--sunken); }
 .refused { background: var(--danger-soft); border-color: var(--danger); }
 .done { background: var(--good-soft); border-color: var(--good); }
+details.note { border-width: 0 0 0 3px; }
+details.note summary { color: var(--ink); font-weight: 400; }

@@ -10,11 +10,12 @@
 </head>
 <body{% if session and not session.must_choose %} class="with-nav"{% endif %}>
 {% set here = here | default("") %}
+<a class="skip" href="#main">Skip to content</a>
 {{ navigation.bar(session) }}
 {% if session and not session.must_choose %}
 {{ navigation.menu(here, pinned, may(permissions.READ), may(permissions.PEOPLE)) }}
 {% endif %}
-<main class="{% block width %}{% endblock %}">
+<main id="main" class="{% block width %}{% endblock %}">
 {% if state is defined %}
 <p class="state">
   {%- if state.latest %}Latest collection: {{ state.latest }}.{% else %}No collection has ended yet.{% endif %}

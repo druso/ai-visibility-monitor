@@ -94,9 +94,9 @@ def test_each_pages_parts_stand_in_the_order_of_its_kind(tmp_path, monkeypatch, 
     monkeypatch.setattr(app.Visit, "render", lambda visit, template, *a, **k: used.append(template) or
                         render(visit, template, *a, **k))
     with design_samples.instance(tmp_path, empty) as (get, paths):
-        for name, path in paths.items():
+        for name in paths:
             used.clear()
-            page = get(path, signed=name != "login").text
+            page = get(name).text
             template, = used
             kind = page_kinds.TEMPLATES[template]
             _, _, width, order = page_kinds.KINDS[kind]

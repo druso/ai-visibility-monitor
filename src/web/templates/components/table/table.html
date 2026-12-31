@@ -5,10 +5,27 @@
 
 {% macro scroll() %}<div class="wide">{{ caller() }}</div>{% endmacro %}
 
-{% macro table(heads, stack=True, wide=False) %}
+{# A name that is a brand of ours, marked. #}
+{% macro own(name) %}<strong class="own">{{ name }}</strong>{% endmacro %}
+
+{# For the cell of a column that is of a brand of ours: its label is marked where the cells are stacked. #}
+{% macro mine(ours) %}{% if ours %} class="own-column"{% endif %}{% endmacro %}
+
+{# A row the caller writes; total: our brands as one, set apart from those under it; lined: on a phone its short cells
+   stand on one line above its title. #}
+{% macro row(total=False, lined=False) %}<tr{% if total %} class="total"{% elif lined %} class="lined"{% endif %}>{{ caller() }}</tr>{% endmacro %}
+
+{# A cell of such a line: no label, so its words say what it is. #}
+{% macro bare(text) %}<td>{{ text }}</td>{% endmacro %}
+
+{# A yes or no under its head; on a phone the words that say which. #}
+{% macro flag(yes, so, not_so) %}<td><span class="flag-word">{{ "yes" if yes else "no" }}</span><span class="flag-said">{{ so if yes else not_so }}</span></td>{% endmacro %}
+
+{# ours: the heads that are brands of ours, marked. #}
+{% macro table(heads, stack=True, wide=False, ours=()) %}
 {% if wide %}<div class="wide">{% endif %}
 <table{% if stack %} class="stack"{% endif %}>
-  <thead><tr>{% for head in heads %}<th>{{ head }}</th>{% endfor %}</tr></thead>
+  <thead><tr>{% for head in heads %}<th>{% if head in ours %}{{ own(head) }}{% else %}{{ head }}{% endif %}</th>{% endfor %}</tr></thead>
   <tbody>
   {{ caller() }}
   </tbody>
@@ -16,14 +33,15 @@
 {% if wide %}</div>{% endif %}
 {% endmacro %}
 
-{# Rows of any shape, without the columns that are empty in all of them. links: {column: the address its value ends}. #}
+{# Rows of any shape, without the columns that are empty in all of them. links: {column: the address its value ends}. A
+   value with a text and an href is a link of its own. #}
 {% macro any_rows(rows, links={}) %}
 {% set columns = [] %}
 {% for r in rows %}{% for k, v in r.items() if k not in columns and v is not none and v != "" and v != [] %}{% set _ = columns.append(k) %}{% endfor %}{% endfor %}
 {% set heads = [] %}{% for k in columns %}{% set _ = heads.append(words(k)) %}{% endfor %}
 {% call table(heads, wide=True) %}
   {% for r in rows %}
-  <tr>{% for k in columns %}<td data-label="{{ words(k) }}"{% if k in links and r.get(k) is string %} class="text"{% elif r.get(k) is string and r[k] | length > 60 %} class="long"{% endif %}>{% if r.get(k) is none or r.get(k) == "" or r.get(k) == [] %}{% elif k in links %}<a href="{{ links[k] ~ (r[k] | string | urlencode) }}">{{ r[k] }}</a>{% else %}{{ cell(k, r[k]) }}{% endif %}</td>{% endfor %}</tr>
+  <tr>{% for k in columns %}<td data-label="{{ words(k) }}"{% if r.get(k).href is defined or (k in links and r.get(k) is string) %} class="text"{% elif r.get(k) is string and r[k] | length > 60 %} class="long"{% endif %}>{% if r.get(k) is none or r.get(k) == "" or r.get(k) == [] %}{% elif r[k].href is defined %}<a href="{{ r[k].href }}">{{ r[k].text }}</a>{% elif k in links %}<a href="{{ links[k] ~ (r[k] | string | urlencode) }}">{{ r[k] }}</a>{% else %}{{ cell(k, r[k]) }}{% endif %}</td>{% endfor %}</tr>
   {% endfor %}
 {% endcall %}
 {% endmacro %}

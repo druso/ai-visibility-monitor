@@ -3,6 +3,7 @@ rule fires on its case and not on its near miss; the score's inputs; stable ids;
 defined. Run with: .venv/bin/pytest"""
 import json
 import re
+from urllib.parse import parse_qs, urlsplit
 
 import builders
 import pytest
@@ -12,6 +13,7 @@ from conftest import DATABASES, database
 from figures import ask, basis, definitions
 from figures import actions as qa
 from llm import flatten
+from questions import content, findings
 from storage import config_tables
 
 
@@ -66,11 +68,36 @@ def test_scores_and_details(con, world):
     assert f"names us only weakly ({field} = {weak})." in by["lift_on_page"]["detail"]
     assert by["counter_risk"]["detail"].endswith(f"raises {world.risks_said}")
     own = by["own_the_source"]
-    assert own["type"] == "refresh" and own["answers"] == 2 and "gemini" in own["detail"]
+    assert own["type"] == "refresh" and own["answers"] == 2 and "Gemini" in own["detail"]
     strong = by["strengthen_page"]
     assert strong["gap"] == 0.6 and "question headings" not in strong["detail"]
     assert f"values not conveyed: {world.missing};" in strong["detail"]
     assert list(df["score"]) == sorted(df["score"], reverse=True)
+
+
+def test_an_action_about_a_question_says_it_in_words_and_the_engine_by_its_name(con):
+    df, _ = fired(con)
+    for rule, engine in (("own_the_source", "ChatGPT"), ("seo_gap", "Google AI Overview")):
+        [a] = df[df["rule"] == rule].to_dict("records")
+        assert engine in a["title"] and f"“{a['facts']}”" in a["title"] and "#" not in a["title"]
+
+
+def test_an_actions_link_lists_exactly_its_answers(con):
+    """Where the list's filters can say which: otherwise the action has none."""
+    df, _ = fired(con)
+    listed = findings.get_actions(con, limit=50, end="2026-11-08")["rows"].rows
+    by_title = {r["title"]: r for r in df.to_dict("records")}
+    for row in listed:
+        action = by_title[row["title"]]
+        if "link" not in row:
+            assert row["rule"] == "displace_competitor", row
+            continue
+        asked = parse_qs(urlsplit(row["link"].path).query)
+        numbers = {k: [int(x) for x in v] for k, v in asked.items() if k in ("prompts", "page")}
+        found = content.find_answers(con, branded=asked["branded"][0], end=asked["end"][0], limit=50,
+                                     engines=asked.get("engines"), site=asked.get("site"), **numbers)
+        assert {r["answer"] for r in found["rows"].rows} == set(action["answer_ids"]), row
+    assert sum("link" in r for r in listed) >= 6
 
 
 def test_ids_are_stable_across_windows(con):

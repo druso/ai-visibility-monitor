@@ -40,6 +40,14 @@ def read(con, asked):
             "columns": shown, "rows": jsonify.records(df)[0], "total": total, "start": start, "size": ROWS, "notes": notes}
 
 
+def _by_prompt(sources):
+    """The uses of a page as [(prompt's number, prompt, uses)], the prompt with most first, its uses newest first."""
+    found = {}
+    for s in reversed(sources):
+        found.setdefault((s["prompt_number"], s["prompt"]), []).append(s)
+    return [(number, prompt, uses) for (number, prompt), uses in sorted(found.items(), key=lambda x: (-len(x[1]), x[0][0]))]
+
+
 async def show_one(visit):
     asked = address.read(visit.request, "perspective", "version", "from_char")
     return await reading.show(visit, "page.html", read_one, asked, address.number(visit.request.path_params["page"]))
@@ -60,5 +68,6 @@ def read_one(con, asked, number):
     whole = v["text_md"] or ""
     if start and start >= len(whole):
         raise CannotAnswer(f"from_char {start} is past the end: the text has {len(whole)} characters")
-    return {**out, "version": v, "facts": found["facts"], "text": whole[start:start + PART], "start": start,
-            "part": PART, "length": len(whole), "results": explained(con, found["results"])}
+    return {**out, "by_prompt": _by_prompt(found["context"]["sources"]), "version": v, "facts": found["facts"],
+            "text": whole[start:start + PART], "start": start, "part": PART, "length": len(whole),
+            "results": explained(con, found["results"])}

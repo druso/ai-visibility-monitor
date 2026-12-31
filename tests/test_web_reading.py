@@ -15,12 +15,13 @@ from tool_calls import TOOLS
 import config
 import mcp_server
 from accounts import passwords, roles
-from figures import inputs
+from common import words as words_
+from figures import basis, inputs
 from mcpserver import descriptions
 from questions import reply
 from operations import sections
-from storage import config_tables as ct, db, readers
-from web import address, browser, configuration, reading, text
+from storage import config_tables as ct, dashboards, db, readers
+from web import address, answers, browser, configuration, reading, text
 
 HOST = "geo.orchardhall.example"
 ORIGIN = f"https://{HOST}"
@@ -140,6 +141,20 @@ def _answer(con, ids, page):
     assert out["products"]["rows"][0]["name"] in said and "Tea Shed" in said
     for a in out["analyses"]:
         assert a["analysis"] in said and all(str(v) in said for v in a["output"].values() if isinstance(v, str))
+    heads = re.findall(r"<h2>(.*?)</h2>", page)   # what was found comes before where it came from
+    assert heads.index("What the analyses found") < next(i for i, h in enumerate(heads) if h.startswith("Cited"))
+
+
+def test_the_main_fields_of_an_analysis_are_those_its_report_names():
+    report = {"headline": {"field": "mention", "value": "main"}, "risks": {"field": "points", "enum": "point"},
+              "stances": {"field": "traits"}}
+    output = {"mention": "main", "points": [{"point": "price", "about": "us", "quote": "dear"}], "extra": 1,
+              "traits": {"long_life": {"rating": "weak", "quote": "wears out"}}}
+    assert answers.main_fields(report, output) == [
+        ("mention", [(None, "main", None, None)]), ("points", [(None, "price", "us", "dear")]),
+        ("traits", [("long life", "weak", None, "wears out")])]
+    assert answers.main_fields(report, {"points": []}) == [("points", [(None, "none", None, None)])]
+    assert answers.main_fields({}, output) == []
 
 
 def _pages(con, ids, page):
@@ -155,6 +170,21 @@ def _page(con, ids, page):
     assert out["url"] in page and f"{out['words']} words" in said and out["site_type"] in said
     assert f'<pre class="read">{out["text"]}</pre>' in page and f"1 to 5000 of {out['length']}" in said
     assert all(f'/answers/{r["answer"]}"' in page for r in out["cited_by"]["rows"]) and out["cited_by"]["rows"]
+
+
+def test_a_cited_pages_uses_are_grouped_by_prompt_none_left_out(get, con, ids):
+    cited_by = tool(con, "get_page", page=ids["wall"])["cited_by"]["rows"]
+    page = get(f"/pages/{ids['wall']}").text
+    folds = re.findall(r"<summary>\d+: .*? <small>(\d+)</small></summary>(.*?)</details>", page, re.S)
+    counts = [int(n) for n, _ in folds]
+    assert counts == sorted(counts, reverse=True) and sum(counts) == len(cited_by)
+    assert all(len(re.findall(r'href="/answers/\d+', body)) == int(n) for n, body in folds)
+
+
+def test_health_tables_name_engines_and_whose_a_site_is_in_words(get):
+    for view in configuration.VIEWS:
+        cells = re.findall(r"<td[^>]*>([^<]*)</td>", get(f"/configuration/health?view={view}").text)
+        assert not {"chatgpt", "gemini", "google_ai_mode", "google_ai_overview", "third_party"} & set(cells), view
 
 
 def _same_rows(page, rows):
@@ -180,6 +210,11 @@ def _section(con, ids, page):
 def _health(con, ids, page):
     out = tool(con, "get_health")
     _same_rows(page, out["rows"])
+    said = words(page)
+    latest = out["latest_collection"]["rows"]
+    assert latest and said.index("Latest collection, of") < said.index("The service")
+    assert all(f"{r['answers']} of {r['asked']} answers received" in said and f"sources {r['sources']}" in said
+               for r in latest)
     assert out["rows"] and all(line in words(page) for line in out["not_ok"]) and db.location() not in page
 
 
@@ -196,12 +231,14 @@ def _dashboards(con, ids, page):
 
 def _dashboard(con, ids, page):
     """Every figure of every module is on the page, as many times as its tool gives it."""
-    out, said = tool(con, "get_dashboard", dashboard="overview", figures=True, end=END), words(page)
+    out = tool(con, "get_dashboard", dashboard="overview", figures=True, end=END)
+    said = words(re.sub(r"</?a\b[^>]*>", "", page))   # each count is a link of its own
     for i, module in enumerate(out["modules"], 1):
         rows = out[f"module_{i}"]["rows"]
         assert module["title"] in said and rows
         if module["shows"] != "trend":
-            assert all(f"{r['k']}/{r['n']}" in said and f"{r['rate'] * 100:.0f}%" in said for r in rows if r["n"])
+            of = " of " if module["shows"] == "figure" else "/"
+            assert all(f"{r['k']}{of}{r['n']}" in said and f"{r['rate'] * 100:.0f}%" in said for r in rows if r["n"])
         else:
             assert page.count('class="dot"') == sum(r["n"] > 0 for r in rows)
 
@@ -319,6 +356,11 @@ def test_a_cell_opens_the_answers_it_counts(get):
         assert len(re.findall(r'href="/answers/\d+"', listed)) == int(n), link
 
 
+def test_a_value_an_answers_card_lacks_is_left_out(get, con, ids):
+    answer = get(f"/answers/{ids['a1']}").text
+    assert "Rose tea" in words(answer) and not re.search(r"\b(nan|NaN)\b", words(answer))
+
+
 def test_a_page_never_read_says_why(get, ids):
     said = words(get(f"/pages/{ids['gone']}").text)
     assert "We have no text of this page: blocked, HTTP 403" in said
@@ -403,7 +445,7 @@ def test_up_and_down_only_where_the_test_finds_a_change(tmp_path, monkeypatch):
         c.commit()
         page = pages(c, monkeypatch)("/prompts?end=2026-11-05").text
     first, second = (words("<main" + row) for row in page.split("<tbody>")[1].split("</tr>")[:2])
-    assert "0/32 (32/32) down" in first and "0/8 (8/8)" in second and "down" not in second
+    assert "0/32 before 32/32 down" in first and "0/8 before 8/8" in second and "down" not in second
     assert "1 of the 2 prompts could be tested here" in words(page)
 
 
@@ -481,6 +523,49 @@ def test_an_ended_collection_without_answers_opens(tmp_path, monkeypatch):
             assert get(path).status_code == 200, path
 
 
+def test_the_way_to_the_content_comes_first_in_the_tab_order(get):
+    for path in ("/", "/answers", f"/dashboards/overview?end={END}"):
+        page = get(path).text
+        first = re.search(r"<(a|button|input|select|textarea|summary)\b[^>]*>", page.split("<body", 1)[1])
+        assert first[0] == '<a class="skip" href="#main">' and '<main id="main"' in page, path
+
+
+def test_why_a_module_cant_be_shown_is_for_those_who_configure(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_URL", None)   # the shared Postgres fixture may be open
+    with accounts_database("sqlite", tmp_path) as c:
+        db.seed(c)
+        builders.answer(c, builders.collection(c, "2026-11-05"), 1, "gemini", "Orchard Hall is open.")
+        module = {"shows": "figure", "title": "Broken", "measures": ["nope.x"]}
+        dashboards.put(c, "broken", {"title": "Broken", "description": "", "weeks": 4, "pinned": False, "position": 9,
+                                     "modules": [module]})
+        c.commit()
+        reader, editor = pages(c, monkeypatch), pages(c, monkeypatch, roles.EDITOR, "linnet")
+        c.commit()
+        for get, told in ((reader, False), (editor, True)):
+            said = words(get("/dashboards/broken").text)
+            assert "This module can't be shown." in said and ("unknown analysis" in said) == told
+
+
+def test_names_stand_in_words_in_sentences_and_headings():
+    assert text.in_sentence(basis.US) == "our brands" and text.in_sentence("Orchard Hall") == "Orchard Hall"
+    assert text.field_labels(["visits.verdict", "visits.risks.quote"]) == {"visits.verdict": "verdict",
+                                                                         "visits.risks.quote": "risks quote"}
+    assert text.field_labels(["visits.verdict", "other.verdict"]) == {"visits.verdict": "visits: verdict",
+                                                                     "other.verdict": "other: verdict"}
+
+
+def test_an_excerpt_is_plain_text_with_the_found_words_marked():
+    found = "## " + words_.FOUND[0] + "Roses" + words_.FOUND[1] + "\n\n- **open** [all year](https://a.example/b_c)"
+    assert words_.excerpt(found) == "**Roses** open all year"
+
+
+def test_ask_your_assistant_leads_to_how_to_connect_one(con, monkeypatch):
+    get = pages(con, monkeypatch, roles.EDITOR, "linnet")
+    for path in (f"/dashboards/overview?end={END}", "/about", "/configuration/dashboards"):
+        assert 'href="/account#assistant"' in get(path).text, path
+    assert 'id="assistant"' in get("/account").text
+
+
 def test_the_pages_and_the_tools_share_the_connections(world, monkeypatch):
     con, _, get = world
     taken = [readers.connection() for _ in range(readers.MAX_OPEN)]
@@ -540,6 +625,24 @@ def test_who_may_configure_is_told_where(world, monkeypatch):
     history = "/configuration/history?section=dashboards&amp;item=overview"
     assert history in see("/dashboards/overview").text and history not in get("/dashboards/overview").text
     assert see(html.unescape(history)).status_code == 200
+
+
+def test_a_changed_dashboard_says_only_what_differs(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_URL", None)   # the shared Postgres fixture may be open
+    with accounts_database("sqlite", tmp_path) as c:
+        db.seed(c)
+        before = {"title": "Board", "description": None, "modules": [{"title": "Kept", "shows": "figure"},
+                                                                    {"title": "Gone", "shows": "text"}]}
+        after = {"title": "Board", "description": "", "modules": [{"title": "Kept", "shows": "trend"}]}
+        ct.log(c, "ann", "dashboards", "board", before, after)
+        c.commit()
+        get = pages(c, monkeypatch)
+        [change] = tool(c, "get_history", section="dashboards")["rows"]
+        page = get(f"/configuration/history?change={change['change']}").text
+        said, whole = words(page).split("The whole stored value")
+        assert all(" ".join(line.split()) in said for line in change["changed"])
+        assert "removed “Gone”" in said and "Board" not in said.split("What changed")[1]
+        assert "not given" not in words(page) and "Board" in whole and "Gone" in whole
 
 
 def test_one_change_is_given_before_and_after(con, get):

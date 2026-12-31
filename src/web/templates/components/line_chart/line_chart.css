@@ -1,5 +1,16 @@
-.chart { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) 12rem; gap: 0 .9rem; min-width: 34rem; }
+.chart-box { container-type: inline-size; }
+.chart { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) 12rem; gap: 0 .9rem; }
+.chart.one { grid-template-columns: 2.75rem minmax(0, 1fr); padding-right: 1.25rem; }
 .chart svg { display: block; width: 100%; overflow: visible; }
+.keys { display: none; flex-wrap: wrap; gap: .2rem 1rem; margin: .5rem 0; padding: 0; list-style: none; color: var(--ink-2);
+  font-size: .9rem; }
+.keys .swatch { display: inline-block; width: .75rem; height: .75rem; margin-right: .35rem; background: var(--mark);
+  border-radius: 2px; }
+@container (max-width: 36rem) {
+  .chart { grid-template-columns: 2.75rem minmax(0, 1fr); padding-right: 1.25rem; }
+  .chart .names { display: none; }
+  .keys { display: flex; }
+}
 .key { fill: var(--mark); }
 .grid { stroke: var(--line); }
 .mark { stroke: var(--muted); stroke-dasharray: 3 3; }

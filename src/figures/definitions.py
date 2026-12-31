@@ -9,7 +9,7 @@ that every metric and rule has an entry, so a new figure can't ship without its 
 from dataclasses import dataclass
 
 import config
-from figures import actions, stats
+from figures import actions, basis, stats
 
 
 @dataclass(frozen=True)
@@ -23,13 +23,11 @@ class Definition:
 
 
 NON_BRANDED = "non-branded"
-ENGINE_NAMES = {"chatgpt": "ChatGPT", "gemini": "Gemini", "google_ai_overview": "Google AI Overview",
-                "google_ai_mode": "Google AI Mode"}
 # Whose a site is (figures/sources.py), in words.
 OWNERS = {"ours": "ours", "competitor": "a competitor's", "our_other_brands": "another brand of ours",
           "third_party": "a third party's"}
 # What the settings say of the collection, for the texts below and the MCP server's (mcpserver/descriptions.py).
-ENGINES = ", ".join(ENGINE_NAMES.get(e, e) for e in config.ENGINES)
+ENGINES = ", ".join(basis.ENGINE_NAMES.get(e, e) for e in config.ENGINES)
 SAMPLES = "one sample" if config.SAMPLES_PER_PROMPT == 1 else f"{config.SAMPLES_PER_PROMPT} samples"
 
 METRICS = {
@@ -334,7 +332,7 @@ def setup_text(changes, analysis=None):
     parts = [f"{_prompts(numbers)} {verb} in {k} of {total} collections" for k, numbers in groups.items()]
     if more := sum(len(numbers) for numbers in list(groups.values())[MAX_PROMPT_GROUPS:]):
         parts = [*parts[:MAX_PROMPT_GROUPS], f"and {more} more prompt{'' if more == 1 else 's'}"]
-    parts += [f"{ENGINE_NAMES.get(e['engine'], e['engine'])} answered in {e['collections']} of {total} collections"
+    parts += [f"{basis.ENGINE_NAMES.get(e['engine'], e['engine'])} answered in {e['collections']} of {total} collections"
               for e in changes["engines"]]
     return (f"**Our own set-up changed between these two windows:** {'; '.join(parts)}. "
             "Part of a change can come from that.")

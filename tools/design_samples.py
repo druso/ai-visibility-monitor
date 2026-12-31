@@ -26,6 +26,9 @@ HOST = "geo.orchardhall.example"
 ENGINES = ("chatgpt", "gemini", "google_ai_overview", "google_ai_mode")
 WEEKS = [(date(2026, 9, 7) + timedelta(weeks=i)).isoformat() for i in range(9)]   # Mondays
 END = "2026-11-08"
+AS = {"dashboard-reader": "bea", "dashboard-editor": "cleo", "configuration-reader": "bea",
+      "configuration-editor": "cleo"}   # a page seen by another than the admin, ada
+FORMS = {"account-refused": {"current": "wrong", "new": "a new password of mine", "again": "another one altogether"}}
 US, RIVAL = "Orchard Hall", "Rosewood Gardens"
 # brand: the chance in 100 that an answer of week w names it, and what the answer says of it
 BRANDS = {US: (lambda w: 30 + 5 * w, "is the one most visitors name first, with long walled borders and a glasshouse"),
@@ -260,12 +263,35 @@ def _connect(c, username):
               (json.dumps({"client_name": "Claude Code"}), at, at))
     c.execute("INSERT INTO oauth_grants (account_id, client_id, resource, created_at, last_used_at) "
               "VALUES (?, 'sample', ?, ?, ?)", (account, f"https://{HOST}/mcp", at, "2026-11-04T16:30:00+00:00"))
+    c.execute("INSERT INTO oauth_tokens (token_hash, kind, grant_id, expires_at) SELECT 'sample', 'refresh', id, "
+              "'2099-01-01T00:00:00+00:00' FROM oauth_grants WHERE client_id = 'sample'")
+
+
+def _session(c, username):
+    from accounts import sessions
+    value = sessions.start(c, c.execute("SELECT id FROM accounts WHERE username = ?", (username,)).fetchone()[0])
+    c.commit()
+    return value
+
+
+def _dashboards(c):
+    """A module that names a value its field no longer has, and one of an analysis that has read nothing."""
+    for version, values in (("earlier", ["good", "bad", "ecstatic"]), ("v", ["good", "bad"])):
+        builders.analysis(c, "visits", version=version, schema={"type": "object", "properties": {
+            "verdict": {"type": "string", "enum": values}}})
+    for key, title, modules in (
+            ("out-of-date", "Out of date", [{"shows": "figure", "title": "Visits found ecstatic",
+                                             "measures": ["visits.verdict=ecstatic"]}]),
+            ("unread", "Not read yet", [{"shows": "figure", "title": "Visits found good",
+                                         "measures": ["visits.verdict=good"]}])):
+        dashboards.put(c, key, {"title": title, "description": "", "weeks": 4, "pinned": False, "position": 9,
+                                "modules": modules})
 
 
 @contextmanager
 def instance(folder, empty=False):
-    """A sample instance in a database of its own under `folder`. Yields (get, paths): get(path, signed=True) is the
-    app's reply to someone signed in as an admin, and paths the address of each page shown, by name."""
+    """A sample instance in a database of its own under `folder`. Yields (get, paths): paths is the address of each page
+    shown, by name, and get(name) the app's reply for it: to an admin, or to who AS says, after sending what FORMS has."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(passwords, "N", 2 ** 4)   # a real one takes a third of a second
         mp.setenv("dashboard_url", "https://settings.orchardhall.example")
@@ -281,9 +307,18 @@ def instance(folder, empty=False):
             c.commit()
             client = TestClient(mcp_server.http_app({}, HOST), base_url=f"https://{HOST}", follow_redirects=False)
 
-            def get(path, signed=True):
-                return client.get(path, headers=cookie if signed else {})
-            yield get, paths if not empty else _empty_paths()
+            def get(name):
+                who = AS.get(name)
+                headers = {} if name == "login" else cookie if who is None else {
+                    "cookie": f"{browser.SESSION}={_session(c, who)}"}
+                if name not in FORMS:
+                    return client.get(shown[name], headers=headers)
+                csrf = c.execute("SELECT csrf FROM sessions s JOIN accounts a ON a.id = s.account_id "
+                                 "WHERE a.username = 'ada'").fetchone()[0]
+                return client.post(shown[name], headers={**headers, "origin": f"https://{HOST}"},
+                                   data={"csrf": csrf, **FORMS[name]})
+            shown = paths if not empty else _empty_paths()
+            yield get, shown
 
 
 def _fill(c):
@@ -300,6 +335,7 @@ def _fill(c):
     _changes(c)
     _logs(c)
     _people(c)
+    _dashboards(c)
     c.execute("INSERT INTO answers_fts (answer_md, answer_id) SELECT answer_md, id FROM answers WHERE answer_md != ''")
     c.commit()
     change = c.execute("SELECT MAX(id) FROM config_changes WHERE table_name = 'domain_labels' AND key = 'guide.example'")
@@ -324,7 +360,12 @@ def _paths():
             "health-collection": "/configuration/health?view=collection",
             "health-costs": "/configuration/health?view=costs", "history": "/configuration/history",
             "logs": "/configuration/logs", "person": "/people/bea", "about": "/about", "account": "/account",
-            "login": "/login", "not-found": "/nowhere", "wrong-filter": "/answers?weeks=99"}
+            "login": "/login", "not-found": "/nowhere", "wrong-filter": "/answers?weeks=99",
+            "health-analyses": "/configuration/health?view=analyses", "account-refused": "/account",
+            "dashboard-reader": f"/dashboards/overview?end={END}", "dashboard-editor": f"/dashboards/overview?end={END}",
+            "configuration-reader": "/configuration", "configuration-editor": "/configuration",
+            "dashboard-out-of-date": f"/dashboards/out-of-date?end={END}",
+            "dashboard-unread": f"/dashboards/unread?end={END}"}
 
 
 def _empty_paths():

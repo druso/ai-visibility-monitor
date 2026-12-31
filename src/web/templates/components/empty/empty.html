@@ -1,4 +1,6 @@
 {# The line where there is nothing to show. #}
 {% macro empty(text) %}<p class="empty">{{ text }}</p>{% endmacro %}
 
-{% macro no_collection() %}{{ empty("There is nothing to show until the first collection has ended.") }}{% endmacro %}
+{% macro no_collection() %}
+{{ empty("There is nothing to show until the first collection has ended. Collections start once the pipeline is started in the settings app; Configuration › Health says whether it runs and how far it is.") }}
+{% endmacro %}

@@ -39,3 +39,16 @@ def parse(text):
     if not any(not t.without for t in out):
         raise BadSearch("name at least one word to find")
     return sorted(out, key=lambda t: t.without)
+
+
+FOUND = ("\u27e6", "\u27e7")   # around a found word, until the text is stripped
+
+
+def excerpt(text):
+    """A piece of a Markdown text around found words (between FOUND), as one line of plain text with those words in
+    **bold**."""
+    said = re.sub(r"!?\[([^\]]*)\]\([^)]*\)?", r"\1", text or "")   # a link or image: its words
+    said = re.sub(r"\]\([^)\s]*\)?|!?\[|https?://\S*\)", " ", said)   # what the cut left of one
+    said = re.sub(r"(?m)^\s*(?:#{1,6}|>|[-*+]|\|)\s+|^\s*\|?[\s:|-]{3,}\|?\s*$", " ", said)
+    said = re.sub(r"\*+|__|`|(?<![\w/])_|_(?![\w/])|\s\|\s|(?<!\S)#{1,6}(?=\s)", " ", said)
+    return " ".join(said.split()).replace(FOUND[0], "**").replace(FOUND[1], "**")

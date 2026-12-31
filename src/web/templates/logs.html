@@ -17,8 +17,8 @@
   {% for r in list.rows %}
   <tr>
     <td class="text"><a href="/configuration/logs/{{ r.id }}">Run {{ r.id }}: {{ r.source }}</a></td>
-    <td data-label="Started">{{ r.started_at | when }}</td>
-    <td data-label="Finished">{{ r.finished_at | when if r.finished_at else "not yet" }}</td>
+    <td data-label="Started">{{ r.started_at | timed }}</td>
+    <td data-label="Finished">{{ r.finished_at | timed if r.finished_at else "not yet" }}</td>
     <td data-label="Status">{{ r.status }}</td>
     <td data-label="Summary">{{ r.summary or "" }}</td>
   </tr>

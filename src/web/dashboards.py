@@ -33,8 +33,15 @@ def read(con, asked, key):
     if not health.any_ended(con):
         return {**common, "f": None}
     f = reading.filters(con, {"weeks": board["weeks"], **asked}, "non-branded")
-    return {**common, "f": f, "us": basis.us(f), "choices": reading.choices(con, f, asked), "prompts_read": PROMPTS,
+    answered = boards.answers(con, board, asked)
+    return {**common, "f": f, "us": basis.us(f), "choices": reading.choices(con, f, asked), "counted": _counted(answered),
             "modules": [{"answer": a, "is": a.module["shows"] if not a.problem else None,
                          **({} if a.problem else draw.drawn(con, a)),
                          **({"html": text.html(a.module["text"])} if "text" in a.module else {})}
-                        for a in boards.answers(con, board, asked)]}
+                        for a in answered]}
+
+
+def _counted(answered):
+    """Which prompts the figures of the page count, for its scope line. A module that reads others says so itself."""
+    read = {a.found["prompts"] for a in answered if a.found and "prompts" in a.found}
+    return " · prompts that don't name us" if PROMPTS[0] in read else " · prompts that name us" if read == {PROMPTS[1]} else ""

@@ -1,2 +1,6 @@
 .facts dl, td dl { display: grid; grid-template-columns: max-content 1fr; gap: .1rem 1rem; margin: 0; }
 td dd { margin: 0; }
+@media (max-width: 40rem) {
+  .facts dl, td dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .facts dd dl, td dd dl { padding-left: .8rem; border-left: 2px solid var(--line); }
+}

@@ -47,7 +47,9 @@ def samples():
             "formatted": text.markdown("## Gardens\n\n**Orchard Hall** is the largest, [open daily](https://orchardhall.com).",
                                        [{"name": "Orchard Hall", "patterns": ["orchard hall"], "is": "us"}]),
             "six_lines": charts.lines(lines, [{"date": "2026-09-21", "text": "The gate was repainted."}]),
-            "six_table": {"head": names, "rows": [(w, [dict(line["points"])[w] for line in lines]) for w in weeks]}}
+            "six_table": {"head": names, "rows": [(w, [dict(line["points"])[w] for line in lines]) for w in weeks]},
+            "one_line": charts.lines(lines[:1]),
+            "one_table": {"head": names[:1], "rows": [(w, [dict(lines[0]["points"])[w]]) for w in weeks]}}
 
 
 def components():
@@ -118,7 +120,7 @@ def _sample_pages(out):
             mp.setattr(app.Visit, "render", lambda visit, template, *a, **k: used.append(template)
                        or render(visit, template, *a, **k))
             for name, path in paths.items():
-                page = get(path, signed=name != "login").text
+                page = get(name).text
                 page = page.replace('<link rel="stylesheet" href="/static/style.css">',
                                     '<link rel="stylesheet" href="../style.css">\n<script src="../design.js"></script>')
                 (out / folder / f"{name}.html").write_text(page, encoding="utf-8")

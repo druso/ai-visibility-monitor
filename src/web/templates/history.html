@@ -34,7 +34,7 @@
 {% call table(["When", "By", "Section", "Item", "What changed"]) %}
   {% for r in list.rows %}
   <tr>
-    <td data-label="When">{{ r.at | when }}</td>
+    <td data-label="When">{{ r.at | timed }}</td>
     <td data-label="By">{{ r.editor }}</td>
     <td data-label="Section">{{ r.section }}</td>
     <td class="text"><a href="{{ asked.link(change=r.id) }}">{{ r.item }}</a></td>

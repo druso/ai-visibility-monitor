@@ -3,7 +3,7 @@
 {% from "components/scope/scope.html" import scope, view as filters_of %}
 {% from "components/notice/notice.html" import note %}
 {% from "components/how_to_read/how_to_read.html" import fold as how_to_read %}
-{% from "components/empty/empty.html" import no_collection %}
+{% from "components/empty/empty.html" import empty, no_collection %}
 {% set here = "dashboard:" ~ board.key if board.pinned else "dashboards" %}
 {% block title %}{{ board.title }}{% endblock %}
 {% block width %}broad{% endblock %}
@@ -12,7 +12,7 @@
 {% if not f %}
 {{ no_collection() }}
 {% else %}
-{% call scope(f, us, asked, ["engines", "groups", "prompts"]) %}
+{% call scope(f, us, asked, ["engines", "groups", "prompts"], counted) %}
   <form method="get" action="{{ asked.path }}">
     {{ filters_of(asked, f, us, choices) }}
     <button>Show</button> <a href="{{ asked.path }}">Clear</a>
@@ -25,7 +25,8 @@
   <h2>{{ module.get("title") or "A module" }}</h2>
   {% if module.get("note") %}<p class="hint">{{ module.note }}</p>{% endif %}
   {% if m.answer.problem %}
-  {% call note() %}{{ m.answer.problem }}{% endcall %}
+  {{ empty("This module can't be shown.") }}
+  {% if may(permissions.CONFIGURE) %}{% call how_to_read("Why") %}<p>{{ m.answer.problem }}</p>{% endcall %}{% endif %}
   {% else %}
   {% if found and found.get("prompts") == "branded" %}<p class="hint">Prompts that name us.</p>{% elif found and found.get("prompts") == "both" %}<p class="hint">Prompts that name us and those that don't.</p>{% endif %}
   {% if m.answer.gone %}{% call note() %}Out of date: {{ m.answer.gone | join("; ") }}. What it shows is from before.{% endcall %}{% endif %}
@@ -41,5 +42,5 @@
 {% endfor %}
 </div>
 {% endif %}
-{% if may(permissions.CONFIGURE) %}<p class="hint how-to-change">To change it, ask your assistant: this dashboard is called <code>{{ board.key }}</code>. <a href="/configuration/history?section=dashboards&amp;item={{ board.key }}">Its history</a></p>{% endif %}
+{% if may(permissions.CONFIGURE) %}<p class="hint how-to-change">To change it, <a href="/account#assistant">ask your assistant</a>: this dashboard is called <code>{{ board.key }}</code>. <a href="/configuration/history?section=dashboards&amp;item={{ board.key }}">Its history</a></p>{% endif %}
 {% endblock %}

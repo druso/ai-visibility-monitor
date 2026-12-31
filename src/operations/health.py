@@ -8,7 +8,7 @@ import config
 from figures import basis, inputs
 from figures.fields import CannotAnswer
 from operations import collection as collection_, quality, status as ops
-from storage import health, redo_requests, retries
+from storage import health, redo_requests, retries, schedule
 
 MOST = 500   # rows read of a list that only grows
 
@@ -29,8 +29,33 @@ def status(con, since=None):
             "waiting_or_at_work": [f"{r['jobs']} {r['task']} {r['status']}" for r in jobs.to_dict("records")
                                    if r["status"] not in ("done", "failed")],
             "asked_to_run_again": [f"{r['about'].replace('`', '')}: {r['state']}" for r in redo_requests.open_requests(con)],
+            "latest_collection": _latest(con),
             "rows": _since(listed, "due_at", since).rename(columns={"id": "collection", "due_at": "of"}),
             "rows_are": "the collections, latest first"}
+
+
+def _latest(con):
+    """Per provider and engine of each provider's latest ended collection: when it was due, the answers received of those
+    asked, the searches that showed no AI Overview, what failed, and whether its sources are in order."""
+    history = health.history(con)
+    last = {r["provider"]: max((x["due_at"], x["collection_id"]) for x in history if x["provider"] == r["provider"])
+            for r in history}
+    return pd.DataFrame([
+        {"engine": r["engine"], "provider": r["provider"], "of": schedule.minute(r["due_at"]),
+         "asked": r["answers"] + r["no_answer"] + r["unreadable"] + r["failed"], "answers": r["answers"],
+         "no_ai_overview": r["no_answer"], "failed": r["failed"], "unreadable": r["unreadable"], "sources": _sources(r)}
+        for r in history if (r["due_at"], r["collection_id"]) == last[r["provider"]]], dtype=object)
+
+
+def _sources(row):
+    """Whether a collection's sources of an engine are in order, in words (storage/health.py)."""
+    if row["state"] in health.FLAGGED:
+        return f"{row['state']}: {health.figures(row)}"
+    if row["state"] == health.NOT_LOOKED_UP:
+        return "not looked up: the settings forbid looking its redirects up"
+    if row["low"]:
+        return f"unusually low: {row['with_sources']} of {row['told']} answers cite a source"
+    return "in order" if row["state"] == "ok" else f"not judged: {row['state']}"
 
 
 def collection(con, id_=None, compare_to=None):

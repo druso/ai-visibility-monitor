@@ -10,7 +10,7 @@
 {% set here, tab = "prompts", "prompts" %}
 {% block title %}Prompts{% endblock %}
 {% block width %}broad{% endblock %}
-{% macro counts(r) %}<span class="count">{{ r.k }}/{{ r.n }}{% if r.prev_n %} <small>({{ r.prev_k }}/{{ r.prev_n }})</small>{% endif %}</span>{{ change(r) }}{% endmacro %}
+{% macro counts(r) %}<span class="count">{{ r.k }}/{{ r.n }}{% if r.prev_n %} <small>before {{ r.prev_k }}/{{ r.prev_n }}</small>{% endif %}</span>{{ change(r) }}{% endmacro %}
 {% block main %}
 {{ data("prompts", asked) }}
 {% if not f %}
@@ -31,6 +31,7 @@
 {% if not rows %}
 {{ empty("No answers with these filters.") }}
 {% else %}
+<p class="hint">Answers that name {{ in_sentence(us) }}, of all answers, in these {{ f.weeks }} week{{ "" if f.weeks == 1 else "s" }}; “before” is the same in the {{ f.weeks }} week{{ "" if f.weeks == 1 else "s" }} before.</p>
 <p class="hint order">Sorted by
   {% for key, label in sorts.items() %}
   {%- if (asked.sort or "number") == key %} <strong>{{ label }}</strong>{% else %} <a href="{{ asked.link(sort=None if key == 'number' else key) }}">{{ label }}</a>{% endif %}
@@ -54,7 +55,7 @@
 <p class="hint legend">first: the brand most often named first.</p>
 {% endif %}
 {% call how_to_read() %}
-  <p>Each cell: the answers that name {{ us }}, of all the answers; in brackets, in the window before
+  <p>Each cell: the answers that name {{ in_sentence(us) }}, of all the answers; “before”, in the window before
     ({{ f.previous().window.start }} to {{ f.previous().window.end }}). Open a cell for its answers.</p>
   <p>"Up" and "down" mean that a test finds the change larger than chance. It needs {{ least }} answers in both windows: a
     longer window has more. {{ tested }} of the {{ rows | length }} prompts could be tested here. Every other difference may be
