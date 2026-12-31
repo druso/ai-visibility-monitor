@@ -12,11 +12,24 @@
 {% set said %}{% if before is none %}It wasn't there.{% elif after is none %}It was deleted.{% endif %}{% endset %}
 {% if said %}{{ empty(said) }}{% endif %}
 {% set heads = (["Before"] if before is not none else []) + (["After"] if after is not none else []) %}
+{% macro sides(rows) %}
 {% call table(["Field"] + heads) %}
-  {% for field, was, now in fields %}
+  {% for field, was, now in rows %}
   <tr><td class="text">{{ words(field) if field else "Value" }}</td>
     {% if before is not none %}<td data-label="Before">{{ stored(was) }}</td>{% endif %}
     {% if after is not none %}<td data-label="After">{{ stored(now) }}</td>{% endif %}</tr>
   {% endfor %}
 {% endcall %}
+{% endmacro %}
+{% if changed %}
+<h2>What changed</h2>
+<ul>{% for line in changed %}<li>{{ line }}</li>{% endfor %}</ul>
+{% endif %}
+{% if fields %}{{ sides(fields) }}{% endif %}
+{% if whole %}
+<details>
+  <summary>The whole stored value</summary>
+  {{ sides(whole) }}
+</details>
+{% endif %}
 {% endblock %}

@@ -13,7 +13,7 @@ The web app shows, to everyone who may read:
   answers with its search and filters; one answer, and one cited page, in full.
 - **Configuration:** each section (brands, prompts, sites, analyses, actions, schedule, notes, deployment) as it is, with
   what needs attention in it; **Health**: how the latest collection went per engine, what runs, how any collection went, what failed, how far the LLM analyses are,
-  what may skew the figures, what it costs; **History**: who changed what, and when. To those who may configure, also the
+  what may skew the figures, what it costs; **History**: who changed what, when, and what differs from before (the whole stored value in a fold). To those who may configure, also the
   **Run logs**: what each run of the pipeline printed.
 - **About this project:** what it is for, how it works, how far it is.
 

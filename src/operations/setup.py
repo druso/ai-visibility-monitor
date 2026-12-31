@@ -308,14 +308,29 @@ def what_changed(before, after):
     if before is None or after is None:
         return [f"{'added' if before is None else 'deleted'}: {_short(after if before is None else before)}"]
     if isinstance(before, dict) and isinstance(after, dict):
-        return [line for k in dict.fromkeys([*before, *after]) if before.get(k) != after.get(k)
+        return [line for k in dict.fromkeys([*before, *after]) if differs(before.get(k), after.get(k))
                 for line in _of_key(k, before.get(k), after.get(k))]
     return [f"{_short(before)} → {_short(after)}"]
 
 
-def _of_key(key, before, after):
+def empty(value):
+    """Whether a stored value holds nothing."""
+    return value is None or value in ("", [], {})
+
+
+def differs(before, after):
+    """Whether two stored values are not the same: two that hold nothing are."""
+    return before != after and not (empty(before) and empty(after))
+
+
+def titled(before, after):
+    """Whether these are two lists of things with a title, which a change is said of one by one."""
     lists = isinstance(before, list) and isinstance(after, list) and before and after
-    if lists and all(isinstance(x, dict) and "title" in x for x in [*before, *after]):
+    return bool(lists) and all(isinstance(x, dict) and "title" in x for x in [*before, *after])
+
+
+def _of_key(key, before, after):
+    if titled(before, after):
         return [f"{key}: {said}" for said in _titled(before, after)]
     return [f"{key}: {_short(before)} → {_short(after)}"]
 

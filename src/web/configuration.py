@@ -115,7 +115,14 @@ def read_history(con, asked):
         if row is None:
             return None
         before, after = setup.before_and_after(con, [number])[number]
-        return {"asked": asked, "one": row, "before": before, "after": after, "fields": _side_by_side(before, after)}
+        fields = [x for x in _side_by_side(before, after) if not (setup.empty(x[1]) and setup.empty(x[2]))]
+        out = {"asked": asked, "one": row, "before": before, "after": after, "fields": fields, "changed": [], "whole": []}
+        if before is None or after is None:
+            return out
+        differing = [x for x in fields if setup.differs(x[1], x[2])]
+        # A list of titled things, such as a dashboard's modules, is said in words alone.
+        return {**out, "changed": setup.what_changed(before, after), "whole": fields,
+                "fields": [] if any(setup.titled(was, now) for _, was, now in differing) else differing}
     inputs.is_since(asked.get("since"))
     found = reading.part(setup.history(con, asked.get("section"), asked.get("item"), asked.get("editor"), asked.get("since")),
                          asked.get("from_row", 0), ROWS)

@@ -590,6 +590,24 @@ def test_who_may_configure_is_told_where(world, monkeypatch):
     assert see(html.unescape(history)).status_code == 200
 
 
+def test_a_changed_dashboard_says_only_what_differs(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_URL", None)   # the shared Postgres fixture may be open
+    with accounts_database("sqlite", tmp_path) as c:
+        db.seed(c)
+        before = {"title": "Board", "description": None, "modules": [{"title": "Kept", "shows": "figure"},
+                                                                    {"title": "Gone", "shows": "text"}]}
+        after = {"title": "Board", "description": "", "modules": [{"title": "Kept", "shows": "trend"}]}
+        ct.log(c, "ann", "dashboards", "board", before, after)
+        c.commit()
+        get = pages(c, monkeypatch)
+        [change] = tool(c, "get_history", section="dashboards")["rows"]
+        page = get(f"/configuration/history?change={change['change']}").text
+        said, whole = words(page).split("The whole stored value")
+        assert all(" ".join(line.split()) in said for line in change["changed"])
+        assert "removed “Gone”" in said and "Board" not in said.split("What changed")[1]
+        assert "not given" not in words(page) and "Board" in whole and "Gone" in whole
+
+
 def test_one_change_is_given_before_and_after(con, get):
     change = tool(con, "get_history", section="sites", item="bad.example")["rows"][0]["change"]
     page = get(f"/configuration/history?change={change}").text
