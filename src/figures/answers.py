@@ -4,7 +4,6 @@ import re
 from contextlib import suppress
 from dataclasses import replace
 
-import pandas as pd
 
 from common.words import BadSearch, parse   # noqa: F401: BadSearch, for the callers of search()
 from figures import basis, frame
@@ -160,7 +159,8 @@ def cards(con, answer_id):
     """What an answer shows beside its text: {ads, products (each with its offers), places, searches}, each a list of dicts
     in its order, with the tracked brands in them."""
     def rows(sql):
-        return frame(con, sql, (answer_id,)).to_dict("records")
+        df = frame(con, sql, (answer_id,)).astype(object)
+        return df.where(df.notna(), None).to_dict("records")
     out = {}
     for table in CARDS:
         one = table[:-1]
@@ -174,7 +174,7 @@ def cards(con, answer_id):
     for o in rows("SELECT o.* FROM offers o JOIN products p ON p.id = o.product_id WHERE p.answer_id = ? "
                   "ORDER BY o.product_id, o.position"):
         offers.setdefault(o.pop("product_id"), []).append(
-            {k: o[k] for k in ("merchant", "price", "price_before", "currency", "url") if pd.notna(o[k])})
+            {k: o[k] for k in ("merchant", "price", "price_before", "currency", "url") if o[k] is not None})
     for p in out["products"]:
         p["offers"] = offers.get(p["id"])
     inner = {"id", "answer_id", "position", "url_key", "domain"}

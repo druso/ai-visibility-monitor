@@ -1,6 +1,7 @@
 """How each kind of module is drawn: from the reply to its question to what its template, templates/modules/<kind>.html,
 writes. A kind without a function here gives its template the reply as it is. Values are written as words here and in the
 templates; the tools and the filters keep them as they are stored."""
+import config
 from dashboards import modules
 from figures import definitions, fields, inputs, metrics
 from questions.findings import named
@@ -53,6 +54,12 @@ def _measure(name):
     if name in metrics.METRICS:
         return definitions.METRICS[name].name
     return in_words(name.partition(".")[2]).replace("=", ": ", 1)
+
+
+def _split(r, by):
+    """Where a row stands among the values of its splits `by`: engines and prompts in their own order."""
+    return tuple(config.ENGINES.index(r[k]) if k == "engine" else int(r[k].split(":")[0]) if k == "prompt" else str(r.get(k))
+                 for k in by)
 
 
 def _is_share(rows):
@@ -117,9 +124,12 @@ def _narrow(con, given, r, measure, by):
 
 def _trend(con, answer):
     rows, series = _rows(answer), {}
+    same_brand = len({r.get("brand") for r in rows}) == 1
+    split = [k for k in answer.asked.get("by") or () if k != "week"]
+    ranks = {v: i for i, v in enumerate(sorted({_split(r, split) for r in rows}))}
     for r in rows:
-        name = _name(r, but=("week",))
-        s = series.setdefault(name, {"name": name, "us": _is_us(answer, r), "points": []})
+        name = _name(r, but=("week", "brand") if same_brand else ("week",))
+        s = series.setdefault(name, {"name": name, "us": _is_us(answer, r), "rank": ranks[_split(r, split)], "points": []})
         s["points"].append((r["week"], _value(r) if r["n"] else None))
     lines = sorted(series.values(), key=lambda s: (not s["us"], -(s["points"][-1][1] or 0)))
     if len(lines) == 1:

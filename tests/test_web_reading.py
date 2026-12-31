@@ -319,6 +319,11 @@ def test_a_cell_opens_the_answers_it_counts(get):
         assert len(re.findall(r'href="/answers/\d+"', listed)) == int(n), link
 
 
+def test_a_value_an_answers_card_lacks_is_left_out(get, con, ids):
+    answer = get(f"/answers/{ids['a1']}").text
+    assert "Rose tea" in words(answer) and not re.search(r"\b(nan|NaN)\b", words(answer))
+
+
 def test_a_page_never_read_says_why(get, ids):
     said = words(get(f"/pages/{ids['gone']}").text)
     assert "We have no text of this page: blocked, HTTP 403" in said

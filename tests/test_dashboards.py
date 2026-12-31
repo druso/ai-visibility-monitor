@@ -328,6 +328,17 @@ def test_a_trend_of_one_line_is_named_after_its_module(con):
     assert draw.drawn(con, a)["table"]["head"] == ["A title"]
 
 
+def test_a_trend_split_by_engine_tells_its_lines_apart(con):
+    """All lines are ours: each has its own colour, in the engines' order, and the brand they share isn't in its name."""
+    a = modules.answer(con, module("trend", measures=["visibility"], by=["engine"]), END)
+    series = draw.drawn(con, a)["chart"]["series"]
+    assert sorted((s["css"], s["name"]) for s in series) == [("s1", "ChatGPT"), ("s2", "Gemini")]
+    a = modules.answer(con, module("trend", measures=["visibility"], top=2), END)
+    by_brand = draw.drawn(con, a)["chart"]["series"]
+    assert next(s["css"] for s in by_brand if s["name"] == "Our brands") == "s1"
+    assert len({s["css"] for s in by_brand}) == len(by_brand) == 3
+
+
 def test_a_module_whose_analysis_read_none_of_the_answers_says_so(con):
     con.execute("SAVEPOINT here")
     builders.analysis(con, "unread", {"applies_to": ["answer"]}, {"type": "object", "properties": {
