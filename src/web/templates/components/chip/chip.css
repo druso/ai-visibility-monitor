@@ -1,0 +1,2 @@
+.chip { display: inline-block; margin: .1rem 0; padding: .1rem .6rem; color: var(--ink-2); background: var(--sunken);
+  border: 1px solid var(--line); border-radius: 1rem; font-size: .85rem; }

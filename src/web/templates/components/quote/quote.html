@@ -1,0 +1,4 @@
+{# Words taken from an answer or a page. before: what they are to it; marks: in quotation marks. #}
+{% macro quote(text, before="", marks=True) %}
+<blockquote>{% if before %}{{ before }}: {% endif %}{% if marks %}“{{ text }}”{% else %}{{ text }}{% endif %}</blockquote>
+{% endmacro %}

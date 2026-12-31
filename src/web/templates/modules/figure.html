@@ -1,11 +1,7 @@
-{% import "_figures.html" as figures %}
+{% from "components/figure/figure.html" import big %}
+{% from "components/empty/empty.html" import empty %}
 {% if not m.row %}
-<p>{{ m.nothing or "No answers with these filters." }}</p>
+{{ empty(m.nothing or "No answers with these filters.") }}
 {% else %}
-{% set r = m.row %}
-<p class="figure">{{ figures.number(r.get("rate", r.get("mean")), m.share) }}{{ figures.change(r) }}</p>
-<p class="hint">{% if m.link %}<a href="{{ m.link }}">{{ figures.counts(r) }}</a>{% else %}{{ figures.counts(r) }}{% endif %}
-  {%- if "lo" in r %} · likely {{ figures.number(r.lo, m.share) }} to {{ figures.number(r.hi, m.share) }}{% endif %}
-  {%- if r.get("prev_n") %} · before: {{ figures.number(r.get("prev_rate", r.get("prev_mean")), m.share) }}
-  {%- if r.change not in ("up", "down") %}, {{ r.change }}{% endif %}{% endif %}</p>
+{{ big(m.row, m.share, m.link) }}
 {% endif %}

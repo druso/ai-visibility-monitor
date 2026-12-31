@@ -1,23 +1,23 @@
 {% extends "base.html" %}
+{% from "components/record_top/record_top.html" import back %}
+{% from "components/page_top/page_top.html" import top %}
+{% from "components/notice/notice.html" import refused as refusal %}
+{% from "components/field/field.html" import hidden, input, choice %}
 {% block title %}{{ person.username }}{% endblock %}
 {% block main %}
-<p><a href="/people">All people</a></p>
-<h1>{{ person.username }}</h1>
-{% if refused %}<p class="refused" role="alert">{{ refused }}</p>{% endif %}
+{{ back([("All people", "/people")]) }}
+{{ top(person.username) }}
+{% if refused %}{{ refusal(refused) }}{% endif %}
 <p>Signs in with: {{ person.ways | join(" · ") }}. Last sign-in: {{ person.last_signin }}.</p>
 
 <h2>Change</h2>
 <form method="post" action="/people/{{ person.username }}/change">
-  <input type="hidden" name="csrf" value="{{ session.csrf }}">
-  <label>Role
-    <select name="role" required>
-      {% if not person.known_role %}<option value="" selected>{{ person.role }}: unknown, choose another</option>{% endif %}
-      {% for r in roles %}<option{% if person.role == r %} selected{% endif %}>{{ r }}</option>{% endfor %}
-    </select>
-  </label>
-  <label>Google email
-    <input type="email" name="google_email" value="{{ person.google_email or '' }}" autocomplete="off">
-  </label>
+  {{ hidden("csrf", session.csrf) }}
+  {% set options = [] %}
+  {% if not person.known_role %}{% set _ = options.append(("", person.role ~ ": unknown, choose another", True)) %}{% endif %}
+  {% for r in roles %}{% set _ = options.append((none, r, person.role == r)) %}{% endfor %}
+  {{ choice("Role", "role", options, required=True) }}
+  {{ input("Google email", "google_email", "email", person.google_email or "", autocomplete="off") }}
   <p class="hint">Empty: no sign-in with Google. With another email, the Google account used so far no longer works.
     {% if not site.google %}Sign-in with Google is off here.{% endif %}</p>
   <button>Save</button>
@@ -25,7 +25,7 @@
 
 <h2>Reset the password</h2>
 <form method="post" action="/people/{{ person.username }}/reset">
-  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  {{ hidden("csrf", session.csrf) }}
   <p>Makes a new temporary password. The one they have stops working, they are signed out, and
     the assistants they connected are disconnected.</p>
   <button>Make a new password</button>
@@ -33,7 +33,7 @@
 
 <h2>Remove</h2>
 <form method="post" action="/people/{{ person.username }}/remove">
-  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  {{ hidden("csrf", session.csrf) }}
   <p>Deletes the account and ends its access here at once, the assistants they connected included. Their name stays in
     the change log. Not covered: the settings app's shared passwords{% if site.token_names %} and a named token this person
     may have for an assistant{% endif %}. Whoever runs the service changes those.</p>

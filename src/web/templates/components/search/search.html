@@ -1,0 +1,8 @@
+{# A search by words, the first control of its form. #}
+{% macro search(name, value, label) %}
+<div class="search">
+  <input type="search" name="{{ name }}" value="{{ value or '' }}" aria-label="{{ label }}" placeholder="{{ label }}">
+  <button>Search</button>
+</div>
+<p class="hint">All of the words. OR, -word and "a phrase" work.</p>
+{% endmacro %}

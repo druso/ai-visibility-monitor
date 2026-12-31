@@ -1,0 +1,11 @@
+{% from "components/how_to_read/how_to_read.html" import fold %}
+{% set title = "How to read this" %}
+{% set group = "Facts and words" %}
+{% set purpose = "What explains what is above it." %}
+{% set example1 %}
+{% call fold() %}<p>Each cell counts answers.</p>{% endcall %}
+{% endset %}
+{% set example2 %}
+{% call fold("How to read this", quiet=False) %}<p>Each cell counts answers.</p>{% endcall %}
+{% endset %}
+{% set examples = [("Quiet", example1), ("Plain", example2)] %}

@@ -1,46 +1,51 @@
 {% extends "base.html" %}
-{% import "_values.html" as values with context %}
+{% from "components/record_top/record_top.html" import back %}
+{% from "components/value/value.html" import web, owner, value %}
+{% from "components/analyses/analyses.html" import analyses %}
+{% from "components/brands/brands.html" import brands as named %}
+{% from "components/quote/quote.html" import quote %}
+{% from "components/text_sheet/text_sheet.html" import sheet %}
+{% from "components/notice/notice.html" import note %}
+{% from "components/empty/empty.html" import empty %}
 {% set here = "prompts" %}
 {% block title %}Answer {{ a.id }}{% endblock %}
 {% block main %}
-<p><a href="/answers">Answers</a></p>
+{{ back([("Answers", "/answers")]) }}
 <h1>{{ a.prompt }}</h1>
 <p>Prompt {{ a.number }}{% if a.branded %}, which names us{% endif %} · {{ engine_names.get(a.engine, a.engine) }} · {{ a.collected_on }}
   {%- if a.model %} · {{ a.model }}{% endif %} · answer {{ a.id }} · seen as {{ us }}</p>
-{% if a.replaced_by %}<p class="note">This reply was read again: <a href="{{ asked.link('/answers/' ~ a.replaced_by) }}">answer {{ a.replaced_by }}</a>
-  counts in the figures instead.</p>{% endif %}
+{% if a.replaced_by %}{% call note() %}This reply was read again: <a href="{{ asked.link('/answers/' ~ a.replaced_by) }}">answer {{ a.replaced_by }}</a>
+  counts in the figures instead.{% endcall %}{% endif %}
 {% if previous %}<p><a href="{{ asked.link('/answers/' ~ previous) }}">The answer before it</a>, to the same prompt on the same engine</p>{% endif %}
 
 <h2>Brands named</h2>
-{% if brands %}
-<ol class="inline">{% for b in brands %}<li>{% if b.false_match %}<s>{{ b.name }}</s> (maybe something else){% elif b.us %}<strong>{{ b.name }}</strong> (us){% else %}{{ b.name }}{% endif %}</li>{% endfor %}</ol>
-{% else %}<p>None that is tracked.</p>{% endif %}
+{{ named(brands, marked=True) }}
 {% if false_matches %}<p>Confirmed as something else with the same name: <s>{{ false_matches | join(", ") }}</s></p>{% endif %}
 
 {% if a.has_answer %}
-<article>{{ text }}</article>
+{{ sheet(text) }}
 {% else %}
-<p class="note">Google showed no AI Overview for this search.</p>
+{% call note() %}Google showed no AI Overview for this search.{% endcall %}
 {% endif %}
 
 {% for label, rows in roles %}
 <h2>{{ label }} ({{ rows | length }})</h2>
 <ol>
 {% for s in rows %}
-  <li>{% if is_web(s.url) %}{{ values.web(s.url, s.title or s.source_name or s.domain) }}{% else %}{{ s.title or s.url }}{% endif %}<br>
-    <small>{{ s.domain }} · {{ values.owner(s.owner) }} · {{ s.type_group }} · <a href="{{ asked.link('/pages/' ~ s.page_id) }}">what we read there</a></small>
-    {% for q in s.quotes %}<blockquote>{{ "Backs" if q.kind == "answer" else "From the page" }}: “{{ q.text }}”</blockquote>{% endfor %}</li>
+  <li>{% if is_web(s.url) %}{{ web(s.url, s.title or s.source_name or s.domain) }}{% else %}{{ s.title or s.url }}{% endif %}<br>
+    <small>{{ s.domain }} · {{ owner(s.owner) }} · {{ s.type_group }} · <a href="{{ asked.link('/pages/' ~ s.page_id) }}">what we read there</a></small>
+    {% for q in s.quotes %}{{ quote(q.text, "Backs" if q.kind == "answer" else "From the page") }}{% endfor %}</li>
 {% endfor %}
 </ol>
 {% endfor %}
 
 {% if organic %}
 <h2>Google results ({{ organic | length }})</h2>
-<ol>{% for o in organic %}<li value="{{ o.rank }}">{% if is_web(o.url) %}{{ values.web(o.url, o.title) }}{% else %}{{ o.title or o.url }}{% endif %} <small>{{ o.domain }}</small></li>{% endfor %}</ol>
+<ol>{% for o in organic %}<li value="{{ o.rank }}">{% if is_web(o.url) %}{{ web(o.url, o.title) }}{% else %}{{ o.title or o.url }}{% endif %} <small>{{ o.domain }}</small></li>{% endfor %}</ol>
 {% endif %}
 {% for kind, rows in cards.items() %}
 <h2>{{ kind | capitalize }}</h2>
-{{ values.value(rows) }}
+{{ value(rows) }}
 {% endfor %}
-{{ values.analyses(results) }}
+{{ analyses(results) }}
 {% endblock %}

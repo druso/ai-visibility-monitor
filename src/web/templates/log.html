@@ -1,19 +1,21 @@
 {% extends "base.html" %}
-{% import "_configuration.html" as c with context %}
+{% from "components/page_top/page_top.html" import configuration %}
+{% from "components/record_top/record_top.html" import back %}
+{% from "components/facts/facts.html" import facts %}
+{% from "components/text_sheet/text_sheet.html" import as_it_is %}
+{% from "components/pager/pager.html" import text as pager %}
+{% from "components/empty/empty.html" import empty %}
 {% set here = "configuration" %}
 {% block title %}Run {{ log.id }}{% endblock %}
 {% block width %}broad{% endblock %}
 {% block main %}
-{{ c.heading("logs") }}
-<p><a href="/configuration/logs">All runs</a></p>
+{{ configuration("logs", may(permissions.CONFIGURE)) }}
+{{ back([("All runs", "/configuration/logs")]) }}
 <h2>Run {{ log.id }}: {{ log.source }}</h2>
-{{ c.facts({"status": log.status, "started": log.started_at, "finished": log.finished_at, "summary": log.summary}) }}
+{{ facts({"status": log.status, "started": log.started_at, "finished": log.finished_at, "summary": log.summary}) }}
 {% if length %}
 <p class="hint">Characters {{ start + 1 }} to {{ start + text | length }} of {{ length }}</p>
-<pre>{{ text }}</pre>
-<p class="pager">
-  {% if start %}<a href="{{ asked.link(from_char=[start - part, 0] | max) }}">Previous part</a>{% endif %}
-  {% if start + text | length < length %}<a href="{{ asked.link(from_char=start + part) }}">Next part</a>{% endif %}
-</p>
-{% else %}<p>It printed nothing yet.</p>{% endif %}
+{{ as_it_is(text) }}
+{{ pager(asked, start, part, text | length, length) }}
+{% else %}{{ empty("It printed nothing yet.") }}{% endif %}
 {% endblock %}

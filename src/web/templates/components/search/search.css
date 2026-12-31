@@ -1,0 +1,3 @@
+.search { display: flex; gap: .5rem; align-items: center; }
+.search input:not([type=checkbox], [type=hidden]) { margin: 0; }
+.search button { margin: 0; }

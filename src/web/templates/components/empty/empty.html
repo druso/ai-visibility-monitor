@@ -1,0 +1,4 @@
+{# The line where there is nothing to show. #}
+{% macro empty(text) %}<p class="empty">{{ text }}</p>{% endmacro %}
+
+{% macro no_collection() %}{{ empty("There is nothing to show until the first collection has ended.") }}{% endmacro %}

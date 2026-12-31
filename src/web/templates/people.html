@@ -1,12 +1,13 @@
 {% extends "base.html" %}
+{% from "components/page_top/page_top.html" import top %}
+{% from "components/notice/notice.html" import refused as refusal %}
+{% from "components/table/table.html" import table %}
+{% from "components/field/field.html" import hidden, input, choice, check %}
 {% block title %}People{% endblock %}
 {% block main %}
-<h1>People</h1>
-{% if refused %}<p class="refused" role="alert">{{ refused }}</p>{% endif %}
-<div class="wide">
-<table>
-  <thead><tr><th>Username</th><th>Role</th><th>Signs in with</th><th>Last sign-in</th><th>Assistants</th></tr></thead>
-  <tbody>
+{{ top("People") }}
+{% if refused %}{{ refusal(refused) }}{% endif %}
+{% call table(["Username", "Role", "Signs in with", "Last sign-in", "Assistants"], stack=False, wide=True) %}
   {% for p in people %}
   <tr>
     <td><a href="/people/{{ p.username }}">{{ p.username }}</a></td>
@@ -16,27 +17,17 @@
     <td>{{ assistants.get(p.id, 0) }}</td>
   </tr>
   {% endfor %}
-  </tbody>
-</table>
-</div>
+  {% endcall %}
 
 <h2>Add a person</h2>
 <form method="post" action="/people">
-  <input type="hidden" name="csrf" value="{{ session.csrf }}">
-  <label>Username
-    <input name="username" value="{{ form.get('username', '') }}" required maxlength="32" autocomplete="off" autocapitalize="none">
-  </label>
+  {{ hidden("csrf", session.csrf) }}
+  {{ input("Username", "username", value=form.get("username", ""), required=True, maxlength=32, autocomplete="off", autocapitalize="none") }}
   <p class="hint">Their name in the change log. It can't be changed later.</p>
-  <label>Role
-    <select name="role" required>
-      {% for r in roles %}<option{% if form.get('role') == r %} selected{% endif %}>{{ r }}</option>{% endfor %}
-    </select>
-  </label>
-  <label class="check"><input type="checkbox" name="password" value="yes"{% if form.get('password') or not form %} checked{% endif %}>
-    Give a temporary password</label>
-  <label>Google email
-    <input type="email" name="google_email" value="{{ form.get('google_email', '') }}" autocomplete="off">
-  </label>
+  {% set options = [] %}{% for r in roles %}{% set _ = options.append((none, r, form.get("role") == r)) %}{% endfor %}
+  {{ choice("Role", "role", options, required=True) }}
+  {{ check("Give a temporary password", "password", "yes", form.get("password") or not form) }}
+  {{ input("Google email", "google_email", "email", form.get("google_email", ""), autocomplete="off") }}
   <p class="hint">A password, a Google email, or both.{% if not site.google %} Sign-in with Google is off here: with an
     email alone they can't sign in until whoever runs the service turns it on.{% endif %}</p>
   <button>Add</button>

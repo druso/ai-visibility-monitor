@@ -1,0 +1,5 @@
+{# The top of one record's page. #}
+{# links: [(label, address)], back to where this is listed. #}
+{% macro back(links) %}
+<p>{% for label, href in links %}<a href="{{ href }}">{{ label }}</a>{{ "" if loop.last else " · " }}{% endfor %}</p>
+{% endmacro %}

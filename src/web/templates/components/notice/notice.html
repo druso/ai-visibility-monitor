@@ -1,0 +1,12 @@
+{# Something to read before the rest. #}
+{% macro note() %}<p class="note">{{ caller() }}</p>{% endmacro %}
+
+{# What a form was refused for, and what it did. #}
+{% macro refused(text) %}<p class="refused" role="alert">{{ text }}</p>{% endmacro %}
+
+{% macro done(text) %}<p class="done" role="status">{{ text }}</p>{% endmacro %}
+
+{# Where the set-up is changed. settings: the settings app's address, or None. #}
+{% macro change_it(settings) %}
+<p class="hint">These pages only show. Changes are made in {% if is_web(settings) %}<a href="{{ settings }}">the settings app</a>{% else %}the settings app{% endif %}.</p>
+{% endmacro %}

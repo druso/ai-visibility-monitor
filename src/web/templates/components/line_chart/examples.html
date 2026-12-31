@@ -1,0 +1,8 @@
+{% from "components/line_chart/line_chart.html" import chart %}
+{% set title = "Line chart" %}
+{% set group = "Figures" %}
+{% set purpose = "Lines by week, the figures under them." %}
+{% set example1 %}
+{{ chart(six_lines, "Visibility over time", True, six_table) }}
+{% endset %}
+{% set examples = [("Six lines", example1)] %}

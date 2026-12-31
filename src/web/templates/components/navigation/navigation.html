@@ -1,0 +1,29 @@
+{# The bar on top and the menu, on every page. here: the menu's entry for the page ("" for none). #}
+{% macro bar(session) %}
+<header>
+  <strong>AI Visibility Monitor</strong>
+  {% if session %}
+  <a class="who" href="/account">{{ session.username }}</a>
+  <form method="post" action="/logout">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <button>Sign out</button>
+  </form>
+  {% endif %}
+</header>
+{% endmacro %}
+
+{# reads, people: whether this person may read the data, and see the people. #}
+{% macro menu(here, pinned, reads, people) %}
+<nav class="side">
+  {% if reads %}
+  {% for d in pinned %}
+  <a href="/dashboards/{{ d.key }}"{% if here == "dashboard:" ~ d.key %} aria-current="page"{% endif %}>{{ d.title }}</a>
+  {% endfor %}
+  <a href="/dashboards"{% if here == "dashboards" %} aria-current="page"{% endif %}>All dashboards</a>
+  <a href="/prompts"{% if here == "prompts" %} aria-current="page"{% endif %}>Prompts and answers</a>
+  <a href="/configuration"{% if here == "configuration" %} aria-current="page"{% endif %}>Configuration</a>
+  <a href="/about"{% if here == "about" %} aria-current="page"{% endif %}>About this project</a>
+  {% endif %}
+  {% if people %}<a href="/people">People</a>{% endif %}
+</nav>
+{% endmacro %}

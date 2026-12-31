@@ -1,0 +1,4 @@
+.refused, .done, .note { padding: .65rem .9rem; border-left: 3px solid var(--line-strong); border-radius: 0 8px 8px 0;
+  background: var(--sunken); }
+.refused { background: var(--danger-soft); border-color: var(--danger); }
+.done { background: var(--good-soft); border-color: var(--good); }

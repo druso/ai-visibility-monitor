@@ -1,4 +1,4 @@
-{# What an analysis returned, or a card: any shape of values. #}
+{# Any stored shape in words: what an analysis returned, a card, a row of the set-up. #}
 {% macro web(address, text=None) %}<a href="{{ address }}" rel="noreferrer noopener nofollow">{{ text or address }}</a>{% endmacro %}
 
 {% macro value(v, means={}) %}
@@ -13,17 +13,11 @@
 {%- endif %}
 {% endmacro %}
 
-{% macro analyses(results) %}
-{% if results %}
-<h2>What the analyses found</h2>
-{% for r in results %}
-<details{% if loop.first %} open{% endif %}>
-  <summary>{{ r.analysis }} <small>version {{ r.version }}, {{ r.model }}</small></summary>
-  {% if not r.needed %}<p class="note">No longer needed: it is in no figure.</p>{% elif r.out_of_step %}<p class="note">Made from what the record no longer says.</p>{% endif %}
-  {{ value(r.output, r.means) }}
-</details>
-{% endfor %}
-{% endif %}
-{% endmacro %}
+{# The name of a stored column or setting, as people read it. #}
+{% macro words(key) %}{% set said = (key[2:] if key.startswith("n_") else key) | replace("_", " ") %}{{ (said[:1] | upper ~ said[1:]) | replace("Llm", "LLM") | replace("Url", "Address") }}{% endmacro %}
 
+{# The value of the column `key`: a share as %. #}
+{% macro cell(key, v) %}{% if v is float and (key.startswith("share") or key in ("rate", "citing_a_source")) %}{{ "%.0f%%" | format(v * 100) }}{% else %}{{ value(v) }}{% endif %}{% endmacro %}
+
+{# Whose a site is. #}
 {% macro owner(name) %}{{ {"ours": "ours", "competitor": "a competitor's", "our_other_brands": "another brand of ours", "third_party": "a third party's"}.get(name, name) }}{% endmacro %}

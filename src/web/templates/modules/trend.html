@@ -1,36 +1,7 @@
-{% import "_figures.html" as figures %}
+{% from "components/line_chart/line_chart.html" import chart %}
+{% from "components/empty/empty.html" import empty %}
 {% if not m.chart %}
-<p>{{ m.nothing or "No answers with these filters." }}</p>
+{{ empty(m.nothing or "No answers with these filters.") }}
 {% else %}
-{% set c = m.chart %}
-<div class="wide"><div class="chart" role="img" aria-label="{{ module.title }}, by week">
-  <svg height="{{ c.height }}">
-    {% for t in c.ticks %}<text class="tick" text-anchor="end" x="100%" y="{{ t.y + 4 }}">{{ figures.number(t.value, m.share) }}</text>{% endfor %}
-  </svg>
-  <svg height="{{ c.height }}">
-    {% for t in c.ticks %}<line class="grid" x1="0" x2="100%" y1="{{ t.y }}" y2="{{ t.y }}"/>{% endfor %}
-    {% for w in c.weeks %}<text class="tick" text-anchor="middle" x="{{ w.x }}%" y="{{ c.height - 6 }}">{{ w.week[5:] }}</text>{% endfor %}
-    {% for n in c.marks %}<line class="mark" x1="{{ n.x }}%" x2="{{ n.x }}%" y1="{{ c.top }}" y2="{{ c.bottom }}"><title>{{ n.date }}: {{ n.text }}</title></line>{% endfor %}
-    {% for s in c.series %}
-    <g class="{{ s.css }}">
-      {% for l in s.segments %}<line class="line" x1="{{ l.x1 }}%" y1="{{ l.y1 }}" x2="{{ l.x2 }}%" y2="{{ l.y2 }}"/>{% endfor %}
-      {% for d in s.dots %}<circle class="dot" cx="{{ d.x }}%" cy="{{ d.y }}" r="5"><title>{{ s.name }}, week of {{ d.week }}: {{ figures.number(d.value, m.share) }}</title></circle>{% endfor %}
-    </g>
-    {% endfor %}
-  </svg>
-  <svg height="{{ c.height }}">
-    {% for s in c.series %}
-    <g class="{{ s.css }}"><rect class="key" x="0" y="{{ s.label_y - 6 }}" width="12" height="12" rx="2"/></g>
-    <text class="name" x="19" y="{{ s.label_y + 5 }}">{{ s.name | truncate(22, True, "…", 0) }}<title>{{ s.name }}</title></text>
-    {% endfor %}
-  </svg>
-</div></div>
-{% for n in c.marks %}<p class="hint">{{ n.date }}: {{ n.text }}</p>{% endfor %}
-<details class="about">
-  <summary>The figures</summary>
-  <div class="wide"><table>
-    <thead><tr><th>Week</th>{% for h in m.table.head %}<th>{{ h }}</th>{% endfor %}</tr></thead>
-    <tbody>{% for week, values in m.table.rows %}<tr><td class="count">{{ week }}</td>{% for v in values %}<td class="count">{{ figures.number(v, m.share) }}</td>{% endfor %}</tr>{% endfor %}</tbody>
-  </table></div>
-</details>
+{{ chart(m.chart, module.title, m.share, m.table) }}
 {% endif %}

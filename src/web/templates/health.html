@@ -1,41 +1,45 @@
 {% extends "base.html" %}
-{% import "_configuration.html" as c with context %}
-{% import "_filters.html" as filters with context %}
+{% from "components/page_top/page_top.html" import configuration %}
+{% from "components/tabs/tabs.html" import tabs %}
+{% from "components/scope/scope.html" import fold, window %}
+{% from "components/field/field.html" import input, hidden %}
+{% from "components/facts/facts.html" import facts %}
+{% from "components/table/table.html" import listed %}
+{% from "components/value/value.html" import words %}
+{% from "components/notice/notice.html" import note %}
+{% from "components/empty/empty.html" import empty %}
 {% set here = "configuration" %}
 {% block title %}Health{% endblock %}
 {% block width %}broad{% endblock %}
 {% block main %}
-{{ c.heading("health") }}
-<nav class="tabs small">
-  {% for name, label in views.items() %}
-  <a href="/configuration/health{{ "" if name == "status" else "?view=" ~ name }}"{% if view == name %} aria-current="page"{% endif %}>{{ label }}</a>
-  {% endfor %}
-</nav>
+{{ configuration("health", may(permissions.CONFIGURE)) }}
+{% set items = [] %}
+{% for name, label in views.items() %}{% set _ = items.append((label, "/configuration/health" ~ ("" if name == "status" else "?view=" ~ name), view == name)) %}{% endfor %}
+{{ tabs(items, small=True) }}
 {% if found is none %}
-<p>There is nothing to show until the first collection.</p>
+{{ empty("There is nothing to show until the first collection.") }}
 {% else %}
 {% if dated %}
-<details class="filters"{% if asked.since %} open{% endif %}>
-  <summary>From a day on</summary>
+{% call fold("From a day on", open=asked.since) %}
   <form method="get" action="/configuration/health">
-    <input type="hidden" name="view" value="{{ view }}">
-    <label>From <input type="date" name="since" value="{{ asked.since or '' }}"></label>
+    {{ hidden("view", view) }}
+    {{ input("From", "since", "date", asked.since or "") }}
     <button>Show</button> <a href="{{ asked.link(since=None, from_row=None) }}">Clear</a>
   </form>
-</details>
+{% endcall %}
 {% endif %}
 <p class="hint">Times are UTC.</p>
-{% if f %}<p>{{ filters.window(f) }}</p>{% endif %}
-{% for line in notes %}<p class="note">{{ line }}</p>{% endfor %}
-{% if found %}{{ c.facts(found) }}{% endif %}
+{% if f %}<p>{{ window(f) }}</p>{% endif %}
+{% for line in notes %}{% call note() %}{{ line }}{% endcall %}{% endfor %}
+{% if found %}{{ facts(found) }}{% endif %}
 {% set links = {"collection": "/configuration/health?view=collection&collection="} if view == "status" else {} %}
 {% if list %}
 <h2>{{ about }}</h2>
-{{ c.listed(asked, list, links) }}
+{{ listed(asked, list, links) }}
 {% endif %}
 {% for name, table in tables.items() %}
-<h2>{{ c.words(name) }}</h2>
-{{ c.listed(asked, table) }}
+<h2>{{ words(name) }}</h2>
+{{ listed(asked, table) }}
 {% endfor %}
 {% endif %}
 {% endblock %}

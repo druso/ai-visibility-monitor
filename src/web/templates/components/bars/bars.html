@@ -1,9 +1,6 @@
-{# How a figure of a module is written: the number, its range and its change. #}
-{% macro number(v, share=True) %}{% if v is none %}none{% elif share %}{{ "%.0f%%" | format(v * 100) }}{% else %}{{ "%.2f" | format(v) }}{% endif %}{% endmacro %}
-
-{% macro change(r) %}{% if r.get("change") in ("up", "down") %} <strong class="{{ "won" if r.change == "up" else "lost" }}">{{ r.change }}</strong>{% endif %}{% endmacro %}
-
-{% macro counts(r) %}{% if "k" in r %}{{ r.k }}/{{ r.n }}{% else %}{{ r.n }} answers{% endif %}{% if r.get("small") %}, few{% endif %}{% endmacro %}
+{# A bar per row. bars: [{label, us, length in %, row: its figure, link}]. #}
+{% from "components/change/change.html" import change %}
+{% from "components/figure/figure.html" import counts, number %}
 
 {% macro bars(bars, share) %}
 <table class="bars">

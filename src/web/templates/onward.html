@@ -1,8 +1,9 @@
 {% extends "base.html" %}
+{% from "components/page_top/page_top.html" import top %}
 {% block title %}{% if allowed %}Allowed{% else %}Refused{% endif %}{% endblock %}
 {% block head %}<meta http-equiv="refresh" content="0; url={{ address }}">{% endblock %}
 {% block main %}
-<h1>{% if allowed %}Allowed{% else %}Refused{% endif %}</h1>
+{{ top("Allowed" if allowed else "Refused") }}
 <p>Going back to your assistant. If nothing happens, <a href="{{ address }}">go on yourself</a>.</p>
 {% if allowed %}<p>You can disconnect it at any time on <a href="/account">your account</a>.</p>{% endif %}
 {% endblock %}

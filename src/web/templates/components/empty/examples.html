@@ -1,0 +1,11 @@
+{% from "components/empty/empty.html" import empty, no_collection %}
+{% set title = "Empty line" %}
+{% set group = "Lists" %}
+{% set purpose = "What stands where there is nothing to show." %}
+{% set example1 %}
+{{ empty("No answers with these filters.") }}
+{% endset %}
+{% set example2 %}
+{{ no_collection() }}
+{% endset %}
+{% set examples = [("A list", example1), ("A new instance", example2)] %}

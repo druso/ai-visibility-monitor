@@ -1,10 +1,11 @@
 {% extends "base.html" %}
-{% import "_configuration.html" as c with context %}
+{% from "components/page_top/page_top.html" import configuration %}
+{% from "components/table/table.html" import listed %}
 {% set here = "configuration" %}
 {% block title %}Run logs{% endblock %}
 {% block width %}broad{% endblock %}
 {% block main %}
-{{ c.heading("logs") }}
+{{ configuration("logs", may(permissions.CONFIGURE)) }}
 <p>What each run of the pipeline printed, latest first. Times are UTC.</p>
-{{ c.listed(asked, list, {"id": "/configuration/logs/"}) }}
+{{ listed(asked, list, {"id": "/configuration/logs/"}) }}
 {% endblock %}

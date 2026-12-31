@@ -1,0 +1,11 @@
+{% from "components/text_sheet/text_sheet.html" import sheet, as_it_is %}
+{% set title = "Text sheet" %}
+{% set group = "Facts and words" %}
+{% set purpose = "A long text from outside." %}
+{% set example1 %}
+{{ sheet(formatted) }}
+{% endset %}
+{% set example2 %}
+{{ as_it_is("tick 2026-11-02\nread a page") }}
+{% endset %}
+{% set examples = [("An answer", example1), ("As it is", example2)] %}

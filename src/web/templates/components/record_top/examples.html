@@ -1,0 +1,8 @@
+{% from "components/record_top/record_top.html" import back %}
+{% set title = "Record top" %}
+{% set group = "Page" %}
+{% set purpose = "The top of one record's page." %}
+{% set example1 %}
+{{ back([("All sections", "#"), ("Brands", "#")]) }}
+{% endset %}
+{% set examples = [("Back to its list", example1)] %}

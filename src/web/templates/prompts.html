@@ -1,51 +1,53 @@
 {% extends "base.html" %}
-{% import "_filters.html" as filters with context %}
+{% from "components/page_top/page_top.html" import data %}
+{% from "components/scope/scope.html" import fold, line, view as filters_of %}
+{% from "components/tabs/tabs.html" import tabs %}
+{% from "components/table/table.html" import table %}
+{% from "components/how_to_read/how_to_read.html" import fold as how_to_read %}
+{% from "components/notice/notice.html" import note as notice %}
+{% from "components/change/change.html" import mark %}
+{% from "components/empty/empty.html" import empty, no_collection %}
 {% set here, tab = "prompts", "prompts" %}
 {% block title %}Prompts{% endblock %}
 {% block width %}broad{% endblock %}
-{% macro counts(r) %}<span class="count">{{ r.k }}/{{ r.n }}{% if r.prev_n %} <small>({{ r.prev_k }}/{{ r.prev_n }})</small>{% endif %}</span>{% if r.word %} <strong class="{{ r.word }}">{{ r.word }}</strong>{% endif %}{% endmacro %}
+{% macro counts(r) %}<span class="count">{{ r.k }}/{{ r.n }}{% if r.prev_n %} <small>({{ r.prev_k }}/{{ r.prev_n }})</small>{% endif %}</span>{% if r.word %} {{ mark(r.word) }}{% endif %}{% endmacro %}
 {% block main %}
-{% include "_tabs.html" %}
+{{ data("prompts", asked) }}
 {% if not f %}
-<p>There is nothing to show until the first collection has ended.</p>
+{{ no_collection() }}
 {% else %}
-<p>{{ filters.window(f) }} · seen as {{ us }} {{ filters.chosen(asked, ["engines", "groups", "prompts"]) }}</p>
-<nav class="tabs small">
-  {% for kind, label in ((kinds[0], "Prompts that don't name us"), (kinds[1], "Prompts that name us")) %}
-  <a href="{{ asked.link(branded=None if loop.first else kind) }}"{% if branded == kind %} aria-current="page"{% endif %}>{{ label }}</a>
-  {% endfor %}
-</nav>
-<details class="filters">
-  <summary>Change filters</summary>
+{{ line(f, us, asked, ["engines", "groups", "prompts"]) }}
+{{ tabs([("Prompts that don't name us", asked.link(branded=None), branded == kinds[0]),
+         ("Prompts that name us", asked.link(branded=kinds[1]), branded == kinds[1])], small=True) }}
+{% call fold() %}
   <form method="get" action="/prompts">
     {% if asked.branded %}<input type="hidden" name="branded" value="{{ asked.branded }}">{% endif %}
     {% if asked.sort %}<input type="hidden" name="sort" value="{{ asked.sort }}">{% endif %}
-    {{ filters.view(asked, f, choices) }}
+    {{ filters_of(asked, f, us, choices) }}
     <button>Show</button> <a href="/prompts">Clear</a>
   </form>
-</details>
-<details>
-  <summary>How to read this</summary>
+{% endcall %}
+{% call how_to_read(quiet=False) %}
   <p>Each cell: the answers that name {{ us }}, of all the answers; in brackets, in the window before
     ({{ f.previous().window.start }} to {{ f.previous().window.end }}). Open a cell for its answers.</p>
   <p>"Won" and "lost" mean that a test finds the change larger than chance. It needs {{ least }} answers in both windows: a
     longer window has more. {{ tested }} of the {{ rows | length }} prompts could be tested here. Every other difference may be
     chance.</p>
   <p><strong>{{ definition.name }}:</strong> {{ definition.full }}</p>
-</details>
-{% if branded == kinds[1] %}<p class="note">These prompts name us, so their answers name us by construction.</p>{% endif %}
-{% if note %}<p class="note">{{ note }}</p>{% endif %}
+{% endcall %}
+{% if branded == kinds[1] %}{% call notice() %}These prompts name us, so their answers name us by construction.{% endcall %}{% endif %}
+{% if note %}{% call notice() %}{{ note }}{% endcall %}{% endif %}
 {% if not rows %}
-<p>No answers with these filters.</p>
+{{ empty("No answers with these filters.") }}
 {% else %}
 <p class="hint">Sorted by
   {% for key, label in sorts.items() %}
   {%- if (asked.sort or "number") == key %} <strong>{{ label }}</strong>{% else %} <a href="{{ asked.link(sort=None if key == 'number' else key) }}">{{ label }}</a>{% endif %}
   {%- if not loop.last %} ·{% endif %}
   {% endfor %}</p>
-<table class="stack">
-  <thead><tr><th>#</th><th>Prompt</th><th>All</th>{% for e in engines %}<th>{{ engine_names.get(e, e) }}</th>{% endfor %}</tr></thead>
-  <tbody>
+{% set heads = ["#", "Prompt", "All"] %}
+{% for e in engines %}{% set _ = heads.append(engine_names.get(e, e)) %}{% endfor %}
+{% call table(heads) %}
   {% for r in rows %}
   <tr>
     <td class="count">{{ r.number }}</td>
@@ -57,8 +59,7 @@
     {% endfor %}
   </tr>
   {% endfor %}
-  </tbody>
-</table>
+  {% endcall %}
 <p class="hint">first: the brand most often named first.</p>
 {% endif %}
 {% endif %}

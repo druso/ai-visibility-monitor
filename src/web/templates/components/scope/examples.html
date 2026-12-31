@@ -1,0 +1,15 @@
+{% from "components/scope/scope.html" import line, fold, several, more %}
+{% set title = "Scope and filters" %}
+{% set group = "Forms" %}
+{% set purpose = "What the figures are about, and the filters that change it." %}
+{% set example1 %}
+{{ line({"weeks": 4, "window": {"start": "2026-10-12", "end": "2026-11-08"}}, "Orchard Hall", asked, ["engines", "prompts"]) }}
+{% call fold() %}<p>The form.</p>{% endcall %}
+{% endset %}
+{% set example2 %}
+{{ several("Engines", "engines", [("chatgpt", "ChatGPT"), ("gemini", "Gemini")], ["gemini"]) }}
+{% endset %}
+{% set example3 %}
+{{ more("Citing a site", "site", ["guide.example"], "guide.example") }}
+{% endset %}
+{% set examples = [("The line and the fold", example1), ("Several of a list", example2), ("Typed in", example3)] %}

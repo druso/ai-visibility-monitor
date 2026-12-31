@@ -1,20 +1,19 @@
 {% extends "base.html" %}
-{% import "_configuration.html" as c with context %}
+{% from "components/page_top/page_top.html" import configuration %}
+{% from "components/notice/notice.html" import change_it %}
+{% from "components/table/table.html" import table %}
 {% set here = "configuration" %}
 {% block title %}Configuration{% endblock %}
 {% block main %}
-{{ c.heading("sections") }}
+{{ configuration("sections", may(permissions.CONFIGURE)) }}
 <p>{% if running %}The pipeline is running: it collects {{ every }}. Next: {{ next or "not planned" }}{{ " UTC" if next and next != "at once" }}.{% else %}The pipeline is paused: nothing is collected.{% endif %}</p>
-{{ c.change_it() }}
-<table class="stack">
-  <thead><tr><th>Section</th><th>Needs attention</th></tr></thead>
-  <tbody>
+{% if may(permissions.CONFIGURE) %}{{ change_it(site.settings) }}{% endif %}
+{% call table(["Section", "Needs attention"]) %}
   {% for name, said in sections.items() %}
   <tr>
     <td class="text"><a href="/configuration/{{ name }}">{{ name | capitalize }}</a></td>
     <td>{% if said %}<ul>{% for line in said %}<li>{{ line }}</li>{% endfor %}</ul>{% else %}<small>nothing</small>{% endif %}</td>
   </tr>
   {% endfor %}
-  </tbody>
-</table>
+  {% endcall %}
 {% endblock %}

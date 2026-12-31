@@ -1,0 +1,18 @@
+{# Onward and back in what is shown in parts: a list by rows, a text by characters. #}
+{% macro links(before, after, said=("Previous", "Next")) %}
+{% if before or after %}
+<p class="pager">
+  {% if before %}<a href="{{ before }}">{{ said[0] }}</a>{% endif %}
+  {% if after %}<a href="{{ after }}">{{ said[1] }}</a>{% endif %}
+</p>
+{% endif %}
+{% endmacro %}
+
+{% macro rows(asked, start, size, shown, total) %}
+{{ links(asked.link(from_row=[start - size, 0] | max) if start, asked.link(from_row=start + size) if start + shown < total) }}
+{% endmacro %}
+
+{% macro text(asked, start, part, shown, length) %}
+{{ links(asked.link(from_char=[start - part, 0] | max) if start, asked.link(from_char=start + part) if start + shown < length,
+         ("Previous part", "Next part")) }}
+{% endmacro %}
