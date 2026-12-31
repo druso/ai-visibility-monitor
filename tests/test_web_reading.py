@@ -20,7 +20,7 @@ from mcpserver import descriptions
 from questions import reply
 from operations import sections
 from storage import config_tables as ct, db, readers
-from web import address, browser, configuration, reading, text
+from web import address, answers, browser, configuration, reading, text
 
 HOST = "geo.orchardhall.example"
 ORIGIN = f"https://{HOST}"
@@ -140,6 +140,20 @@ def _answer(con, ids, page):
     assert out["products"]["rows"][0]["name"] in said and "Tea Shed" in said
     for a in out["analyses"]:
         assert a["analysis"] in said and all(str(v) in said for v in a["output"].values() if isinstance(v, str))
+    heads = re.findall(r"<h2>(.*?)</h2>", page)   # what was found comes before where it came from
+    assert heads.index("What the analyses found") < next(i for i, h in enumerate(heads) if h.startswith("Cited"))
+
+
+def test_the_main_fields_of_an_analysis_are_those_its_report_names():
+    report = {"headline": {"field": "mention", "value": "main"}, "risks": {"field": "points", "enum": "point"},
+              "stances": {"field": "traits"}}
+    output = {"mention": "main", "points": [{"point": "price", "about": "us", "quote": "dear"}], "extra": 1,
+              "traits": {"long_life": {"rating": "weak", "quote": "wears out"}}}
+    assert answers.main_fields(report, output) == [
+        ("mention", [(None, "main", None, None)]), ("points", [(None, "price", "us", "dear")]),
+        ("traits", [("long life", "weak", None, "wears out")])]
+    assert answers.main_fields(report, {"points": []}) == [("points", [(None, "none", None, None)])]
+    assert answers.main_fields({}, output) == []
 
 
 def _pages(con, ids, page):

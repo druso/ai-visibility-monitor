@@ -60,7 +60,7 @@ def read_one(con, asked, number):
             "text": text.markdown(found["answer"]["answer_md"], _marks(con, found)),
             "roles": [(label, rows) for label, rows in roles if rows],
             "organic": found["organic"].astype(object).where(found["organic"].notna(), None).to_dict("records"),
-            "cards": {k: v for k, v in answers.cards(con, number).items() if v},
+            "cards": card_tables(answers.cards(con, number)),
             "results": explained(con, found["results"])}
 
 
@@ -71,7 +71,54 @@ def _marks(con, found):
     return [{**b, "is": said[b["name"]]} for b in config_tables.brands(con) if b["name"] in said]
 
 
+def card_tables(cards):
+    """What the answer shows beside its text, as [(kind, rows)] of those it has: a product's offers are rows of their own,
+    under its name."""
+    offers = [{"product": p.get("name"), **o} for p in cards["products"] for o in p.get("offers") or []]
+    of = {**cards, "products": [{k: v for k, v in p.items() if k != "offers"} for p in cards["products"]], "offers": offers}
+    return [(kind, [r if kind == "searches" else {k: _plain(k, v) for k, v in r.items()} for r in of[kind]])
+            for kind in ("ads", "products", "offers", "places", "searches") if of[kind]]
+
+
+def _plain(key, v):
+    if key in ("placement", "kind"):
+        return text.in_words(v)
+    return int(v) if isinstance(v, float) and v.is_integer() else v
+
+
 def explained(con, results):
-    """What each analysis returned, with what its fields mean."""
+    """What each analysis returned, with what its fields mean and its main fields apart."""
     return [{**r, "means": {k: v.get("text") for k, v in (config_tables.checked_setting(
-        con, f"explain.{r['analysis']}") or {}).items()}} for r in results]
+        con, f"explain.{r['analysis']}") or {}).items()},
+        "main": main_fields(config_tables.checked_setting(con, f"report.{r['analysis']}") or {}, r["output"])}
+        for r in results]
+
+
+def main_fields(report, output):
+    """What the analysis's report names, of what it returned: [(field, [(item, said, about, quote)])], item for a field of
+    stances, about where a risk says whose it is."""
+    out = []
+    for section in ("headline", "risks", "stances"):
+        named = report.get(section)
+        found = named and output.get(named["field"])
+        if found is None:
+            continue
+        if section == "headline" and isinstance(found, (str, int, float)):
+            rows = [(None, _said(found), None, None)]
+        elif section == "risks" and isinstance(found, list):
+            rows = [(None, _said(x.get(named["enum"])), x.get("about"), x.get(named.get("quote", "quote")))
+                    for x in found if isinstance(x, dict)] or [(None, "none", None, None)]
+        elif section == "stances" and isinstance(found, dict):
+            rows = [(text.in_words(item), _said(next((v for k, v in x.items() if "quote" not in k), None)), None,
+                     next((v for k, v in x.items() if "quote" in k and v), None))
+                    for item, x in found.items() if isinstance(x, dict)]
+        else:
+            continue
+        out.append((named["field"], rows))
+    return out
+
+
+def _said(v):
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    return text.in_words(v) if isinstance(v, str) else v

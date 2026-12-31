@@ -10,6 +10,7 @@ tr.total > td { border-bottom: 2px solid var(--line-strong); }
   .stack tr:first-child { border-top: 0; }
   .stack td { display: inline-block; padding: .15rem 1rem .15rem 0; border: 0; }
   .stack td.text { display: block; font-weight: 600; }
+  .stack td:empty { display: none; }
   .stack td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-size: .85rem; }
   .stack td.own-column { padding-left: .5rem; box-shadow: inset 3px 0 var(--s1); }
   .stack td.own-column::before { color: var(--ink); font-weight: 750; }

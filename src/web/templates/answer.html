@@ -7,6 +7,7 @@
 {% from "components/text_sheet/text_sheet.html" import sheet %}
 {% from "components/notice/notice.html" import note %}
 {% from "components/empty/empty.html" import empty %}
+{% from "components/table/table.html" import any_rows %}
 {% set here = "prompts" %}
 {% block title %}Answer {{ a.id }}{% endblock %}
 {% block main %}
@@ -26,6 +27,8 @@
 {% call note() %}Google showed no AI Overview for this search.{% endcall %}
 {% endif %}
 
+{{ analyses(results) }}
+
 {% for label, rows in roles %}
 <h2>{{ label }} ({{ rows | length }})</h2>
 <ol>
@@ -41,9 +44,14 @@
 <h2>Google results ({{ organic | length }})</h2>
 <ol>{% for o in organic %}<li value="{{ o.rank }}">{% if is_web(o.url) %}{{ web(o.url, o.title) }}{% else %}{{ o.title or o.url }}{% endif %} <small>{{ o.domain }}</small></li>{% endfor %}</ol>
 {% endif %}
-{% for kind, rows in cards.items() %}
-<h2>{{ kind | capitalize }}</h2>
-{{ value(rows) }}
-{% endfor %}
-{{ analyses(results) }}
+
+{% if cards %}
+<details>
+  <summary>{% for kind, rows in cards %}{{ kind | capitalize if loop.first else kind }} ({{ rows | length }}){{ "" if loop.last else ", " }}{% endfor %}</summary>
+  {% for kind, rows in cards %}
+  <h3>{{ kind | capitalize }}</h3>
+  {% if kind == "searches" %}{{ value(rows) }}{% else %}{{ any_rows(rows) }}{% endif %}
+  {% endfor %}
+</details>
+{% endif %}
 {% endblock %}
