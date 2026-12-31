@@ -120,7 +120,7 @@ def _sample_pages(out):
             mp.setattr(app.Visit, "render", lambda visit, template, *a, **k: used.append(template)
                        or render(visit, template, *a, **k))
             for name, path in paths.items():
-                page = get(path, signed=name != "login").text
+                page = get(name).text
                 page = page.replace('<link rel="stylesheet" href="/static/style.css">',
                                     '<link rel="stylesheet" href="../style.css">\n<script src="../design.js"></script>')
                 (out / folder / f"{name}.html").write_text(page, encoding="utf-8")
