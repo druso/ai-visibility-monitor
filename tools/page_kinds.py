@@ -21,7 +21,7 @@ SAID = {   # what each part is
 }
 TEMPLATES = {   # the template of a page: its kind
     "dashboard.html": "dashboard",
-    **dict.fromkeys(("answers.html", "prompts.html", "dashboards.html", "people.html", "configuration.html",
+    **dict.fromkeys(("answers.html", "pages.html", "prompts.html", "dashboards.html", "people.html", "configuration.html",
                      "section.html", "health.html", "history.html", "logs.html"), "list"),
     **dict.fromkeys(("answer.html", "page.html", "person.html", "change.html", "log.html"), "record"),
     **dict.fromkeys(("about.html", "account.html", "connect.html", "login.html", "message.html", "onward.html",
@@ -36,7 +36,7 @@ ROUTES = {   # every address that shows a page: the templates it can answer with
     "/connect": ("connect.html", "onward.html"), "/dashboards": ("dashboards.html",),
     "/dashboards/{dashboard}": ("dashboard.html",), "/login": ("login.html", "onward.html"),
     "/login/google": ("onward.html",), "/login/google/callback": ("onward.html",), "/logout": ("onward.html",),
-    "/pages/{page}": ("page.html",), "/people": ("people.html", "password.html"),
+    "/pages": ("pages.html",), "/pages/{page}": ("page.html",), "/people": ("people.html", "password.html"),
     "/people/{username}": ("person.html",), "/people/{username}/change": ("person.html",),
     "/people/{username}/remove": ("people.html", "person.html"), "/people/{username}/reset": ("password.html", "person.html"),
     "/prompts": ("prompts.html",),

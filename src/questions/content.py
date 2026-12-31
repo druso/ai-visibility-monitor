@@ -123,9 +123,23 @@ def find_pages(con, words: Annotated[str | None, Field(description=(
                    "only pages where an analysis found this ON THE PAGE: <analysis>.<field>=<value>"))] = None,
                weeks: scope.Weeks = 4, end: scope.End = None, provider: scope.Provider = None,
                perspective: scope.Perspective = None):
+    f = inputs.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
+    df, total, notes = pages_listed(con, f, words, status, sort, columns, fields, from_row, limit)
+    return {**head(f, words=words, status=status, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site,
+                   page=page, fields=fields), **notes_of(notes), "rows": rows(df, start=from_row, total=total),
+            "link": Link(inputs.address("/pages", words=words, status=None if status == "read" else status, columns=columns,
+                                        sort=None if sort == "answers" else sort, from_row=from_row,
+                                        branded=None if branded == "both" else branded, engines=engines, groups=groups,
+                                        prompts=prompts, brand=brand, site=site, page=page, fields=fields, weeks=weeks,
+                                        end=f.end, provider=provider, perspective=perspective)),
+            "next": "get_page reads one in full"}
+
+
+def pages_listed(con, f, words, status, sort, columns, fields, from_row, limit):
+    """(the rows of the list of cited pages from from_row on, `limit` at most, how many there are, notes): what
+    find_pages says and the web page Cited pages shows. fields: the filter's, as asked, whose values are shown too."""
     if status != "read" and (words or fields):
         raise Invalid("words and fields are looked for in a page's text: take status read")
-    f = inputs.filters(con, weeks, end, provider, perspective, engines, groups, prompts, branded, brand, site, page, fields)
     df = _searched(sources_.listed, con, f, words, STATUS[status])
     notes = columns_.unread_notes(con, inputs.field_names(fields), df.attrs["looked_in"], "page")
     if sort == "name":
@@ -140,10 +154,7 @@ def find_pages(con, words: Annotated[str | None, Field(description=(
         said = sources_.snippets(con, df["text_id"].dropna(), words)
         df = df.assign(snippet=[None if pd.isna(i) else said.get(int(i)) for i in df["text_id"]])
     df = with_columns(con, df, _columns(columns, fields), "text_id", "page")
-    df = df.drop(columns=["domain", "text_id", "answers", "non_branded", "branded"])
-    return {**head(f, words=words, status=status, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site,
-                   page=page, fields=fields), **notes_of(notes), "rows": rows(df, start=from_row, total=total),
-            "next": "get_page reads one in full"}
+    return df.drop(columns=["domain", "text_id", "answers", "non_branded", "branded"]), total, notes
 
 
 def get_page(con, page: Annotated[int | None, Field(description="the page's id")] = None,

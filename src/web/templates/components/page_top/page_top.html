@@ -9,7 +9,8 @@
 {# The pages of the data by prompt. asked: the page's inputs, of which `view`, the window and filters, go along. #}
 {% macro data(tab, asked) %}
 {{ top("Prompts and answers") }}
-{{ tabs([("Prompts", asked.link("/prompts", view), tab == "prompts"), ("Answers", asked.link("/answers", view), tab == "answers")]) }}
+{{ tabs([("Prompts", asked.link("/prompts", view), tab == "prompts"), ("Answers", asked.link("/answers", view), tab == "answers"),
+         ("Cited pages", asked.link("/pages", view), tab == "pages")]) }}
 {% endmacro %}
 
 {# The Configuration pages. logs: whether this person may read the run logs. #}

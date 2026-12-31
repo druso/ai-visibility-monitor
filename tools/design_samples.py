@@ -316,6 +316,8 @@ def _paths():
             "dashboards": "/dashboards", "prompts": f"/prompts?end={END}",
             "prompts-branded": f"/prompts?end={END}&branded=branded", "answers": f"/answers?end={END}",
             "answers-searched": f"/answers?end={END}&words=glasshouse&engines=chatgpt",
+            "cited": f"/pages?end={END}&columns=orchard_hall.sentiment",
+            "cited-unread": f"/pages?end={END}&status=not_read",
             "people": "/people", "configuration": "/configuration", "section-sites": "/configuration/sites",
             "section-brands": "/configuration/brands", "section-analyses": "/configuration/analyses",
             "section-to-review": "/configuration/brands?show=to_review", "health": "/configuration/health",
@@ -327,6 +329,6 @@ def _paths():
 
 def _empty_paths():
     return {name: path for name, path in (
-        ("dashboard", "/dashboards/overview"), ("prompts", "/prompts"), ("answers", "/answers"),
+        ("dashboard", "/dashboards/overview"), ("prompts", "/prompts"), ("answers", "/answers"), ("cited", "/pages"),
         ("configuration", "/configuration"), ("history", "/configuration/history"), ("logs", "/configuration/logs"),
         ("health", "/configuration/health"), ("people", "/people"), ("about", "/about"), ("account", "/account"))}

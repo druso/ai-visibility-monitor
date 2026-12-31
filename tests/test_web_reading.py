@@ -16,6 +16,7 @@ import config
 import mcp_server
 from accounts import passwords, roles
 from figures import inputs
+from mcpserver import descriptions
 from questions import reply
 from operations import sections
 from storage import config_tables as ct, db, readers
@@ -141,6 +142,13 @@ def _answer(con, ids, page):
         assert a["analysis"] in said and all(str(v) in said for v in a["output"].values() if isinstance(v, str))
 
 
+def _pages(con, ids, page):
+    out, said = tool(con, "find_pages", end=END, limit=50), words(page)
+    assert [int(i) for i in re.findall(r'href="/pages/(\d+)"', page)] == [r["page_id"] for r in out["rows"]] and out["rows"]
+    _same_rows(page, [{k: v for k, v in r.items() if k in ("url", "cited_by")} for r in out["rows"]])
+    assert f"{out['total']} pages, most cited first" in said
+
+
 def _page(con, ids, page):
     out = tool(con, "get_page", page=ids["wall"])
     said = words(page)
@@ -202,7 +210,7 @@ SAME = {"/": (f"/?end={END}", _dashboard), "/dashboards": ("/dashboards", _dashb
         "/dashboards/{dashboard}": (f"/dashboards/overview?end={END}", _dashboard), "/about": ("/about", _about),
         "/prompts": (f"/prompts?end={END}", _prompts),
         "/answers": (f"/answers?end={END}&words=Orchard+Hall", _answers), "/answers/{answer}": ("/answers/{a1}", _answer),
-        "/pages/{page}": ("/pages/{wall}", _page), "/configuration": ("/configuration", _configuration),
+        "/pages": (f"/pages?end={END}", _pages), "/pages/{page}": ("/pages/{wall}", _page), "/configuration": ("/configuration", _configuration),
         "/configuration/{section}": ("/configuration/sites", _section),
         "/configuration/health": ("/configuration/health", _health),
         "/configuration/history": ("/configuration/history", _history)}
@@ -221,6 +229,24 @@ def test_every_page_of_the_data_is_held_to_its_tool():
     others = {"/connect"}
     assert {p.path for p in app.ROUTES if p.needs == roles.READ} - others == set(SAME)
 
+# Every tool that reads, and the page of the web app that says the same; None: none does (docs/mcp.md says why).
+TOOL_PAGES = {
+    "get_overview": "/about", "get_figures": "/prompts", "find_answers": "/answers", "get_answer": "/answers/{answer}",
+    "find_pages": "/pages", "get_page": "/pages/{page}", "get_dashboard": "/dashboards/{dashboard}",
+    "get_sources": "/dashboards/{dashboard}", "get_actions": "/dashboards/{dashboard}", "get_config": "/configuration",
+    "get_health": "/configuration/health", "get_history": "/configuration/history",
+    "get_analysis_setup": None,   # a gap, closed when analyses can be edited from the pages' side
+    "compare_analyses": None,     # checking an analysis
+    "get_raw": None,              # the data as it was received
+    "get_data_model": None,       # how to ask
+}
+
+
+def test_every_tool_that_reads_has_its_page_or_a_reason():
+    from web import app
+    assert set(TOOL_PAGES) == {name for name, need in descriptions.NEEDS.items() if need == roles.READ}
+    assert {p for p in TOOL_PAGES.values() if p} <= {p.path for p in app.ROUTES}
+
 
 CALLS = [
     ("get_figures", {"measures": ["visibility"], "by": ["prompt"], "engines": ["chatgpt"], "weeks": 8, "end": END}),
@@ -228,6 +254,9 @@ CALLS = [
     ("find_answers", {"words": '"Rosewood Gardens" OR roses', "engines": ["chatgpt", "gemini"], "prompts": [1], "end": END}),
     ("find_answers", {"brand": ["Orchard Hall"], "site": ["guide.example"], "fields": ["visits.verdict=good"], "end": END}),
     ("find_answers", {"branded": "branded", "sort": "oldest", "perspective": "Orchard Hall", "end": END}),
+    ("find_pages", {"words": "roses wall", "end": END}),
+    ("find_pages", {"status": "not_read", "sort": "name", "branded": "non-branded", "end": END}),
+    ("find_pages", {"columns": ["visits.flaws"], "fields": ["visits.flaws=price"], "branded": "non-branded", "end": END}),
 ]
 
 
@@ -239,6 +268,11 @@ def test_a_tools_link_opens_the_same(con, get, name, given):
     assert page.status_code == 200 and out["rows"], page.text
     if name == "find_answers":
         assert [int(i) for i in re.findall(r'href="/answers/(\d+)', page.text)] == [r["answer"] for r in out["rows"]]
+    elif name == "find_pages":
+        assert [int(i) for i in re.findall(r'href="/pages/(\d+)', page.text)] == [r["page_id"] for r in out["rows"]]
+        for r in out["rows"]:
+            assert all(r[k] in words(page.text) for k in ("state", "error") if k in r), r
+            assert all(v.replace('"', "") in words(page.text).replace('"', "") for v in r.get("visits.flaws", [])), r
     else:
         assert all(f"{r['k']}/{r['n']}" in words(page.text) for r in out["rows"])
 

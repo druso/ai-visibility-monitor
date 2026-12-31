@@ -11,7 +11,7 @@
 {% set here = "prompts" %}
 {% block title %}Page {{ page.id }}{% endblock %}
 {% block main %}
-{% call record([], version.title if context and version.title else page.domain) %}
+{% call record([("Cited pages", "/pages")], version.title if context and version.title else page.domain) %}
 {%- if is_web(page.url) %}{{ web(page.url) }}{% else %}{{ page.url }}{% endif %} · page {{ page.id }}{% if whose %} · {{ owner(whose.owner) }} · {{ whose.site_type }}{% endif %}
   {%- if context %} · read on {{ version.fetched_at[:10] }} · {{ version.word_count }} words
   {%- if facts and facts.page_type %} · {{ facts.page_type }}{% endif %}{% endif %} · seen as {{ us }}{% endcall %}

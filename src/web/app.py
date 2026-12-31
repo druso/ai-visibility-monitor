@@ -155,6 +155,7 @@ ROUTES = (
     Page("/prompts", prompts.show, roles.READ),
     Page("/answers", answers.show, roles.READ),
     Page("/answers/{answer}", answers.show_one, roles.READ),
+    Page("/pages", pages.show, roles.READ),
     Page("/pages/{page}", pages.show_one, roles.READ),
     Page("/configuration", configuration.show, roles.READ),
     Page("/configuration/health", configuration.show_health, roles.READ),
