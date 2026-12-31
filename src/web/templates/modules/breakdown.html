@@ -13,8 +13,8 @@
 {% call table(heads, ours=m.table.ours) %}
   {% for name, cells in m.table.rows.items() %}
   {% call row(name in m.table.total) %}<td class="text">{% if name in m.table.ours %}{{ own(name) }}{% else %}{{ name }}{% endif %}</td>
-    {% for head, label in m.table.heads.items() %}{% set r = cells.get(head) %}
-    <td data-label="{{ label }}"{{ mine(head in m.table.ours) }}>{% if r %}{{ number(r.get("rate", r.get("mean")), m.share) }} <small>{{ counts(r) }}</small>{{ change(r) }}{% else %}none{% endif %}</td>
+    {% for head, label in m.table.heads.items() %}{% set c = cells.get(head) %}{% set r = c.row if c else none %}
+    <td data-label="{{ label }}"{{ mine(head in m.table.ours) }}>{% if r %}{{ number(r.get("rate", r.get("mean")), m.share) }} <small>{{ counts(r, links=c.links) }}</small>{{ change(r) }}{% else %}none{% endif %}</td>
     {% endfor %}{% endcall %}
   {% endfor %}
   {% endcall %}

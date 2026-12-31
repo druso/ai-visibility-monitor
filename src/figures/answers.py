@@ -106,6 +106,12 @@ def answer(con, f, answer_id):
             "organic": organic, "results": results, "previous_id": prev[0] if prev else None}
 
 
+def ids(con, f):
+    """The ids of the answers a list with these filters holds."""
+    sql, params = basis.base_sql(f)
+    return {r[0] for r in con.execute(f"SELECT answer_id FROM ({sql}) b", params)}
+
+
 def search(con, f, words):
     """The base set's answers with these words (common/words.py) in their text: answer_id, snippet (the words in **bold**),
     the best match first. Postgres also finds a word's other forms (English); SQLite, as written."""

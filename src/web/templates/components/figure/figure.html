@@ -3,12 +3,15 @@
 
 {% macro number(v, share=True) %}{% if v is none %}none{% elif share %}{{ "%.0f%%" | format(v * 100) }}{% else %}{{ "%.2f" | format(v) }}{% endif %}{% endmacro %}
 
-{% macro counts(r, of="/") %}{% if "k" in r %}{{ r.k }}{{ of }}{{ r.n }}{% else %}{{ r.n }} answers{% endif %}{% if r.get("small") %}, few{% endif %}{% endmacro %}
+{% macro linked(said, address) %}{% if address %}<a href="{{ address }}">{{ said }}</a>{% else %}{{ said }}{% endif %}{% endmacro %}
 
-{# One figure, large. link: the list it counts, or None. #}
-{% macro big(r, share, link=None) %}
+{# links: {"k": the list of what was counted, "n": of all that were asked}, each left out where there is none. #}
+{% macro counts(r, of="/", links={}) %}{% if "k" in r %}{{ linked(r.k, links.get("k")) }}{{ of }}{{ linked(r.n, links.get("n")) }}{% else %}{{ linked(r.n ~ " answers", links.get("n")) }}{% endif %}{% if r.get("small") %}, few{% endif %}{% endmacro %}
+
+{# One figure, large. #}
+{% macro big(r, share, links={}) %}
 <p class="figure">{{ number(r.get("rate", r.get("mean")), share) }}{{ change(r) }}</p>
-<p class="hint">{% if link %}<a href="{{ link }}">{{ counts(r, " of ") }}</a>{% else %}{{ counts(r, " of ") }}{% endif %}
+<p class="hint">{{ counts(r, " of ", links) }}
   {%- if "lo" in r %} · true rate likely {{ number(r.lo, share) }} to {{ number(r.hi, share) }}{% endif %}
   {%- if r.get("prev_n") %} · before: {{ number(r.get("prev_rate", r.get("prev_mean")), share) }}
   {%- if r.change not in ("up", "down") %}, {{ r.change }}{% endif %}{% endif %}</p>

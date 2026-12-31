@@ -196,7 +196,8 @@ def _dashboards(con, ids, page):
 
 def _dashboard(con, ids, page):
     """Every figure of every module is on the page, as many times as its tool gives it."""
-    out, said = tool(con, "get_dashboard", dashboard="overview", figures=True, end=END), words(page)
+    out = tool(con, "get_dashboard", dashboard="overview", figures=True, end=END)
+    said = words(re.sub(r"</?a\b[^>]*>", "", page))   # each count is a link of its own
     for i, module in enumerate(out["modules"], 1):
         rows = out[f"module_{i}"]["rows"]
         assert module["title"] in said and rows

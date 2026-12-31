@@ -18,9 +18,11 @@ way to draw its answer. A dashboard is a row of the database, not code, so each 
 - **A chart** names its lines at their ends where its box is wide, and under itself where it is narrow (a phone, a half-width
   module), where the plot takes the whole width. A single line has no legend.
 - **A module that can't be answered** says why in its place; the others still show.
-- **Figures, bars, lists of answers and actions link** to the answers and pages behind them: the count beside a bar about what
-  an analysis found opens exactly the answers it counts, with the same filters. A bar about cited pages, an average, or one that
-  no filter of the list can say has no link. Under each module, what its measures mean.
+- **Figures, bars, cells of tables, lists of answers and actions link** to the answers and pages behind them. Each of the two
+  counts of a figure is a link of its own, to exactly the answers it counts: those that count (`k`) and all that were asked
+  (`n`), with the same filters. Where no filter of the list of answers says that (a figure about cited pages or by week, a
+  share of units other than answers, an average's counterpart to `k`, the whole of an analysis that hasn't read every
+  answer), it is plain text. Under each module, what its measures mean.
 - **An action** says what to do and which figure would show that it worked.
 - **What an analysis found is written as words** ("too dear" for `too_dear`). The filters, the addresses and the tools keep the codes.
 - **A module without figures** says whether its analysis hasn't read any of these answers, or no answer passes its filters.
