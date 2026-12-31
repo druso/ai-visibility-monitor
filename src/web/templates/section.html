@@ -25,7 +25,7 @@
 {% endfor %}
 {% else %}
 {% if section != "deployment" %}<p class="hint how-to-change"><a href="{{ asked.link('/configuration/history', ['item'], section=section) }}">Who changed {{ "it" if asked.item else "this section" }}, and when</a></p>{% endif %}
-{% if section == "dashboards" %}{% if may(permissions.CONFIGURE) %}<p class="hint">To change one, ask your assistant. <a href="/dashboards">See them</a></p>{% endif %}
+{% if section == "dashboards" %}{% if may(permissions.CONFIGURE) %}<p class="hint">To change one, <a href="/account#assistant">ask your assistant</a>. <a href="/dashboards">See them</a></p>{% endif %}
 {% elif section != "deployment" %}{% if may(permissions.CONFIGURE) %}{{ change_it(site.settings) }}{% endif %}{% endif %}
 {% if values %}{{ facts(values) }}{% endif %}
 {% if list %}

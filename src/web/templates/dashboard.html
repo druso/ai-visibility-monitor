@@ -41,5 +41,5 @@
 {% endfor %}
 </div>
 {% endif %}
-{% if may(permissions.CONFIGURE) %}<p class="hint how-to-change">To change it, ask your assistant: this dashboard is called <code>{{ board.key }}</code>. <a href="/configuration/history?section=dashboards&amp;item={{ board.key }}">Its history</a></p>{% endif %}
+{% if may(permissions.CONFIGURE) %}<p class="hint how-to-change">To change it, <a href="/account#assistant">ask your assistant</a>: this dashboard is called <code>{{ board.key }}</code>. <a href="/configuration/history?section=dashboards&amp;item={{ board.key }}">Its history</a></p>{% endif %}
 {% endblock %}

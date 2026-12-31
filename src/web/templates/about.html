@@ -30,6 +30,9 @@
   <li><strong>Figures.</strong> Fixed rules over several weeks, with the range the true rate is likely in.</li>
 </ol>
 
+{% if may(permissions.READ) %}<p><a href="/account#assistant">Ask your assistant</a> about what the answers say: connect it to this
+  site.</p>{% endif %}
+
 <h2>Where it stands</h2>
 {% call lines() %}
   <dt>Collections</dt><dd>{{ project.collections }}

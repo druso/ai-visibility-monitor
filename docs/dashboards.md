@@ -34,7 +34,7 @@ way to draw its answer. A dashboard is a row of the database, not code, so each 
 
 ## Changing one
 
-Editors and admins ask their assistant; the web only shows. For example: "Add a dashboard with why people hesitate, by engine",
+Editors and admins ask their assistant, and the line that says so leads to how one is connected; the web only shows. For example: "Add a dashboard with why people hesitate, by engine",
 "Put the sources first in the menu", "Undo what I did to the overview". On a dashboard they see its key, to name it, and a link
 to its history.
 

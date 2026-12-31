@@ -488,6 +488,13 @@ def test_an_ended_collection_without_answers_opens(tmp_path, monkeypatch):
             assert get(path).status_code == 200, path
 
 
+def test_ask_your_assistant_leads_to_how_to_connect_one(con, monkeypatch):
+    get = pages(con, monkeypatch, roles.EDITOR, "linnet")
+    for path in (f"/dashboards/overview?end={END}", "/about", "/configuration/dashboards"):
+        assert 'href="/account#assistant"' in get(path).text, path
+    assert 'id="assistant"' in get("/account").text
+
+
 def test_the_pages_and_the_tools_share_the_connections(world, monkeypatch):
     con, _, get = world
     taken = [readers.connection() for _ in range(readers.MAX_OPEN)]
