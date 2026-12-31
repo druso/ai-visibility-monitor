@@ -171,6 +171,15 @@ def _page(con, ids, page):
     assert all(f'/answers/{r["answer"]}"' in page for r in out["cited_by"]["rows"]) and out["cited_by"]["rows"]
 
 
+def test_a_cited_pages_uses_are_grouped_by_prompt_none_left_out(get, con, ids):
+    cited_by = tool(con, "get_page", page=ids["wall"])["cited_by"]["rows"]
+    page = get(f"/pages/{ids['wall']}").text
+    folds = re.findall(r"<summary>\d+: .*? <small>(\d+)</small></summary>(.*?)</details>", page, re.S)
+    counts = [int(n) for n, _ in folds]
+    assert counts == sorted(counts, reverse=True) and sum(counts) == len(cited_by)
+    assert all(len(re.findall(r'href="/answers/\d+', body)) == int(n) for n, body in folds)
+
+
 def _same_rows(page, rows):
     """Every value of the tool's rows is in the page, written as text."""
     said = words(page)

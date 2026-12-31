@@ -27,15 +27,18 @@
   {%- if context.links_to_us %}, and links to our sites {{ context.links_to_us | length }} time{{ "" if context.links_to_us | length == 1 else "s" }}{% endif %}.</p>{% endif %}
 
 <h2>Cited or listed by</h2>
-{% if context.sources %}
-<ul>
-{% for s in context.sources | reverse %}
-  <li><a href="{{ asked.link('/answers/' ~ s.answer_id, ['perspective']) }}">{{ s.collected_on }}, {{ engine_names.get(s.engine, s.engine) }}</a>: {{ s.prompt_number }}: {{ s.prompt }}
-    {%- if s.role != "cited" %} <small>({{ s.role or "the reply doesn't tell whether cited" }})</small>{% endif %}
-    {% for q in s.page_quotes %}{{ quote(q.quote) }}{% endfor %}</li>
-{% endfor %}
-</ul>
-{% else %}{{ empty("No answer that counts.") }}{% endif %}
+{% for number, prompt, uses in by_prompt %}
+<details>
+  <summary>{{ number }}: {{ prompt }} <small>{{ uses | length }}</small></summary>
+  <ul>
+  {% for s in uses %}
+    <li><a href="{{ asked.link('/answers/' ~ s.answer_id, ['perspective']) }}">{{ s.collected_on }}, {{ engine_names.get(s.engine, s.engine) }}</a>
+      {%- if s.role != "cited" %} <small>({{ s.role or "the reply doesn't tell whether cited" }})</small>{% endif %}
+      {% for q in s.page_quotes %}{{ quote(q.quote) }}{% endfor %}</li>
+  {% endfor %}
+  </ul>
+</details>
+{% else %}{{ empty("No answer that counts.") }}{% endfor %}
 {{ analyses(results) }}
 
 <h2>Its text</h2>
