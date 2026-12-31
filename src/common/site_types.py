@@ -50,7 +50,7 @@ class Types(dict):
 
 # ---- What a type may be ----------------------------------------------------------------------------------------------
 
-# Names the figures give to sites shown by owner (and the dashboard's label of the last one): a group of the same name
+# Names the figures give to sites shown by owner (and the web app's words for them): a group of the same name
 # would be added to them.
 OWNER_GROUPS = ("ours", "competitor", "third_party", "untracked brand site", "our_other_brands", "our other brands")
 TYPE_NAME = re.compile(r"[a-z][a-z0-9_]*")

@@ -14,9 +14,7 @@ from test_mcp import call
 import config
 import instance
 import worlds
-from dashboard.views import common
 from figures import definitions
-from figures import analyses as qa
 from llm import flatten
 from storage import config_tables as ct
 from storage import db
@@ -56,18 +54,13 @@ def store(key, value):
 
 
 @pytest.fixture
-def page(world, tmp_path, monkeypatch):
-    """page(view, perspective, **state): the view run on the world's database."""
+def page(world, tmp_path):
+    """page(view, **state): the settings app's page run on the world's database."""
     from streamlit.testing.v1 import AppTest
-    monkeypatch.setattr(common, "PAGES", {"examples": None})
 
-    def run(view, perspective=None, **state):
+    def run(view, **state):
         script = tmp_path / f"{view}.py"
-        script.write_text(
-            "from storage import db\nfrom figures import basis, metrics, windows\n"
-            f"from dashboard.views import {view}\ncon = db.connect_readonly()\n"
-            f"f = basis.with_perspective(con, basis.Filters('oxylabs', {END!r}, 4), {perspective!r})\ncon.close()\n"
-            f"{view}.render(f)\n")
+        script.write_text(f"from dashboard.views import {view}\n{view}.render()\n")
         at = AppTest.from_file(str(script), default_timeout=60)
         for k, v in state.items():
             at.session_state[k] = v
@@ -91,42 +84,7 @@ def without(report, *path):
     return out
 
 
-# ---- Actions, Methodology, get_actions ------------------------------------------------------------------------------
-
-@pytest.mark.parametrize("view", ["actions", "methodology"])
-def test_the_pages_say_which_rules_are_off(world, page, view):
-    assert " off" not in "\n".join(i.value for i in page(view).info)
-    report = without(stored(world), "stances", "weak")
-    report["headline"]["weak"] = []
-    store(f"report.{world.analysis}", report)
-    store("actions", {"levers": {"seo_gap": 0}})
-    lines = page(view).info[0].value.split("  \n")
-    assert lines == [
-        "Lift us on a page is off for this analysis (`headline.weak: []`).",
-        f"Strengthen our page is off for brand values: the report of `{world.analysis}` names no weak value "
-        "(`stances.weak`).",
-        "Close an SEO gap is off: its lever is 0 (Configuration › Actions)."]
-
-
-@pytest.mark.parametrize("view", ["actions", "methodology"])
-def test_an_analysis_that_cannot_be_read_is_said_once(world, page, view):
-    store("actions", {"levers": {"seo_gap": 0}})
-    lines = page(view, perspective=world.sister).info[0].value.split("  \n")
-    assert lines == [
-        "The rules that read the LLM analysis of pages (Lift us on a page, Counter a risk, the brand values of "
-        f"Strengthen our page) are off: the main analysis, `{world.analysis}`, isn't about {world.sister} "
-        "(Configuration › Analyses).",
-        "Close an SEO gap is off: its lever is 0 (Configuration › Actions)."]
-
-
-def test_methodology_without_filters(world, page, tmp_path):
-    """As app.py shows it before any data."""
-    from streamlit.testing.v1 import AppTest
-    script = tmp_path / "bare.py"
-    script.write_text("from dashboard.views import methodology\nmethodology.render(None)\n")
-    at = AppTest.from_file(str(script), default_timeout=60).run()
-    assert not at.exception, [e.value for e in at.exception]
-
+# ---- get_actions ------------------------------------------------------------------------------
 
 def test_the_tool_says_which_rules_are_off_without_a_settings_name(world):
     out = call(config.DB_PATH, "get_actions", end=END)
@@ -136,6 +94,12 @@ def test_the_tool_says_which_rules_are_off_without_a_settings_name(world):
     said, = out["not_in_this_list"]
     assert said.startswith("lift_on_page (") and said.endswith("because nobody has set which values count as weak")
     assert out["total"] == 8 and "lift_on_page" not in out["actions_per_rule"]
+
+
+def test_an_analysis_that_isnt_about_the_perspective_is_said(world):
+    given = call(config.DB_PATH, "get_actions", end=END, perspective=world.sister)["not_in_this_list"]
+    assert [x.split(" ")[0] for x in given] == ["lift_on_page", "counter_risk", "strengthen_page"], given
+    assert all("no analysis of the cited pages is about us" in x for x in given)
 
 
 def test_the_tools_read_either_analysis(world):
@@ -160,28 +124,6 @@ def test_no_missed_brands_is_said_apart_from_none_yet(world, page):
         store(f"report.{world.analysis}", without(report, "missed_brands_field"))
         captions = [x.value for x in page("configuration", editor="Tester").caption]
         assert "None yet." not in captions and reason in captions
-
-
-# ---- Perception -----------------------------------------------------------------------------------------------------
-
-def test_the_stance_bars_follow_the_schema(world, page):
-    field = next(x for x in flatten.fields(json.loads((world.folder / "analyses" / world.analysis / "schema.json")
-                                                      .read_text())) if x["kind"] == "stances")
-    at = page("perception")
-    assert f"**{field['name']}**: {field['enum']} per value" in [x.value for x in at.markdown]
-    specs = [json.loads(x.proto.spec) for x in at.get("vega_lite_chart")]
-    bars = [s["encoding"]["color"] for s in specs if s.get("encoding", {}).get("color", {}).get("field") == "value"]
-    assert len(bars) == 2   # answers and pages
-    for color in bars:
-        assert color["scale"] == {"domain": field["values"], "range": common.PALETTE}
-
-
-@pytest.mark.parametrize("now", ["gone", "of another kind"])
-def test_perception_of_a_report_the_schema_no_longer_fits(world, page, now):
-    report = stored(world)
-    report["stances"]["field"] = "gone" if now == "gone" else report["headline"]["field"]   # an enum, no stances
-    store(f"report.{world.analysis}", report)
-    assert " per value" not in said(page("perception"))
 
 
 # ---- Configuration --------------------------------------------------------------------------------------------------
@@ -268,7 +210,7 @@ def test_the_form_of_the_new_keys(report, problem):
 
 
 def test_weak_belongs_to_two_sections():
-    assert ct.report_warnings({"tone": {"field": "a", "weak": []}}) == ["unknown key tone.weak, ignored"]
+    assert ct.report_warnings({"risks": {"field": "a", "enum": "b", "weak": []}}) == ["unknown key risks.weak, ignored"]
 
 
 # ---- The code -------------------------------------------------------------------------------------------------------
@@ -298,12 +240,3 @@ def test_no_text_of_the_code_holds_a_word_of_an_analysis():
 def test_the_rules_texts_name_no_value():
     for d in definitions.RULES.values():
         assert not re.search(r"`(none|negative|positive|key)`|passing", f"{d.short} {d.full}"), d.name
-
-
-def test_the_explorer_reads_either_analysis(world, page):
-    con = db.connect()
-    kinds = {x["kind"] for x in qa.fields(con, world.analysis)}
-    con.close()
-    assert {"enum", "occurrence", "stances"} <= kinds
-    page("explorer", ex_analysis=world.analysis)
-    page("explorer", ex_analysis=world.analysis, ex_items="page")

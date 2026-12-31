@@ -373,7 +373,7 @@ def signature(data, fields):
 
 def _whole(row_field, fields):
     """The field whose rate a row on one of its values or keys also counts in, or None: lists of objects, objects and
-    lists of fixed strings. The dashboard's "evaluated" label looks up this rate."""
+    lists of fixed strings. What the figures say of a field's test looks up this rate."""
     if row_field in fields:
         return None
     return next((n for n, f in fields.items() if row_field.startswith(f"{n}.")

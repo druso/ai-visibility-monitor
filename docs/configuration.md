@@ -17,7 +17,7 @@ its database**, how it is deployed in one file, `settings.yaml`, and its keys in
 | their test cases | `analyses/<name>/eval/` | files only | nothing to evaluate with |
 | [schedule](#schedule), [default perspective](#default-perspective), main analysis, [site types](#site-types), [page-type words](#page-type-words), the action rules' settings, notes on charts | [`tracking.yaml`](#trackingyaml) | Schedule, Brands, Analyses, Site types, Actions, Annotations | the code's defaults |
 | [dashboards](dashboards.md) of the web app | `dashboards/`, a file each: `<key>.yaml` | (an assistant, [dashboards.md](dashboards.md#changing-one)) | the core's three starters |
-| the pipeline's on/off switch, the published evaluations | none: database only | (Pipeline page; `llm_analysis.py --publish`) | paused; "not yet evaluated" |
+| the pipeline's on/off switch, the published evaluations | none: database only | (Pipeline page; `llm_analysis.py --publish`) | paused; no test score |
 | how the instance is deployed: models, prices, limits, the scraper | [`settings.yaml`](#settingsyaml), read at every start | files only | the code's defaults |
 
 - **The database holds the configuration.** Every reader uses it, and every change is in its change log, whether made in
@@ -26,7 +26,7 @@ its database**, how it is deployed in one file, `settings.yaml`, and its keys in
   setting that isn't stored, an analysis it doesn't know; dashboards only at a new instance's first start, in place of the
   core's starters. From then on a changed file does nothing until it is
   [imported](#importing-and-exporting). `settings.yaml` alone is read at every start.
-- **Every file is optional:** an instance can start from an empty folder and be set up entirely in the dashboard.
+- **Every file is optional:** an instance can start from an empty folder and be set up entirely in the settings app.
 
 ### Importing and exporting
 
@@ -99,7 +99,7 @@ A start applies the same rules, and checks every file it needs before it writes 
 
 | Database | Bad file | What happens |
 |---|---|---|
-| Fresh (no brands and no prompts) | any that it reads | nothing is written: the tick lists every problem and exits with 1, the dashboard shows them |
+| Fresh (no brands and no prompts) | any that it reads | nothing is written: the tick lists every problem and exits with 1, the settings app shows them |
 | In use | one whose content the database has | it isn't read |
 | In use | one whose content the database lacks | it isn't loaded, a printed line names it, and the service goes on |
 | Any | `settings.yaml` | every service stops at its start, listing every problem: running without it could ignore a spending limit or robots.txt |
@@ -132,7 +132,7 @@ annotations:                          # notes on the trend charts
 
 ### Default perspective
 
-The dashboard and the MCP server read "us" as our brands as one, unless `perspective` (in the app: Configuration ›
+The web app and the MCP server read "us" as our brands as one, unless `perspective` (in the settings app: Configuration ›
 Brands) names one of our brands (kind `own` or `own_property`): then they open on that brand's perspective
 ([overview.md](overview.md), "perspective"). Readers can still switch, to our brands as one too (in the MCP server,
 `perspective: "Our brands"`). Set it when one of your tracked brands must not count as "us" by default, e.g. a sister
@@ -382,12 +382,12 @@ One core checkout can run several instances locally, each from its own folder la
   ([Secrets](#secrets)).
   Keys shared by several instances can live in the checkout's `.env` only; an instance's `.env` holds what is its
   own and overrides the rest.
-- **Instance-only variables** name a database or a deployment, or are the dashboard's passwords, so with an instance
+- **Instance-only variables** name a database or a deployment, or are the settings app's passwords, so with an instance
   folder they never come from the checkout's `.env`: `DATABASE_URL`, `RAILWAY_DB`, `mcp_database_url`,
   `mcp_service_database_url`, `mcp_tokens`, `mcp_public_host`, `dashboard_url`, `accounts_database_url`, `editor_database_url`, `google_client_id`,
   `google_client_secret`, `app_password`, `admin_password`
   (`config.INSTANCE_ONLY`). Unset in the instance, they are unset: the local SQLite database in its data folder, a
-  dashboard with no password. An instance's own scripts read settings through `config.secret()` too, never a `.env`
+  settings app with no password. An instance's own scripts read settings through `config.secret()` too, never a `.env`
   by path.
 - **A shared key an instance doesn't use:** `<key>=off` in the instance's `.env` ([Secrets](#secrets)).
 - **What a run uses:** `python src/config.py --where` prints the configuration, instance and data folders, the

@@ -122,7 +122,6 @@ def test_a_wrong_name_is_told_what_is_accepted(con, name, said):
 def test_a_share_is_out_of_the_versions_that_could_have_the_value(con):
     assert kn(rows(con, "visits.verdict"), "value") == {"good": (2, 3), "bad": (0, 3), "mixed": (1, 2)}   # not A3
     assert kn(rows(con, "visits.worth"), "value") == {"true": (1, 2)}
-    assert kn(metrics.field_rate(con, F, "visits", "", "verdict", "mixed").assign(v=0), "v") == {0: (1, 2)}
 
 
 def test_each_kind_counts_its_way(con):
@@ -193,7 +192,7 @@ def test_the_brand_filter_says_whose_figure_or_which_answers(con):
 
 
 @pytest.mark.parametrize("measures, by, f, said", [
-    ([], (), F, "at least one"), (["nope"], (), F, "unknown measure"), (["headline_rate"], (), F, "field itself"),
+    ([], (), F, "at least one"), (["nope"], (), F, "unknown measure"),
     (["visibility"], ["colour"], F, "unknown split"), (["visibility"], ["engine", "brand", "week"], F, "at most two"),
     (["visibility"], ["visits.score"], F, "past a threshold"), (["visibility"], ["visits.topics"], F, "not fixed"),
     (["visibility"], ["visits.visit"], F, "one of its items"), (["visibility"], ["visits.verdict=good"], F, "filter on it"),

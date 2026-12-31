@@ -26,5 +26,5 @@ USER app
 EXPOSE 8501
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')"
 
-# The dashboard. The tick runs the same image with `python src/tick.py` as its command (docs/deployment.md).
+# The settings app. The web app and the tick run the same image with `python src/mcp_server.py` and `python src/tick.py` as their commands (docs/deployment.md).
 CMD ["sh", "src/start.sh"]

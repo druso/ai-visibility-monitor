@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field, ValidationError, create_model
 
 from dashboards import text
-from figures import basis, definitions, fields, inputs, jsonify, metrics, windows
+from figures import ask, basis, definitions, fields, inputs, jsonify, metrics, windows
 from figures.fields import CannotAnswer
 from questions import content, findings, scope
 from questions.reply import Invalid, carries_web_text
@@ -218,6 +218,19 @@ def _narrowed(asked, view):
         if own or page:
             out[name] = both if own and page else own or page
     return out
+
+
+def unread(con, answer):
+    """ask.unread() of the analyses that an answered module names, for its window and filters: why it may have nothing to
+    show."""
+    asked, takes = answer.asked, inspect.signature(KINDS[answer.module["shows"]].asks).parameters
+    names = dict.fromkeys(n.split(".")[0] for k in ("measures", "by", "fields", "columns") for n in asked.get(k) or [] if "." in n)
+    if not names:
+        return {}
+    given = {k: v for k, v in asked.items() if k in inspect.signature(inputs.filters).parameters}
+    if "branded" in takes:
+        given.setdefault("branded", takes["branded"].default)
+    return ask.unread(con, inputs.filters(con, **given), names, asked.get("about") or "answers")
 
 
 def _explained(con, measures):

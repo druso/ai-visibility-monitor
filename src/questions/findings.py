@@ -111,7 +111,7 @@ def _in_full(con, model, item):
 # ---- get_figures -----------------------------------------------------------------------------------------------------
 
 def get_figures(con, measures: Annotated[list[str], Field(min_length=1, description=(
-                    f"metrics ({', '.join(k for k in metrics.METRICS if k != 'headline_rate')}) or analysis fields: "
+                    f"metrics ({', '.join(metrics.METRICS)}) or analysis fields: "
                     "<analysis>.<field> for every value, with =<value> for one"))],
                 by: Annotated[list[str] | None, Field(max_length=2, description=(
                     f"split by up to two of: {', '.join(ask.BY)}, or an analysis field"))] = None,
@@ -217,7 +217,7 @@ def _notes(con, f, found, measures, by=()):
     if "change" in found["rows"]:
         if len(found["rows"]) and (found["rows"]["change"] == ask.NOTHING_EARLIER).all():
             notes.append("The window before has no answers to compare with.")
-        said = dict.fromkeys(definitions.setup_text(changes, key) for key, analysis in _read_as(measures)
+        said = dict.fromkeys(definitions.setup_text(changes, analysis) for key, analysis in _read_as(measures)
                              if (changes := windows.setup_changes(con, f, key, analysis)))
         notes += [s.replace("**", "") for s in said]
     return notes
@@ -226,7 +226,7 @@ def _notes(con, f, found, measures, by=()):
 def _read_as(measures):
     """The (metric, analysis) windows.setup_changes() knows each measure by: a field, by the prompts its analysis was on
     for."""
-    return dict.fromkeys((m, None) if m in metrics.METRICS else ("headline_rate", m.split(".")[0]) for m in measures)
+    return dict.fromkeys((m, None) if m in metrics.METRICS else (None, m.split(".")[0]) for m in measures)
 
 
 def _reads_text(con, measures):
@@ -316,7 +316,7 @@ def get_actions(con, type: Annotated[str | None, Field(description=f"one of {', 
     off, by_rule = df.attrs["rules_off"], df["rule"].value_counts().to_dict()
     df = df[(df["rule"] == rule if rule else True) & (df["type"] == type if type else True)] if rule or type else df
     listed = [{"rule": a["rule"], "type": a["type"], "title": a["title"], "why": a["detail"], "facts": a["facts"],
-               "step": actions_.STEPS[a["rule"]][0], "score": a["score"], "prompts": a["prompts"], "engines": a["engines"],
+               "step": actions_.STEPS[a["rule"]][0], "check": actions_.STEPS[a["rule"]][1], "score": a["score"], "prompts": a["prompts"], "engines": a["engines"],
                "answers": a["answers"], "answer_ids": list(a["answer_ids"])[:SHOWN_ANSWERS], "page_id": a["page_id"],
                "url": a["url"]} for a in jsonify.records(df)[0]]
     out = {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),

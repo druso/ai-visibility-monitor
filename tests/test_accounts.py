@@ -261,7 +261,7 @@ def test_the_start_says_what_the_accounts_lack(con, monkeypatch, capsys):
     mcp_server.check_accounts()
     con.execute("UPDATE schema_version SET version = ?", (db.ACCOUNTS_VERSION - 1,))
     con.commit()
-    with pytest.raises(SystemExit, match="start the dashboard"):
+    with pytest.raises(SystemExit, match="start the settings app"):
         mcp_server.check_accounts()
     if not db.is_postgres():
         with monkeypatch.context() as m:   # undone before `con` ends, which puts back what was there before it

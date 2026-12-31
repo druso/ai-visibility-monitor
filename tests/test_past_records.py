@@ -18,7 +18,7 @@ from analysis import light
 from collection import reading
 from common import light_rules, urls
 from extraction import store
-from figures import basis, evidence, metrics, seo, sources, windows
+from figures import basis, metrics, seo, sources, windows
 from figures import answers as qans
 from operations import quality
 from operations import setup as qc
@@ -327,8 +327,7 @@ def test_a_site_that_changed_sides_is_ours_from_its_own_perspective(con):
     own = basis.with_perspective(con, F, ROSE)
     assert metrics.domain_citation_rate(con, own)["k"].tolist() == [1] and metrics.domain_citation_rate(con, F)["k"].tolist() == [0]
     assert basis.page_sites(con, own)["owner"].tolist() == ["ours"] and basis.page_sites(con, F)["owner"].tolist() == ["competitor"]
-    assert evidence.citations(con, own, "competitor").empty
-    assert evidence.citations(con, own, "ours")["answer_id"].tolist() == [old]
+    assert basis.cited_in(con, own, "ours").tolist() == [old]
 
 
 def test_a_domain_is_listed_once_as_its_latest_answer_has_it(con):
@@ -532,26 +531,31 @@ def test_a_label_edit_does_not_move_a_past_search(con):
         if rank:
             builders.organic(con, answer, rank, "town.example/a")
 
-    def quadrants():
+    def searches():
         s = seo.searches(con, F)
         return s[["in_top", "cited"]].astype(bool).values.tolist(), s["best_rank"].notna().sum()
-    before = quadrants()
+    before = searches()
     assert before == ([[False, False]] * 4, 0)
     ct.save_label(con, ED, "town.example", "official", HALL)
-    assert quadrants() == before
+    assert searches() == before
     builders.light_again(con)
-    assert sorted(quadrants()[0]) == [[False, False], [False, True], [True, False], [True, True]]
+    assert sorted(searches()[0]) == [[False, False], [False, True], [True, False], [True, True]]
+
+
+def answered(con):
+    """Whether the prompts of the answers name us, as the list of answers says."""
+    return qans.listed(con, replace(F, branded=None))["branded"].tolist()
 
 
 def test_a_prompt_that_becomes_branded_moves_no_figure_until_a_redo(con):
     ask(con, builders.collection(con), f"{ROSE} is calm.", ())
     prompt_id, text = con.execute("SELECT id, text FROM prompts WHERE number = 1").fetchone()
     word = re.escape(max(text.rstrip("?").split(), key=len))
-    figures = visible(con, ROSE), qans.prompt_grid(con, F)["branded"].tolist(), windows.setup_changes(con, F, "visibility")
+    figures = visible(con, ROSE), answered(con), windows.setup_changes(con, F, "visibility")
     ct.save_brand(con, ED, "Foo Garden", "own_property", [word])
     assert prompt_id in ct.prompts_naming(con)
     assert qans.prompts(con, F).set_index("number").loc[1, "branded"] == 1            # what is shown without an answer
-    assert (visible(con, ROSE), qans.prompt_grid(con, F)["branded"].tolist()) == figures[:2] == ((1, 1), [0])
+    assert (visible(con, ROSE), answered(con)) == figures[:2] == ((1, 1), [0])
     own = basis.with_perspective(con, F, "Foo Garden")
     assert len(basis.answers(con, own)) == 1 and len(basis.answers(con, replace(own, branded=1))) == 0
     builders.light_again(con)

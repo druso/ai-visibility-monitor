@@ -1,10 +1,8 @@
-"""SEO vs AI: per AI Overview prompt, whether our site ranks in Google's organic top N and whether the AI Overview
+"""Google's organic results beside its AI Overview: per search, whether our site ranks in Google's organic top N and whether the AI Overview
 cites it. "Our site" is what the site was when the search was read, for its organic results (answer_sites) as for its
 sources (source_details), and follows the perspective. Organic results and AI sources are never summed into one figure
 (organic results live in their own table). No Streamlit."""
 from dataclasses import replace
-
-import pandas as pd
 
 from figures import basis, frame
 from storage import config_tables
@@ -32,17 +30,3 @@ def searches(con, f, top=None):
     df["in_top"] = df["best_rank"].notna() & (df["best_rank"] <= top)
     df["cited"] = df["answer_id"].isin(cited.loc[ours, "answer_id"])
     return df
-
-
-QUADRANTS = {(True, True): "ranks and cited", (True, False): "ranks, not cited",
-             (False, True): "cited, not ranking", (False, False): "neither"}
-
-
-def quadrants(con, f, top=None):
-    """Per prompt (all of them), searches in each quadrant (organic top N × cited in the AI Overview), AI Overviews shown, and
-    searches: number, prompt_id, quadrant, searches. A search without an AI Overview counts as not cited."""
-    df = searches(con, basis.every_prompt(f), top)
-    if df.empty:
-        return pd.DataFrame(columns=["number", "prompt_id", "quadrant", "searches"])
-    df["quadrant"] = [QUADRANTS[(t, c)] for t, c in zip(df["in_top"], df["cited"])]
-    return df.groupby(["number", "prompt_id", "quadrant"]).size().rename("searches").reset_index()

@@ -112,7 +112,7 @@ PROBLEMS = [
     (add("tracking.yaml", "main_analysis: gone"), "tracking.yaml: main_analysis: there is no analysis 'gone'"),
     # an analysis folder
     (put(f"{HALL}/report.yaml", ""), f"{HALL}/report.yaml: "),
-    (swap(f"{HALL}/report.yaml", "field: sentiment", "field: mood"), "'mood'"),
+    (swap(f"{HALL}/report.yaml", "field: prominence", "field: mood"), "'mood'"),
     (swap(f"{HALL}/report.yaml", "value: key", "value: main"), "'main'"),
     (swap(f"{HALL}/report.yaml", "enum: risk", "enum: hazard"), "'hazard'"),
     (swap(f"{HALL}/report.yaml", "value: key\n", "\n"), f"{HALL}/report.yaml: headline needs value"),

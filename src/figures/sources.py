@@ -1,5 +1,5 @@
-"""Sources: who supplies the answers. Owner split and domain type groups per engine, top domains and pages, the gap
-matrix (top cited third-party pages × tracked brands named on them), one page in detail. Window answers are the
+"""Sources: who supplies the answers. Owner split and domain type groups per engine, top domains and pages, the pages of
+others and the brands they name, one page in detail. Window answers are the
 answered non-branded answers of the filters; owners are basis.site_owner(). No Streamlit."""
 import json
 import re
@@ -10,29 +10,29 @@ import pandas as pd
 
 from common import urls
 from common.words import parse
-from figures import basis, frame, metrics
+from figures import basis, frame
 from figures.answers import outputs
-from storage import config_tables, schedule
+from storage import schedule
 
 OWNED = {"official": "untracked brand site", "reseller": "reseller"}   # a role's group in mix(), whatever its type's
 
 
-def _sources(con, f, roles=("cited",)):
-    """Source rows of the window's answers, the latest answer's first: source_details joined with the base set, with the
+def _sources(con, f):
+    """The cited sources of the window's answers, the latest answer's first: source_details joined with the base set, with the
     page each resolves to (`main_id`: itself, or an alias's target)."""
     sql, params = basis.base_sql(f)
     s = frame(con, "SELECT d.answer_id, d.engine, d.domain, d.domain_role, d.domain_brand, d.type_group, d.owner, "
                    "d.age_days, COALESCE(p.alias_of, p.id) AS main_id FROM source_details d "
                    f"JOIN ({sql}) b ON b.answer_id = d.answer_id JOIN pages p ON p.id = d.page_id "
-                   f"WHERE d.role IN ({','.join('?' * len(roles))}) "
-                   "ORDER BY b.due_at DESC, d.answer_id DESC, d.source_id", [*params, *roles])
+                   f"WHERE d.role = 'cited' "
+                   "ORDER BY b.due_at DESC, d.answer_id DESC, d.source_id", params)
     return s.assign(owner=basis.site_owner(f, s["owner"], s["domain_brand"]))
 
 
-def mix(con, f, roles=("cited",)):
+def mix(con, f):
     """Per engine, the share of cited sites (a site once per answer) by owner (ours, competitor, third_party and,
     under a brand, our_other_brands) and, for third parties, by type group: engine, owner, group, sites, share."""
-    s = _sources(con, f, roles).drop_duplicates(["answer_id", "domain"])
+    s = _sources(con, f).drop_duplicates(["answer_id", "domain"])
     if s.empty:
         return pd.DataFrame(columns=["engine", "owner", "group", "sites", "share"])
     s["group"] = s["type_group"].where(s["owner"] == "third_party", s["owner"])
@@ -43,41 +43,28 @@ def mix(con, f, roles=("cited",)):
     return out
 
 
-def fetched(con, f):
-    """{'pages': pages cited in the window, each under its main address, 'fetched': of them with a text that a citation
-    of the window was read with}."""
-    sql, params = basis.base_sql(f)
-    row = con.execute(
-        "SELECT COUNT(DISTINCT t.id), COUNT(DISTINCT CASE WHEN l.text_id IS NOT NULL THEN t.id END) "
-        "FROM sources s JOIN source_light l ON l.source_id = s.id "
-        "JOIN pages p ON p.id = s.page_id JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) "
-        f"WHERE s.role = 'cited' AND s.answer_id IN (SELECT answer_id FROM ({sql}) b)",
-        params).fetchone()
-    return {"pages": row[0], "fetched": row[1]}
-
-
-def top_domains(con, f, limit=30, roles=("cited",)):
-    """Domains, as cited, by answers using them: domain, owner and group (as for the latest of these answers), answers,
-    share (of the answers with a source in these roles: basis.answers_citing()), engines.
+def top_domains(con, f, limit=30):
+    """Domains, as cited, by answers citing them: domain, owner and group (as for the latest of these answers), answers,
+    share (of the answers citing any: basis.answers_citing()), engines.
     attrs["total"]: how many there are before the cut to `limit`."""
-    s = _sources(con, f, roles)
+    s = _sources(con, f)
     if s.empty:
         return pd.DataFrame(columns=["domain", "owner", "group", "answers", "share", "engines"])
     g = s.groupby("domain").agg(
         owner=("owner", "first"), type_group=("type_group", "first"), answers=("answer_id", "nunique"),
         engines=("engine", lambda e: ", ".join(sorted(set(e))))).reset_index()
     g = g.rename(columns={"type_group": "group"})
-    g["share"] = g["answers"] / len(basis.answers_citing(con, f, roles))
+    g["share"] = g["answers"] / len(basis.answers_citing(con, f))
     out = g.sort_values(["answers", "domain"], ascending=[False, True]).head(limit).reset_index(drop=True)
     out.attrs["total"] = len(g)
     return out
 
 
-def _pages(con, f, roles=("cited",)):
-    """Every page used by the window's answers, once, under its main address (an alias counts for its target), the most
+def _pages(con, f):
+    """Every page cited by the window's answers, once, under its main address (an alias counts for its target), the most
     used first: page_id, url, domain, owner, group, page_type, text_id (basis.page_sites()), age_days (latest answer),
     answers, prompts, engines. The same columns when there are none."""
-    s = _sources(con, f, roles)
+    s = _sources(con, f)
     cols = ["page_id", "url", "domain", "owner", "group", "page_type", "text_id", "age_days", "answers", "prompts",
             "engines"]
     if s.empty:
@@ -86,7 +73,7 @@ def _pages(con, f, roles=("cited",)):
     g = s.groupby("main_id").agg(
         age_days=("age_days", "min"), answers=("answer_id", "nunique"), prompts=("prompt_id", "nunique"),
         engines=("engine", lambda e: ", ".join(sorted(set(e))))).reset_index()
-    g = g.merge(basis.page_sites(con, f, roles).rename(columns={"type_group": "group"}), left_on="main_id",
+    g = g.merge(basis.page_sites(con, f).rename(columns={"type_group": "group"}), left_on="main_id",
                 right_on="page_id")[cols]
     return g.sort_values(["answers", "url"], ascending=[False, True], ignore_index=True)
 
@@ -104,47 +91,18 @@ def _named(con, f, text_ids):
                         columns=["text_id", "tracked_brands", "names_us", "us_first"]).astype({"us_first": object})
 
 
-def top_pages(con, f, limit=50, roles=("cited",), analysis=None):
+def top_pages(con, f, limit=50):
     """The first `limit` of _pages(), with tracked_brands, names_us, us_first (_named(), of its text_id; None without
-    one), and the analysis's headline field on that version (`headline`, when an analysis is given and has one).
+    one).
     attrs["total"]: how many pages there are before the cut to `limit`."""
-    g = _pages(con, f, roles)
+    g = _pages(con, f)
     total, g = len(g), g.head(limit)
     if g.empty:
         return g.assign(tracked_brands=None, names_us=None, us_first=None)
     g = g.merge(_named(con, f, g["text_id"]), on="text_id", how="left")
-    head = (metrics.report(con, analysis) or {}).get("headline") if analysis else None
-    if head and len(g):
-        vids = [int(v) for v in g["text_id"].dropna()]
-        vals = frame(con, "SELECT o.text_id, af.value AS headline FROM current_outputs o "
-                          "JOIN analysis_fields af ON af.output_id = o.output_id WHERE o.analysis = ? "
-                          "AND af.record = '' AND af.field = ? "
-                          f"AND o.text_id IN ({','.join('?' * len(vids)) or 'NULL'})",
-                     [analysis, head["field"], *vids])
-        g = g.merge(vals, on="text_id", how="left")
     g = g.reset_index(drop=True)
     g.attrs["total"] = total
     return g
-
-
-def gap_matrix(con, f, limit=20):
-    """The top cited third-party pages (fetched) × tracked brands named on their text (_pages()): page_id, url,
-    answers, brand, kind (today's), first_pos (None = not named). Brands named on none of these pages are left out.
-    `limit` counts pages, and so does attrs["total"], how many there are before the cut."""
-    pages = _pages(con, f)
-    pages = pages[(pages["owner"] == "third_party") & pages["text_id"].notna()]
-    total, pages = len(pages), pages.head(limit)
-    if pages.empty:
-        return pd.DataFrame(columns=["page_id", "url", "answers", "brand", "kind", "first_pos"])
-    vids = [int(v) for v in pages["text_id"]]
-    named = basis.page_mentions(con, vids)
-    grid = pages[["page_id", "url", "answers", "text_id"]].merge(
-        pd.DataFrame({"brand": named["brand"].unique()}), how="cross") if len(named) else pages.iloc[0:0]
-    grid = grid.merge(named, on=["text_id", "brand"], how="left")
-    grid["kind"] = grid["brand"].map(config_tables.brand_kinds(con))
-    grid = grid[["page_id", "url", "answers", "brand", "kind", "first_pos"]]
-    grid.attrs["total"] = total
-    return grid
 
 
 def gaps(con, f):

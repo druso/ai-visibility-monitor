@@ -1,6 +1,6 @@
 {% import "_figures.html" as figures %}
 {% if not m.row %}
-<p>No answers with these filters.</p>
+<p>{{ m.nothing or "No answers with these filters." }}</p>
 {% else %}
 {% set r = m.row %}
 <p class="figure">{{ figures.number(r.get("rate", r.get("mean")), m.share) }}{{ figures.change(r) }}</p>

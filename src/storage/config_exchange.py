@@ -263,7 +263,8 @@ def describe(row):
         return head
     after = _compared(row.what, row.after)
     if row.state == NEW and row.what == "dashboard":
-        return f"{head}: {after['title']}, {len(after['modules'])} modules"
+        n = len(after["modules"])
+        return f"{head}: {after['title']}, {n} module{'' if n == 1 else 's'}"
     if row.state == NEW:
         said = _short(after, 100) if row.what not in ("report", "explain", "test case") else ""
         return f"{head}: {said}" if said else head
@@ -396,7 +397,7 @@ def leads_to(con, rows):
             *(r for f in ("group_code", "group_name", "weight") for r in touched("prompt", field=f) if r.before)]):
         out.append(f"Figures change at once, those of the past too: {', '.join(at_once)}.")
     if touched("default perspective"):
-        out.append("The dashboard and the MCP server open on another perspective; no stored figure changes.")
+        out.append("The web app and the MCP server open on another perspective; no stored figure changes.")
     if touched("schedule"):
         out.append(f"The next collections follow the new schedule: {schedule.phrase(con)}.")
     if asked := [r for r in touched("prompt", field="active") if r.after["active"] or r.before]:

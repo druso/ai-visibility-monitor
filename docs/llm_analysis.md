@@ -5,7 +5,7 @@ one is a folder of the configuration's `analyses/` ([configuration.md](configura
 template), what it must return (a JSON schema), with which models. A typical main analysis asks how the content presents your brand: whether it is the key thing or
 one of many, the tone, soft risks, how the content carries your brand's values (each with a quote), and whether the
 text search's brand matches are real, tuned on its [test cases](#test-cases). Analyses are optional: with none, or none switched on,
-the pipeline collects and the dashboard shows the text-search figures, and the Pipeline page only warns. How to write one:
+the pipeline collects and the web app shows the text-search figures, and the Pipeline page only warns. How to write one:
 [`templates/analysis/README.md`](../templates/analysis/README.md). How the code is organised:
 [development.md](development.md#llm-analyses).
 
@@ -28,7 +28,7 @@ the pipeline collects and the dashboard shows the text-search figures, and the P
 - **Marks** (`storage/marks.py`, table `marks`: one per analysis × answer or page text). `mark()` is the only place that
   evaluates a trigger and a stopper. It runs right after the light analysis of the records it is given, in the same
   transaction, and writes on each mark whether the analysis is **needed** and which version is **wanted**. The queue,
-  the figures, the captions, Data quality, the Pipeline page, the retries and the MCP server read what it wrote (the
+  the figures, Data quality, the Pipeline page, the retries and the MCP server read what it wrote (the
   views `current_outputs` and `mark_states`), so they count the same records.
 
 | What happens | What the mark becomes |
@@ -231,8 +231,7 @@ switched on for), and about the page texts these cite. What each reads again is 
   work, so one that is killed goes on at the next tick. What is done carries the version that did it: asking twice does
   nothing twice. One request at a time, for at most `TICK["requests_s"]` per tick ([deployment.md](deployment.md#the-tick)).
 
-The captions say what waits ("45 more wait for an OK on the Pipeline page.") and what was declined ("45 were not
-analysed: declined on 12 January.").
+Data quality and `get_health` count what waits for an OK and what was declined.
 
 ## What failed
 
@@ -279,44 +278,37 @@ of that version. Logged in the change log.
 - `analysis_fields`: the output flattened, one row per value: `record` (top-level list or object; `''` for a scalar),
   `position` (1… in a list of objects), `field` (path inside), `n` (1… in a list of scalars), `value`.
   Read figures from here, joined to `current_outputs` and filtered on analysis and field; JSON is not queried in SQL. Example in [database.md](database.md).
-- **In the dashboard and the MCP server**, an analysis's rates are out of the items it read (those naming its trigger
-  brands: a Key rate is out of the answers naming the brand it is about), and the coverage line says how many need it
-  and how far they are ("181 answers need this analysis: 178 done, 2 under way, 1 failed. 12 were made with an earlier
-  version."). The Analysis explorer can read one version's outputs instead of those that count. Figures are shown only
+- **In the web app and the MCP server**, an analysis's rates are out of the items it read (those naming its trigger
+  brands: the share of a value is out of the answers naming the brand it is about). How many need it and how far they are:
+  Data quality and `get_health` (view `analyses`). Figures are shown only
   under a perspective the analysis is about (`metrics.analysis_applies()`: our brands as one, or one of its trigger
   brands): under another brand, the non-branded prompts include those naming the analysis's brand, where it is the main
   recommendation by construction. With a default perspective (configuration.md), an analysis must trigger on that brand
   (or `always`) to show by default.
-- **Branded prompts** (those naming your brand) are read apart, never pooled with the others: Perception has a block for
-  them, the Analysis explorer and Examples a "Prompts" choice, the MCP server's tools a
-  `branded` input. The default is non-branded in every figure.
-- **Per prompt:** a pooled rate mostly reflects which prompts were asked, so Perception also shows the report's headline
-  field per prompt (an enum; answers with each value, of the prompt's analysed answers), and `get_figures` gives any
-  field so (`by: ["prompt"]`). Counts, not percentages: a prompt has few answers.
-- **Perception's layout** follows `applies_to`: an analysis that reads only answers has no "Cited pages" column.
+- **Branded prompts** (those naming your brand) are read apart, never pooled with the others: a dashboard's modules and the MCP
+  server's tools have a `branded` input. The default is non-branded in every figure.
+- **Per prompt:** a pooled rate mostly reflects which prompts were asked, so any field can also be asked per
+  prompt (`by: ["prompt"]`, in `get_figures` as in a module). Read the counts, not the percentages: a prompt has few answers.
 
 ## What the core reads in an analysis
 
 The core knows no field or value of an analysis by name. The report settings (`report.<analysis>`, the folder's
-`report.yaml`, edited in Configuration › Analyses) name those it uses; what they don't name is off, and the
-page says so:
+`report.yaml`, edited in Configuration › Analyses) name those it uses; what they don't name is off, and
+the actions and the brand candidates say so:
 
 | Key | What it is for | Without it |
 |---|---|---|
-| `headline` (`field`, `value`, `label`) | the headline rate: Overview, Sources, Perception | no headline rate |
+| `headline` (`field`, `value`) | the value that says what you want to be; `weak` is told apart from it | no `weak` either |
 | `headline.weak`, a list of values | Actions, *Lift us on a page*: a third-party page with one of these is worth lifting | the rule is off |
-| `tone` (`field`) | Perception | not shown |
-| `risks` (`field`, `enum`, `quote`) | Perception; Actions, *Counter a risk* | not shown, the rule is off |
-| `strengths` (`field`, `enum`, `quote`) | Perception | not shown |
-| `stances` (`field`) | Perception, a bar per key in the schema's order of values | not shown |
-| `stances.weak`, a list of values | Actions, *Strengthen our page*: a value of ours that a page of ours doesn't convey | the rule goes by the page's date and question headings only |
+| `risks` (`field`, `enum`, `quote`) | Actions, *Counter a risk* | the rule is off |
+| `stances` (`field`, `weak`: a list of values) | Actions, *Strengthen our page*: a value of ours that a page of ours doesn't convey | the rule goes by the page's date and question headings only |
 | `missed_brands_field` | the Brand candidates | no candidates |
 
-- `weak: []` says that no value is weak: the rule is off on purpose, and the page says that instead.
-- They are display settings, not part of the analysis's version: a change re-analyses nothing.
+- `weak: []` says that no value is weak: the rule is off on purpose, and that is said instead.
+- They are not part of the analysis's version: a change re-analyses nothing.
 - The check of the folder and the app's Save compare them with the schema (`config_tables.report_problems()`): the
   fields exist and have the right shape, the values are among the field's, `headline.value` isn't also weak. A stored
-  report is read by its form only, so a schema edited later can't blank a page.
+  report is read by its form only, so a schema edited later can't break the actions.
 - The action rules read the main analysis only, and only when it reads pages and is about the perspective's brand.
 
 ## Asking for a field
@@ -344,7 +336,7 @@ A field that may be null has the value `(not given)`; an average leaves those ou
 **What a share is out of.** The answers read by a version of the analysis that could have given that value: the version
 has the field, and the value is among its values. So a value or a field added later starts from the answers the new
 version read, and two values of one field can have a different `n`. A value that no version declares any more is out of
-all the answers read with the field. The pages of the dashboard count the same way.
+all the answers read with the field.
 
 **Versions.** An answer counts with the output that counts for it ([Results](#results)). When the two windows compared
 were read by different versions, the answer says which and how many each read: part of a change can come from that. By
@@ -376,29 +368,28 @@ A model change inside one folder is a new version, for what is collected from th
 items with both.
 
 - **The main analysis** (setting `main_analysis`, Configuration › Analyses; `config_tables.main_analysis()`) is the one
-  Overview (its headline), Sources (the top pages' headline column), the Actions page's page rules and the MCP server
-  (`get_overview` names it; `get_analysis_setup` opens it by default) report, and the one whose missed brands (Brand
+  the page rules of the actions read, the one the MCP server opens by default (`get_overview` names it), and the one whose
+  missed brands (Brand
   candidates) and false-match flags (Data quality, the answer's struck-through brands) are read, so a second analysis of
   the same items doubles none of them. Seeded with the first folder that has a `report.yaml`; a setting naming no
-  current analysis falls back to the first by name with report settings (Configuration warns). The other analyses show
-  only in the selectors (Perception, Analysis explorer, Examples; the main one first, marked "(main)"), by name in the
-  MCP tools, and on Compare analyses. A confirmed false match applies to every analysis.
-- **Compare analyses** (Operations; `figures/compare.py`): two analyses on the items that have an
+  current analysis falls back to the first by name with report settings (Configuration warns). The other analyses are
+  read by name, in a dashboard's modules and in the MCP tools. A confirmed false match applies to every analysis.
+- **Compared** (`compare_analyses`, on the MCP server; `figures/compare.py`): two analyses on the items that have an
   output of the current version of both, in the window, all prompts; answers (one engine or all) or the current versions
   of the pages they cite. The fields both schemas share with the same shape are compared: an enum by agreement and a
   confusion table, a list of objects by its enum (items where both, only A or only B raised each value), an object of
   stances by key, a list of names by the same set (case, accents and apostrophes folded, as the eval does). Each field
-  lists its disagreements with both quotes; a row opens the answer or page. **Cost per item:** the current version's
+  lists its disagreements with both quotes. **Cost per item:** the current version's
   done jobs per analysis (all, not only the window's): input and output tokens (reasoning included), the share retried,
   and $ per item from `config.LLM_PRICES` (per deployment; none shown for a deployment missing there). At today's
   prices, so analyses made months apart compare; the monthly limit is shared by all the analyses.
 - **Running a second analysis** next to the main one: add its folder (it loads with no prompt switched on: nothing
   runs); switch it on for a sample of prompts (Configuration › Analyses, or `--switch on --prompts ...`): it reads the
-  answers of the next collections and the pages they cite; check the monthly limit against its cost per item; read
-  Compare analyses after each collection.
+  answers of the next collections and the pages they cite; check the monthly limit against its cost per item; ask
+  for `compare_analyses` after each collection.
 - **Switching** the main analysis: set `main_analysis`, switch the new one on for every prompt, then switch the
   old one off for every prompt. Its outputs, settings and jobs stay (the comparison stays
-  readable); readers follow the setting at once, and the coverage line says how much of the window the new one has read.
+  readable); readers follow the setting at once, and `get_figures` says how much of the window the new one has read.
 
 ## Evaluation
 
@@ -421,7 +412,7 @@ example case with its control, and the principles.
   `[a-z][a-z0-9_]*`). They are read from the files only, by `--variant`.
 
 **Expectations go by the kind of the field**, read from each variant's schema (`llm/flatten.py`, `fields()`: the rule the
-dashboard shows fields by), never by its name, so any analysis can be scored:
+figures go by), never by its name, so any analysis can be scored:
 
 | The field in `schema.json` | `expect` | Row in the report |
 |---|---|---|
@@ -441,7 +432,7 @@ first reply) and `not_quoted: [...]` (no quote contains one of these phrases; ro
   enum to test it). A key or value no variant has is n/a in all of them: the run goes on and lists it, since it may be
   a typo.
 - **Rates:** a list of objects, an object, or a list of strings with fixed values gets a rate for the whole field, the
-  one the dashboard's "not yet evaluated" label looks up, and one per value or key. An open list of names tested with
+  one the MCP server's `test_score` looks up, and one per value or key. An open list of names tested with
   `present` / `absent` gets only a rate per name; tested as an exact list, the field's own.
 - **Consistency** (the share of fields decided the same way in every run of a case) counts enums, the set of values a list
   of objects raises, each key of an object, and lists of strings with fixed values. Free text, open lists of names and
@@ -450,7 +441,7 @@ first reply) and `not_quoted: [...]` (no quote contains one of these phrases; ro
 ### Running them
 
 **Building cases** is done by hand (the case's text written or pasted into `cases/<id>.md`) or with an instance's own
-script that reads the texts from production read-only and writes the files; an import brings them in. The dashboard's Examples page lists the items behind any
+script that reads the texts from production read-only and writes the files; an import brings them in. `find_answers` and `find_pages` list the items behind any
 figure or field value, with their ids: the place to find material. **Controls:** for each label a case says must not
 fire, another case (`control: true`) says it must, so a prompt can't pass by never firing.
 
@@ -484,9 +475,9 @@ model, in a second folder) is run as a variant on another analysis's cases and p
 `--eval my_analysis --publish <run> --analysis my_analysis_luna`. The run must contain a variant at that analysis's
 current version.
 
-The dashboard labels an LLM figure "not yet evaluated" until its field has a pass rate for the analysis's *current*
-version, so a new version needs a new published run. A prompt saved in the app is current at once and shows "not yet
-evaluated" until then: `--eval <name>` scores it.
+A field has a `test_score` (in `get_data_model`) once it has a pass rate for the analysis's *current* version, so a new
+version needs a new published run. A prompt saved in the app is current at once and has none until then: `--eval <name>`
+scores it.
 
 **A new error seen in production:** add a case for it (and a control, so a fix can't pass by never firing); fix the
 prompt only for a class of errors, not for one item.

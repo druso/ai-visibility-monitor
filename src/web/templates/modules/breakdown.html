@@ -1,8 +1,8 @@
 {% import "_figures.html" as figures %}
 {% if m.bars is defined %}
-{% if m.bars %}{{ figures.bars(m.bars, m.share) }}{% else %}<p>No answers with these filters.</p>{% endif %}
+{% if m.bars %}{{ figures.bars(m.bars, m.share) }}{% else %}<p>{{ m.nothing or "No answers with these filters." }}</p>{% endif %}
 {% elif not m.table.rows %}
-<p>No answers with these filters.</p>
+<p>{{ m.nothing or "No answers with these filters." }}</p>
 {% else %}
 <table class="stack">
   <thead><tr><th>{{ m.table.by | capitalize }}</th>{% for h in m.table.heads.values() %}<th>{{ h }}</th>{% endfor %}</tr></thead>

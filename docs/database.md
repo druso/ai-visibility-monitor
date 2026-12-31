@@ -370,12 +370,12 @@ The `settings` keys:
 | `scheduler` | `{"enabled": …}`: the pipeline's on/off switch (Pipeline page) |
 | `schedule` | `{"every": "7 days", "start": "2027-01-04T17:45:00+00:00"}`: the rhythm of the scheduled collections, either key over `config.SCHEDULE`'s ([configuration.md](configuration.md#schedule)). Set in Configuration › Schedule; the tick adds the `start` when the first collection opens without one |
 | `actions` | the action rules' thresholds and lever weights (0 turns a rule off) that differ from `config_tables.ACTION_DEFAULTS`; no row until one is changed in the app, and a key the code doesn't know is ignored |
-| `perspective` | the brand whose perspective the dashboard and the MCP server open on; not stored: our brands as one ([configuration.md](configuration.md#default-perspective)) |
+| `perspective` | the brand whose perspective the web app and the MCP server open on; not stored: our brands as one ([configuration.md](configuration.md#default-perspective)) |
 | `type_order` | the declared site types, in the order the figures show their groups |
 | `page_words` | the industry's words for the page-type rules, per list ([configuration.md](configuration.md#page-type-words)) |
-| `main_analysis` | the name of the main LLM analysis: what Overview, Sources, Actions and the MCP server report, and whose missed brands and false-match flags are read ([llm_analysis.md](llm_analysis.md#analyses-side-by-side)) |
-| `report.<analysis>` | which fields and values the core reads, for the Perception page, the action rules and the brand candidates: `headline` (`field`, `value`, `label`, `weak`, e.g. `prominence`, `key`, "Key rate", `[passing]`), `tone` (`field`), `risks` and `strengths` (each a list of objects: `field`, `enum`, `quote`), `stances` (`field`, `weak`), `missed_brands_field`; every section, `label`, `quote` and `weak` optional ([what each turns on](llm_analysis.md#what-the-core-reads-in-an-analysis)). Seeded from `analyses/<name>/report.yaml`; a change is not a new analysis version |
-| `explain.<analysis>` | what each field and value of the analysis means, for the dashboard's explanations (`analyses/<name>/explain.yaml`) |
+| `main_analysis` | the name of the main LLM analysis: what the actions and the MCP server read, and whose missed brands and false-match flags are read ([llm_analysis.md](llm_analysis.md#analyses-side-by-side)) |
+| `report.<analysis>` | which fields and values the core reads, for the action rules and the brand candidates: `headline` (`field`, `value`, `weak`, e.g. `prominence`, `key`, `[passing]`), `risks` (a list of objects: `field`, `enum`, `quote`), `stances` (`field`, `weak`), `missed_brands_field`; every section, `quote` and `weak` optional ([what each turns on](llm_analysis.md#what-the-core-reads-in-an-analysis)). Seeded from `analyses/<name>/report.yaml`; a change is not a new analysis version |
+| `explain.<analysis>` | what each field and value of the analysis means, for the explanations beside its figures (`analyses/<name>/explain.yaml`) |
 | `eval.<analysis>` | the published eval run ([llm_analysis.md](llm_analysis.md#evaluation)): `version` (the analysis version it measured), `date` (the run's folder name), `model`, `cases`, `runs`, `case_pass` (share of case × runs passed), `fields` (pass rate per field, e.g. `risks`, `risks.booking`). A field counts as evaluated only while `version` is the current one |
 
 `report.<analysis>` and `explain.<analysis>` are checked on save (`config_tables.report_problems()` /
@@ -463,9 +463,8 @@ The `url_key` and `domain` of an offer, an ad or a place are there to compare wi
 `pages` row, so nothing fetches them. Both are NULL without a URL and for Google's own links (its product viewer,
 its ad redirects). An ad that shows its site has that as `domain`, whatever it links to.
 
-The dashboard's search reads the text as a phrase (`phraseto_tsquery` on Postgres, a quoted FTS5 phrase on SQLite).
-With "web search syntax" ticked, Postgres takes `websearch_to_tsquery` syntax (quotes, `OR`, `-word`; no `NEAR`) and
-SQLite the FTS5 query syntax as typed, so the same query can behave differently on the two engines.
+The search of the answers takes words, "phrases", `OR` and `-word` (`common/words.py`), the same on both databases.
+Postgres also finds a word's other forms (English); SQLite finds it as written.
 
 **Analysis.** Written by `analysis/` as each record arrives. `kind`, in every table that has it, is the brand's kind at
 that time.
@@ -694,8 +693,8 @@ the tables above.
 the day they arrive, and `light_version` says which. A version is a hash of the rules' own versions and of what they
 read: the brands, the domain labels, the declared domain types and the page type words; `light_versions` keeps it,
 whole, from its first use. After a change, new records are read with the new version and past ones stay as they are;
-figures over both (the window's answers, their citations and the texts these were read with) say so in one line, on the
-dashboard. A few things are always today's, for every record: a brand's name, a prompt's group, intent and weight, a
+whether a window mixes them (its answers, their citations and the texts these were read with) is said in one line, on Data
+quality. A few things are always today's, for every record: a brand's name, a prompt's group, intent and weight, a
 domain type's group, and the default perspective.
 
 **When it runs:**
@@ -794,9 +793,9 @@ brand).
 
 **Owner** (in `source_details`, never stored): `ours` = a type with the role `official` and
 a brand of kind `own` or `own_property`; `competitor` = the same with a competitor brand; `third_party` = everything
-else, resellers of our brands included. This owner doesn't depend on the perspective chosen in the dashboard: under one
-brand, the dashboard and the MCP server show the `ours` sites of your other brands as `our_other_brands`
-(`basis.site_owner()`, [development.md](development.md#dashboard)).
+else, resellers of our brands included. This owner doesn't depend on the perspective chosen by the reader: under one
+brand, the web app and the MCP server show the `ours` sites of your other brands as `our_other_brands`
+(`basis.site_owner()`, [development.md](development.md#figures)).
 
 ## Known limits
 
@@ -821,7 +820,7 @@ brand, the dashboard and the MCP server show the `ours` sites of your other bran
 ## Example: visibility
 
 The share of answered, non-branded prompts that mention your brand, by provider and engine. This is the
-dashboard's "Visibility, non-branded".
+metric `visibility`.
 
 ```sql
 SELECT a.provider, a.engine,

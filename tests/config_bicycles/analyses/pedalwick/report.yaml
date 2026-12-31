@@ -2,7 +2,6 @@
 headline:
   field: mention
   value: main
-  label: Main rate
   weak: [minor, brief]
 risks:
   field: points

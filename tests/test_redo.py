@@ -25,9 +25,10 @@ import tick
 from collection import reading, redirects, replies
 from connectors import azure_openai
 from extraction import parsers
-from figures import basis, metrics, sources
+from figures import basis, sources
 from operations import setup as configuration
 from scraping import extract
+from tool_calls import call
 from storage import config_tables as ct
 from storage import export as export_files
 from storage import db, false_matches, marks, redo_requests, retries
@@ -806,17 +807,15 @@ def test_a_yes_to_another_number_or_a_higher_cost_than_shown_is_refused(con, azu
     assert redo_requests.approve(con, ED, id_, 2, 3) == 2
 
 
-def test_the_captions_say_who_waits_and_who_was_declined(con, azure, monkeypatch):
-    from dashboard.views import common
-    monkeypatch.setattr(common, "naming_text", lambda analysis: "")
+def test_get_health_says_who_waits_and_who_was_declined(con, azure, monkeypatch):
     id_, _ = brings_work(con, monkeypatch)
-    f = basis.Filters("oxylabs", builders.DATE)
 
-    def caption():
-        return common.coverage_caption("mood", metrics.coverage(con, f, "mood"))
-    assert "2 more wait for an OK on the Pipeline page." in caption()
+    def states():
+        return {r["state"]: r["records"] for r in call(con, "get_health", view="analyses")["progress"]["rows"]
+                if r["analysis"] == "mood"}
+    assert states()["waiting for OK"] == 2
     redo_requests.decline(con, ED, id_)
-    assert f"2 were not analysed: declined on {redo_requests.day(ct.now())}." in caption()
+    assert states()["declined"] == 2
 
 
 # ---- 7. New collections first, within the month's limit --------------------------------------------------------------

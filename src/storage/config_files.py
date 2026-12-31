@@ -529,7 +529,7 @@ def _missing_settings(con, at, stored, kinds, analyses):
 
 
 def _store(con, brands, prompts, labels, analyses):
-    """The rows, unless another process stored them at the same moment (dashboard start and first tick)."""
+    """The rows, unless another process stored them at the same moment (settings app start and first tick)."""
     con.executemany("INSERT INTO brands (name, kind, patterns) VALUES (?,?,?) ON CONFLICT (name) DO NOTHING",
                     [(n, b["kind"], json.dumps(b["patterns"], ensure_ascii=False)) for n, b in brands.items()])
     con.executemany("INSERT INTO brand_notes (brand_id, note) SELECT id, ? FROM brands WHERE name = ? "

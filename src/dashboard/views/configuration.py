@@ -166,7 +166,7 @@ def _py(v):
 # ---- Brands ---------------------------------------------------------------------------------------------------------
 
 def _default_perspective(editor):
-    """Which brand the dashboard and the MCP server open on."""
+    """Which brand the web app and the MCP server open on."""
     options = [None, *(b["name"] for b in _fresh(config_tables.brands) if b["kind"] in config_tables.OWN_KINDS)]
     try:
         current = _fresh(config_tables.default_perspective)
@@ -174,7 +174,7 @@ def _default_perspective(editor):
         st.error(str(e), icon=":material/error:")
         current = None
     with st.form("cfg_perspective"):
-        st.markdown("**Default perspective**: whose figures the dashboard and the MCP server open on; readers can "
+        st.markdown("**Default perspective**: whose figures the web app and the MCP server open on; readers can "
                     "switch. It follows a rename, and that brand can't be deleted or made a competitor.")
         chosen = st.selectbox("Default perspective", options, index=options.index(current), label_visibility="collapsed",
                               format_func=lambda b: b or basis.US)
@@ -343,9 +343,8 @@ def analyses(editor):
         return
     main = _fresh(config_tables.main_analysis)
     with st.form("cfg_main_analysis"):
-        st.markdown("**Main analysis**: the one Overview, Sources, Actions and the MCP server report, and whose "
-                    "missed brands and false-match flags are read. Others show only in the selectors and on Compare "
-                    "analyses.")
+        st.markdown("**Main analysis**: the one the actions read, and whose missed brands and false-match flags are read. "
+                    "The fields of every analysis can be asked for and put on a dashboard.")
         chosen = st.selectbox("Main analysis", names, index=names.index(main) if main in names else 0,
                               label_visibility="collapsed")
         if st.form_submit_button("Save", disabled=not editor) and chosen != main:
@@ -383,7 +382,7 @@ def analyses(editor):
     _past_analyses(name, editor)
 
     st.subheader("Report settings and explanations")
-    st.caption("What the Perception page shows, what the action rules look for and where missed brands are listed "
+    st.caption("What the action rules look for and where missed brands are listed "
                "(report), and what each field and value means (explain). Not part of the analysis's version: saving "
                "changes nothing already analysed.")
     for kind in ("report", "explain"):
@@ -581,7 +580,7 @@ def _order_form(declared):
 def actions(editor):
     s = _fresh(config_tables.actions_settings)
     d = config_tables.ACTION_DEFAULTS
-    st.markdown(definitions.TERMS["action_score"].short + " Thresholds and lever weights apply to the Actions page at "
+    st.markdown(definitions.TERMS["action_score"].short + " Thresholds and lever weights apply to the actions at "
                 "once; values equal to the defaults are not stored.")
     with st.form("cfg_actions"):
         cols = st.columns(3)
@@ -726,7 +725,7 @@ def change_log(editor):
 
 def render(f=None):
     st.title("Configuration")
-    st.caption("What the pipeline tracks and how the dashboard reads it. Every change is logged with its editor "
+    st.caption("What the pipeline tracks and how the figures read it. Every change is logged with its editor "
                "(Change log).")
     editor = c.editor_form("config")
     if msg := st.session_state.pop("cfg_saved", None):

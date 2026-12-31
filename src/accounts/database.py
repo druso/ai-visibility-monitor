@@ -50,7 +50,7 @@ async def run(fn, *args):
 def check(con):
     """Raise Unusable unless the account tables are there, as this code needs them, and the role may use them."""
     if db.schema_version(con) < db.ACCOUNTS_VERSION:
-        raise Unusable("the database has no account tables yet: start the dashboard of this release first, which "
+        raise Unusable("the database has no account tables yet: start the settings app of this release first, which "
                        "applies the schema (on a local database, `python src/people.py list` does too)")
     if db.is_postgres():
         missing = service_role.missing(con, db.PRIVATE)

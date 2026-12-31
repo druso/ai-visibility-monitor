@@ -1,17 +1,15 @@
 """What we changed ourselves between two compared windows (windows.setup_changes(), definitions.setup_text()): which
-collections count, which prompts and engines are reported, the sentence, the Overview page and the MCP server's
+collections count, which prompts and engines are reported, the sentence, the MCP server's
 get_figures.
 Run with: .venv/bin/pytest"""
 
 import builders
 import pytest
-import streamlit as st
 from conftest import DATABASES, database
 from tool_calls import call
 
-from analysis import light
 from figures import basis, definitions, metrics, windows
-from storage import config_tables, db
+from storage import db
 
 # Windows of 2 weeks: previous 2026-10-12 .. 2026-10-25, current 2026-10-26 .. 2026-11-08; one collection a week.
 F = basis.Filters("oxylabs", "2026-11-08", 2)
@@ -57,7 +55,7 @@ def fail(con, collection, where="1 = 1"):
 
 
 def changes(con, key="visibility", f=F):
-    return windows.setup_changes(con, f, key, "orchard_hall" if key == "headline_rate" else None)
+    return windows.setup_changes(con, f, key)
 
 
 def only_prompts(total, **counts):
@@ -162,21 +160,21 @@ def test_a_new_branded_prompt_shows_where_branded_prompts_count(con):
     assert changes(con, f=gate) is None and changes(con, "ai_answer_rate", gate) == new
 
 
-def test_an_analysis_switched_on_midway_shows_for_the_headline_only(con):
+def test_an_analysis_switched_on_midway_shows_for_its_own_figures_only(con):
     for date in DATES:
         collect(con, date)
     switched_on(con, DATES[2], 2)                           # the collection of that day included
-    assert changes(con, "headline_rate") == only_prompts(4, p2=2)
-    assert [k for k in metrics.METRICS if changes(con, k)] == ["headline_rate"]
+    assert windows.setup_changes(con, F, analysis="orchard_hall") == only_prompts(4, p2=2)
+    assert [k for k in metrics.METRICS if changes(con, k)] == []
     switched_on(con, DATES[2])
-    assert changes(con, "headline_rate") is None            # nothing analysed in the previous window: no comparison
+    assert windows.setup_changes(con, F, analysis="orchard_hall") is None   # nothing analysed in the previous window
 
 
 # ---- The sentence ----------------------------------------------------------------------------------------------------
 
-def said(prompts=(), engines=(), key="visibility", total=7):
+def said(prompts=(), engines=(), analysis=None, total=7):
     text = definitions.setup_text({"collections": total, "prompts": [{"number": n, "collections": r} for n, r in prompts],
-                                   "engines": [{"engine": e, "collections": r} for e, r in engines]}, key)
+                                   "engines": [{"engine": e, "collections": r} for e, r in engines]}, analysis)
     start, end = "**Our own set-up changed between these two windows:** ", ". Part of a change can come from that."
     assert text.startswith(start) and text.endswith(end)
     return text[len(start):-len(end)]
@@ -184,7 +182,7 @@ def said(prompts=(), engines=(), key="visibility", total=7):
 
 def test_the_sentence():
     five = [(n, 2) for n in range(14, 19)]
-    assert definitions.setup_text(None, "visibility") is None
+    assert definitions.setup_text(None) is None
     assert said(five, [("chatgpt", 6)]) == ("prompts #14 to #18 were asked in 2 of 7 collections; "
                                             "ChatGPT answered in 6 of 7 collections")
     assert said([(3, 2), (9, 4), *five]) == ("prompts #3, #14 to #18 were asked in 2 of 7 collections; "
@@ -192,7 +190,7 @@ def test_the_sentence():
     assert said([(1, 2), (2, 2), (7, 2)]) == "prompts #1, #2, #7 were asked in 2 of 7 collections"      # a range from three on
     assert said([(1, 2), (2, 2), (3, 2)]) == "prompts #1 to #3 were asked in 2 of 7 collections"
     assert said([(3, 1)]) == "prompt #3 was asked in 1 of 7 collections"
-    assert said(five, key="headline_rate") == "prompts #14 to #18 were analysed in 2 of 7 collections"
+    assert said(five, analysis="orchard_hall") == "prompts #14 to #18 were analysed in 2 of 7 collections"
     assert said(engines=[("google_ai_mode", 6)]) == "Google AI Mode answered in 6 of 7 collections"
 
 
@@ -213,58 +211,7 @@ def test_get_figures_says_it_only_beside_a_change(con):
 
     def notes(**given):
         return " ".join(call(con, "get_figures", measures=["visibility"], **{"end": F.end, "weeks": 2, **given})["notes"])
-    sentence = definitions.setup_text(changes(con), "visibility").replace("**", "")
+    sentence = definitions.setup_text(changes(con)).replace("**", "")
     assert sentence in notes() and "prompt #3" in sentence
     assert sentence not in notes(compare=False) and sentence not in notes(by=["week"])
     assert "prompt #3" not in notes(end=DATES[1], weeks=1)
-
-
-def lines(tmp_path, monkeypatch, perspective=None):
-    """The set-up lines of the Overview page."""
-    from streamlit.testing.v1 import AppTest
-
-    import config
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
-
-    def page(perspective):
-        from figures import basis
-        from dashboard.views import overview
-        from storage import db
-        con = db.connect_readonly()
-        f = basis.with_perspective(con, basis.Filters("oxylabs", "2026-11-08", 2), perspective)
-        con.close()
-        overview.render(f)
-    st.cache_data.clear()
-    try:
-        at = AppTest.from_function(page, default_timeout=60, args=(perspective,)).run()
-    finally:
-        st.cache_data.clear()
-    assert not at.exception, [e.value for e in at.exception]
-    return [c.value.removeprefix(":material/tune: ") for c in at.caption if "Our own set-up changed" in c.value]
-
-
-def test_the_overview_says_it_under_the_tiles_and_the_table(con, tmp_path, monkeypatch):
-    for date in DATES[:3]:
-        collect(con, date)
-    last = collect(con, DATES[3])
-    answer = con.execute("SELECT MIN(answer_id) FROM replies WHERE collection_id = ?", (last,)).fetchone()[0]
-    con.execute("UPDATE answers SET answer_md = ? WHERE id = ?", (HALL, answer))
-    light.answers(con, [answer], light.load(con))   # the table needs a brand
-    con.commit()
-    assert lines(tmp_path, monkeypatch) == []
-
-    def ask(number):
-        builders.answer(con, last, number)
-        con.commit()
-    ask(3)
-    everywhere = definitions.setup_text(changes(con), "visibility")
-    assert lines(tmp_path, monkeypatch) == [everywhere] * 2                    # the tiles', then the table's
-    ask(8)                                                                     # names Orchard Hall
-    switched_on(con, DATES[2], 2)
-    con.commit()
-    label = metrics.report(con, config_tables.main_analysis(con))["headline"]["label"]
-    assert lines(tmp_path, monkeypatch) == [
-        everywhere, f"{label}: " + definitions.setup_text(changes(con, "headline_rate"), "headline_rate"),
-        "AI answer rate: " + definitions.setup_text(changes(con, "ai_answer_rate"), "ai_answer_rate"), everywhere]
-    assert "prompts #3, #8 were asked in 1 of 4 collections" in lines(tmp_path, monkeypatch)[2]
-    assert lines(tmp_path, monkeypatch, GATE)[0].count("#3, #8") == 1          # 8 names another of our brands

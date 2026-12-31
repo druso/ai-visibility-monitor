@@ -1,17 +1,47 @@
-"""Data quality: what may skew the figures (operations/quality.py). Scraping, LLM jobs and rejections, false matches,
+"""Data quality: what may skew the figures of a window (operations/quality.py). Scraping, LLM jobs and rejections, false matches,
 answers without sources or brands, engine quotes found on the page, the hand-checked agreement."""
 import streamlit as st
 
-from storage import config_tables, db, false_matches
-
+import config
 from dashboard.views import common as c
-from figures import definitions
+from figures import basis, definitions, stats
 from operations import quality as qq
+from storage import config_tables, db, false_matches, health
 
 
-def render(f):
+def _ended(con):
+    """[(provider, day)] of the collections that have ended."""
+    return [tuple(r) for r in con.execute("SELECT provider, substr(due_at, 1, 10) FROM collections "
+                                          "WHERE ended_at IS NOT NULL ORDER BY due_at")]
+
+
+def _window(ended):
+    """The window and the data source chosen on the page, as Filters."""
+    cols = st.columns(3)
+    providers = [p for p in config.PROVIDERS if p in {provider for provider, _ in ended}]
+    provider = cols[0].selectbox("Data source", providers, help=definitions.tooltip("provider"), key="f_provider")
+    weeks = sorted({stats.week_start(d).isoformat() for p, d in ended if p == provider}, reverse=True)
+    end = cols[1].selectbox("Window ends with week", weeks, format_func=lambda w: f"{stats.week_label(w)} (from {w})",
+                            help="Latest week by default. " + definitions.tooltip("window"), key="f_end")
+    length = cols[2].select_slider("Window length (weeks)", [1, 2, 4, 8, 12], value=4, key="f_weeks")
+    return basis.Filters(provider, end, length)
+
+
+def render():
     st.title("Data quality")
+    ended = c.q(_ended)
+    if not ended:
+        if line := c.q(health.under_way_line, None):
+            st.caption(f":material/hourglass_top: {line}")
+        st.info("No data yet: no collection has ended. `python src/collect.py` starts one.")
+        return
+    f = _window(ended)
     st.caption(f"{f.window.label} · {f.provider} · what may skew the figures, to check before reading them.")
+    if line := c.q(health.under_way_line, f.provider):
+        st.caption(f":material/hourglass_top: {line}")
+    if (n := c.q(basis.light_versions, f)) > 1:
+        st.caption(f":material/tune: This window's answers and pages were read with {n} versions of the brands, labels "
+                   "or rules: an edit applies to new answers only (Configuration).")
 
     st.subheader("Answers per engine")
     st.caption("Of the window's questions (all prompts): what became of them, and of the answered ones those without any cited "

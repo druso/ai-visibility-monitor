@@ -263,15 +263,6 @@ def test_without_an_analysis_of_pages_its_rules_are_off(con, change, why):
         con.rollback()
 
 
-def test_evidence_lists_the_answers_and_what_they_cite(con, world):
-    df, _ = fired(con)
-    get = df[df["rule"] == "get_onto_page"].iloc[0]
-    ev = qa.evidence(con, get["answer_ids"], get["page_id"], None)
-    assert len(ev) == 2 and set(ev["url"]) == {"https://guide.example/rival"}
-    own = df[df["rule"] == "own_the_source"].iloc[0]
-    assert set(qa.evidence(con, own["answer_ids"])["brands"]) == {world.us}
-
-
 def test_every_rule_is_defined():
     assert set(qa.RULES) == set(definitions.RULES) == set(qa.STEPS)
     for d in definitions.RULES.values():

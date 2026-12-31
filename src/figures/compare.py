@@ -1,5 +1,5 @@
-"""Compare analyses: two analyses of the same items, or two versions of one, field by field and on cost (the Compare
-analyses page, the MCP tool compare_analyses; docs/llm_analysis.md, "Analyses side by side").
+"""Two analyses of the same items, or two versions of one, field by field and on cost (the MCP tool
+compare_analyses; docs/llm_analysis.md, "Analyses side by side").
 
 Each is named "<analysis>" for its current version or "<analysis>@<version>" (side()). Items are those with an output of
 both: the answers of the filters' window or the page texts their citations were read with. Fields are those both schemas

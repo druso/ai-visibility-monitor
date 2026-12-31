@@ -14,7 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent          # the code's root: src/, .env
 
-# Variables that name which database or which deployment, and the dashboard's passwords: with an instance folder they
+# Variables that name which database or which deployment, and the settings app's passwords: with an instance folder they
 # come from the environment or the instance's .env only, never from the core's .env (docs/configuration.md, "Several
 # instances on one checkout").
 INSTANCE_ONLY = ["DATABASE_URL", "RAILWAY_DB", "mcp_database_url", "mcp_service_database_url", "mcp_tokens",
@@ -40,7 +40,7 @@ def locate(environ, root):
 
 
 # CONFIG_DIR: the instance's configuration folder, what it tracks and how (docs/configuration.md). Every file in it is
-# optional: without them the tables start empty and are filled in the dashboard's Configuration page.
+# optional: without them the tables start empty and are filled in the settings app's Configuration page.
 # DATA_DIR (git-ignored): database, logs. ENV_FILES: the .env files secret() reads, in order.
 CONFIG_DIR, INSTANCE_DIR, DATA_DIR, DB_PATH, ENV_FILES = locate(os.environ, ROOT)
 PROMPTS_FILE = CONFIG_DIR / "prompts.csv"
@@ -124,7 +124,7 @@ REPLY_WAIT_S = 24 * 3600        # so does one the provider hasn't given by then,
 ENGINES = ["chatgpt", "gemini", "google_ai_overview", "google_ai_mode"]   # Perplexity isn't collected: docs/providers.md
 
 # Scraping providers that collect the answers. Collection (collect.py, the tick) runs every provider here whose key is
-# set, each its own collection, so the dashboard can switch between them. What they spend is recorded, never
+# set, each its own collection, so the readers can switch between them. What they spend is recorded, never
 # limited: a used-up account waits for a new key (storage/alerts.py). Endpoints and datasets: connectors/<provider>.py.
 PROVIDERS = ["oxylabs", "brightdata"]
 
@@ -157,7 +157,7 @@ PAGE_WORDS = {
 
 # ---- Tick (src/tick.py, a cron service every 15 minutes) ---------------------------------------------------------------
 # The on/off switch is in the database (setting `scheduler`, storage/config_tables.py), started and paused from the
-# dashboard's Pipeline page. Off (the seed), a tick records its heartbeat and brings what a code change moved up to date
+# settings app's Pipeline page. Off (the seed), a tick records its heartbeat and brings what a code change moved up to date
 # (page keys, costs), nothing else: no collection, no queue work, no API spend. `tick.py --force` ignores it.
 
 # When a tick opens a collection, until the database has a schedule (setting `schedule`: storage/schedule.py;

@@ -125,7 +125,7 @@ def bad_folder(monkeypatch, tmp_path):
     config.BRANDS_FILE.write_text('{"Foo Garden": {"kind": "rival", "patterns": ["foo("]}}', encoding="utf-8")
 
 
-def test_the_dashboard_shows_the_problems_of_a_bad_folder(bad_folder):
+def test_the_settings_app_shows_the_problems_of_a_bad_folder(bad_folder):
     import streamlit as st
     from streamlit.testing.v1 import AppTest
     st.cache_resource.clear()
@@ -162,7 +162,7 @@ def test_checks_gate_the_start(con, monkeypatch):
     con.execute("DELETE FROM analyses")
     con.commit()
     first = names(ops.checks(con))
-    assert first["Dashboard reaches the database"] and not first["The database is Postgres"]
+    assert first["Settings app reaches the database"] and not first["The database is Postgres"]
     assert not first["Tick service is running (heartbeat in the last 2 hours)"]
     assert first["Configuration seeded"]               # the test configuration's brands, prompts and labels
     assert not first["LLM analyses"]                    # none loaded: a warning only

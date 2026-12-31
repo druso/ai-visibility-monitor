@@ -1,4 +1,4 @@
-"""The dashboard's statistics (figures/stats.py) and metrics (figures/metrics.py) on the hand-made
+"""The statistics (figures/stats.py) and metrics (figures/metrics.py) on the hand-made
 database of tests/metrics_db.py, whose every numerator and denominator is counted there; and the definitions'
 coverage. Run with: .venv/bin/pytest"""
 import json
@@ -11,7 +11,7 @@ from conftest import DATABASES, database
 import pytest
 import worlds
 
-from figures import basis, definitions, metrics, stats, windows
+from figures import ask, basis, definitions, inputs, metrics, stats, windows
 
 # ---- stats ---------------------------------------------------------------------------------------------------------
 
@@ -118,13 +118,10 @@ def test_share_of_voice_counts_us_once(con):
     assert kn(row(sov, brand="Rosewood Gardens")) == (2, 5)
 
 
-def test_headline_rate_and_coverage(con):
-    assert kn(metrics.headline_rate(con, F, "orchard_hall").iloc[0]) == (1, 2)    # A1 key, of A1 A2 (A6 not ok)
-    assert metrics.coverage(con, F, "orchard_hall") == {
-        "answers": 4, "needed": 2, "analysed": 2, "states": {"done": 2}, "declined_on": {},   # A1 A2 A3 A6 answered
-        "other_version": 0, "out_of_step": 0}                                         # A6: confirmed false
-    with pytest.raises(ValueError):
-        metrics.headline_rate(con, F, "nope")
+def test_a_field_is_counted_over_what_its_analysis_read(con):
+    out = ask.figures(con, F, ["orchard_hall.prominence=key"], compare=False)
+    assert kn(out["rows"].iloc[0]) == (1, 2)                        # A1 key, of A1 A2 (A6: a confirmed false match)
+    assert out["left_out"] == [{"analysis": "orchard_hall", "items": 4, "analysed": 2}]   # A1 A2 A3 A6 answered
 
 
 def test_citation_metrics(con):
@@ -192,18 +189,15 @@ def definitions_root():
     return config.ANALYSES_DIR
 
 
-def test_distribution_counts_ok_results_only(con):
-    d = qa.distribution(con, F, "orchard_hall", "", "prominence", values=["key", "one_of_many", "passing"])
-    assert d.set_index("value")[["k", "n"]].to_dict("index") == {
-        "key": {"k": 1, "n": 2}, "one_of_many": {"k": 0, "n": 2}, "passing": {"k": 1, "n": 2}}
-    assert qa.analysed(con, F, "orchard_hall") == 2
+def test_the_values_of_a_field_are_out_of_the_same_answers(con):
+    rows = ask.figures(con, F, ["orchard_hall.prominence"], compare=False)["rows"]
+    assert {r["value"]: (r["k"], r["n"]) for _, r in rows.iterrows()} == {"key": (1, 2), "one_of_many": (0, 2), "passing": (1, 2)}
     assert qa.evaluated(con, "orchard_hall", "prominence") is None
 
 
-def test_prompt_grid_and_answer(con):
-    g = qans.prompt_grid(con, F)
-    r = g[(g["number"] == 1) & (g["engine"] == "chatgpt")].iloc[0]
-    assert (int(r["k"]), int(r["n"]), r["first_brand"]) == (1, 2, "Orchard Hall")   # A1 named, A3 not
+def test_a_prompt_on_an_engine_and_an_answer(con):
+    by = metrics.visibility(con, F, by=("number", "engine"), brands=[basis.US])
+    assert kn(row(by, number=1, engine="chatgpt")) == (1, 2)                    # A1 named, A3 not
     a = qans.answer(con, F, response(con, "The Orchard Hall Nightclub"))
     assert a["brands"] == [] and a["false_matches"] == ["Orchard Hall"]
     a1 = qans.answer(con, F, response(con, "Visit the Orchard Hall"))
@@ -230,43 +224,34 @@ def test_search_finds_words_in_the_window(con):
 def test_sources_and_seo(con):
     mix = qs.mix(con, F)
     assert set(mix["group"]) == {"ours", "competitor", "other"} and abs(mix.groupby("engine")["share"].sum() - 1).max() < 1e-9
-    pages = qs.top_pages(con, F, analysis="orchard_hall")
-    assert pages.iloc[0]["answers"] == 1 and "headline" in pages.columns
-    assert qs.fetched(con, F) == {"pages": 3, "fetched": 1}
-    assert set(qs.gap_matrix(con, F)["brand"]) == {"Orchard Hall"}
+    pages = qs.top_pages(con, F)
+    assert pages.iloc[0]["answers"] == 1 and (len(pages), pages["text_id"].notna().sum()) == (3, 1)
+    assert [b for named in qs.gaps(con, F)["brands"] for b in named] == ["Orchard Hall"]
     s = seo.searches(con, F)
     assert len(s) == 1 and not s.iloc[0]["cited"] and not s.iloc[0]["in_top"]   # A4: no AI Overview
 
 
-# ---- Examples (figures/evidence.py) on the same fixture -----------------------------------------------------
+# ---- The answers behind a figure, on the same fixture ---------------------------------------------------------
 
-from figures import evidence as ev   # noqa: E402
-
-
-def test_brand_examples_match_the_metric(con):
-    named = ev.brand_answers(con, F, basis.US, "named")
-    assert sorted(named["answer_id"]) == sorted([response(con, "Visit the Orchard Hall"),
-                                                    response(con, "Rosewood Gardens is calmer")])
-    assert row(named, answer_id=response(con, "Visit the Orchard Hall"))["brands"] == "Orchard Hall → Rosewood Gardens"
-    assert len(ev.brand_answers(con, F, basis.US, "not_named")) == 2              # A3, and A6 (a false match)
-    assert list(ev.brand_answers(con, F, "Rosewood Gardens", "first")["number"]) == [1]
-    assert kn(metrics.brand_rate(con, F, basis.US, by=()).iloc[0]) == kn(row(metrics.visibility(con, F), brand=basis.US))
-    assert kn(metrics.brand_rate(con, F, basis.US, "first", by=()).iloc[0]) == (1, 4) == \
-        kn(row(metrics.first_mention(con, F), brand=basis.US))
+def behind(con, **given):
+    """The ids of the answers that the list gives with these filters."""
+    return sorted(qans.listed(con, inputs.filters(con, end="2026-11-08", **given))["answer_id"])
 
 
-def test_field_examples_with_their_quotes(con):
-    key = ev.field_items(con, F, "orchard_hall", "", "prominence", "key")
-    assert list(key["answer_id"]) == [response(con, "Visit the Orchard Hall")]
-    assert kn(metrics.field_rate(con, F, "orchard_hall", "", "prominence", "key", by=()).iloc[0]) == (1, 2)
-    a1 = con.execute("SELECT output_id FROM current_outputs WHERE answer_id = ?",
-                     (response(con, "Visit the Orchard Hall"),)).fetchone()[0]
-    builders.fields(con, a1, [("risks", 1, "risk", 0, "crowds"), ("risks", 1, "quote", 0, "very busy"),
-                              ("risks", 2, "risk", 0, "price"), ("risks", 2, "quote", 0, "pricey")])
+def test_the_answers_naming_a_brand_are_those_the_metric_counts(con):
+    named = behind(con, brand=[basis.US])
+    assert named == sorted([response(con, "Visit the Orchard Hall"), response(con, "Rosewood Gardens is calmer")])
+    assert len(named) == row(metrics.visibility(con, F), brand=basis.US)["k"]
+
+
+def test_the_answers_with_a_value(con):
+    a1 = response(con, "Visit the Orchard Hall")
+    assert behind(con, fields=["orchard_hall.prominence=key"]) == [a1]
+    output = con.execute("SELECT output_id FROM current_outputs WHERE answer_id = ?", (a1,)).fetchone()[0]
+    builders.fields(con, output, [("risks", 1, "risk", 0, "crowded"), ("risks", 1, "quote", 0, "very busy"),
+                                  ("risks", 2, "risk", 0, "price"), ("risks", 2, "quote", 0, "pricey")])
     con.commit()
-    crowds = ev.field_items(con, F, "orchard_hall", "risks", "risk", "crowds", "quote")
-    assert list(crowds["quote"]) == ["very busy"]                             # the quote of the same entry
-    assert ev.field_items(con, F, "orchard_hall", "risks", "risk", "crowds", "quote", item_type="page").empty
+    assert behind(con, fields=["orchard_hall.risks=crowded"]) == [a1]
 
 
 def test_an_answer_whose_roles_are_unknown_is_in_no_citation_figure(con):
@@ -280,7 +265,7 @@ def test_an_answer_whose_roles_are_unknown_is_in_no_citation_figure(con):
         light.answers(con, [rid], light.load(con))
         assert kn(metrics.domain_citation_rate(con, F).iloc[0]) == (1, 1) and kn(metrics.citation_share(con, F).iloc[0]) == (1, 2)
         assert kn(metrics.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 1)
-        assert "guide.example" not in set(qs.top_domains(con, F)["domain"]) and ev.citations(con, F, "supporting").empty
+        assert "guide.example" not in set(qs.top_domains(con, F)["domain"]) and basis.cited_in(con, F, "supporting").empty
         q = quality.answers_by_engine(con, F).set_index("engine")["no source"]
         assert (q["gemini"], q["chatgpt"]) == (1, 2)   # A6 and A3, B1 really have none; A2 isn't counted
     finally:   # the fixture is shared
@@ -288,18 +273,14 @@ def test_an_answer_whose_roles_are_unknown_is_in_no_citation_figure(con):
     assert kn(metrics.domain_citation_rate(con, F).iloc[0]) == (1, 2)
 
 
-def test_citation_examples(con):
-    ours = ev.citations(con, F, "ours")
-    assert list(ours["domain"]) == ["orchardhall.com"] and list(ours["number"]) == [1]
-    assert kn(metrics.citation_rate(con, F, "ours", role="cited", by=()).iloc[0]) == \
-           kn(metrics.domain_citation_rate(con, F).iloc[0])
+def test_the_answers_citing_a_site_are_those_the_metrics_count(con):
+    a1, a2 = response(con, "Visit the Orchard Hall"), response(con, "Rosewood Gardens is calmer")
+    assert set(basis.cited_in(con, F, "ours")) == {a1} == set(behind(con, site=["orchardhall.com"]))
+    assert set(basis.cited_in(con, F, "supporting")) == {a2} == set(behind(con, site=["guide.example"]))
+    assert kn(metrics.citation_rate(con, F, "ours").iloc[0]) == kn(metrics.domain_citation_rate(con, F).iloc[0])
     assert kn(metrics.citation_rate(con, F, "supporting").iloc[0]) == \
         kn(metrics.brand_supporting_citation_rate(con, F).iloc[0])
-    assert set(ev.citations(con, F, "supporting")["domain"]) == {"guide.example"}
-    assert ev.citations(con, F, "domain", "example").empty                    # a subdomain is a site of its own
-    assert len(ev.citations(con, F, "domain", "guide.example")) == 1
-    page = int(ours["page_id"].iloc[0])
-    assert len(ev.citations(con, F, "page", page)) == 1
+    assert kn(metrics.site_citation_rate(con, F, sites=("guide.example",)).iloc[0]) == (1, 2)
     t = windows.trend(metrics.citation_rate, con, F, scope="ours")
     assert t[["week", "k", "n"]].values.tolist()[-1] == ["2026-11-02", 1, 2]
 
@@ -323,7 +304,6 @@ def test_a_brands_perspective(con):
     assert list(asked["brand"]) == ["Rosewood Gardens", "The Gatehouse"] and (asked["k"] <= asked["n"]).all()
     assert basis.answers(con, replace(rt, branded=1)).empty
     assert len(basis.answers(con, replace(own, branded=1))) == 1                      # B1
-    assert metrics.coverage(con, own, "orchard_hall")["needed"] == 2                    # A6: confirmed false
     with pytest.raises(ValueError):
         basis.with_perspective(con, F, "Nope")
 
@@ -340,7 +320,7 @@ def test_the_perspective_selector_opens_on_the_default(con, monkeypatch):
         basis.perspective_options(con)
 
 
-def test_the_landing_page_counts(con):
+def test_what_the_project_holds_is_counted(con):
     from operations import status as ops
     p = ops.project(con)
     assert p["ours"][0] == "Orchard Hall" and "Granary Restaurant" in p["ours"] and p["prompts"] == 20
@@ -356,17 +336,9 @@ def test_the_flags_to_review_list_each_flag_with_its_confirmation(con):
     assert fm.loc["Orchard Hall", "flagged"] == 1 and fm.loc["Orchard Hall", "confirmed"] == 1
 
 
-# ---- Dashboard correctness: LLM figures per perspective, coverage ----------------------------------------------------
+# ---- LLM figures per perspective ----------------------------------------------------
 
 NEXT = basis.Filters("oxylabs", "2026-11-15", 1)   # the week of X1 ("The Orchard Hall."); previous: A1 A2 A3 A6's week
-
-
-def test_a_significant_drop_reads_negative():
-    """Streamlit colours a delta red only when its text starts with '-'."""
-    from dashboard.views import common as c
-    assert c.delta_text({"change": "down", "rate": 0.40, "prev_rate": 0.45}).startswith("-5 pts")
-    assert c.delta_text({"change": "up", "rate": 0.50, "prev_rate": 0.45}).startswith("+5 pts")
-    assert c.delta_text({"change": None, "rate": 0.5, "prev_rate": 0.1}) is None
 
 
 def test_compare_keeps_brands_of_either_window(con):
@@ -405,19 +377,17 @@ def test_citation_figures_follow_the_perspective(con):
 
 
 def test_a_confirmed_false_match_on_a_page_counts_nowhere(con):
-    from figures import evidence as ev
-    from figures import sources as qs
     vid = con.execute("SELECT current_text_id FROM pages WHERE url = 'https://guide.example/x'").fetchone()[0]
     assert basis.versions_naming_us(con, F, [vid]) == {vid}
     false_matches.confirm(con, "test", "page", vid, "Orchard Hall")
     try:
         assert kn(metrics.brand_supporting_citation_rate(con, F).iloc[0]) == (0, 2)
         assert basis.versions_naming_us(con, F, [vid]) == set() and basis.page_mentions(con, [vid]).empty
-        assert ev.citations(con, F, "supporting").empty
+        assert basis.cited_in(con, F, "supporting").empty
         assert row(qs.top_pages(con, F), url="https://guide.example/x")["names_us"] == 0
     finally:   # the fixture is shared
         false_matches.confirm(con, "test", "page", vid, "Orchard Hall", confirmed_=False)
-    assert len(ev.citations(con, F, "supporting")) == 1
+    assert len(basis.cited_in(con, F, "supporting")) == 1
 
 
 def test_an_analysis_applies_only_under_a_perspective_it_is_about(con):
@@ -425,17 +395,3 @@ def test_an_analysis_applies_only_under_a_perspective_it_is_about(con):
     assert metrics.analysis_applies(con, F, "orchard_hall")
     assert metrics.analysis_applies(con, basis.with_perspective(con, F, "Orchard Hall"), "orchard_hall")
     assert not metrics.analysis_applies(con, basis.with_perspective(con, F, "River Cabins"), "orchard_hall")
-
-
-def test_coverage_captions_say_what_is_read(monkeypatch):
-    from dashboard.views import common as c
-    monkeypatch.setattr(c, "q", lambda fn, *a, **kw: ["Orchard Hall"])   # analysis_about, without a database
-    cov = {"answers": 319, "needed": 261, "analysed": 261, "states": {"done": 261}, "declined_on": {}, "other_version": 0,
-           "out_of_step": 0}
-    assert c.coverage_caption("orchard_hall", cov) == ("261 answers naming Orchard Hall need this analysis (of 319 "
-                                                      "answers to non-branded prompts): all done.")
-    assert c.coverage_caption("orchard_hall", {**cov, "states": {"done": 200, "due": 61}}).endswith("200 done, 61 due.")
-    assert c.page_coverage_caption("orchard_hall", {**cov, "needed": 1}).startswith(
-        "1 cited page naming Orchard Hall needs this analysis")
-    assert c.coverage_caption("orchard_hall", {**cov, "answers": 1, "needed": 1}).startswith(
-        "1 answer naming Orchard Hall needs this analysis (of 1 answer to")

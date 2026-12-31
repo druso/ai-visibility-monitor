@@ -26,8 +26,8 @@ collection is `low` ("unusually low") when less than `low_share` of its answers 
 which finds a parser that reads no sources and not a partial loss.
 
 Computed on read from collections, replies, answers, sources and reply_redirects, nothing stored: a collection read again
-by a repaired parser stops being flagged by itself. Shown on the Pipeline page, in the tick's summary, on the Overview
-and Sources pages and in the MCP server's get_overview (docs/deployment.md, "Source health")."""
+by a repaired parser stops being flagged by itself. Shown on the Pipeline page, in the tick's summary, above every
+page of the web app and in the MCP server's get_overview (docs/deployment.md, "Source health")."""
 import statistics
 from datetime import date
 

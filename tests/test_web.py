@@ -305,3 +305,15 @@ def test_logs_hold_no_password_email_or_cookie(client, con, monkeypatch, capsys)
     assert re.fullmatch(r"RuntimeError at \w+\.py:\d+", lines[-1]["reason"])
     for secret in (password, "orchardhall.example", ada.csrf, ada.cookie["cookie"].split("=")[1]):
         assert secret not in out.out + out.err
+
+
+@pytest.mark.parametrize("path", ["/nothing", "/overview", "/answers/none/here"])
+def test_an_address_that_isnt_there_says_so(client, con, path):
+    reply = client.get(path)
+    assert reply.status_code == 404 and "There is no such page" in reply.text and "text/html" in reply.headers["content-type"]
+    reply = Browser(client, con).get(path)
+    assert reply.status_code == 404 and "There is no such page" in reply.text and "/people" in reply.text
+
+
+def test_an_unknown_address_of_an_assistants_kind_is_a_404_too(client):
+    assert client.post("/nothing", json={}).status_code == 404
