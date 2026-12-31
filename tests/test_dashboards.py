@@ -267,6 +267,39 @@ def listed(con, link):
     return call(con, "find_answers", **{"branded": "both", **one}, **many, **numbers)["total"]
 
 
+def source_rows(con, view, **given):
+    [a] = boards.answers(con, {"weeks": 4, "modules": [module("sources", view=view, **given)]}, END)
+    return draw.drawn(con, a)["rows"]
+
+
+@pytest.mark.parametrize("view", ["sites", "pages", "gaps"])
+def test_a_list_of_sources_shows_the_columns_of_its_view(con, view):
+    rows = source_rows(con, view)
+    assert rows and all(tuple(r) == draw.SOURCE_COLUMNS[view] for r in rows)
+    assert all(type(r[k]) is int for r in rows for k in ("answers", "brands_named") if r.get(k) is not None)
+
+
+def test_a_cited_page_is_named_by_its_address_and_links_to_what_we_read(con):
+    for row in source_rows(con, "pages"):
+        assert not row["address"].text.startswith("https://") and row["address"].href.startswith("/pages/")
+
+
+def test_a_cited_site_links_to_exactly_the_answers_that_cite_it(con):
+    rows = source_rows(con, "sites")
+    assert rows and all(listed(con, r["site"].href) == r["answers"] for r in rows)
+
+
+def test_engines_are_said_only_where_a_site_has_not_all(con):
+    stored = [set(r["engines"].split(", ")) for r in call(con, "get_sources", view="sites", limit=100, **END)["rows"]]
+    every = set().union(*stored)
+    for row, engines in zip(source_rows(con, "sites"), stored):
+        if all(x == every for x in stored):
+            assert row["engines"] is None
+        else:
+            assert (row["engines"] == "all") == (engines == every)
+            assert engines == every or len(row["engines"].split(", ")) == len(engines)
+
+
 # Each kind of link: what a module may show, and whether what it counts and what was asked have a list.
 LINKED = [
     ({"shows": "figure", "measures": ["visibility"]}, "kn"),

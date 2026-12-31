@@ -1,6 +1,8 @@
 """How each kind of module is drawn: from the reply to its question to what its template, templates/modules/<kind>.html,
 writes. A kind without a function here gives its template the reply as it is. Values are written as words here and in the
 templates; the tools and the filters keep them as they are stored."""
+from typing import NamedTuple
+
 import config
 from dashboards import modules
 from figures import answers as listed, basis, definitions, fields, inputs, metrics, sources
@@ -12,6 +14,17 @@ from web.text import in_words
 SAME_FILTERS = ("weeks", "end", "provider", "perspective", "engines", "groups", "prompts", "site", "page", "brand", "fields")
 # A split -> the filter of the list of answers that keeps one of its groups.
 FILTER_OF = {"engine": "engines", "group": "groups", "prompt": "prompts", "brand": "brand", "site": "site"}
+# A list of sources -> what its table shows of a row, before the analyses' columns asked for. The rest is on the page's
+# record and in the tool.
+SOURCE_COLUMNS = {"sites": ("site", "whose", "site_type", "answers", "share", "engines"),
+                  "pages": ("address", "whose", "page_type", "answers", "brands_named", "names_us"),
+                  "gaps": ("address", "site_type", "answers", "names_us", "brands")}
+
+
+class To(NamedTuple):
+    """A cell of a table that links: its text and where to."""
+    text: str
+    href: str
 
 
 def drawn(con, answer):
@@ -267,17 +280,48 @@ def _distribution(con, answer):
 
 
 def _sources(con, answer):
-    """The rows in words; the mix with a column per engine."""
-    said = {"owner": lambda v: definitions.OWNERS.get(v, v), "engines": lambda v: ", ".join(_words("engine", e) for e in v.split(", ")),
-            "age_days": round}
-    rows = [{k: said[k](v) if k in said and v is not None else _words(k, v) for k, v in r.items()} for r in _rows(answer)]
-    if answer.module.get("view") != "mix":
-        return {"rows": rows}
-    engines, lines = dict.fromkeys(r["engine"] for r in rows), {}
+    """The lists with the columns of their view, in words; the mix with a column per engine."""
+    view = answer.module.get("view", "sites")
+    if view != "mix":
+        return {"rows": _source_rows(con, answer, view)}
+    rows = _rows(answer)
+    engines, lines = dict.fromkeys(_words("engine", r["engine"]) for r in rows), {}
     for r in rows:
-        lines.setdefault((r["owner"], r["site_type"]), {})[r["engine"]] = r["share"]
-    return {"rows": [{"whose": owner, "site_type": kind, **{_words("engine", e): f"{100 * shares.get(e, 0):.0f}%" for e in engines}}
+        whose = definitions.OWNERS.get(r["owner"], r["owner"])
+        lines.setdefault((whose, r["site_type"]), {})[_words("engine", r["engine"])] = r["share"]
+    return {"rows": [{"whose": owner, "site_type": kind, **{e: f"{100 * shares.get(e, 0):.0f}%" for e in engines}}
                      for (owner, kind), shares in sorted(lines.items(), key=lambda x: -sum(x[1].values()))]}
+
+
+def _source_rows(con, answer, view):
+    """A page is named by its address and links to it as we read it; a site links to the answers that cite it. The engines
+    are said where a row hasn't all of those read."""
+    rows, m = _rows(answer), answer.asked
+    if not rows:
+        return []
+    given, branded = {k: m.get(k) for k in SAME_FILTERS}, m.get("branded", "non-branded")
+    every = set()
+    if view == "sites":
+        every = set(basis.answers(con, inputs.filters(con, branded=branded, **given))["engine"])
+        every = every if any(set(r["engines"].split(", ")) != every for r in rows) else set()
+    out = []
+    for r in rows:
+        said = {**r, "whose": definitions.OWNERS.get(r.get("owner"), r.get("owner"))}
+        if view == "sites":
+            of = {**given, "site": [r["site"]]}
+            listing = len(listed.ids(con, inputs.filters(con, branded=branded, **of)))
+            if listing == r["answers"]:
+                said["site"] = To(r["site"], inputs.address("/answers", branded=branded, **of))
+            engines = r["engines"].split(", ")
+            said["engines"] = None if not every else "all" if set(engines) == every else ", ".join(
+                _words("engine", e) for e in engines)
+        else:
+            said["address"] = To(r.get("url", "").removeprefix("https://"), f"/pages/{r['page_id']}")
+            if r.get("brands_named") is not None:
+                said["brands_named"] = int(r["brands_named"])
+        columns = (*SOURCE_COLUMNS[view], *(k for k in r if "." in k))
+        out.append({k: _words(k, said.get(k)) for k in columns})
+    return out
 
 
 DRAWN = {"figure": _figure, "trend": _trend, "breakdown": _breakdown, "distribution": _distribution, "sources": _sources}

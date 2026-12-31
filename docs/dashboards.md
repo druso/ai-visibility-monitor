@@ -17,6 +17,9 @@ way to draw its answer. A dashboard is a row of the database, not code, so each 
   prompts, groups, engines and weeks keep their order. `get_figures` gives its rows in the same order, before any limit.
 - **A chart** names its lines at their ends where its box is wide, and under itself where it is narrow (a phone, a half-width
   module), where the plot takes the whole width. A single line has no legend.
+- **A list of sources** shows a few columns of each: a page by its address, which links to the page as we read it; a site
+  linking to the answers that cite it; the engines only where not all of them cite. The rest is on the page's record and in
+  the tool.
 - **A module that can't be answered** says why in its place; the others still show.
 - **Figures, bars, cells of tables, lists of answers and actions link** to the answers and pages behind them. Each of the two
   counts of a figure is a link of its own, to exactly the answers it counts: those that count (`k`) and all that were asked
