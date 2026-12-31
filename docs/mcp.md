@@ -118,7 +118,7 @@ with its counterpart in the same change.
 | Tool that reads | Page |
 |---|---|
 | `get_overview`, `find_answers`, `get_answer`, `find_pages`, `get_page`, `get_config`, `get_health`, `get_history`, `get_dashboard` | as above |
-| `get_sources`, `get_actions` | the dashboard modules that ask them; their replies have no `link`, since a dashboard can be changed or removed |
+| `get_sources`, `get_actions` | the dashboard modules that ask them; their replies have no `link` of their own, since a dashboard can be changed or removed. A row of `get_actions` links to its answers, where the list of answers can say which |
 | `get_figures` | Prompts for the questions that match it; any other can be put on a dashboard |
 | `get_analysis_setup` | none yet: a gap, to close with editing analyses |
 | `compare_analyses` | none: it is for checking an analysis |

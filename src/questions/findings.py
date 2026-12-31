@@ -356,12 +356,31 @@ def get_actions(con, type: Annotated[str | None, Field(description=f"one of {', 
                "step": actions_.STEPS[a["rule"]][0], "check": actions_.STEPS[a["rule"]][1], "score": a["score"], "prompts": a["prompts"], "engines": a["engines"],
                "answers": a["answers"], "answer_ids": list(a["answer_ids"])[:SHOWN_ANSWERS], "page_id": a["page_id"],
                "url": a["url"]} for a in jsonify.records(df)[0]]
+    given = dict(weeks=weeks, end=f.end, provider=provider, perspective=perspective, engines=engines, groups=groups,
+                 prompts=prompts, brand=brand, site=site, page=page, fields=fields)
+    for a, found in list(zip(listed, df.to_dict("records")))[from_row:from_row + limit]:
+        a["link"] = _all_answers(con, found, given)
     shown = rows(listed, limit, from_row)
     out = {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),
            **guide.before_advice([a["rule"] for a in shown.rows]),
            "not_in_this_list": [f"{x['rule']} ({definitions.RULES[x['rule']].short}): {x['plain']}" for x in off],
            "actions_per_rule": by_rule, "rows": shown}
     return carries_web_text(out) if any(a["rule"] == "counter_risk" for a in out["rows"].rows) else out   # quotes the risk
+
+
+def _all_answers(con, action, given):
+    """The web page listing exactly an action's answers, None when no filter of the list says which they are: `given`, the
+    filters of the actions, narrowed to what the action is about."""
+    if action["subject"] == "page":
+        about = {"page": [int(action["page_id"])]}
+    elif action["subject"] == "domain":
+        about = {"site": [action["domain"]]}
+    else:
+        about = {"prompts": [int(action["number"])], "engines": [action["engine"]]}
+    asked = {**given, **about, "branded": "non-branded"}
+    if answers_.ids(con, inputs.filters(con, **asked)) != set(action["answer_ids"]):
+        return None
+    return Link(inputs.address("/answers", **asked))
 
 
 TOOLS = [get_overview, get_data_model, get_figures, get_sources, get_actions]

@@ -21,7 +21,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from figures import basis, frame, metrics, seo
+from figures import basis, definitions, frame, metrics, seo
 from figures import analyses as qan
 from llm import flatten
 from storage import config_tables
@@ -381,10 +381,11 @@ def own_the_source(ctx):
         elsewhere = ours[(ours["prompt_id"] == pid) & (ours["engine"] != engine)]
         number = int(g["number"].iloc[0])
         out.append(ctx.action(
-            "own_the_source", "prompt", f"{pid}|{engine}", f"#{number} on {engine}: make our site the source",
+            "own_the_source", "prompt", f"{pid}|{engine}",
+            f"Make our site the source on {definitions.ENGINE_NAMES.get(engine, engine)}: “{ctx.texts.get(pid, '')}”",
             g["answer_id"].tolist(), 1.0,
             f"Names {_us_label(ctx)} in {int(g['named'].sum())} of {len(g)} answers, cites none of our sites"
-            + (f"; cited for this prompt on {', '.join(sorted(set(elsewhere['engine'])))}: "
+            + (f"; cited for this prompt on {', '.join(definitions.ENGINE_NAMES.get(e, e) for e in sorted(set(elsewhere['engine'])))}: "
                + ", ".join(sorted(set(elsewhere["url"]))[:3]) if len(elsewhere) else "") + ".",
             "refresh" if len(elsewhere) else "publish", prompt_id=int(pid), number=number,
             engine=engine, facts=ctx.texts.get(pid, "")))
@@ -440,9 +441,10 @@ def seo_gap(ctx):
         if ranks + cited < ctx.s["min_answers"] or 2 * (ranks + cited) < len(g):
             continue
         number = int(g["number"].iloc[0])
-        what = "ranks on Google, not cited in the AI Overview" if ranks >= cited else "cited, not ranking on Google"
+        engine = definitions.ENGINE_NAMES[seo.ENGINE]
+        what = f"Ranks on Google, not cited by {engine}" if ranks >= cited else f"Cited by {engine}, not ranking on Google"
         out.append(ctx.action(
-            "seo_gap", "prompt", f"{pid}|{seo.ENGINE}", f"#{number}: {what}", g["answer_id"].tolist(), 1.0,
+            "seo_gap", "prompt", f"{pid}|{seo.ENGINE}", f"{what}: “{ctx.texts.get(pid, '')}”", g["answer_id"].tolist(), 1.0,
             f"Of {len(g)} AI Overviews: {ranks} with our site in the organic top {ctx.s['organic_top']} but not "
             f"cited, {cited} citing us while we don't rank.", "refresh", prompt_id=int(pid),
             number=number, engine=seo.ENGINE, facts=ctx.texts.get(pid, "")))

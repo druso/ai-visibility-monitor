@@ -94,11 +94,13 @@ def _text(out):
 def render(out, site=None):
     """(the reply's text, whether its tool marked it as carrying web text). Rows under "rows" and the Part under "text"
     stand at the top level; Rows under any other name are {rows, given, total, next_from}. `site`: the web app's address, for
-    a Link. Over MAX_CHARS the longest rows
+    a Link, of the reply or of a row. Over MAX_CHARS the longest rows
     lose their last ones, then the text its end, until it fits."""
-    out = {k: v if not isinstance(v, Link) else site + v.path for k, v in out.items() if site or not isinstance(v, Link)}
+    out = _linked(out, site)
     web = out.pop(WEB_TEXT, False)
     lists = [v for v in out.values() if isinstance(v, Rows)]
+    for v in lists:
+        v.rows = [_linked(r, site) for r in v.rows]
     while True:
         shown = {}
         for k, v in out.items():
@@ -121,6 +123,11 @@ def render(out, site=None):
         _, longest = max(lengths, key=lambda x: x[0])
         while over > 0 and len(longest.rows) > 1:
             over -= len(_text(longest.rows.pop())) + 1
+
+
+def _linked(said, site):
+    """With each Link as the page's address, left out where there is no site."""
+    return {k: site + v.path if isinstance(v, Link) else v for k, v in said.items() if site or not isinstance(v, Link)}
 
 
 @dataclass

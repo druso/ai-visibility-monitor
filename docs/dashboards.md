@@ -23,7 +23,9 @@ way to draw its answer. A dashboard is a row of the database, not code, so each 
   (`n`), with the same filters. Where no filter of the list of answers says that (a figure about cited pages or by week, a
   share of units other than answers, an average's counterpart to `k`, the whole of an analysis that hasn't read every
   answer), it is plain text. Under each module, what its measures mean.
-- **An action** says what to do and which figure would show that it worked.
+- **An action** says what to do in words (the question, the engine by its name), why, and which figure would show that it
+  worked. Opened, it links to all the answers it was made from, where the list of answers can say which they are, and shows
+  at most three of them.
 - **What an analysis found is written as words** ("too dear" for `too_dear`). The filters, the addresses and the tools keep the codes.
 - **A module without figures** says whether its analysis hasn't read any of these answers, or no answer passes its filters.
 
