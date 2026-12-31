@@ -6,7 +6,7 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from markupsafe import Markup, escape
 
-from figures import answers
+from figures import answers, definitions
 
 TOP = 3   # an answer's first heading level: the page's own come before
 
@@ -63,6 +63,20 @@ def snippet(text):
     """A text with its **words** strong."""
     parts = re.split(r"\*\*(.+?)\*\*", text or "")
     return Markup("").join(Markup("<strong>{}</strong>").format(p) if i % 2 else escape(p) for i, p in enumerate(parts))
+
+
+CODE = re.compile(r"(?<![\w/.:=?&%#-])[a-z0-9]+(?:_[a-z0-9]+)+(?![\w/.=?&%#-])")   # too_dear, not in an address
+
+
+def in_words(value):
+    """What an analysis found or a rule says, with its codes as words: `too_dear` as "too dear", an engine by its name. A
+    quote after a value stays as it is."""
+    if isinstance(value, list):
+        return [in_words(v) for v in value]
+    if not isinstance(value, str):
+        return value
+    said, dash, quote = value.partition(' — "')
+    return CODE.sub(lambda m: definitions.ENGINE_NAMES.get(m[0], m[0].replace("_", " ")), said) + dash + quote
 
 
 def when(value):

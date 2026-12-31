@@ -41,8 +41,7 @@ def test_seed_fills_empty_tables_from_the_files(con):
     assert con.execute("SELECT COUNT(*) FROM prompts").fetchone()[0] == 20
     assert ct.labels(con) == cf.read_labels_file()
     assert ct.setting(con, "actions") is None and ct.actions_settings(con) == ct.ACTION_DEFAULTS
-    assert ct.setting(con, "report.orchard_hall")["headline"] == {"field": "prominence", "value": "key",
-                                                                  "label": "Key rate", "weak": ["passing"]}
+    assert ct.setting(con, "report.orchard_hall")["headline"] == {"field": "prominence", "value": "key", "weak": ["passing"]}
     assert "natural origin" in ct.setting(con, "explain.orchard_hall")["values"]["keys"]["nature"]
 
 
@@ -251,7 +250,7 @@ def spoil_nothing(folder):
     for name, old, new in (("brands.json", "\"rosewood gardens\"", "\"rosewood\""), ("prompts.csv", "1,A,", "1,B,"),
                            ("domain_types.csv", "rosewoodgardens.com,official,Rosewood Gardens,", "rosewoodgardens.com,blog,,"),
                            ("tracking.yaml", "blog: {group: editorial}", "blog: {group: diaries, role: forum}"),
-                           (f"{HALL}/prompt.md", "a", "aa"), (f"{HALL}/report.yaml", "label: ", "label: The "),
+                           (f"{HALL}/prompt.md", "a", "aa"), (f"{HALL}/report.yaml", "weak: [passing]", "weak: []"),
                            (f"{HALL}/eval/cases/p3-crowded-control.md", "---\n", "---\n")):
         text = (folder / name).read_text(encoding="utf-8")
         assert re.search(re.escape(old), text), (name, old)
@@ -579,7 +578,7 @@ def test_a_bad_dashboard_stops_a_fresh_start(empty, folder):
 def test_the_command_brings_dashboards_in_and_names_the_modules_an_import_would_break(con, folder, run):
     board_file(folder, text=json.dumps({"title": "Mine", "modules": [{**SEEN, "prompts": [1]}]}))
     said = run("compare", "dashboards", "--from", folder)
-    assert "new      dashboard mine: Mine, 1 modules" in said and "only in the database: dashboard overview" in said
+    assert "new      dashboard mine: Mine, 1 module" in said and "only in the database: dashboard overview" in said
     assert "Modules of the dashboards" not in said
     assert "Added 1" in run("import", "dashboards", "--from", folder, "--editor", "Data team")
     assert dashboards.every(con)["mine"]["modules"] == [{**SEEN, "prompts": [1]}]

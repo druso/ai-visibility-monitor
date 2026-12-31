@@ -72,14 +72,13 @@ def storable(text):
 
 
 # The settings of an analysis, each a YAML file of its folder: setting key prefix -> file name.
-# report: what the Perception page shows; explain: what each field and value means (the dashboard's explanations).
+# report: what the core reads of its fields; explain: what each field and value means.
 FOLDER_SETTINGS = {"report": "report.yaml", "explain": "explain.yaml"}
 
 
-# What a report says of an analysis's fields, for the Perception page, the action rules and the brand candidates.
+# What a report says of an analysis's fields, for the action rules and the brand candidates.
 # section -> (the keys it needs, those it may have)
-REPORT_SECTIONS = {"headline": (("field", "value"), ("label", "weak")), "tone": (("field",), ()),
-                   "risks": (("field", "enum"), ("quote",)), "strengths": (("field", "enum"), ("quote",)),
+REPORT_SECTIONS = {"headline": (("field", "value"), ("weak",)), "risks": (("field", "enum"), ("quote",)),
                    "stances": (("field",), ("weak",))}
 WEAK = "weak"                           # a section's key that is a list: the values worth improving
 MISSED_BRANDS = "missed_brands_field"   # beside the sections: the field that lists brands the text search missed
@@ -113,7 +112,7 @@ def report_problems(value, fields=None):
     fields: those of the analysis's schema (llm.flatten.fields()), to check that it has what the report names. Without
     them only the form is checked, as for a stored report: a schema edited later can't blank a page."""
     if not isinstance(value, dict):
-        return ["it must be a mapping (headline: …, tone: …)"]
+        return ["it must be a mapping (headline: …, risks: …)"]
     out = []
     for section, (required, optional) in REPORT_SECTIONS.items():
         if section not in value:
@@ -153,15 +152,14 @@ def _report_misfits(section, s, fields):
         return next((f for f in fields if f["name"] == s["field"] and f["kind"] == kind
                      and all(f[k] == v for k, v in have.items())), None)
 
-    if section in ("headline", "tone"):
+    if section == "headline":
         if not (f := find("enum", record="")):
-            return [f"{section}.field: the schema has no top-level field {s['field']!r} with fixed values"]
-        if section == "headline":
-            weak = s.get(WEAK, [])
-            return [*_not_among([s["value"]], f["values"], "headline.value", s["field"]),
-                    *_not_among(weak, f["values"], "headline.weak", s["field"]),
-                    *([f"headline.weak: {s['value']!r} is the headline value, not a weak one"]
-                      if _json(s["value"]) in map(_json, weak) else [])]
+            return [f"headline.field: the schema has no top-level field {s['field']!r} with fixed values"]
+        weak = s.get(WEAK, [])
+        return [*_not_among([s["value"]], f["values"], "headline.value", s["field"]),
+                *_not_among(weak, f["values"], "headline.weak", s["field"]),
+                *([f"headline.weak: {s['value']!r} is the headline value, not a weak one"]
+                  if _json(s["value"]) in map(_json, weak) else [])]
     elif section == "stances":
         if not (f := find("stances")):
             return [f"stances.field: the schema has no object {s['field']!r} of objects with fixed values"]
@@ -390,9 +388,8 @@ def setting(con, key, default=None):
 
 
 def main_analysis(con):
-    """The main analysis (setting `main_analysis`): the one Overview, Sources, Actions and the MCP server report, and
-    whose missed brands and false-match flags are read. Other analyses of the same content show only in the
-    selectors and on Compare analyses. The setting when it names a current analysis, else the first current one by
+    """The main analysis (setting `main_analysis`): the one the actions read, and whose missed brands and
+    false-match flags are read. The setting when it names a current analysis, else the first current one by
     name with report settings, else None."""
     names = [r[0] for r in con.execute("SELECT name FROM current_analyses ORDER BY name")]
     chosen = setting(con, "main_analysis")
@@ -471,7 +468,7 @@ def renamed_brands(con):
 
 
 def default_perspective(con):
-    """The perspective the dashboard and the MCP server open on (setting `perspective`): one of our brands' names, or
+    """The perspective the web app and the MCP server open on (setting `perspective`): one of our brands' names, or
     None (our brands as one). Readers can still switch. Raises ConfigError when it names no brand of ours, which no
     write allows: no figure is read under an unintended "us"."""
     name = setting(con, "perspective")

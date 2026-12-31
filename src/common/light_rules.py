@@ -1,5 +1,5 @@
 """The version of the light analysis: of its rules, which are numbered here, and of the configuration they read. A record
-keeps the one it was read with (analysis/light.py); the dashboard compares it with today's."""
+keeps the one it was read with (analysis/light.py); the settings app compares it with today's."""
 import hashlib
 import json
 

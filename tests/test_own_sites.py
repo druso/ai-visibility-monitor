@@ -1,17 +1,18 @@
 """Whose a site and a page are, where labels and addresses disagree: a subdomain labelled apart from its parent, a label
 that moves, a page cited through an address on another's site. On the data of test_perspective.py, built anew for each
 test. Run with: DATABASE_URL= .venv/bin/pytest"""
+from dataclasses import replace
+
 import builders
 import pytest
 from conftest import DATABASES, database
 from test_perspective import F, HALL, RIVER, build, by
 
 from analysis import light
-from figures import basis, frame
+from figures import basis, frame, inputs, metrics
 from figures import actions as qact
-from figures import evidence as ev
 from figures import sources as qs
-from storage import config_tables, db, false_matches
+from storage import config_tables, db
 
 CABINS, SHOP, OPEN = "cabins.orchardhall.com", "shop.orchardhall.com", "open.orchardhall.com"
 
@@ -152,17 +153,4 @@ def test_the_source_to_own_goes_by_the_site_as_cited(fresh):
     own = df[(df["rule"] == "own_the_source") & (df["number"] == 4)].set_index("engine")
     assert set(own.index) == {"chatgpt", "gemini"} and set(own["type"]) == {"refresh"}
     assert all("https://orchardhall.com/cabins" in d for d in own["detail"])
-    assert ev.citations(con, f, "ours").query("number == 4").empty
-
-
-def test_the_text_of_a_named_brand_is_the_one_counted(fresh):
-    """R1 names Orchard Hall, then River Cabins; its Orchard Hall is confirmed a false match."""
-    con = fresh
-    con.execute("UPDATE mentions SET snippet = 'of ' || (SELECT name FROM brands b WHERE b.id = brand_id)")
-    false_matches.confirm(con, "test", "answer", 1, "Orchard Hall")
-
-    def said(f, brand, condition="named"):
-        return ev.brand_answers(con, f, brand, condition).set_index("answer_id")["snippet"].to_dict()
-    assert said(F, basis.US)[1] == "of River Cabins" and said(F, basis.US)[8] == "of Orchard Hall"
-    assert said(by(con, HALL), HALL) == {8: "of Orchard Hall", 9: "of Orchard Hall"}
-    assert said(by(con, HALL), HALL, "not_named")[1] == ""
+    assert metrics.domain_citation_rate(con, replace(f, prompts=inputs.prompt_ids(con, [4])))["k"].sum() == 0

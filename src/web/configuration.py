@@ -1,6 +1,6 @@
 """Configuration, to read: its sections with what needs attention in each (get_config), how the pipeline does (get_health),
 who changed what (get_history), and for those who may configure, the output of the runs, which no tool gives. Nothing is
-changed here: that is done in the dashboard."""
+changed here: that is done in the settings app."""
 import json
 
 import pandas as pd

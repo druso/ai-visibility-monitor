@@ -1,15 +1,16 @@
 {% import "_values.html" as values with context %}
 {% for r in found.rows.rows %}
 <details class="action">
-  <summary>{{ r.title }} <small>{{ r.type }}</small></summary>
+  <summary>{{ r.title | in_words }} <small>{{ r.type }}</small></summary>
   {% if r.get("step") %}<p><strong>{{ r.step }}</strong></p>{% endif %}
-  <p>{{ r.why }}</p>
+  <p>{{ r.why | in_words }}</p>
+  {% if r.get("check") %}<p>What would show that it worked: {{ r.check[:1] | lower }}{{ r.check[1:] }}.</p>{% endif %}
   {% if r.get("page_id") %}<p><a href="/pages/{{ r.page_id }}">{{ r.get("url") or "The page" }}</a></p>{% endif %}
   {% if r.get("answer_ids") %}<p>Seen in {{ r.answers }} answers, such as {% for a in r.answer_ids %}<a href="/answers/{{ a }}">{{ a }}</a>{{ "" if loop.last else ", " }}{% endfor %}.</p>{% endif %}
   {% if r.get("facts") %}{{ values.value(r.facts) }}{% endif %}
 </details>
 {% else %}
-<p>Nothing to do with these filters.</p>
+<p>{{ m.nothing or "Nothing to do with these filters." }}</p>
 {% endfor %}
 {% if found.rows.total > found.rows.rows | length %}<p class="hint">{{ found.rows.rows | length }} of {{ found.rows.total }}, the highest first.</p>{% endif %}
 {% if found.get("not_in_this_list") %}

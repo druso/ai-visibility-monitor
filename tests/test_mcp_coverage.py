@@ -29,20 +29,10 @@ TABLES_LEFT_OUT = {
 FIGURES = "get_figures"
 PAGE_FUNCTIONS_LEFT_OUT = {
     # Another function of the same figures answers it.
-    "figures.actions.evidence": "get_actions gives answer_ids and page_id: get_answer, get_page",
-    "figures.analyses.analysed": FIGURES + ": n", "figures.analyses.analyses": "get_analysis_setup: versions",
-    "figures.analyses.by_prompt": FIGURES + ": by prompt", "figures.analyses.distribution": FIGURES,
-    "figures.analyses.occurrence": FIGURES, "figures.analyses.stances": FIGURES, "figures.analyses.top_values": FIGURES,
-    "figures.analyses.page_coverage": "get_health: analyses", "figures.metrics.coverage": "get_health: analyses",
-    "figures.answers.prompt_answers": "find_answers: prompts", "figures.answers.prompt_grid": FIGURES + ": by prompt and engine",
     "figures.answers.first_named": FIGURES + ": first_mention by prompt and brand",
     "figures.basis.without_a_site": "said by the preview of edit_dashboard",
-    "figures.answers.prompts": "get_config: prompts", "figures.evidence.brand_answers": "find_answers: brand",
-    "figures.evidence.citations": "find_answers: site, page", "figures.evidence.field_items": "find_answers: fields",
-    "figures.metrics.brand_rate": FIGURES, "figures.metrics.field_rate": FIGURES,
-    "figures.metrics.headline_rate": FIGURES + ": the field itself", "figures.metrics.top_competitors": FIGURES + ": sort",
-    "figures.seo.quadrants": FIGURES + ": its shares are metrics", "figures.sources.fetched": "get_health: collection, pages",
-    "figures.sources.gap_matrix": "get_sources: gaps", "figures.windows.annotations": "get_config: notes",
+    "figures.answers.prompts": "get_config: prompts", "figures.ask.unread": FIGURES + ": left_out",
+    "figures.metrics.top_competitors": FIGURES + ": sort", "figures.windows.annotations": "get_config: notes",
     "operations.quality.evaluation": "get_analysis_setup: scores", "operations.setup.changes": "get_history",
     "operations.setup.labels_by_type": "get_config: sites", "operations.setup.switched_on": "get_config: prompts",
     "operations.status.replies": "get_health: collection, engines", "operations.status.source_health": "get_health: collection",
@@ -142,8 +132,7 @@ def _reading_code():
 def test_every_function_a_page_reads_with_is_reached_by_a_tool():
     names, functions = _reading_code()
     # get_figures finds a metric by its key.
-    reached, todo = set(), [*_named_in("mcpserver"), *_named_in("questions"), *(f"{f.__module__}.{f.__name__}" for k, f in metrics.METRICS.items()
-                                                       if k != "headline_rate")]
+    reached, todo = set(), [*_named_in("mcpserver"), *_named_in("questions"), *(f"{f.__module__}.{f.__name__}" for f in metrics.METRICS.values())]
     while todo:
         name = todo.pop()
         if name in names and name not in reached:

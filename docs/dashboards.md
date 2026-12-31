@@ -1,8 +1,7 @@
 # Dashboards
 
 The dashboards of the web app ([accounts.md](accounts.md)): pages made of **modules**, each a question to the data and a
-way to draw its answer. A dashboard is a row of the database, not code, so each instance has its own. They need accounts;
-the Streamlit dashboard is another thing and doesn't show them.
+way to draw its answer. A dashboard is a row of the database, not code, so each instance has its own. They need accounts.
 
 ## On the web
 
@@ -14,8 +13,12 @@ the Streamlit dashboard is another thing and doesn't show them.
   address, so a link shows the same thing to whoever may read. A module with filters of its own keeps them: it shows what
   both let through, and says so when that is nothing.
 - **A module that can't be answered** says why in its place; the others still show.
-- **Figures, lists of answers and actions link** to the answers and pages behind them. Under each module, what its
-  measures mean.
+- **Figures, bars, lists of answers and actions link** to the answers and pages behind them: the count beside a bar about what
+  an analysis found opens exactly the answers it counts, with the same filters. A bar about cited pages, an average, or one that
+  no filter of the list can say has no link. Under each module, what its measures mean.
+- **An action** says what to do and which figure would show that it worked.
+- **What an analysis found is written as words** ("too dear" for `too_dear`). The filters, the addresses and the tools keep the codes.
+- **A module without figures** says whether its analysis hasn't read any of these answers, or no answer passes its filters.
 
 ## Changing one
 

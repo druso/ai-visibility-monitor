@@ -1,5 +1,4 @@
-# What each field and value of this analysis means, for the dashboard's explanations (Perception, Analysis explorer,
-# Examples). Seeds the `explain.orchard_hall` setting of a database that lacks it; then edited in the app and downloaded
+# What each field and value of this analysis means, for the explanations beside its figures. Seeds the `explain.orchard_hall` setting of a database that lacks it; then edited in the app and downloaded
 # back with the folder. Plain text, from prompt.md (what the model is asked). Not part of the analysis's version.
 prominence:
   text: How central Orchard Hall is in the content.

@@ -159,16 +159,19 @@ async def health(_request):
     return PlainTextResponse("ok")
 
 
-def http_app(access, hosts, connections=CONNECTIONS, pages=(), site=None):
+def http_app(access, hosts, connections=CONNECTIONS, pages=(), site=None, unknown=None):
     """The hosted app: the server over streamable HTTP at /mcp (stateless, JSON replies). `access`: who may call it, an
     oauth.NamedTokens or an oauth.SignIn. `hosts`: the public host names the SDK's DNS-rebinding check accepts
     (Railway's domain). `pages`: the web app's (path, method, endpoint) (web.app.endpoints()), each with a guard of its
-    own; `site`: their address."""
+    own; `site`: their address; `unknown`: what answers for an address that isn't there (web.app.unknown())."""
     from mcp.server.transport_security import TransportSecuritySettings
     allowed = [h for host in hosts for h in (host, f"{host}:*")]
     mcp = build(connections, hosted, site, **access.settings())
     for path, method, endpoint in [("/health", "GET", health), *pages]:
         mcp.custom_route(path, methods=[method])(endpoint)
-    return oauth.protect(mcp.streamable_http_app(
+    app = mcp.streamable_http_app(
         streamable_http_path=oauth.MCP_PATH, stateless_http=True, json_response=True,
-        transport_security=TransportSecuritySettings(allowed_hosts=allowed)))
+        transport_security=TransportSecuritySettings(allowed_hosts=allowed))
+    if unknown:
+        app.add_exception_handler(404, unknown)
+    return oauth.protect(app)

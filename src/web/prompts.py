@@ -33,7 +33,7 @@ def read(con, asked):
             "rows": sorted(rows, key=_order(asked.get("sort", "number"))),
             "engines": [e for e in config.ENGINES if any(e in r["cells"] for r in rows)],
             "tested": sum(r["change"] in ask.TESTED for r in rows), "least": stats.MIN_N,
-            "note": changes and definitions.setup_text(changes, "visibility").replace("**", ""),
+            "note": changes and definitions.setup_text(changes).replace("**", ""),
             "definition": definitions.METRICS["visibility"]}
 
 

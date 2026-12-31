@@ -783,7 +783,7 @@ SELECT output_id, mark_id, analysis, answer_id, text_id, wanted_version, pinned_
 FROM mark_outputs
 WHERE needed = 1;
 
--- How far each mark is, for the queue, the captions, Data quality, the Pipeline page and the retries. state: of the
+-- How far each mark is, for the queue, Data quality, the Pipeline page and the retries. state: of the
 -- version wanted; one made again by hand that failed is failed, and its earlier output still counts. output_id, version
 -- out_of_step and other_version (1: not the one wanted): of the output that counts, if any. It is found as mark_outputs
 -- finds it, not through that view: Postgres may join the two row by row when it has no statistics (after a load).

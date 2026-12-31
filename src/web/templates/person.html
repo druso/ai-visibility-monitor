@@ -35,7 +35,7 @@
 <form method="post" action="/people/{{ person.username }}/remove">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <p>Deletes the account and ends its access here at once, the assistants they connected included. Their name stays in
-    the change log. Not covered: the dashboard's shared passwords{% if site.token_names %} and a named token this person
+    the change log. Not covered: the settings app's shared passwords{% if site.token_names %} and a named token this person
     may have for an assistant{% endif %}. Whoever runs the service changes those.</p>
   <label>Type <strong>{{ person.username }}</strong> to confirm
     <input name="confirm" required autocomplete="off" autocapitalize="none">

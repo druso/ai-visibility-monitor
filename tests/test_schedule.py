@@ -1,5 +1,5 @@
 """The rhythm of the collections (storage/schedule.py) and what the tick makes of it: which slot is due and when, one
-collection per slot whatever the interval, and what the dashboard and the MCP server say of it. The clock and the
+collection per slot whatever the interval, and what the settings app and the MCP server say of it. The clock and the
 provider are fakes, so nothing depends on when the tests run. Run with:  .venv/bin/pytest"""
 import copy
 import functools
@@ -23,7 +23,7 @@ from conftest import DATABASES, database, external, needs_postgres
 from tool_calls import call
 from connectors import retry
 from extraction import store
-from figures import actions, answers, basis, evidence, sources
+from figures import answers, basis, sources
 from operations import setup as configuration
 from operations import status as ops
 from storage import alerts, config_tables, db, health, retries, schedule
@@ -515,19 +515,11 @@ def test_lists_show_the_time_when_the_rhythm_is_under_a_day(shown, every, times)
     con, ids = shown.con, shown.ids
     schedule.save(con, "tester", every)
     both = [ids[18], ids[6]]
-    by_time = [actions.evidence(con, both), answers.prompt_answers(con, F, 1)]             # the latest first, always
-    as_shown = [evidence.brand_answers(con, F, basis.US), evidence.citations(con, F, "page", shown.page)]
-    for df in by_time + (as_shown if len(set(times)) == 2 else []):
-        assert (df["answer_id"].tolist(), df["collected_on"].tolist()) == (both, times)
-    for df in [*as_shown, answers.listed(con, F, "lovely")]:                               # a search
-        assert dict(zip(df["answer_id"], df["collected_on"])) == dict(zip(both, times))
+    for df in (answers.listed(con, F), answers.listed(con, replace(F, pages=(shown.page,))), answers.listed(con, F, "lovely")):
+        assert (df["answer_id"].tolist(), df["collected_on"].tolist()) == (both, times)      # the latest first, always
     assert [answers.answer(con, F, i)["answer"]["collected_on"] for i in both] == times
     assert answers.answer(con, F, ids[18])["previous_id"] == ids[6]                      # by time, not by id
     assert answers.answer(con, F, ids[6])["previous_id"] is None
-    con.execute("DELETE FROM question_brands")
-    con.execute("INSERT INTO question_brands (answer_id, brand_id, kind) SELECT ?, MIN(id), ? FROM brands",
-                (ids[18], config_tables.OWN_KINDS[0]))
-    assert answers.prompt_grid(con, F)["branded"].tolist() == [1]                        # as the latest one was asked
     assert [s["collected_on"] for s in sources.page(con, F, shown.page)["context"]["sources"]] == times[::-1]
     assert basis.answers(con, replace(F, branded=None))["collected_on"].tolist() == ["2026-11-02"] * 2   # what figures group by
 
@@ -542,10 +534,10 @@ def test_a_site_is_as_the_latest_answer_of_the_day_had_it(shown):
     assert configuration.unlabelled(con)["domain"].tolist() == ["guide.example"]
 
 
-def test_an_actions_answers_are_by_time_whatever_their_engines(shown):
+def test_the_answers_are_by_time_whatever_their_engines(shown):
     con, both = shown.con, [shown.ids[18], shown.ids[6]]
     con.execute("UPDATE replies SET engine = 'gemini' WHERE answer_id = ?", both[:1])   # after the other's, by name
-    assert actions.evidence(con, both)["answer_id"].tolist() == both
+    assert answers.listed(con, F)["answer_id"].tolist() == both
 
 
 def test_the_pipelines_tables_name_each_collection_by_its_time(shown):
@@ -593,7 +585,7 @@ def test_several_collections_under_way_are_said_together(shown):
 
 @pytest.fixture
 def heard(world, monkeypatch):
-    """The dashboard knows the ticks' keys by their heartbeat: Oxylabs' only."""
+    """The settings app knows the ticks' keys by their heartbeat: Oxylabs' only."""
     monkeypatch.setattr(config, "secret", lambda name: "k" if name == tick.KEYS["oxylabs"] else None)
     tick.heartbeat(world.con, True)
 

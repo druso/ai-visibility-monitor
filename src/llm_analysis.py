@@ -26,7 +26,7 @@ last), sync-only analyses (`models` with only `sync`) through a pool of parallel
                                [--runs 3] [--cases p2-,p7-] [--model gpt-4.1-mini-global-standard]
                                                   # variants side by side; report in data/eval/
     python src/llm_analysis.py --eval my_analysis --publish data/eval/my_analysis/<time>
-                                                  # that run's pass rates become the dashboard's (logged)
+                                                  # that run's pass rates become the published ones (logged)
     python src/llm_analysis.py --eval my_analysis --publish data/eval/my_analysis/<time> --analysis my_analysis_v2
                                                   # the same for an analysis scored as a variant on my_analysis's cases
 
@@ -180,7 +180,7 @@ def main():
     ap.add_argument("--cases", help="eval: only the cases whose id starts with one of these, e.g. p2-,p7-")
     ap.add_argument("--model", help="eval: send every attempt to this deployment instead of the analysis's models")
     ap.add_argument("--publish", metavar="RUN_DIR", help="eval: publish this run (data/eval/<analysis>/<time>/) as "
-                                                        "the analysis's evaluation in the database (the dashboard's "
+                                                        "the analysis's evaluation in the database (the figures' "
                                                         "pass rates); runs nothing")
     ap.add_argument("--editor", default=os.environ.get("USER") or "cli",
                     help="publish, switch, pin: name for the change log")

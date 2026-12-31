@@ -9,7 +9,7 @@ import pytest
 import config
 from conftest import DATABASES, database
 from tool_calls import call
-from figures import actions, analyses, basis, evidence, metrics
+from figures import actions, analyses, basis, metrics
 from figures import sources as qs
 from operations import setup as configuration
 from operations import status as ops
@@ -72,41 +72,28 @@ def test_the_brand_supporting_rate_counts_cited_pages(db_):
 
 def test_the_actions_read_cited_pages(db_):
     assert set(actions.Context(db_.con, F).uses["domain"]) == {CITED, PLAIN}
-    ids = list(db_.answers.values())
 
-    def backed(**subject):
-        df = actions.evidence(db_.con, ids, **subject)
-        return set(df.loc[df["url"].notna(), "answer_id"])
-    assert backed(domain=CITED) == backed(page_id=db_.pages[CITED]) == {db_.answers["a"]}
+
+def test_a_filter_on_a_site_or_a_page_is_on_what_answers_cite(db_):
+    def found(**given):
+        return {r["answer"] for r in call(db_.con, "find_answers", **given)["rows"]}
+    assert kn(metrics.citation_rate(db_.con, F, "supporting")) == (1, 2)   # d cites a page that doesn't name us, and lists one that does
+    assert found(site=[CITED]) == found(page=[db_.pages[CITED]]) == {db_.answers["a"]}
     for other in (LISTED, UNKNOWN):
-        assert backed(domain=other) == backed(page_id=db_.pages[other]) == set()
-
-
-def test_the_examples_count_the_role_asked_for(db_):
-    def weekly(*scope, **kw):
-        return kn(metrics.citation_rate(db_.con, F, *scope, **kw))
-    assert weekly("supporting") == (1, 2)   # d cites a page that doesn't name us, and lists one that does
-    assert weekly("supporting", role="listed") == (3, 3)
-    assert weekly("domain", LISTED) == (0, 2) and weekly("page", db_.pages[UNKNOWN]) == (0, 2)
-    assert set(evidence.citations(db_.con, F, "supporting")["domain"]) == {CITED}
-    assert set(evidence.citations(db_.con, F, "supporting", role="listed")["domain"]) == {LISTED}
+        assert found(site=[other]) == found(page=[db_.pages[other]]) == set()
 
 
 def test_the_page_analyses_are_of_cited_pages(db_):
     sql, params = analyses.items_sql(F, "orchard_hall", "page")
     assert [r["item_id"] for r in db_.con.execute(sql, params).fetchall()] == [db_.versions[CITED]]
-    assert analyses.page_coverage(db_.con, F, "orchard_hall") == {
-        "needed": 1, "analysed": 1, "states": {"done": 1}, "declined_on": {}, "other_version": 0, "out_of_step": 0}
 
 
-def test_the_sources_page_counts_the_roles_asked_for(db_):
+def test_the_sources_are_the_cited_ones(db_):
     con = db_.con
-    assert qs.fetched(con, F) == {"pages": 2, "fetched": 1}
     assert dict(qs.top_domains(con, F)[["domain", "answers"]].values) == {CITED: 1, PLAIN: 1}
-    assert dict(qs.top_domains(con, F, roles=("listed",))[["domain", "answers"]].values) == {LISTED: 3}
-    assert set(qs.top_pages(con, F)["domain"]) == {CITED, PLAIN}
-    assert set(qs.top_pages(con, F, roles=("cited", "listed"))["domain"]) == {CITED, PLAIN, LISTED}
-    assert qs.mix(con, F)["sites"].sum() == 2 and qs.mix(con, F, roles=("listed",))["sites"].sum() == 3
+    pages = qs.top_pages(con, F)
+    assert set(pages["domain"]) == {CITED, PLAIN} and pages["text_id"].notna().sum() == 1
+    assert qs.mix(con, F)["sites"].sum() == 2
 
 
 def test_the_mcp_server_counts_cited_sources(db_):
@@ -137,32 +124,10 @@ def test_only_cited_pages_are_fetched(db_):
     assert {r["domain"] for r in fetch_page.scrape_list(con, due_only=False)} == {CITED, PLAIN}
 
 
-def test_an_answer_shows_each_role_under_its_own_label(tmp_path, monkeypatch):
-    """A linked page says so; a page whose role the reply doesn't tell is shown apart, not left out."""
-    import streamlit as st
-    from streamlit.testing.v1 import AppTest
-    monkeypatch.setattr(config, "DATABASE_URL", None)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "geo.db")
-    con = db.connect(tmp_path / "geo.db")
-    s = seed(con)
-    con.close()
-    script = tmp_path / "view.py"
-    script.write_text("import streamlit as st\nfrom figures import answers\n"
-                      "from figures import basis, metrics, windows\nfrom dashboard.views import common, prompts\n"
-                      "f = basis.Filters('oxylabs', '2026-11-08')\n"
-                      "prompts.show_answer(f, common.q(answers.answer, f, st.session_state['id']), 'Answer')\n")
-
-    def shown(name):
-        st.cache_data.clear()
-        at = AppTest.from_file(str(script), default_timeout=60)
-        at.session_state["id"] = s.answers[name]
-        at.run()
-        assert not at.exception
-        return {e.label: [x.value for x in e.markdown] for e in at.expander}
-    a = shown("a")
-    assert [k for k in a if "isted" in k or "ited" in k][:2] == ["Cited (1)", "Listed, not cited (1)"]
-    assert "linked in the text" in a["Cited (1)"][0] and "linked in the text" not in a["Listed, not cited (1)"][0]
-    c = shown("c")
-    (told,) = c["Cited or only listed: the reply doesn't tell (1)"]
-    assert UNKNOWN in told and not {"Cited (1)", "Listed, not cited (1)"} & set(c)
-    st.cache_data.clear()
+def test_an_answer_says_the_role_of_each_source(db_):
+    """One whose role the reply doesn't tell says so; it isn't left out."""
+    def roles(name):
+        rows = call(db_.con, "get_answer", answer=db_.answers[name], include=["sources"])["sources"]["rows"]
+        return {r["url"].split("/")[2]: r.get("role") for r in rows}
+    assert roles("a") == {CITED: "cited", LISTED: "listed"}
+    assert roles("c")[UNKNOWN] is None

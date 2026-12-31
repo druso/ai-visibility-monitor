@@ -1,11 +1,13 @@
-# The dashboard (src/start.sh) and a tick every 15 minutes (src/tick.py, collection and job queue), with the database in
-# Postgres if .env sets DATABASE_URL, otherwise SQLite in ./data (shared by both containers).
+# The web app (src/mcp_server.py --http: the figures, on :8000), the settings app (src/start.sh: Configuration and
+# Pipeline, on :8501) and a tick every 15 minutes (src/tick.py, collection and job queue), with the database in Postgres
+# if .env sets DATABASE_URL, otherwise SQLite in ./data (shared by the containers).
 #   docker compose up -d --build   start (or rebuild after code changes)
 #   docker compose logs -f tick    watch the ticks
+#   docker compose exec settings python src/people.py add-admin USERNAME   the first person who may sign in to the web app
 # Secrets come from .env (see .env.example); it is never copied into the image. Your configuration folder
 # (docs/configuration.md) is mounted from ./config (git-ignored here); empty, the tables start empty.
 services:
-  web:
+  settings:
     build: .
     image: ai-visibility-monitor
     env_file: .env
@@ -14,6 +16,27 @@ services:
     volumes:
       - ./data:/app/data
       - ./config:/app/config
+    restart: unless-stopped
+    init: true
+  web:
+    image: ai-visibility-monitor
+    env_file: .env
+    environment:
+      mcp_public_host: ${mcp_public_host:-127.0.0.1:8000}   # the address in the browser: no other is answered
+      PORT: 8000
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+    command: ["python", "src/mcp_server.py", "--http"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+    depends_on:
+      settings:
+        condition: service_healthy   # it creates the database on a first start
     restart: unless-stopped
     init: true
   tick:
@@ -25,6 +48,6 @@ services:
       - ./config:/app/config
     command: ["sh", "-c", "while true; do python -u src/tick.py; sleep 900; done"]
     healthcheck:
-      disable: true      # the image's check is for the dashboard
+      disable: true      # the image's check is for the settings app
     restart: unless-stopped
     init: true

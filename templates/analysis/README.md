@@ -11,8 +11,8 @@ How the pipeline runs them: [docs/llm_analysis.md](../../docs/llm_analysis.md).
 | `analysis.yaml` | when it runs, on what, with which models, and the message sent per item |
 | `prompt.md` | the system prompt: the role, then what to return field by field, then the rules for quotes |
 | `schema.json` | the JSON schema the reply must match (strict structured output) |
-| `explain.yaml` (optional) | what each field and value means, for the dashboard's explanations |
-| `report.yaml` (optional) | which fields and values the dashboard's pages and action rules read |
+| `explain.yaml` (optional) | what each field and value means, for the explanations beside its figures |
+| `report.yaml` (optional) | which fields and values the action rules and the brand candidates read |
 | `eval/` (optional) | test cases: `cases.yaml` (its header lists the kinds of expectation), the texts in `cases/`, prompt drafts in `variants/` ([eval/README.md](eval/README.md), [llm_analysis.md](../../docs/llm_analysis.md#evaluation)) |
 
 The database holds the analyses. A new folder is read into it once, test cases included; afterwards edit the analysis in
@@ -49,14 +49,13 @@ New kinds (prompt groups, engines, page types, domain types, a regex on the text
 
 ## `report.yaml`
 
-The core knows none of your fields by name: `report.yaml` says which it reads, and what isn't there is off, which the page
-says ([llm_analysis.md](../../docs/llm_analysis.md#what-the-core-reads-in-an-analysis)). Every section is optional:
+The core knows none of your fields by name: `report.yaml` says which it reads, and what isn't there is off, which is
+said ([llm_analysis.md](../../docs/llm_analysis.md#what-the-core-reads-in-an-analysis)). Every section is optional:
 
 | Section | Keys | What |
 |---|---|---|
-| `headline` | `field`, `value`; optional `label`, `weak` | a top-level field with fixed values and the value whose rate leads (also shown per prompt); `weak`: the values that make a third-party page worth lifting (Actions) |
-| `tone` | `field` | another top-level field with fixed values |
-| `risks`, `strengths` | `field`, `enum`; optional `quote` | a list of objects, the key with fixed values and the one with the quote: the share of items with each value, with its quotes; a page with `risks` is one to answer (Actions) |
+| `headline` | `field`, `value`; optional `weak` | a top-level field with fixed values and the value that says what you want to be; `weak`: the values that make a third-party page worth lifting (Actions) |
+| `risks` | `field`, `enum`; optional `quote` | a list of objects, the key with fixed values and the one with the quote: a page with one is a page to answer (Actions) |
 | `stances` | `field`; optional `weak` | an object of objects with fixed values, one per value of yours; `weak`: those that a page of yours should not have (Actions) |
 | `missed_brands_field` | (a text, beside the sections) | a top-level list of texts (items of type `string` only, not null): the brands the content names that the text search missed (Configuration › Brands, "Brand candidates") |
 
@@ -123,6 +122,6 @@ Any change to the YAML (other than comments), the prompt or the schema is a new 
 collected from then on; what was analysed before keeps its outputs, so a change costs nothing by itself
 ([llm_analysis.md](../../docs/llm_analysis.md#what-runs-on-what)).
 
-The dashboard labels each figure of a new version "not yet evaluated" until an eval run of that version is published
+A field of a new version has no test score until an eval run of that version is published
 (`llm_analysis.py --eval <name> --publish <run folder>`): run the eval before a change goes live
 ([llm_analysis.md](../../docs/llm_analysis.md#evaluation)).

@@ -31,7 +31,7 @@ GROUPABLE = ("engine", "group_code", "prompt_id", "number", "week")
 
 @dataclass(frozen=True)
 class Filters:
-    """The sidebar's filters. engines / groups None = all. The window is `weeks` ISO weeks ending with `end`'s week.
+    """What a figure is asked for. engines / groups None = all. The window is `weeks` ISO weeks ending with `end`'s week.
     perspective: whose figures "us" are: None = our brands as one (US), or one brand's name (with_perspective()):
     "us" is then that brand, the non-branded prompts are those not naming it, and share of voice sets it against the
     competitors only.
@@ -176,12 +176,12 @@ def answers(con, f, answered=True, start=None):
     return df
 
 
-def answers_citing(con, f, roles=("cited",)):
-    """The base set's answers (answers()) with at least one source in one of these roles: what every share of answers
-    citing something is out of."""
+def answers_citing(con, f):
+    """The base set's answers (answers()) citing at least one source: what every share of answers citing something is out
+    of."""
     sql, params = base_sql(f)
-    citing = {r[0] for r in con.execute(f"SELECT DISTINCT answer_id FROM sources WHERE role IN ({_in(roles)}) "
-                                        f"AND answer_id IN (SELECT answer_id FROM ({sql}) b)", [*roles, *params])}
+    citing = {r[0] for r in con.execute(f"SELECT DISTINCT answer_id FROM sources WHERE role = 'cited' "
+                                        f"AND answer_id IN (SELECT answer_id FROM ({sql}) b)", params)}
     ans = answers(con, f)
     return ans[ans["answer_id"].isin(citing)]
 
@@ -301,8 +301,8 @@ def with_owner(f, sites):
     return sites.assign(owner=site_owner(f, pd.Series(owner, index=sites.index, dtype=object), sites["domain_brand"]))
 
 
-def page_sites(con, f, roles=("cited",)):
-    """The pages the window's answers use in these roles, each once, under its main address:
+def page_sites(con, f):
+    """The pages the window's answers cite, each once, under its main address:
     page_id, url, domain, domain_role, domain_brand, brand_kind, type_group, owner (with_owner()), as the main address's
     site was for the latest of these answers; and text_id, page_type: as the latest answer with a text read the page. A
     test holds the sites to source_details'."""
@@ -311,8 +311,7 @@ def page_sites(con, f, roles=("cited",)):
                     "JOIN sources s ON s.answer_id = a.answer_id JOIN pages p ON p.id = s.page_id "
                     "JOIN pages t ON t.id = COALESCE(p.alias_of, p.id) JOIN source_light l ON l.source_id = s.id "
                     f"LEFT JOIN answer_sites w ON w.answer_id = s.answer_id AND w.domain = t.domain {SITE_NAMES} "
-                    f"WHERE s.role IN ({_in(roles)}) ORDER BY t.id, a.due_at DESC, a.answer_id DESC, s.id",
-               [*params, *roles])
+                    "WHERE s.role = 'cited' ORDER BY t.id, a.due_at DESC, a.answer_id DESC, s.id", params)
     read = df[df["text_id"].notna()].drop_duplicates("page_id").set_index("page_id")
     df = with_owner(f, df.drop_duplicates("page_id").reset_index(drop=True))
     df["text_id"] = df["page_id"].map(read["text_id"]).astype("Int64")
@@ -331,26 +330,15 @@ def versions_naming_us(con, f, text_ids):
     return set(pm.loc[is_ours(f, pm["brand"], pm["kind"]), "text_id"]) if len(pm) else set()
 
 
-def sources_in(con, f, scope, value=None, role="cited"):
-    """The sources in this role and scope (evidence.CITATION_SCOPES) of the window's answers, with
-    the page each resolves to (`page_id`: an alias's target; url and domain stay as cited) and its owner
-    (site_owner())."""
+def cited_in(con, f, scope):
+    """The ids of the window's answers citing one of our sites (`ours`: site_owner()) or a page whose text, the one read
+    for that answer, names us (`supporting`)."""
     sql, params = base_sql(f)
-    src = frame(con, "SELECT d.source_id, d.answer_id, COALESCE(p.alias_of, p.id) AS page_id, d.url, d.domain, "
-                     "d.owner, d.domain_brand, d.type_group, d.role, d.linked, d.rank, d.text_id "
-                     "FROM source_details d JOIN pages p ON p.id = d.page_id "
-                     f"WHERE d.role = ? AND d.answer_id IN (SELECT answer_id FROM ({sql}) b)", [role, *params])
-    src["owner"] = site_owner(f, src["owner"], src["domain_brand"])
-    if scope in ("ours", "competitor"):
-        return src[src["owner"] == scope]
-    if scope == "domain":
-        return src[src["domain"] == value]
-    if scope == "page":
-        main = con.execute("SELECT COALESCE(alias_of, id) FROM pages WHERE id = ?", (int(value),)).fetchone()
-        return src[src["page_id"] == (main[0] if main else None)]
-    if scope == "supporting":
-        return src[src["text_id"].isin(versions_naming_us(con, f, src["text_id"].dropna()))]
-    raise ValueError(f"unknown citation scope {scope!r}")
+    src = frame(con, "SELECT d.answer_id, d.owner, d.domain_brand, d.text_id FROM source_details d "
+                     f"WHERE d.role = 'cited' AND d.answer_id IN (SELECT answer_id FROM ({sql}) b)", params)
+    hit = site_owner(f, src["owner"], src["domain_brand"]) == "ours" if scope == "ours" else \
+        src["text_id"].isin(versions_naming_us(con, f, src["text_id"].dropna()))
+    return src.loc[hit, "answer_id"]
 
 
 def hits(con, f, start=None):

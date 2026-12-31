@@ -128,7 +128,7 @@ def render(f=None):
     try:
         checks = _fresh(ops.checks)
     except Exception as e:   # the database itself is unreachable: say so, nothing else can work
-        st.error(f"The dashboard can't use the database ({db.location()}): {type(e).__name__}: {e}")
+        st.error(f"The settings app can't use the database ({db.location()}): {type(e).__name__}: {e}")
         return
     state, rhythm = _fresh(ops.status), _fresh(schedule.phrase)
     if state["enabled"]:

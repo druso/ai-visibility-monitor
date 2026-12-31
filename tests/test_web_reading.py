@@ -498,7 +498,7 @@ def test_who_may_configure_is_told_where(world, monkeypatch):
     assert "Changes are made in" not in get("/configuration").text
     see = pages(con, monkeypatch, roles.EDITOR, "edna", "https://dashboard.orchardhall.example")
     con.commit()
-    assert '<a href="https://dashboard.orchardhall.example">the dashboard</a>' in see("/configuration/brands").text
+    assert '<a href="https://dashboard.orchardhall.example">the settings app</a>' in see("/configuration/brands").text
     history = "/configuration/history?section=dashboards&amp;item=overview"
     assert history in see("/dashboards/overview").text and history not in get("/dashboards/overview").text
     assert see(html.unescape(history)).status_code == 200

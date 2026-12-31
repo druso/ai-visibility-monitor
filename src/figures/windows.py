@@ -55,21 +55,22 @@ def compare(fn, con, f, key_cols=(), **kw):
     return out
 
 
-def setup_changes(con, f, key, analysis=None):
-    """What we changed ourselves between the two windows compare() reads for metric `key` (`analysis`: headline_rate's):
+def setup_changes(con, f, key=None, analysis=None):
+    """What we changed ourselves between the two windows compare() reads for metric `key`, or for
+    the fields of `analysis`:
     {'collections': how many count, 'prompts': [{number, collections}], 'engines': [{engine, collections}]}, the prompts
     and engines in some of those collections but not in all, or None: all were in every one, or a window has none to
     compare.
 
     A collection counts when it has ended and at least one reply was read in the metric's base set: every prompt for
     ai_answer_rate, else those the filters choose (by what names us today: a question may have no answer); for
-    headline_rate only prompts the analysis was on for by the collection's date. In a collection, a prompt was asked
+    the fields of an analysis only prompts it was on for by the collection's date. In a collection, a prompt was asked
     whatever came back; an engine needs one reply that was read. The sentence: definitions.setup_text()."""
     sql, params = basis.questions_sql(f, start=f.previous().window.start)
     sql = ("SELECT b.collection_id, b.collected_on, b.prompt_id, b.number, b.engine, b.answer_id "
            f"FROM ({sql}) b WHERE b.ended_at IS NOT NULL")
     asked = frame(con, sql, params)
-    if key == "headline_rate":
+    if analysis:
         on = config_tables.switched_on_since(con, analysis)
         since = [p in on and (on[p] or "") <= d for p, d in zip(asked["prompt_id"], asked["collected_on"])]
         asked = asked[pd.Series(since, index=asked.index, dtype=bool)]   # a Series: an empty list would name columns

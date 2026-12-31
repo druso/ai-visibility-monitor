@@ -1,6 +1,6 @@
 # Deployment
 
-A deployment is three services built from one image plus a Postgres database. Nothing has to stay on: the dashboard
+A deployment is three services built from one image plus a Postgres database. Nothing has to stay on: the settings app
 and the MCP server can sleep when idle, and the work is done by a cron service that starts, works and exits (the
 **tick**). This doc covers the image and how an instance builds on it, releasing, the services and their variables, the
 tick, spending, what to check after a deploy, logs and backups, and the known limits, with Railway as the worked example
@@ -11,7 +11,7 @@ tick, spending, what to check after a deploy, logs and backups, and the known li
 
 The repository's `Dockerfile` builds the code and its pinned dependencies, with an **empty** configuration folder
 (`/app/config`, [configuration.md](configuration.md)): started as it is, an instance has empty tables, set up in the
-dashboard's Configuration page. The image runs as uid 1000; its default command is the dashboard (`src/start.sh`:
+settings app's Configuration page. The image runs as uid 1000; its default command is the settings app (`src/start.sh`:
 Streamlit on :8501).
 
 **Releases.** Pushing a version tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds the
@@ -24,7 +24,7 @@ tags it. Instances pin a released tag, never a branch. When to release and what 
 `config.core_version()` reads it; without it, in a checkout, it is `git describe --tags --always`, else "unreleased" (an
 image built by hand, unless with `--build-arg CORE_VERSION=…`). In a checkout that is the last tag among the commit's
 ancestors, so a branch that a release's merge never came back to shows an older one. It shows on the Pipeline page (the
-dashboard's, and the tick service's from its heartbeat, with a warning when the two services run different versions), in
+settings app's, and the tick service's from its heartbeat, with a warning when the two services run different versions), in
 that page's tick check, in the MCP server's `get_overview` (`core_version`) and in that server's start-up line. A
 heartbeat written by a core that didn't record it reads "unknown". The commit shown next to it, "instance commit", is
 the one the platform built: the instance repository's, not the core's.
@@ -92,7 +92,7 @@ itself for a moment, so on Postgres:
   all it has, pauses and tries again, 10 times in all (about a minute, or more), then stops with this error and nothing
   changed. The 3 s are for each lock, and it keeps the ones it has while it waits for the next: a query on one of those
   tables can wait several times 3 s in one try (about 12 s at worst). Usually a tick is still running, or another
-  process is applying the schema: when it has ended, start the process again (reload the dashboard; the cron tries
+  process is applying the schema: when it has ended, start the process again (reload the settings app; the cron tries
   again by itself). To see who holds a table:
   `SELECT pid, state, xact_start, left(query, 80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
 - **A release that changes a table starts from an empty database:** nothing migrates one. A process that finds a
@@ -112,7 +112,7 @@ itself for a moment, so on Postgres:
 
 | Service | Runs | Settings (Railway) |
 |---|---|---|
-| dashboard | the image's default command (`src/start.sh`: Streamlit on :8501), on a public domain | Serverless (sleeps after ~10 min without outbound traffic); Custom Start Command left empty so `start.sh` runs |
+| settings app | the image's default command (`src/start.sh`: Streamlit on :8501), on a public domain | Serverless (sleeps after ~10 min without outbound traffic); Custom Start Command left empty so `start.sh` runs |
 | ticker | `python src/tick.py` | cron every 15 minutes |
 | MCP server (optional), with the web app ([accounts.md](accounts.md)) once it has accounts | `python src/mcp_server.py --http` ([mcp.md](mcp.md)) | Serverless; health check `/health` |
 | Postgres | the database | always on |
@@ -121,11 +121,11 @@ itself for a moment, so on Postgres:
   image directly). On Railway, deploys can be started by hand, service by service (the service › Deployments: deploy
   the latest commit, or redeploy); a changed variable needs a redeploy of its service.
 - **Why Postgres and a separate cron.** A Serverless service stops when it sleeps, so nothing that must run on time
-  can live in the dashboard; a volume usually attaches to one service only, so a SQLite file couldn't be shared by the
-  dashboard and the tick; and Postgres lets the queue claim jobs safely (`FOR UPDATE SKIP LOCKED`). With
+  can live in the settings app; a volume usually attaches to one service only, so a SQLite file couldn't be shared by the
+  settings app and the tick; and Postgres lets the queue claim jobs safely (`FOR UPDATE SKIP LOCKED`). With
   `DATABASE_URL` set, the database, the tick lock (a Postgres advisory lock) and the logs (table `logs`) are all in
   Postgres: no service needs a volume.
-- **The dashboard derives nothing** on start (it wakes often, and would race a running tick): it only reads in
+- **The settings app derives nothing** on start (it wakes often, and would race a running tick): it only reads in
   the configuration that the database lacks ([configuration.md](configuration.md#files-and-database)). What is asked again of the past is the tick's work ([The tick](#the-tick)).
 - **Waking up.** The first request to a sleeping service takes a few seconds and may get a 502: load the page or
   repeat the call.
@@ -142,7 +142,7 @@ itself for a moment, so on Postgres:
 **First-time setup**, in order:
 
 1. The Postgres service.
-2. The dashboard and the ticker from the instance's image, with the settings above and their variables
+2. The settings app and the ticker from the instance's image, with the settings above and their variables
    ([Variables](#variables)); their `DATABASE_URL` is that Postgres's private URL.
 3. Deploy them. The first start creates the schema and reads the configuration folder's files into the empty
    database; the ticker's first run records a heartbeat and exits (the pipeline is off).
@@ -156,11 +156,13 @@ itself for a moment, so on Postgres:
    ([mcp.md](mcp.md#signing-in)): `mcp_public_host` must be the one people use.
 6. Optionally, changing the dashboards from an assistant: run the SQL of `python src/mcp_server.py --role-sql editor`, set
    `editor_database_url` on the MCP service and redeploy it.
-7. On the dashboard's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
+7. On the settings app's Pipeline page, check the checks pass and start the pipeline ([The tick](#the-tick)).
 
-**Locally**, `docker compose up -d --build` runs the image as two containers: the dashboard and a tick every 15
+**Locally**, `docker compose up -d --build` runs the image as three containers: the web app (`http://127.0.0.1:8000`, the
+address of `mcp_public_host` and no other), the settings app (`http://localhost:8501`) and a tick every 15
 minutes (`docker-compose.yml`), on Postgres if `.env` sets `DATABASE_URL`, otherwise on SQLite in `./data`, shared by
-both. It is the single-instance setup: the checkout's `.env`, `./config` and `./data`. It is for trying the image (the build, `start.sh`, the dashboard) before a deploy. On SQLite the tick stays
+all. The first person who may sign in to the web app: `docker compose exec settings python src/people.py add-admin USERNAME`.
+On Postgres the web app needs its database roles ([mcp.md](mcp.md#the-database-roles)). It is the single-instance setup: the checkout's `.env`, `./config` and `./data`. It is for trying the image (the build, `start.sh`, the apps) before a deploy. On SQLite the tick stays
 paused: Start needs Postgres ([The tick](#the-tick)), so run a tick with `--force` (it spends money) or point
 `DATABASE_URL` at a local Postgres. Create `./data` before the first start (`mkdir -p data`): the image runs as uid
 1000, and a folder Docker creates for the mount is root-owned. `docker compose logs -f tick` follows the ticks.
@@ -175,13 +177,13 @@ doesn't set (never committed;
 
 | Service | Needs | Optional |
 |---|---|---|
-| dashboard | `DATABASE_URL` | `app_password`, `admin_password`, `GEO_CONFIG_DIR` |
+| settings app | `DATABASE_URL` | `app_password`, `admin_password`, `GEO_CONFIG_DIR` |
 | ticker | `DATABASE_URL`; the key of at least one collecting provider: `oxylab_key`, `brightdata_key`; with an LLM analysis switched on, `AZURE_OPENAI_ENDPOINT` and `AZURE_API_KEY` | `GEO_CONFIG_DIR` |
-| MCP server | `mcp_database_url` (a read-only role), `mcp_public_host`, `PORT`; `mcp_tokens`, `accounts_database_url` or both ([mcp.md](mcp.md#running-the-service-admin)) | `google_client_id` and `google_client_secret`, both or neither ([accounts.md](accounts.md#google)); `dashboard_url`: the dashboard's address, with `https://`, for the web app's links to it; `editor_database_url`: changes from an assistant ([mcp.md](mcp.md#the-database-roles)) |
+| MCP server | `mcp_database_url` (a read-only role), `mcp_public_host`, `PORT`; `mcp_tokens`, `accounts_database_url` or both ([mcp.md](mcp.md#running-the-service-admin)) | `google_client_id` and `google_client_secret`, both or neither ([accounts.md](accounts.md#google)); `dashboard_url`: the settings app's address, with `https://`, for the web app's links to it; `editor_database_url`: changes from an assistant ([mcp.md](mcp.md#the-database-roles)) |
 
-- **Passwords.** Without `app_password` the dashboard is open to anyone with its address. Without `admin_password`
+- **Passwords.** Without `app_password` the settings app is open to anyone with its address. Without `admin_password`
   anyone with the app password can edit the configuration and start or pause the pipeline.
-- **Keys live only on the ticker.** The dashboard never calls a provider: the Pipeline page learns which keys the tick
+- **Keys live only on the ticker.** The settings app never calls a provider: the Pipeline page learns which keys the tick
   sees from its heartbeat.
 - **Collecting providers.** A ticker collects with every provider whose key it has, every run: with both keys each prompt
   is asked, and paid for, twice. The Pipeline page says which ("Collects with: …"). Oxylabs' key also serves the page
@@ -189,7 +191,7 @@ doesn't set (never committed;
 - **The MCP service** gets no provider, Azure or admin keys, and reads the database through a read-only role, never the
   admin URL ([mcp.md](mcp.md)). With `accounts_database_url` it has a second one, which writes the accounts and adds to
   the change log; with `editor_database_url` a third, for what editors change from an assistant. It never applies the schema: after a release that changes the account tables, it starts once the
-  dashboard or the ticker has and, when a table is new, once the SQL of `--role-sql accounts` was run again
+  settings app or the ticker has and, when a table is new, once the SQL of `--role-sql accounts` was run again
   ([mcp.md](mcp.md#the-database-roles)). It must be reachable from the internet for assistants that run elsewhere, such
   as Claude on the web.
 - **One ticker per set of keys.** Only one tick service (or `docker compose` tick) may run against a given set of
@@ -200,8 +202,8 @@ doesn't set (never committed;
 `src/tick.py` makes one pass, then exits. The platform starts it every 15 minutes; Railway skips a scheduled run while
 the last one is still going, so a long tick delays the next instead of overlapping it.
 
-**Start and pause.** The pipeline is off until started on the dashboard's **Pipeline** page (setting `scheduler`).
-Start is allowed once the required checks pass (`operations/status.py`, `checks()`): the dashboard reaches the
+**Start and pause.** The pipeline is off until started on the settings app's **Pipeline** page (setting `scheduler`).
+Start is allowed once the required checks pass (`operations/status.py`, `checks()`): the settings app reaches the
 database, it is Postgres, there are brands and active prompts, a tick heartbeat came in the last 2 hours from a service
 on the same database, and that service has the key of at least one collecting provider and, if an LLM analysis is
 switched on for an active prompt, the Azure settings. The other checks only warn: no domain is labelled (no site counts
@@ -323,8 +325,8 @@ is the first that holds:
 | sources fell | either figure is under 0.65 × its median, once 2 earlier collections exist | amber |
 | roles unknown | at least one answer doesn't tell which pages it cites: it never happens while the provider keeps the shape of its reply and the redirects are resolved | amber |
 
-Every flagged line says how many answers don't tell; the answer itself, on the Prompts page, shows its sources under a
-label of their own. Fewer than 10 answers aren't judged, nor is an engine that cites in under 20% of its answers.
+Every flagged line says how many answers don't tell; the answer itself, in the web app, says so beside each of its
+sources. Fewer than 10 answers aren't judged, nor is an engine that cites in under 20% of its answers.
 Redirects that failed count as lost sources. The thresholds are `config.SOURCE_HEALTH`. Nothing is stored: a collection
 whose replies are read again by a repaired parser stops being flagged by itself.
 
@@ -335,9 +337,8 @@ from the first one on. It isn't a state, flags nothing and moves no median: the 
 
 Where it shows: a banner per flagged engine on the Pipeline page (naming its Google redirects never looked up or failed,
 a usual cause: [configuration.md](configuration.md#proxy-and-robotstxt)), a warning check, the **Source health** table
-of the last 8 collections per engine, the tick's summary, a note on the Overview and Sources pages when a flagged
-collection falls in the window, and the MCP server's `get_overview` and `get_health` ([mcp.md](mcp.md#reading-a-reply)). When
-it fires: open a few of the collection's answers for that engine (Explorer), compare with the provider's raw reply, and
+of the last 8 collections per engine, the tick's summary, the line at the foot of the web app's pages, and the MCP server's `get_overview` and `get_health` ([mcp.md](mcp.md#reading-a-reply)). When
+it fires: open a few of the collection's answers for that engine (in the web app), compare with the provider's raw reply, and
 check the redirects and the parser ([development.md](development.md#extraction)). After fixing the parser, `python
 src/redo.py extraction` reads the stored replies again.
 
@@ -432,7 +433,7 @@ texts, the LLM results, the configuration and its change log.
 1. A new, empty Postgres.
 2. Take `geo.db` out of the zip, then from a checkout:
    `DATABASE_URL=<new url> python src/export.py to-postgres --from <path>/geo.db` (it refuses a non-empty database).
-3. Point `DATABASE_URL` of the dashboard and the ticker at it (the private URL if it is on the same platform), recreate
+3. Point `DATABASE_URL` of the settings app and the ticker at it (the private URL if it is on the same platform), recreate
    the MCP and accounts roles ([mcp.md](mcp.md#the-database-roles)), redeploy, and check the Pipeline page. With
    accounts, make the first admin again ([accounts.md](accounts.md#the-first-admin)) and add the people, who connect
    their assistants again.
@@ -443,7 +444,7 @@ needs an export with today's schema; an older one: [Upgrading the schema](#upgra
 ## Known limits
 
 - **One sample a week** by default. Each prompt is asked once per engine per collection, so one answer changing flips
-  that prompt; read trends over a window of weeks, with their intervals (the dashboard's Methodology page).
+  that prompt; read trends over a window of weeks, with their intervals (what each figure means is under it, in the web app).
 - **One country** per instance (default the United States): no figure, filter or trend tells countries apart, so
   `locations` takes one ([configuration.md](configuration.md)).
 - **Scale.** Fine at tens of prompts × 4 engines weekly. Growing by orders of magnitude would need:
