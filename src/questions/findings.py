@@ -39,8 +39,9 @@ def get_overview(con):
            "analyses": project["analyses"], "main_analysis": config_tables.main_analysis(con),
            "core_version": config.core_version(), "link": Link("/about")}
     if not project["collections"]:
-        return {**out, "us": basis.us(own), "be_careful": ["No collection has ended yet, so there are no figures. Collections start once the pipeline is "
-                                        "started in the settings app; get_health says whether it runs and how far it is."]}
+        return {**out, "us": basis.us(own), "be_careful": [
+            "No collection has ended yet, so there are no figures. Collections start once the pipeline is started in the "
+            "settings app; get_health says whether it runs and how far it is."]}
     f = inputs.filters(con)
     found = ask.figures(con, f, list(MAIN))
     careful = [health.describe(r) for r in health.flagged(con, f.provider, f.window.start, f.window.end)]
@@ -206,6 +207,8 @@ def _sorted(df, sort):
         before = before.astype(float).fillna(df["prev_mean"].astype(float)) if "prev_mean" in df else value
     if sort == "rate":
         order = pd.DataFrame({"a": -value.astype(float)})
+        if "brand" in df:
+            order["b"] = df["brand"] != basis.US   # before a brand of ours that says the same
     elif "change" not in df:
         raise Invalid("sort by change needs compare, and no split by week")
     else:
@@ -354,7 +357,8 @@ def get_actions(con, type: Annotated[str | None, Field(description=f"one of {', 
     off, by_rule = df.attrs["rules_off"], df["rule"].value_counts().to_dict()
     df = df[(df["rule"] == rule if rule else True) & (df["type"] == type if type else True)] if rule or type else df
     listed = [{"rule": a["rule"], "type": a["type"], "title": a["title"], "why": a["detail"], "facts": a["facts"],
-               "step": actions_.STEPS[a["rule"]][0], "check": actions_.STEPS[a["rule"]][1], "score": a["score"], "prompts": a["prompts"], "engines": a["engines"],
+               "step": actions_.STEPS[a["rule"]][0], "check": actions_.STEPS[a["rule"]][1], "score": a["score"],
+               "prompts": a["prompts"], "engines": a["engines"],
                "answers": a["answers"], "answer_ids": list(a["answer_ids"])[:SHOWN_ANSWERS], "page_id": a["page_id"],
                "url": a["url"]} for a in jsonify.records(df)[0]]
     given = dict(weeks=weeks, end=f.end, provider=provider, perspective=perspective, engines=engines, groups=groups,

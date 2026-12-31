@@ -68,5 +68,6 @@ def read_one(con, asked, number):
     whole = v["text_md"] or ""
     if start and start >= len(whole):
         raise CannotAnswer(f"from_char {start} is past the end: the text has {len(whole)} characters")
-    return {**out, "by_prompt": _by_prompt(found["context"]["sources"]), "version": v, "facts": found["facts"], "text": whole[start:start + PART], "start": start,
-            "part": PART, "length": len(whole), "results": explained(con, found["results"])}
+    return {**out, "by_prompt": _by_prompt(found["context"]["sources"]), "version": v, "facts": found["facts"],
+            "text": whole[start:start + PART], "start": start, "part": PART, "length": len(whole),
+            "results": explained(con, found["results"])}

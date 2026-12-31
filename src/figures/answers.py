@@ -4,7 +4,6 @@ import re
 from contextlib import suppress
 from dataclasses import replace
 
-
 from common.words import FOUND, BadSearch, excerpt, parse   # noqa: F401: BadSearch, for the callers of search()
 from figures import basis, frame
 from storage import config_tables, db, marks, schedule

@@ -83,9 +83,11 @@ def _measure(name, among=()):
 
 
 def _split(r, by):
-    """Where a row stands among the values of its splits `by`: engines and prompts in their own order."""
-    return tuple(config.ENGINES.index(r[k]) if k == "engine" else int(r[k].split(":")[0]) if k == "prompt" else str(r.get(k))
-                 for k in by)
+    """Where a row stands among the values of its splits `by`: engines and prompts in their own order, an engine no longer
+    collected last."""
+    engines = {e: i for i, e in enumerate(config.ENGINES)}
+    return tuple((engines.get(r[k], len(engines)), r[k]) if k == "engine" else int(r[k].split(":")[0]) if k == "prompt" else
+                 str(r.get(k)) for k in by)
 
 
 def _is_share(rows):
@@ -193,6 +195,8 @@ def _split_by(con, given, r, by):
     for name in by:
         if name in FILTER_OF:
             value = int(r[name].split(":")[0]) if name == "prompt" else r[name]
+            if name == "engine" and value not in config.ENGINES:   # no longer collected: the list has no such filter
+                return False
             if given[FILTER_OF[name]] and value not in given[FILTER_OF[name]]:   # in this group beside the one asked for
                 return False
             given[FILTER_OF[name]] = [value]
@@ -263,7 +267,7 @@ def _breakdown(con, answer):
         heads = {head: heads[head] for head in sorted(heads, key=lambda h: (h != basis.US, -_pooled(of[h])))}
     return {"table": {"by": by[0].rpartition(".")[2].replace("_", " "), "heads": heads, "rows": lines,
                       "ours": set(marked) | (ours if across == "brand" else set()),
-                      "total": {name for name, brand in marked.items() if brand == basis.US}}, "share": _is_share(rows)}
+                      "total": {name for name in list(lines)[:1] if marked.get(name) == basis.US}}, "share": _is_share(rows)}
 
 
 def _bars(con, rows, answer):
@@ -274,8 +278,8 @@ def _bars(con, rows, answer):
         us = _is_us(answer, r)
         label = _name(r, but=("brand",) if us and "brand" not in answer.module.get("by", ()) else ()) or answer.module["title"]
         out.append({"label": label, "us": us or r.get("brand") in ours, "marked": r.get("brand") in ours,
-                    "total": r.get("brand") in ours and r["brand"] == basis.US, "row": r, "links": _behind(con, answer, r, counted),
-                    "length": round(100 * (_value(r) or 0) / top, 2)})
+                    "total": not out and r.get("brand") in ours and r["brand"] == basis.US,
+                    "row": r, "links": _behind(con, answer, r, counted), "length": round(100 * (_value(r) or 0) / top, 2)})
     return out
 
 

@@ -6,6 +6,7 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 import builders
+import config
 import metrics_db
 import pytest
 import test_mcp_content
@@ -434,6 +435,24 @@ def test_a_trend_split_by_engine_tells_its_lines_apart(con):
     by_brand = draw.drawn(con, a)["chart"]["series"]
     assert next(s["css"] for s in by_brand if s["name"] == "Our brands") == "s1"
     assert len({s["css"] for s in by_brand}) == len(by_brand) == 3
+
+
+def test_an_engine_no_longer_collected_is_drawn_last_and_has_no_link(con, monkeypatch):
+    monkeypatch.setattr(config, "ENGINES", [e for e in config.ENGINES if e != "chatgpt"])
+    a = modules.answer(con, module("trend", measures=["visibility"], by=["engine"]), END)
+    assert sorted((s["css"], s["name"]) for s in draw.drawn(con, a)["chart"]["series"]) == [("s1", "Gemini"), ("s2", "ChatGPT")]
+    found = {row["engine"]: at for row, at in drawn_rows(con, shows="breakdown", measures=["visibility"], by=["engine"])}
+    assert not found["chatgpt"] and found["gemini"]
+
+
+def test_our_total_comes_before_a_brand_of_ours_with_the_same_value(con):
+    """Sorted by value too; the line that sets it apart is drawn only where it stands first."""
+    rows = call(con, "get_figures", measures=["visibility"], by=["brand"], sort="rate", **END)["rows"]
+    names, rates = [r["brand"] for r in rows], [r["rate"] for r in rows]
+    assert rates == sorted(rates, reverse=True) and names.index("Our brands") < names.index("Orchard Hall")
+    assert rates[names.index("Our brands")] == rates[names.index("Orchard Hall")]
+    a = modules.answer(con, module("breakdown", measures=["visibility"], by=["brand"], sort="rate"), END)
+    assert [b["row"]["brand"] for b in draw.drawn(con, a)["bars"] if b["total"]] == names[:1] * (names[0] == "Our brands")
 
 
 def test_splits_by_brand_go_by_value_our_total_first_and_before_rows_are_cut(con):

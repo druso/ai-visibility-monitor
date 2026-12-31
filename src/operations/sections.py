@@ -99,12 +99,14 @@ def values(con, section, item=None):
 # What needs attention in a section: (lines, {name: the list behind them}). A list holds names and addresses that come from
 # answers and pages.
 
+
 class Said(str):
     """A line about a section, with the names it is about, which a page folds under it and get_config lists beside it."""
     def __new__(cls, line, names=()):
         out = super().__new__(cls, line)
         out.names = list(names)
         return out
+
 
 def _review_brands(con):
     said, found = [], {}
