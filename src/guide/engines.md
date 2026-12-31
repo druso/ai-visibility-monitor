@@ -20,9 +20,7 @@ Covers Google AI Overview, AI Mode, ChatGPT and Gemini. No controlled test on th
   Here: `get_sources(view="pages", end=date)` for two windows: pages that came and went fit it.
 - [observed] Which sites are cited can change sharply within weeks, per engine. (Semrush, Nov 2025 · vendor)
   Here: `get_sources(view="mix", end=date)` for two windows: an engine whose `share` by `owner` or `site_type` shifts fits it.
-- [stated] Blocking Google-Extended keeps content from grounding in Google's generative AI products other than Search, and from training; it doesn't affect Google Search. (Google, read Dec 2026)
-  Here: `get_sources(engines=["gemini"])`: our pages cited speaks against a block; robots.txt isn't in the data.
 
 A figure that moved on one engine alone may be a change of that engine: `get_health(view="collection")`.
 
-Sources: developers.google.com/search/docs/fundamentals/gen-ai-attribution-factuality · help.openai.com/en/articles/20001763-chatgpt-search-recommendation-ranking-and-personalization · help.openai.com/en/articles/9237897-searching-the-web-with-chatgpt · arxiv.org/abs/2610.15382 · ahrefs.com/blog/ai-overview-citations-top-10/ · ahrefs.com/blog/ai-search-overlap/ · arxiv.org/abs/2509.08919 · arxiv.org/abs/2610.15033 · semrush.com/blog/most-cited-domains-ai/ · developers.google.com/crawling/docs/google-extended
+Sources: developers.google.com/search/docs/fundamentals/gen-ai-attribution-factuality · help.openai.com/en/articles/20001763-chatgpt-search-recommendation-ranking-and-personalization · help.openai.com/en/articles/9237897-searching-the-web-with-chatgpt · arxiv.org/abs/2610.15382 · ahrefs.com/blog/ai-overview-citations-top-10/ · ahrefs.com/blog/ai-search-overlap/ · arxiv.org/abs/2509.08919 · arxiv.org/abs/2610.15033 · semrush.com/blog/most-cited-domains-ai/

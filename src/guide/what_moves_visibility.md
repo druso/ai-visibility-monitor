@@ -18,11 +18,11 @@ Start from `get_actions()`, this project's data. No call here shows that a chang
   Here: the data can't show this: it is a benchmark result.
 - [tested] Adding schema markup to already cited pages brought no real gain. (Ahrefs, May 2026 · vendor)
   Here: `get_raw(kind="page_html", id=page_id, find="application/ld+json")` on cited and uncited pages: shows who has markup, not what adding it does.
-- [stated] Google Search ignores llms.txt; in a vendor's server logs most such files got no request. (Google, Dec 2026; Ahrefs, Jun 2026 · vendor)
-  Here: the data can't show this: it has no server logs.
+- [stated] Google Search ignores llms.txt. (Google, Dec 2026)
+  Here: the data can't show this: it doesn't say what Google Search reads.
 - [stated] Google's spam rules cover attempts to manipulate AI answers and buying links for ranking. US law bans fake and paid-for-sentiment reviews. (Google, Nov 2026; 16 CFR 465, Aug 2024)
   Here: the data can't show whether a link, mention or review was paid.
 
 Mentions on other sites: `get_guide(topic="earned_mentions")`.
 
-Sources: arxiv.org/abs/2607.14035 · arxiv.org/abs/2610.15033 · arxiv.org/abs/2610.15382 · arxiv.org/abs/2311.09735 · arxiv.org/abs/2506.11097 · cognovaai.com/insights/what-makes-ai-cite-a-page-a-study-of-440-ai-answers · ahrefs.com/blog/schema-ai-citations/ · developers.google.com/search/docs/fundamentals/ai-optimization-guide · ahrefs.com/blog/llmstxt-study/ · developers.google.com/search/docs/essentials/spam-policies · law.cornell.edu/cfr/text/16/465.2 · law.cornell.edu/cfr/text/16/465.4
+Sources: arxiv.org/abs/2607.14035 · arxiv.org/abs/2610.15033 · arxiv.org/abs/2610.15382 · arxiv.org/abs/2311.09735 · arxiv.org/abs/2506.11097 · cognovaai.com/insights/what-makes-ai-cite-a-page-a-study-of-440-ai-answers · ahrefs.com/blog/schema-ai-citations/ · developers.google.com/search/docs/fundamentals/ai-optimization-guide · developers.google.com/search/docs/essentials/spam-policies · law.cornell.edu/cfr/text/16/465.2 · law.cornell.edu/cfr/text/16/465.4
