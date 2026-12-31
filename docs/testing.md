@@ -104,7 +104,8 @@ a small reply of that shape.
 **Rows put into a database by hand** come from `tests/builders.py`, one function per row (`collection`, `reply`,
 `answer`, `page`, `version`, `source`, `organic`, `job`, `mark`, `output`, `fields`): the test names what it is about
 and the builder fills in the rest, so a change to a table is one change there. What a reply or a fetch would make goes
-through the code that stores it.
+through the code that stores it. An answer gets its light analysis again after each source added to it: a test that
+makes many answers with sources puts them in `with builders.light_together(con):`, which does it once at the end.
 
 **A new instance's first screens** are tested by `tests/test_empty_states.py`: every dashboard page (with and
 without a perspective) and every MCP tool on a database with the test configuration and a collection whose questions are

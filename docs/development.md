@@ -717,8 +717,9 @@ MCP server too.
   what to do before and after asking), its drawing in `DRAWN` (`web/draw.py`, only when the template needs more than the
   reply), its template `web/templates/modules/<name>.html`, a line in [dashboards.md](dashboards.md#modules). A test fails
   while one has no template.
-- **Charts are SVG made on the server** (`web/charts.py`: positions only; the template writes the SVG), as pages take no
-  script; colours are classes of `style.css`, `s1` to `s6`, in a fixed order.
+- **Charts are SVG made on the server** (`web/charts.py`: positions only, in % across and pixels down, so a chart fills its
+  place without growing its text; the template writes the SVG), as pages take no script; colours are classes of
+  `style.css`, `s1` to `s6`, in a fixed order.
 - **Starters** (`dashboards/starters/*.yaml`) are written by the start that creates the table, never again. A test answers
   each, on both databases.
 
