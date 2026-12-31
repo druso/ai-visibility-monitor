@@ -81,7 +81,7 @@ as it is stored, or what its modules show.
 |---|---|---|
 | `figure` | one figure, with its range and its change | `get_figures` |
 | `trend` | one measure over time, as at most 6 lines; `top`: us and that many competitors | `get_figures`, by week |
-| `breakdown` | one measure by one or two splits, or several measures by one | `get_figures` |
+| `breakdown` | one measure by one or two splits, or several measures by one; bars, or a table when there are columns: the second split, the measures, or the values of a field | `get_figures` |
 | `distribution` | the share of every value of an analysis field | `get_figures` |
 | `answers` | a list of at most 20 answers, with what an analysis found in them and its quotes | `find_answers` |
 | `sources` | the sites or pages cited, whose they are, or which name competitors and not us | `get_sources` |

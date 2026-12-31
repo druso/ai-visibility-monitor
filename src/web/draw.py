@@ -68,11 +68,11 @@ def _trend(answer):
 
 
 def _breakdown(answer):
-    """One split: a bar per row. Two, or several measures: a table with a column for each value of the second, or for each
-    measure."""
+    """One split: a bar per row. Two, several measures or a field with all its values: a table with a column for each value of
+    the second split, for each measure or for each value of the field."""
     rows, by = _rows(answer), answer.module["by"]
     several = len(answer.module["measures"]) > 1
-    across = "measure" if several else by[1] if len(by) > 1 else None
+    across = "measure" if several else by[1] if len(by) > 1 else "value" if len({r.get("value") for r in rows}) > 1 else None
     if across is None:
         return {"bars": _bars(rows, answer), "share": _is_share(rows), "form": answer.module.get("draw", "bars")}
     heads, lines = {}, {}
@@ -97,9 +97,9 @@ def _bars(rows, answer):
 
 
 def _distribution(answer):
-    """A bar per value; with a split, a group of them for each of its values. Not stacked: the shares of a field with
-    several values pass 100% together."""
-    by = (answer.module.get("by") or [None])[0]
+    """A bar per value; with a split, a group of them for each of its values, and of a stance per item, for each item. Not
+    stacked: the shares of a field with several values pass 100% together."""
+    by = (answer.module.get("by") or ["item" if any("item" in r for r in _rows(answer)) else None])[0]
     groups = {}
     for r in _rows(answer):
         groups.setdefault(_words(r.get(by)) if by else None, []).append(

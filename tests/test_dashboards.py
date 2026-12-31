@@ -211,6 +211,18 @@ def test_a_figure_is_drawn_whatever_a_reply_leaves_out(row, shows, given):
     assert ("up</strong>" in page) == (row.get("change") == "up")
 
 
+def test_a_field_with_all_its_values_is_a_table_by_value_and_a_stance_is_grouped_by_item():
+    def drawn(shows, rows, **given):
+        found = {"us": "us", "rows": modules.findings.rows([{**r, "k": 1, "n": 4, "rate": .25} for r in rows])}
+        return draw.drawn(modules.Answer(module(shows, measures=["a.values"], **given), found, asked={}))
+    stances = [{"item": i, "value": v} for i in ("nature", "calm") for v in ("positive", "none")]
+    groups = drawn("distribution", stances)["groups"]
+    assert {g: [b["label"] for b in bars] for g, bars in groups.items()} == {g: ["positive", "none"] for g in ("nature", "calm")}
+    table = drawn("breakdown", [{**r, "engine": "gemini"} for r in stances], by=["engine"])["table"]
+    assert list(table["heads"]) == ["positive", "none"] and list(table["rows"]) == ["nature · Gemini", "calm · Gemini"]
+    assert "bars" in drawn("breakdown", [{"value": "none", "engine": e} for e in ("gemini", "chatgpt")], by=["engine"])
+
+
 def test_the_list_says_which_modules_there_are(con):
     assert set(call(con, "get_dashboard")["modules"]) == set(modules.KINDS)
 

@@ -483,7 +483,8 @@ def _only_starters(con):
 
 
 def _store_dashboards(con, boards):
-    """A new instance's own in place of the core's starters (one in use imports them), unless another process did it at the same moment."""
+    """A new instance's own in place of the core's starters (one in use imports them), unless another process did
+    it at the same moment."""
     if not boards:
         return
     db.lock_table(con, "dashboards")

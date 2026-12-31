@@ -82,7 +82,8 @@ def _applied(settings):
 def _unread_files(folder):
     """A warning per file with a name the core doesn't read: maybe a misspelt one."""
     root, names = folder / "analyses", _analyses(folder)
-    known = [(folder, [*FILES, "analyses", DASHBOARDS]), (root, names), (folder / DASHBOARDS, _dashboards(folder)), *((root / name, ANALYSIS_FILES) for name in names)]
+    known = [(folder, [*FILES, "analyses", DASHBOARDS]), (root, names), (folder / DASHBOARDS, _dashboards(folder)),
+             *((root / name, ANALYSIS_FILES) for name in names)]
     return [f"{path.relative_to(folder)}: not a name the core reads, ignored"
             for where, names in known if os.access(where, os.R_OK) for path in sorted(where.iterdir())
             if path.name not in names and path.name != "README.md" and not path.name.startswith((".", "_"))]

@@ -10,7 +10,8 @@ holds the configuration; its files are only read into what a database doesn't ha
     python src/configuration.py compare prompts labels --from <folder>  # some kinds only, of another folder
 
 Kinds: brands (brands.json), prompts (prompts.csv), labels (domain_types.csv), analyses (analyses/<name>/, their test
-cases too), tracking (tracking.yaml), dashboards (dashboards/<key>.yaml). Every file is checked before anything is written, an import is written as a whole
+cases too), tracking (tracking.yaml), dashboards (dashboards/<key>.yaml). Every file is
+checked before anything is written, an import is written as a whole
 or not at all, and each change goes through the checks and the change log of the Configuration page. What only the
 database has stays.
 """
