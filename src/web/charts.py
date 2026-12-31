@@ -1,10 +1,11 @@
 """Charts as geometry: numbers in, positions out, drawn as SVG by the templates (no script and no inline style, which the
-content policy refuses). Colours are classes of the stylesheet, s1 to s6; s1 is always us."""
+content policy refuses). Across, a place is a share of the plot's width, in %; down, it is in pixels: the plot is as wide as
+the page lets it, while text, dots and lines keep their size. Colours are classes of the stylesheet, s1 to s6; s1 is always
+us."""
 from datetime import date
 
-WIDTH, HEIGHT = 720, 260
-LEFT, RIGHT, TOP, BOTTOM = 44, 170, 12, 26   # RIGHT: the lines' names
-LABEL_GAP = 15
+HEIGHT, TOP, BOTTOM = 320, 12, 28   # BOTTOM: the weeks
+LABEL_GAP = 18
 COLOURS = 6
 STEPS = (.02, .05, .1, .2, .25, .5, 1, 2, 5, 10, 20, 50, 100, 1000)
 
@@ -17,7 +18,7 @@ def lines(series, marks=()):
     first, last = _day(weeks[0]), _day(weeks[-1])
 
     def x(day):
-        return round(LEFT + (WIDTH - LEFT - RIGHT) * ((_day(day) - first) / (last - first) if last > first else .5), 1)
+        return round(100 * ((_day(day) - first) / (last - first) if last > first else .5), 2)
 
     def y(v):
         return round(TOP + (HEIGHT - TOP - BOTTOM) * (1 - v / top), 1)
@@ -25,12 +26,13 @@ def lines(series, marks=()):
     for s, css in zip(series, colours([s["us"] for s in series])):
         dots = [{"x": x(w), "y": y(v), "week": w, "value": v} for w, v in s["points"] if v is not None]
         if dots:
-            out.append({"name": s["name"], "css": css, "dots": dots, "path": _path(s["points"], x, y), "end": dots[-1]})
+            out.append({"name": s["name"], "css": css, "dots": dots, "segments": _segments(s["points"], x, y),
+                        "end": dots[-1]})
     for s, place in zip(out, _apart([s["end"]["y"] for s in out])):
         s["label_y"] = place
     every = max(1, -(-len(weeks) // 6))
-    return {"width": WIDTH, "height": HEIGHT, "left": LEFT, "right": WIDTH - RIGHT, "bottom": HEIGHT - BOTTOM, "top": TOP,
-            "series": out, "ticks": [{"y": y(t), "value": t} for t in ticks],
+    return {"height": HEIGHT, "bottom": HEIGHT - BOTTOM, "top": TOP, "series": out,
+            "ticks": [{"y": y(t), "value": t} for t in ticks],
             "weeks": [{"x": x(w), "week": w} for w in weeks[::every]],
             "marks": [{"x": x(m["date"]), **m} for m in marks if first <= _day(m["date"]) <= last]}
 
@@ -49,13 +51,10 @@ def scale(highest):
     return ticks[-1], ticks
 
 
-def _path(points, x, y):
-    out, down = [], False
-    for w, v in points:
-        if v is not None:
-            out.append(f"{'L' if down else 'M'}{x(w)} {y(v)}")
-        down = v is not None
-    return " ".join(out)
+def _segments(points, x, y):
+    """A line's pieces, week to week: an SVG path takes no %."""
+    return [{"x1": x(a), "y1": y(v), "x2": x(b), "y2": y(w)} for (a, v), (b, w) in zip(points, points[1:])
+            if v is not None and w is not None]
 
 
 def _apart(places):
