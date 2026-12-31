@@ -182,7 +182,8 @@ def test_a_chart_breaks_where_there_is_no_figure_and_keeps_its_labels_apart():
               (("a", (.5, None, .5)), ("us", (.5, .5, .51)), ("b", (None, None, None)))]
     c = charts.lines(series, [{"date": "2026-10-28", "text": "x"}, {"date": "2020-01-01", "text": "before"}])
     assert [(s["name"], s["css"]) for s in c["series"]] == [("a", "s2"), ("us", "s1")]   # the one without figures has no line
-    assert c["series"][0]["path"].count("M") == 2 and c["series"][1]["path"].count("M") == 1
+    assert [len(s["segments"]) for s in c["series"]] == [0, 2] and len(c["series"][0]["dots"]) == 2
+    assert [d["x"] for d in c["series"][1]["dots"]] == [0, 50, 100]
     assert abs(c["series"][0]["label_y"] - c["series"][1]["label_y"]) >= charts.LABEL_GAP and len(c["marks"]) == 1
     assert charts.lines([{"name": "a", "us": False, "points": [("2026-11-02", 0)]}])["series"][0]["css"] == "s1"
 
