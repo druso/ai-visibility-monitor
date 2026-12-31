@@ -13,8 +13,7 @@ NEW = {k: v for k, v in dashboards.DEFAULTS.items() if k != "position"}
 
 def read(con, key):
     """The dashboard without its key, or None."""
-    found = dashboards.one(con, key)
-    return found and {k: v for k, v in found.items() if k != "key"}
+    return dashboards.every(con).get(key)
 
 
 def asked(con, key, copy_from=None, delete=False, **given):
@@ -81,7 +80,8 @@ def _opening(con, key, after):
 
 
 def _about(con, answer):
-    """What is right but may surprise: nothing to show, few answers, an analysis that some of our brands aren't in."""
+    """What is right but may surprise: nothing to show, few answers, something not in the configuration any more, an
+    analysis or a site that some of our brands don't have."""
     if answer.problem:
         return [answer.problem]
     rows = (answer.found or {}).get("rows")
@@ -92,6 +92,10 @@ def _about(con, answer):
             out.append("shows nothing with today's data")
         elif few:
             out.append(f"{few} of its {len(rows.rows)} figures rest on fewer than 30 answers")
+    out += answer.gone
+    if named := metrics.OF_OUR_SITES & set(answer.asked.get("measures") or []):
+        if none := basis.without_a_site(con):
+            out.append(f"{', '.join(sorted(named))} means nothing as seen from {', '.join(none)}: no site is labelled as theirs")
     ours = [p for p in basis.perspective_options(con)[0] if p]
     names = {n.split(".")[0] for k in ("measures", "by", "fields", "columns") for n in answer.asked.get(k) or [] if "." in n}
     for name in sorted(names):

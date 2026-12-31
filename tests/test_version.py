@@ -109,16 +109,16 @@ def tick_check(con):
 
 def test_the_pipeline_page_shows_both_services(con, monkeypatch):
     run_as(monkeypatch, "v1.2.3")
-    assert pipeline() == (["Core version: v1.2.3 (the dashboard's; no tick yet)."], [])
+    assert pipeline() == (["Core version: v1.2.3 (the settings app's; no tick yet)."], [])
     tick.heartbeat(con, True)
     beat = config_tables.heartbeat(con)
     assert (beat["core_version"], beat["commit"]) == ("v1.2.3", "abcdef0123456")
     assert "core v1.2.3, instance commit abcdef0" in tick_check(con)
     assert pipeline() == (["Core version: v1.2.3."], [])
 
-    run_as(monkeypatch, "v1.3.0")                                     # the dashboard alone was deployed
+    run_as(monkeypatch, "v1.3.0")                                     # the settings app alone was deployed
     assert "core v1.2.3" in tick_check(con)
-    assert pipeline() == ([], ["Core version: v1.3.0 on the dashboard, v1.2.3 on the tick service: the two services "
+    assert pipeline() == ([], ["Core version: v1.3.0 on the settings app, v1.2.3 on the tick service: the two services "
                                "run different versions."])
 
 
@@ -130,7 +130,7 @@ def test_an_older_heartbeat_reads_unknown(con, monkeypatch):
     con.execute("UPDATE scheduler_state SET version = ? WHERE task = 'tick_heartbeat'", (json.dumps(beat),))
     con.commit()
     assert "core unknown, instance commit abcdef0" in tick_check(con)
-    assert pipeline() == (["Core version: v1.2.3 on the dashboard, unknown on the tick service."], [])
+    assert pipeline() == (["Core version: v1.2.3 on the settings app, unknown on the tick service."], [])
 
 
 def test_the_mcp_server_says_it(con, monkeypatch, capsys):

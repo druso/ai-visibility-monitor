@@ -1,6 +1,6 @@
 {% import "_figures.html" as figures %}
 {% if not m.chart %}
-<p>No answers with these filters.</p>
+<p>{{ m.nothing or "No answers with these filters." }}</p>
 {% else %}
 {% set c = m.chart %}
 <div class="wide"><div class="chart" role="img" aria-label="{{ module.title }}, by week">

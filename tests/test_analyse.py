@@ -132,8 +132,7 @@ def test_the_sweep_queues_the_marks_that_are_due(con):
 
 
 def test_marks_are_worked_while_their_collection_is_under_way_and_no_figure_has_them_before_it_ends(con, fake):
-    from figures import analyses as qa
-    from figures import basis
+    from figures import ask, basis
     switch_on(con, [1])
     run = builders.collection(con, "2026-11-12", ended_at=None)
     a = add_answer(con, run, 1, TEXT)
@@ -144,7 +143,9 @@ def test_marks_are_worked_while_their_collection_is_under_way_and_no_figure_has_
 
     def figures():
         f = basis.Filters("oxylabs", "2026-11-12", engines=("google_ai_overview",))
-        return [qa.analysed(con, replace(f, branded=None), "orchard_hall", t) for t in ("answer", "page")]
+        read = [ask.figures(con, f, ["orchard_hall.prominence"], about=about, compare=False)["left_out"][0]["analysed"]
+                for about in ("answers", "pages")]
+        return read
     assert figures() == [0, 0]
     con.execute("UPDATE collections SET ended_at = '2026-11-12T02:00:00+00:00'")
     assert figures() == [1, 1]

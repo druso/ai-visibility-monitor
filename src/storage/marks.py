@@ -1,6 +1,6 @@
 """Marks: which answer or page text needs which LLM analysis, and in which version. mark() is the only place that
 evaluates an analysis's trigger and stopper. It runs after the light analysis of a record, in the same transaction; the
-queue (tasks/analyse.py), the figures and the captions read what it wrote, through the views `current_outputs` and
+queue (tasks/analyse.py), the figures and Data quality read what it wrote, through the views `current_outputs` and
 `mark_states`. docs/llm_analysis.md, "What runs on what".
 
 What a request about the past (storage/redo_requests.py) brings is marked under it and waits (marks.waits) until someone

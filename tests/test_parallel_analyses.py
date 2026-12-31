@@ -167,20 +167,3 @@ def test_cost_per_item(con, monkeypatch):
         assert pd.isna(c.loc[LUNA, "usd_per_item"])
     finally:
         con.rollback()
-
-
-def test_the_page_renders(con, tmp_path, monkeypatch):
-    from streamlit.testing.v1 import AppTest
-
-    import config
-    path = con.execute("PRAGMA database_list").fetchone()[2]
-    monkeypatch.setattr(config, "DB_PATH", path)
-    monkeypatch.setattr(config, "DATABASE_URL", None)
-    script = tmp_path / "page.py"
-    script.write_text("from figures import basis, metrics, windows\nfrom dashboard.views import compare\n"
-                      "compare.render(basis.Filters('oxylabs', '2026-11-08', 4))\n")
-    at = AppTest.from_file(str(script), default_timeout=60).run()
-    assert not at.exception and [s.value for s in at.subheader] == ["Cost per item", "Agreement per field"]
-    assert at.expander[0].label.startswith("**prominence**: 50% agreement")
-    at.radio(key="cmp_type").set_value("page").run()
-    assert not at.exception

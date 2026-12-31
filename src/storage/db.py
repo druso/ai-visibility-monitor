@@ -199,7 +199,7 @@ SINCE = (("page_texts", "replaced_by"), ("pages", "checked_at"))   # or one of t
 
 
 class OldDatabase(SystemExit):
-    """An earlier release made this database. It ends a command with its message; the dashboard shows it (app.py)."""
+    """An earlier release made this database. It ends a command with its message; the settings app shows it (app.py)."""
 
 
 def made_by_an_earlier_release(con):

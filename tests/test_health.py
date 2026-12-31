@@ -1,5 +1,5 @@
 """Source health per engine (storage/health.py): a collection whose answers lose their sources against the engine's own
-earlier ones, or whose replies can't be read, on the Pipeline page, in the tick's summary, on the Overview and Sources pages
+earlier ones, or whose replies can't be read, on the Pipeline page, in the tick's summary
 and in the MCP server's get_overview and get_health."""
 
 import builders
@@ -249,8 +249,7 @@ def test_a_repaired_parser_takes_the_flag_away(con):
     assert health.alerts(con) == [] and states(con, "gemini") == ["not enough history"]
 
 
-@pytest.mark.parametrize("view", ["pipeline", "overview", "sources"])
-def test_the_pages_show_a_flagged_engine(view, tmp_path, monkeypatch):
+def test_the_pipeline_page_shows_a_flagged_engine(tmp_path, monkeypatch):
     import streamlit as st
     from streamlit.testing.v1 import AppTest
     path = tmp_path / "geo.db"
@@ -261,13 +260,13 @@ def test_the_pages_show_a_flagged_engine(view, tmp_path, monkeypatch):
     c.close()
     monkeypatch.setattr(config, "DB_PATH", str(path))
     monkeypatch.setattr(config, "DATABASE_URL", None)
-    script = tmp_path / "page.py"
-    script.write_text("from figures import basis, metrics, windows\n"
-                      f"from dashboard.views import {view}\n"
-                      f"{view}.render(basis.Filters('oxylabs', {DATES[3]!r}, 4))\n")
+
+    def page():
+        from dashboard.views import pipeline
+        pipeline.render()
     st.cache_data.clear()
     try:
-        at = AppTest.from_file(str(script), default_timeout=60).run()
+        at = AppTest.from_function(page, default_timeout=60).run()
     finally:
         st.cache_data.clear()
     assert not at.exception, [e.value for e in at.exception]

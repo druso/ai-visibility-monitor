@@ -15,6 +15,7 @@ from analysis import light
 from connectors import azure_openai, retry
 from figures import basis, sources
 from scraping import extract, fetch, sites
+from tool_calls import call
 from storage import alerts, db, retries
 from storage import config_tables as ct
 from tasks import fetch_page
@@ -309,14 +310,14 @@ def test_a_page_that_waits_counts_as_not_read_yet(con, web, azure):
     asked = len(azure.bodies)
     ask(con, "Go.", NEWS, collection=collected(con))
     f = basis.Filters("oxylabs", day(), 1)
-    assert sources.fetched(con, f) == {"pages": 1, "fetched": 0}
+    assert sources.top_pages(con, f)["text_id"].isna().tolist() == [True]
     llm(con)
     assert len(azure.bodies) == asked
     text_id = page(con, page_id)["current_text_id"]
     context = sources.page_context(con, f, text_id)
     assert [s["text_id"] for s in context["sources"]] == [text_id, None]
     fetches(con)
-    assert sources.fetched(con, f) == {"pages": 1, "fetched": 1}
+    assert sources.top_pages(con, f)["text_id"].tolist() == [text_id]
 
 
 @pytest.mark.parametrize("what", ["light", "read again", "remade"])
@@ -903,22 +904,13 @@ def test_the_ticks_summary(con, web, azure, monkeypatch):
     assert not any("fetched again" in line for line in run(con))
 
 
-def detail(page_id):
-    """The page's detail as the dashboard shows it: the text each citation was read with, the texts, the captions."""
-    import streamlit as st
-    from streamlit.testing.v1 import AppTest
-    st.cache_data.clear()
-
-    def view(page_id, end):
-        from figures import basis
-        from dashboard.views import sources as view
-        view.page_detail(basis.Filters("oxylabs", end, 4), page_id)
-    shown = AppTest.from_function(view, args=(page_id, day()), default_timeout=60).run()
-    assert not shown.exception
-    tables = [d.value for d in shown.dataframe]
-    cited = next(d for d in tables if "read with the text of" in d).sort_values("collected_on", kind="stable")
-    texts = next(d for d in tables if "first fetched" in d).to_dict("records")
-    return list(cited["read with the text of"]), texts, " ".join(c.value for c in shown.caption)
+def detail(con, page_id):
+    """The page as get_page gives it: the day of the text each citation was read with, and its texts, the latest first."""
+    given = call(con, "get_page", page=page_id, include=["versions"])
+    read_with = [s["text_id"] for s in sources.page(con, basis.Filters("oxylabs", day(), 4), page_id)["context"]["sources"]]
+    days = {v["version"]: v["read_at"][:10] for v in given["versions"]["rows"]}
+    return [days.get(i) for i in read_with], [(v["url"], v["read_at"][:10], v["words"], read_with.count(v["version"]),
+                                               v["version"] == given["version"]) for v in given["versions"]["rows"]]
 
 
 def test_the_page_shows_its_texts_and_the_one_each_citation_was_read_with(con, web):
@@ -927,41 +919,15 @@ def test_the_page_shows_its_texts_and_the_one_each_citation_was_read_with(con, w
     con.execute("UPDATE page_texts SET fetched_at = ? WHERE id = ?", (at(2), page(con, page_id)["current_text_id"]))
     ask(con, "Go.", NEWS, collection=collected(con))
     con.commit()
-    read_with, texts, _ = detail(page_id)
-    assert read_with == [day(40), day(2), "waits for a fetch"]
-    assert texts == [
-        {"address": NEWS, "first fetched": day(2), "words": len(NEW.split()), "citations read with it": 1,
-         "current": True},
-        {"address": NEWS, "first fetched": day(40), "words": len(OLD.split()), "citations read with it": 1,
-         "current": False}]
+    read_with, texts = detail(con, page_id)
+    assert read_with == [day(40), day(2), None]                         # the last one waits for a fetch
+    assert texts == [(NEWS, day(2), len(NEW.split()), 1, True), (NEWS, day(40), len(OLD.split()), 1, False)]
 
 
 def test_a_page_that_moved_shows_the_texts_of_its_earlier_address(con, web):
     old, _ = waiting(con, web)
     web.pages[NEWS] = {"status": "ok", "final_url": GUIDE, "body": NEW.encode(), "extracted": extract_as(NEW)}
     fetches(con)
-    read_with, texts, _ = detail(page(con, old)["alias_of"])
+    read_with, texts = detail(con, page(con, old)["alias_of"])
     assert read_with == [day(40), day()]
-    assert [(t["address"], t["first fetched"], t["citations read with it"], t["current"]) for t in texts] == [
-        (GUIDE, day(), 1, True), (NEWS, day(40), 1, False)]
-
-
-def test_the_page_says_that_its_last_fetch_gave_no_text_only_when_it_did(con, web):
-    page_id = read_page(con, web)
-    fetch_page.refetch(con, [page_id])
-    con.commit()
-    web.pages[NEWS] = {"status": "deferred", "error": "waits for a run"}
-    fetches(con)
-    assert page(con, page_id)["last_error"] == "waits for a run" and "gave no text" not in detail(page_id)[2]
-    con.execute("UPDATE pages SET next_fetch = ?", (at(2),))
-    con.commit()
-    web.pages[NEWS] = "failed"
-    fetches(con)
-    said = detail(page_id)[2]
-    assert f"The last fetch, on {day()}, gave no text" in said and "HTTP failed" in said
-    aged(con, page_id, 1)
-    web.pages[NEWS] = OLD
-    con.execute("UPDATE pages SET next_fetch = ?", (at(1),))
-    con.commit()
-    fetches(con)
-    assert "gave no text" not in detail(page_id)[2]
+    assert [(url, read, n, current) for url, read, _, n, current in texts] == [(GUIDE, day(), 1, True), (NEWS, day(40), 1, False)]

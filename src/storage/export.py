@@ -119,7 +119,7 @@ def restore_file(zip_path):
             print(f"Archived the current database to {archive}")
         config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         dst = sqlite3.connect(config.DB_PATH)
-        src.backup(dst)   # overwrite in place, so a running local dashboard sees the new data
+        src.backup(dst)   # overwrite in place, so a running local app sees the new data
         src.close()
         dst.close()
         logs = [n for n in z.namelist() if n.startswith("logs/") and n.endswith(".log")]

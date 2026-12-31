@@ -1,5 +1,4 @@
-"""Answers: the prompt × engine grid, one answer with everything about it (the answer inspector), full-text search.
-No Streamlit."""
+"""Answers: their list with its search, and one with everything about it. No Streamlit."""
 import json
 import re
 from contextlib import suppress
@@ -13,28 +12,6 @@ from storage import config_tables, db, marks, schedule
 
 ROLES = {"cited": "Cited", "listed": "Listed, not cited"}
 ROLE_UNKNOWN = "Cited or only listed: the reply doesn't tell"   # role NULL
-
-
-def prompt_grid(con, f):
-    """One row per prompt × engine in the window (branded prompts too, flagged): answers (n), answers naming us
-    (k), the brand most often named first, and the share."""
-    f = basis.every_prompt(f)
-    ans = basis.answers(con, f)
-    if ans.empty:
-        return pd.DataFrame(columns=["prompt_id", "number", "text", "group_code", "branded", "engine", "n", "k",
-                                     "share", "first_brand"])
-    h = basis.hits(con, f)
-    us = set(h.loc[h["brand"] == basis.us(f), "answer_id"])
-    ans = ans.assign(named=ans["answer_id"].isin(us))
-    g = ans.groupby(["prompt_id", "engine"])
-    out = g.agg(n=("answer_id", "nunique"), k=("named", "sum")).reset_index()
-    out = out.merge(first_named(con, f), on=["prompt_id", "engine"], how="left")
-    out["share"] = out["k"] / out["n"]
-    latest = ans.sort_values(["due_at", "answer_id"]).drop_duplicates("prompt_id", keep="last")
-    out = out.merge(latest[["prompt_id", "branded"]], on="prompt_id")   # as its latest answer was read
-    texts = prompts(con, f)[["prompt_id", "number", "text", "group_code"]]
-    out = texts.merge(out, on="prompt_id").sort_values(["number", "engine"], ignore_index=True)
-    return out[["prompt_id", "number", "text", "group_code", "branded", "engine", "n", "k", "first_brand", "share"]]
 
 
 def first_named(con, f, by=("prompt_id", "engine")):
@@ -68,16 +45,6 @@ def prompts(con, f):
                     "p.weight FROM prompts p ORDER BY p.number")
     df.insert(5, "branded", df["prompt_id"].isin(config_tables.prompts_naming(con, f.perspective)).astype(int))
     return df
-
-
-def prompt_answers(con, f, prompt_id):
-    """What came back to a prompt in the window, collections under way and replies without an answer included:
-    reply_id, answer_id (None without an answer), collected_on, engine, outcome (health.QUESTIONS), error."""
-    sql, params = basis.questions_sql(f)
-    df = frame(con, f"SELECT reply_id, answer_id, due_at AS collected_on, engine, outcome, error FROM ({sql}) b "
-                    "WHERE prompt_id = ? ORDER BY due_at DESC, reply_id DESC, engine", [*params, prompt_id])
-    return df.assign(answer_id=df["answer_id"].astype("Int64"),
-                     collected_on=df["collected_on"].map(schedule.shown(con)))
 
 
 def outputs(con, item_type, item_id):

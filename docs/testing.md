@@ -19,19 +19,23 @@ docker run -d --name geo-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=geo_te
 TEST_DATABASE_URL=postgresql://postgres:test@localhost:5434/geo_test .venv/bin/pytest
 ```
 
-- Each test run creates its own database next to the one named in the URL (`geo_test_<pid>`), wipes it (`DROP SCHEMA
-  public CASCADE`) before each test that uses it, and drops it at the end; a run that died leaves its database to the
+- Each test run creates its own database next to the one named in the URL (`geo_test_<pid>`), replaces it before each
+  test that uses it (below), and drops it at the end; a run that died leaves its database to the
   next run, which drops it. So several runs at once (worktrees) don't clash. The user needs the right to create
   databases and roles (a role belongs to the whole server: a test that makes one gives it a name of its own and drops
   it, even when it fails). `tests/conftest.py` refuses a host other than `localhost` / `127.0.0.1` / `::1` / `postgres`
   (a container reached by its service name; CI connects on `localhost:5432`), and a database name without `test`.
+- **An empty database is built once per process and copied for each test**, on both databases, because building it takes
+  far longer than copying it: SQLite's from memory, Postgres's from a template (`geo_test_<pid>_ready`). A test about the
+  building itself gets the real thing: on Postgres `conftest.postgres()` gives a database without the schema, on SQLite
+  any file that already holds something is built on as in production.
 - **In parallel:** add `-n 4` (pytest-xdist; about half the CPUs). Each worker is a process of its own, so it gets its
   own database and data folder.
 - What runs on it: the fixtures parametrised with `conftest.DATABASES` (`test_collection.py`, `test_analyse.py`,
   `test_current_answers.py`, `test_metrics.py`, `test_redirects.py`, `test_spend.py`, `test_schedule.py`,
   `test_health.py`, `test_objects.py`, `test_sites.py`, `test_perspective.py`, `test_own_sites.py`,
   `test_setup_changes.py`, `test_accounts.py`, `test_web.py`, `test_web_reading.py`, `test_signin.py`, `test_assistants.py`: collection end to
-  end, the LLM queue and its batches, every dashboard metric and search, the recorded costs and the Azure limit, the
+  end, the LLM queue and its batches, every metric and search, the recorded costs and the Azure limit, the
   rhythm of the collections, source health per engine, products, ads and places, videos and threads, the figures under
   one brand's perspective, what changed in our own set-up, accounts, the web app, signing in and connecting an
   assistant), plus `test_schema.py` (what a start does at each schema version), `test_transactions.py` (a whole tick,
@@ -107,8 +111,8 @@ and the builder fills in the rest, so a change to a table is one change there. W
 through the code that stores it. An answer gets its light analysis again after each source added to it: a test that
 makes many answers with sources puts them in `with builders.light_together(con):`, which does it once at the end.
 
-**A new instance's first screens** are tested by `tests/test_empty_states.py`: every dashboard page (with and
-without a perspective) and every MCP tool on a database with the test configuration and a collection whose questions are
+**A new instance's first screens** are tested by `tests/test_empty_states.py`: every page of the settings
+app and every MCP tool on a database with the test configuration and a collection whose questions are
 all still queued, but no answers, pages or LLM outputs, with and without an analysis loaded. Each shows an empty
 state or a one-line reason, never an exception. A new page or tool belongs in its lists.
 
@@ -174,7 +178,7 @@ Some tests read files rather than run code, or hold every module of a kind to on
   the rest is step by step: the return addresses and their look-alikes, the question, codes and tokens used twice or at
   the same moment, what ends a connection, the role at each call, a tool that writes although it says it reads, a flood
   of made-up requests, and that no token is stored or logged.
-- `tests/test_current_answers.py`: every figure of the dashboard stays the same when the stored replies are read again,
+- `tests/test_current_answers.py`: every figure stays the same when the stored replies are read again,
   while a collection is under way and when a reply can't be read, and follows the new reading when it differs.
 - `tests/test_redo.py`: the past made again on request, from a collection to the preview, the yes or no and the tick;
   what is taken over, what waits, and that nothing is paid twice.

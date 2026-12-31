@@ -1,20 +1,24 @@
 # Dashboards
 
 The dashboards of the web app ([accounts.md](accounts.md)): pages made of **modules**, each a question to the data and a
-way to draw its answer. A dashboard is a row of the database, not code, so each instance has its own. They need accounts;
-the Streamlit dashboard is another thing and doesn't show them.
+way to draw its answer. A dashboard is a row of the database, not code, so each instance has its own. They need accounts.
 
 ## On the web
 
 - **Overview, Sources and Actions** are there from the start. They come from `src/dashboards/starters/`, written once,
-  when the database gets its `dashboards` table: a later release never changes yours.
+  when the database gets its `dashboards` table: a later release never changes yours. A new instance whose configuration folder
+  has a [`dashboards/`](#as-files) starts from that instead.
 - **The menu** lists the pinned ones, in their order; "All dashboards" lists every one. The app opens on the first pinned.
 - **The filters** above a dashboard (window, engines, prompt groups, perspective) hold for the whole page and are in its
   address, so a link shows the same thing to whoever may read. A module with filters of its own keeps them: it shows what
   both let through, and says so when that is nothing.
 - **A module that can't be answered** says why in its place; the others still show.
-- **Figures, lists of answers and actions link** to the answers and pages behind them. Under each module, what its
-  measures mean.
+- **Figures, bars, lists of answers and actions link** to the answers and pages behind them: the count beside a bar about what
+  an analysis found opens exactly the answers it counts, with the same filters. A bar about cited pages, an average, or one that
+  no filter of the list can say has no link. Under each module, what its measures mean.
+- **An action** says what to do and which figure would show that it worked.
+- **What an analysis found is written as words** ("too dear" for `too_dear`). The filters, the addresses and the tools keep the codes.
+- **A module without figures** says whether its analysis hasn't read any of these answers, or no answer passes its filters.
 
 ## Changing one
 
@@ -30,10 +34,27 @@ to its history.
   or drawn, more than 12 modules, a note with HTML, an image or an outside link. Before the first collection has ended only the form
   is checked.
 - **Said, not refused:** a module that shows nothing today, figures on fewer than 30 answers, an analysis that can't be read from
-  another of your brands, another page the app would open on.
+  another of your brands, "our sites" for a brand of yours without one, something the configuration doesn't have any more,
+  another page the app would open on.
 - **A copy** (`copy_from`) takes the title, description, window and modules of another dashboard, or of a starter as this release
   ships it: `starter:overview`. That is how an instance gets a newer starter, or a deleted one back.
 - **Every earlier state can be restored,** a deleted dashboard too, from the change log.
+
+## When the configuration changes
+
+A module can name an analysis's field or value, a brand, a prompt or a prompt group. When one goes (a new version of the analysis
+drops the field, the brand is renamed, the prompt is switched off), nothing is repaired by itself:
+
+- **The module says what is gone,** in its place. It goes on counting the answers from before, where there are any; the other
+  modules aren't touched. It is right again when the thing is back, for example with the earlier version of the analysis.
+- **Configuration › Dashboards** lists every such module, as `get_config` does (section `dashboards`, `to_review`).
+- **Before an import,** `configuration.py compare` names those it would cause ([configuration.md](configuration.md#importing-and-exporting)).
+
+## As files
+
+`python src/configuration.py export dashboards --to <folder>` writes `dashboards/<key>.yaml` each, in the form of the
+[starters](../src/dashboards/starters/overview.yaml); `compare` and `import` take them back, as any other configuration. An import
+adds what is new, changes only with `--changed`, deletes nothing, and is in the change log, so it can be undone from an assistant.
 
 Assistants read them with `get_dashboard` ([mcp.md](mcp.md#the-tools)): the list and the kinds of module, one dashboard
 as it is stored, or what its modules show.
@@ -63,7 +84,7 @@ as it is stored, or what its modules show.
 |---|---|---|
 | `figure` | one figure, with its range and its change | `get_figures` |
 | `trend` | one measure over time, as at most 6 lines; `top`: us and that many competitors | `get_figures`, by week |
-| `breakdown` | one measure by one or two splits, or several measures by one | `get_figures` |
+| `breakdown` | one measure by one or two splits, or several measures by one; bars, or a table when there are columns: the second split, the measures, or the values of a field | `get_figures` |
 | `distribution` | the share of every value of an analysis field | `get_figures` |
 | `answers` | a list of at most 20 answers, with what an analysis found in them and its quotes | `find_answers` |
 | `sources` | the sites or pages cited, whose they are, or which name competitors and not us | `get_sources` |

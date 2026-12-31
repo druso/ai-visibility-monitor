@@ -253,7 +253,7 @@ def test_report_and_explain_settings_are_checked(con):
         ct.set_setting(con, ED, "explain.orchard_hall", {"prominence": {"values": ["key"]}})
     fields = flatten.fields(definitions.load(config.ANALYSES_DIR / "orchard_hall")["schema"])
     with pytest.raises(ct.ConfigError, match="mood"):           # the app knows the schema
-        ct.set_setting(con, ED, "report.orchard_hall", {"tone": {"field": "mood"}}, fields)
+        ct.set_setting(con, ED, "report.orchard_hall", {"headline": {"field": "mood", "value": "good"}}, fields)
     con.execute("UPDATE settings SET value = ? WHERE key = 'report.orchard_hall'", (json.dumps({"headline": "x"}),))
     assert ct.checked_setting(con, "report.orchard_hall") is None
     ct.set_setting(con, ED, "actions", {"min_answers": 2})        # other settings are not checked here

@@ -129,12 +129,11 @@ def test_only_these_modules_read_replies_and_answers_past_the_view():
     assert naming(["replies", "answers"]) == WRITE | set(READ)
 
 
-# Where the dashboard and the MCP server read a brand's kind or a domain's label of today, and why. A figure takes them
+# Where the settings app and the MCP server read a brand's kind or a domain's label of today, and why. A figure takes them
 # from the record: mentions.kind, question_brands.kind, answer_sites.
 OF_TODAY = {"operations/setup.py": "the Configuration page shows the setup as it is",
             "operations/quality.py": "false_matches(): a brand once, with its kind of today",
-            "operations/status.py": "how many labels the database has",
-            "dashboard/views/common.py": "one colour per brand"}
+            "operations/status.py": "how many labels the database has"}
 
 
 def test_no_figure_reads_todays_kinds_or_labels():

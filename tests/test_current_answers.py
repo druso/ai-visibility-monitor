@@ -12,7 +12,7 @@ from analysis import light
 from collection import reading
 from conftest import DATABASES, database
 from extraction import parsers
-from figures import answers, basis, evidence, metrics, seo, sources, windows
+from figures import answers, basis, metrics, seo, sources, windows
 from operations import quality
 from storage import db, health
 from test_collection import SERP
@@ -46,15 +46,15 @@ def collect(con, date, **more):
 
 def figures(con):
     """What every page with figures reads, but the answers' ids, which a replay changes."""
-    out = {f"{key} by {by}": fn(con, F, by=by) for key, fn in metrics.METRICS.items() if key != "headline_rate"
+    out = {f"{key} by {by}": fn(con, F, by=by) for key, fn in metrics.METRICS.items()
            for by in ((), ("engine",), ("week",))}
-    out |= {f"{key} trend": windows.trend(fn, con, F) for key, fn in metrics.METRICS.items() if key != "headline_rate"}
-    out |= {f"{key} compared": windows.compare(fn, con, F) for key, fn in metrics.METRICS.items() if key != "headline_rate"}
+    out |= {f"{key} trend": windows.trend(fn, con, F) for key, fn in metrics.METRICS.items()}
+    out |= {f"{key} compared": windows.compare(fn, con, F) for key, fn in metrics.METRICS.items()}
     out |= {"sources": sources.top_domains(con, F), "pages": sources.top_pages(con, F), "mix": sources.mix(con, F),
-            "gaps": sources.gap_matrix(con, F), "searches": seo.searches(con, F),
-            "engines": quality.answers_by_engine(con, F), "grid": answers.prompt_grid(con, F),
+            "gaps": sources.gaps(con, F), "searches": seo.searches(con, F),
+            "engines": quality.answers_by_engine(con, F), "grid": metrics.visibility(con, F, by=("number", "engine")),
             "found": answers.search(con, F, "Orchard Hall"), "answers": basis.answers(con, replace(F, branded=None)),
-            "examples": evidence.brand_answers(con, F, "Orchard Hall"),
+            "naming": answers.listed(con, replace(F, brands=("Orchard Hall",))),
             "week": windows.latest_week(con, "oxylabs"), "health": pd.DataFrame(health.history(con))}
     return {k: _comparable(v) for k, v in out.items()}
 

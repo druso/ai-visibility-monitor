@@ -45,7 +45,7 @@ HTTPS_ONLY = {"strict-transport-security": "max-age=31536000"}
 _templates = jinja2.Environment(loader=jinja2.FileSystemLoader(HERE / "templates"), autoescape=True,
                                 undefined=jinja2.StrictUndefined, trim_blocks=True, lstrip_blocks=True)
 _templates.globals |= {"engine_names": definitions.ENGINE_NAMES, "is_web": text.is_web, "view": address.VIEW}
-_templates.filters |= {"snippet": text.snippet, "when": text.when}
+_templates.filters |= {"snippet": text.snippet, "when": text.when, "in_words": text.in_words}
 
 
 @dataclass(frozen=True)
@@ -55,7 +55,7 @@ class Site:
     token_names: tuple = ()   # of the MCP tokens: no person may have one of these names
     google: Client | None = None   # None: this instance has no sign-in with Google
     connect: Callable = db.connect_readonly   # what the pages that show the data read on
-    dashboard: str | None = None   # the dashboard's address, where the configuration is changed
+    settings: str | None = None   # the settings app's address, where the configuration is changed
 
     @property
     def host(self):
@@ -88,6 +88,11 @@ class Visit:
         self.session = await database.run(sessions.find, value) if value else None
         return self.session
 
+    async def with_menu(self):
+        """The dashboards of the menu, for who may see them."""
+        if not self.session.must_choose and self.may(roles.READ):
+            self.pinned = await reading.pinned(self.site.connect)
+
     def refuse(self, status, text):
         self.log(status, text)
         return self.render("message.html", status, title="Not possible", text=text)
@@ -114,6 +119,13 @@ class Page:
     def __post_init__(self):
         if self.needs not in (PUBLIC, SIGNED_IN) and self.needs not in roles.PERMISSIONS:
             raise ValueError(f"{self.path} needs {self.needs!r}, which is no permission")
+
+
+async def nothing_there(visit):
+    """Any address that is no page's. With the menu for whoever is signed in."""
+    if await visit.signed_in():
+        await visit.with_menu()
+    return visit.not_found()
 
 
 async def stylesheet(visit):
@@ -166,6 +178,15 @@ def endpoints(site, routes=ROUTES):
     return [(page.path, page.method, _guarded(site, page)) for page in routes]
 
 
+def unknown(site):
+    """What answers for an address that is no page's nor the MCP server's, as a Starlette exception handler."""
+    endpoint = _guarded(site, Page("no page", nothing_there, PUBLIC))
+
+    async def handler(request, _error):
+        return await endpoint(request)
+    return handler
+
+
 # ---- The guard -----------------------------------------------------------------------------------------------------
 
 def _guarded(site, page):
@@ -202,8 +223,8 @@ async def _answer(visit):
         if visit.session and not hmac.compare_digest(visit.form.get("csrf", "").encode(),
                                                      visit.session.csrf.encode()):
             return visit.refuse(403, "This form is from an earlier session. Open the page again and retry.")
-    if visit.session and not visit.session.must_choose and visit.may(roles.READ):
-        visit.pinned = await reading.pinned(visit.site.connect)
+    if visit.session:
+        await visit.with_menu()
     return await page.show(visit)
 
 

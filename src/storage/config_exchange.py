@@ -14,21 +14,21 @@ import yaml
 import config
 from common import light_rules, site_types
 from llm import evaluate
-from storage import config_files, db, redo_requests, schedule
+from storage import config_files, dashboards, db, redo_requests, schedule
 from storage import config_tables as ct
 from storage.config_tables import ConfigError
 
 
 # ---- Export -----------------------------------------------------------------------------------------------------------
 
-KINDS = ("brands", "prompts", "labels", "analyses", "tracking")
+KINDS = ("brands", "prompts", "labels", "analyses", "tracking", "dashboards")
 
 
 def files(con, kinds=KINDS):
     """{path in the folder: text} of the database's configuration, as an import reads it: brought in again, it changes
     nothing. Comments of the original files are not kept."""
     write = {"brands": _brands_json, "prompts": _prompts_csv, "labels": _labels_csv, "analyses": _analysis_files,
-             "tracking": _tracking_yaml}
+             "tracking": _tracking_yaml, "dashboards": _dashboard_files}
     return {path: text for k in KINDS if k in kinds for path, text in write[k](con).items()}
 
 
@@ -97,6 +97,12 @@ def _tracking_yaml(con):
         out["annotations"] = [{"date": day, **({"engine": engine} if engine else {}), "text": text}
                               for day, engine, text in notes]
     return {config.TRACKING_FILE.name: _yaml(out, default_flow_style=None)}
+
+
+def _dashboard_files(con):
+    return {f"{config.DASHBOARDS_DIR.name}/{key}.yaml": _yaml(
+        {k: v for k, v in board.items() if k not in dashboards.DEFAULTS or v != dashboards.DEFAULTS[k]}, default_flow_style=None)
+        for key, board in dashboards.every(con).items()}
 
 
 # ---- Compare ----------------------------------------------------------------------------------------------------------
@@ -176,17 +182,18 @@ Row = namedtuple("Row", "what key state before after")   # before: the database'
 Comparison = namedtuple("Comparison", "rows missing")    # missing: the files that aren't there, so not compared
 
 
-def compare(con, folder=None, kinds=KINDS):
+def compare(con, folder=None, kinds=KINDS, check=dashboards.problems):
     """What the files of these kinds have that the database lacks (NEW) or has otherwise (CHANGED), and what only the
     database has. Every file is checked in full first: a bad one raises ConfigError with every problem. Writes nothing,
-    and reads a database of the earlier schema too."""
+    and reads a database of the earlier schema too. check: of a dashboard, as config_files.read_dashboards() takes it."""
     at, problems = config_files.paths(folder), []
     there = {k: config.present(getattr(at, k)) for k in KINDS if k in kinds}
     having = {k for k, present in there.items() if present}
     here = {"brands": {("brand", n): b for n, b in _stored_brands(con).items()},
             "prompts": {("prompt", t): p for t, p in _stored_prompts(con).items()},
             "labels": {("domain label", d): r for d, r in _stored_labels(con).items()},
-            "analyses": _stored_analyses(con), "tracking": _stored_tracking(con)}
+            "analyses": _stored_analyses(con), "tracking": _stored_tracking(con),
+            "dashboards": {("dashboard", key): d for key, d in dashboards.every(con).items()}}
     brands = config_files.read_brand_rows(at.brands, problems) if "brands" in having else {}
     brand_kinds = None if brands is None else {**{n: b["kind"] for (_, n), b in here["brands"].items()},
                                                **{n: b["kind"] for n, b in brands.items()}}
@@ -210,7 +217,9 @@ def compare(con, folder=None, kinds=KINDS):
                     (config_files.read_prompts_file(at.prompts, names, problems) if "prompts" in having else [])},
         "labels": {("domain label", d): r for d, r in (config_files.read_label_rows(
             at.labels, brand_kinds, problems, types) if "labels" in having else {}).items()},
-        "analyses": analyses, "tracking": _in_tracking(tracking)}
+        "analyses": analyses, "tracking": _in_tracking(tracking),
+        "dashboards": {("dashboard", key): d for key, d in (config_files.read_dashboards(
+            at.dashboards, problems, check) if "dashboards" in having else {}).items()}}
     if problems := [*problems, *tracking_wrong]:
         raise ConfigError("\n".join(problems))
     rows = []
@@ -253,6 +262,9 @@ def describe(row):
     if row.state == ONLY_HERE or row.what == "note on charts":
         return head
     after = _compared(row.what, row.after)
+    if row.state == NEW and row.what == "dashboard":
+        n = len(after["modules"])
+        return f"{head}: {after['title']}, {n} module{'' if n == 1 else 's'}"
     if row.state == NEW:
         said = _short(after, 100) if row.what not in ("report", "explain", "test case") else ""
         return f"{head}: {said}" if said else head
@@ -289,16 +301,17 @@ def _short(value, limit=80):
 
 # What a row may name comes before it.
 ORDER = ("brand", "site type", "order of site types", "page words", "domain label", "analysis", "report", "explain",
-         "test case", "prompt", "main analysis", "default perspective", "schedule", "action settings", "note on charts")
+         "test case", "prompt", "main analysis", "default perspective", "schedule", "action settings", "note on charts",
+         "dashboard")
 
 
-def bring_in(con, editor, folder=None, kinds=KINDS, changed=False):
+def bring_in(con, editor, folder=None, kinds=KINDS, changed=False, check=dashboards.problems):
     """Add the new rows of the files of these kinds to the database and, with `changed`, give those it has otherwise the
     file's version. What only the database has stays. One transaction: a refused row undoes it all. Returns (the
     Comparison, the rows written, what it leads to: leads_to())."""
     db.lock_table(con, "config_changes")   # every edit logs there: none comes between the comparison and the writes
     try:
-        found = compare(con, folder, kinds)
+        found = compare(con, folder, kinds, check)
         rows = sorted((r for r in found.rows if r.state == NEW or changed and r.state == CHANGED),
                       key=lambda r: ORDER.index(r.what))   # stable: in the files' order
         order = list(ct.declared_types(con))
@@ -340,6 +353,9 @@ def _put(con, editor, r):
         ct.put_perspective(con, editor, v)
     elif r.what in ("schedule", "action settings"):
         ct.put_setting(con, editor, "schedule" if r.what == "schedule" else "actions", v)
+    elif r.what == "dashboard":
+        dashboards.put(con, r.key, v)
+        ct.log(con, editor, "dashboards", r.key, r.before, v)
     else:
         day, engine, text = r.key
         ct.put_annotation(con, editor, day, text, engine)
@@ -381,7 +397,7 @@ def leads_to(con, rows):
             *(r for f in ("group_code", "group_name", "weight") for r in touched("prompt", field=f) if r.before)]):
         out.append(f"Figures change at once, those of the past too: {', '.join(at_once)}.")
     if touched("default perspective"):
-        out.append("The dashboard and the MCP server open on another perspective; no stored figure changes.")
+        out.append("The web app and the MCP server open on another perspective; no stored figure changes.")
     if touched("schedule"):
         out.append(f"The next collections follow the new schedule: {schedule.phrase(con)}.")
     if asked := [r for r in touched("prompt", field="active") if r.after["active"] or r.before]:

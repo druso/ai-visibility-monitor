@@ -313,7 +313,7 @@ def test_publish_writes_the_current_versions_pass_rates_and_the_dashboard_reads_
               "outcome": {"data": {}, "model": "gpt-6-luna-global-standard"}, "rows": [{"field": "prominence", "ok": False}]}]
     (run / "results.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
     value = runner.publish(con, "orchard_hall", run, "tester")
-    # the current version only; the list of risks also gets a rate of its own, what the dashboard's label looks up
+    # the current version only; the list of risks also gets a rate of its own, what its test score looks up
     assert value["fields"] == {"prominence": 1.0, "risks": 0.0, "risks.booking": 0.0}
     assert qa.evaluated(con, "orchard_hall", "prominence") == 1.0
     assert set(qq.evaluation(con)["current"]) == {True}

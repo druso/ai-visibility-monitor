@@ -10,7 +10,8 @@ holds the configuration; its files are only read into what a database doesn't ha
     python src/configuration.py compare prompts labels --from <folder>  # some kinds only, of another folder
 
 Kinds: brands (brands.json), prompts (prompts.csv), labels (domain_types.csv), analyses (analyses/<name>/, their test
-cases too), tracking (tracking.yaml). Every file is checked before anything is written, an import is written as a whole
+cases too), tracking (tracking.yaml), dashboards (dashboards/<key>.yaml). Every file is
+checked before anything is written, an import is written as a whole
 or not at all, and each change goes through the checks and the change log of the Configuration page. What only the
 database has stays.
 """
@@ -19,6 +20,8 @@ import contextlib
 from pathlib import Path
 
 import config
+from dashboards import boards
+from figures import saved
 from storage import config_exchange, config_tables, db, logs
 from storage.config_exchange import CHANGED, NEW, ONLY_HERE
 
@@ -46,14 +49,24 @@ def counts(found):
     return f"{n[NEW]} new, {n[CHANGED]} differ, {n[ONLY_HERE]} only in the database"
 
 
+def breaks(before, after):
+    """The modules of the dashboards that name something gone, `after` and not `before` (saved.affected())."""
+    if new := [m for m in after if m not in before]:
+        print("Modules of the dashboards that then name what the configuration doesn't have:")
+        for m in new:
+            print(f"  {m['dashboard']}, module {m['module']} ({m['title']}): {m['gone']}")
+
+
 def compare(con, folder, kinds):
-    found = config_exchange.compare(con, folder, kinds)
+    found = config_exchange.compare(con, folder, kinds, boards.problems)
     show(found)
+    breaks(saved.affected(con), saved.affected(con, [r for r in found.rows if r.state != ONLY_HERE]))
     print(f"{counts(found)} ({db.location()}). Nothing written.")
 
 
 def bring_in(con, folder, kinds, editor, changed):
-    found, rows, effects = config_exchange.bring_in(con, editor, folder, kinds, changed)
+    before = saved.affected(con)
+    found, rows, effects = config_exchange.bring_in(con, editor, folder, kinds, changed, boards.problems)
     show(found)
     left = sum(r.state == CHANGED for r in found.rows) if not changed else 0
     only = sum(r.state == ONLY_HERE for r in found.rows)
@@ -62,6 +75,7 @@ def bring_in(con, folder, kinds, editor, changed):
           + (f"; {only} only in the database, left alone" if only else "") + f" ({db.location()}).")
     for line in effects:
         print(line)
+    breaks(before, saved.affected(con))
 
 
 def main():

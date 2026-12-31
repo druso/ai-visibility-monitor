@@ -70,10 +70,8 @@ def _asked(con, measures):
         raise CannotAnswer(f"name at least one measure: a metric ({', '.join(metrics.METRICS)}) or <analysis>.<field>")
     out = {}
     for m in measures:
-        if m == "headline_rate":
-            raise CannotAnswer("ask for the field itself: <analysis>.<field>=<value>")
         if m not in metrics.METRICS and "." not in m:
-            raise CannotAnswer(f"unknown measure {m!r}: a metric ({', '.join(k for k in metrics.METRICS if k != 'headline_rate')}) "
+            raise CannotAnswer(f"unknown measure {m!r}: a metric ({', '.join(metrics.METRICS)}) "
                                "or <analysis>.<field>")
         out[m] = m if m in metrics.METRICS else fields.ask(con, m)
     return out
@@ -234,6 +232,12 @@ def _left_out(con, f, analysis, about):
     return {"analysis": analysis, "items": total, "analysed": sum(read.values())}
 
 
+def unread(con, f, names, about="answers"):
+    """{analysis: how many answers or pages there are} of those among `names` that have read none of them."""
+    return {x["analysis"]: x["items"] for x in (_left_out(con, f, name, about) for name in names)
+            if x["items"] and not x["analysed"]}
+
+
 def _versions(con, f, analysis):
     """Which versions read the two windows; differ: not one and the same."""
     now, before = _read(con, f, analysis), _read(con, f.previous(), analysis)
@@ -293,7 +297,7 @@ def data_model(con):
                     "fields": [_described(con, name, x, explained) for x in current.values()]})
     return {"metrics": [{"key": k, "name": definitions.METRICS[k].name, "short": definitions.METRICS[k].short,
                          "per": fn.unit and fn.unit[0], "splits": list(WHOLE if fn.every_reply else BY)}
-                        for k, fn in metrics.METRICS.items() if k != "headline_rate"],
+                        for k, fn in metrics.METRICS.items()],
             "analyses": out, "by": list(BY), "filters": list(FILTERS)}
 
 

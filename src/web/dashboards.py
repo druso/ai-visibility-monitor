@@ -35,6 +35,6 @@ def read(con, asked, key):
     f = reading.filters(con, {"weeks": board["weeks"], **asked}, "non-branded")
     return {**common, "f": f, "us": basis.us(f), "choices": reading.choices(con, f, asked), "prompts_read": PROMPTS,
             "modules": [{"answer": a, "is": a.module["shows"] if not a.problem else None,
-                         **({} if a.problem else draw.drawn(a)),
+                         **({} if a.problem else draw.drawn(con, a)),
                          **({"html": text.html(a.module["text"])} if "text" in a.module else {})}
                         for a in boards.answers(con, board, asked)]}

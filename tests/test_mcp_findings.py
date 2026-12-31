@@ -24,7 +24,7 @@ def figures(con, *measures, **given):
     return call(con, "get_figures", measures=list(measures), end=END, **given)
 
 
-@pytest.mark.parametrize("key", [k for k, fn in metrics.METRICS.items() if k != "headline_rate"])
+@pytest.mark.parametrize("key", list(metrics.METRICS))
 def test_a_metric_is_figures_asks(con, key):
     fn = metrics.METRICS[key]
     by = [fn.unit[0].removesuffix("_id")] if fn.unit and fn.unit != metrics.BRAND and fn.unit[0] == "site" else []
@@ -90,7 +90,7 @@ def test_only_a_free_text_field_brings_web_text(con):
 
 
 @pytest.mark.parametrize("given, says", [
-    ({"measures": ["nope"]}, "visibility"), ({"measures": ["headline_rate"]}, "ask for the field itself"),
+    ({"measures": ["nope"]}, "visibility"),
     ({"measures": ["visibility"], "by": ["colour"]}, "unknown split"),
     ({"measures": ["visibility"], "branded": "both"}, "never pooled"),
     ({"measures": ["orchard_hall.prominence"], "perspective": "River Cabins"}, "Orchard Hall")])
@@ -103,7 +103,7 @@ def test_what_cannot_be_asked_says_what_can(con, given, says):
 
 def test_the_data_model_lists_what_can_be_asked(con):
     out = call(con, "get_data_model")
-    assert set(out["metrics"]) == set(metrics.METRICS) - {"headline_rate"}
+    assert set(out["metrics"]) == set(metrics.METRICS)
     names = [x["field"] for x in out["analyses"][0]["fields"]]
     assert "orchard_hall.prominence" in names and all(x["test_score"] for x in out["analyses"][0]["fields"])
     items = [i for x in out["analyses"][0]["fields"] for i in x.get("items", [])]

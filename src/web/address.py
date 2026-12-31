@@ -2,13 +2,14 @@
 (figures/inputs.py). Read here from text; whether they exist is for inputs.filters() to say, in the same words."""
 import re
 
+import config
 from figures.fields import CannotAnswer
-from figures.inputs import BRANDED, MAX_WEEKS, address
+from figures.inputs import BRANDED, address
 
 VIEW = ("weeks", "end", "provider", "perspective", "engines", "groups", "prompts")   # what the two tabs have in common
 SAID = ("brand", "site", "page", "fields")   # filters on what an answer says
 LISTS = ("engines", "groups", "prompts", *SAID)
-WHOLE = {"weeks": (1, MAX_WEEKS), "prompts": (0, None), "page": (0, None), "from_row": (0, None), "from_char": (0, None),
+WHOLE = {"weeks": (1, config.MAX_WEEKS), "prompts": (0, None), "page": (0, None), "from_row": (0, None), "from_char": (0, None),
          "version": (0, None), "collection": (0, None), "compare_to": (0, None), "change": (0, None)}
 NUMBER = re.compile(r"[0-9]{1,9}")   # a database's id at most
 

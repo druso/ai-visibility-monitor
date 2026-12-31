@@ -24,7 +24,7 @@ import pandas as pd
 from figures import basis, frame, metrics, seo
 from figures import analyses as qan
 from llm import flatten
-from storage import config_tables, schedule
+from storage import config_tables
 
 BROKEN = ("gone", "failed", "blocked")
 TYPES = ("earned", "refresh", "publish", "competitor_copy")
@@ -36,27 +36,27 @@ WEAK_GAP = 0.6                    # "Lift us on a page"
 
 RULES = {}   # key -> function(ctx) -> [action]
 
-# Per rule: the suggested step and the figure that would show it worked (the card's last lines).
+# Per rule: the suggested step and the figure that would show it worked.
 STEPS = {
     "get_onto_page": ("Contact the site (editor, PR, partnership) with what the page lacks about us: facts, photos, a "
                       "quote; for a listing, ask to be added.",
                       "Brand-supporting citation rate on the target prompts"),
     "lift_on_page": ("Ask the site for a fuller mention: a section of our own, our distinctive facts, a link.",
-                     "Headline rate on the target prompts"),
+                     "Share of answers to the target prompts with the analysis's headline value"),
     "counter_risk": ("Answer the risk: send the site current facts (prices, availability, quality, safety), and "
-                     "answer it on our own pages too.", "The risk's occurrence in answers"),
+                     "answer it on our own pages too.", "Share of answers that raise the risk"),
     "displace_competitor": ("Publish or improve our page answering the same question as the competitor's page, with "
                             "the facts it gives.", "Visibility on the target prompts"),
     "own_the_source": ("Make our page the best source for this question: a page answering it directly, in plain "
                        "facts and question headings, linked from our site.", "Domain citation rate on the prompt"),
     "strengthen_page": ("Refresh the page: convey the missing brand values, update the date and facts, add question "
-                        "headings with direct answers.", "Headline rate and value stances"),
+                        "headings with direct answers.", "Share of answers with the analysis's headline value, and its brand values' stances"),
     "fix_broken_page": ("Fix the page or redirect it; check it opens for bots (robots.txt, blocking).",
                         "The page fetched `ok` and still cited"),
     "seo_gap": ("Compare the AI Overview's cited pages with ours for this search: match their structure and facts "
                 "(or, cited but not ranking: the organic basics).", "Domain citation rate in AI Overviews"),
     "reseller_cited": ("Check the reseller is authorised; give our official page what makes the reseller's page "
-                       "citable.", "Its citations"),
+                       "citable.", "Site citation rate of the reseller's site"),
 }
 
 
@@ -479,30 +479,3 @@ def actions(con, f):
     df = df.sort_values(["score", "title"], ascending=[False, True], ignore_index=True)
     df.attrs.update(analysis=ctx.analysis, rules_off=rules_off(con, f))
     return df
-
-
-def evidence(con, answer_ids, page_id=None, domain=None):
-    """The answers behind an action: answer_id, collected_on, engine, number, prompt, brands (in order), and for a page
-    or domain subject the answer text the engine attributes to it (`backs`) and the URL cited."""
-    ids = [int(r) for r in answer_ids]
-    page_id = None if page_id is None or pd.isna(page_id) else int(page_id)
-    domain = None if domain is None or pd.isna(domain) else domain
-    df = frame(con, "SELECT a.answer_id, a.due_at AS collected_on, a.engine, p.number, p.text AS prompt "
-                    "FROM current_answers a JOIN prompts p ON p.id = a.prompt_id "
-                    f"WHERE a.answer_id IN ({_in(ids)}) ORDER BY a.due_at DESC, a.engine, p.number", ids)
-    df["collected_on"] = df["collected_on"].map(schedule.shown(con))
-    named = frame(con, "SELECT m.answer_id, b.name FROM mentions m JOIN brands b ON b.id = m.brand_id "
-                       f"WHERE m.answer_id IN ({_in(ids)}) ORDER BY m.answer_id, m.first_pos", ids)
-    order = named.groupby("answer_id")["name"].agg(", ".join) if len(named) else pd.Series(dtype=str)
-    df["brands"] = df["answer_id"].map(order).fillna("")
-    if page_id is None and domain is None:
-        return df
-    where = ("COALESCE(pg.alias_of, pg.id) = ?", page_id) if page_id is not None else ("pg.domain = ?", domain)
-    src = frame(con, "SELECT s.answer_id, s.url, q.text FROM sources s "
-                     "JOIN pages pg ON pg.id = s.page_id "
-                     "LEFT JOIN quotes q ON q.source_id = s.id AND q.kind = 'answer' "
-                     f"WHERE {where[0]} AND s.role = 'cited' AND s.answer_id IN ({_in(ids)})",
-                [where[1], *ids])
-    g = src.groupby("answer_id").agg(url=("url", "first"),
-                                       backs=("text", lambda t: " … ".join(x for x in t if isinstance(x, str) and x)))
-    return df.merge(g, left_on="answer_id", right_index=True, how="left")

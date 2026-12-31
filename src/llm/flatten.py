@@ -1,4 +1,4 @@
-"""A validated reply flattened into analysis_fields rows, what the dashboard reads.
+"""A validated reply flattened into analysis_fields rows, what the figures read.
 
 Shape rule (definitions.check_shape() enforces it at load): top-level fields are scalars, lists of scalars, objects
 or lists of objects; an object holds scalars, lists of scalars or objects of scalars. Per row:
@@ -9,7 +9,7 @@ or lists of objects; an object holds scalars, lists of scalars or objects of sca
 - value: the value as text (booleans `true` / `false`).
 Empty lists give no rows.
 
-The same rule read from the schema: fields() gives each field's kind, what the dashboard and the eval go by:
+The same rule read from the schema: fields() gives each field's kind, what the settings and the eval go by:
 - enum:        a scalar with an enum (top level, or inside a top-level object) -> distribution of its values;
 - occurrence:  a list of objects with an enum -> share of items with each value, and the quotes;
 - stances:     an object of objects that each have an enum -> per key, the distribution of that enum, and quotes;

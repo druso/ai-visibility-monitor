@@ -5,6 +5,7 @@ import json
 import re
 from urllib.parse import parse_qs, urlsplit
 
+import builders
 import metrics_db
 import pytest
 import test_mcp_content
@@ -12,9 +13,11 @@ from conftest import DATABASES
 from tool_calls import TOOLS, call
 
 from dashboards import boards, modules, text
+from figures import actions
 from figures.fields import CannotAnswer
 from storage import config_tables as ct, dashboards, db
 from web import app, charts, draw
+from web.text import in_words
 
 END = {"end": "2026-11-08"}
 FIELD = "visits.verdict"
@@ -205,10 +208,22 @@ def test_a_figure_is_drawn_whatever_a_reply_leaves_out(row, shows, given):
     """A reply has no empty values, so any of them can be missing: of a large sample, most are."""
     found = {"us": "us", "rows": modules.findings.rows([{**row, "engine": "gemini", "group": "A"}])}
     m = {"answer": modules.Answer(module(shows, measures=["visibility"], **given), found, asked={"measures": ["visibility"]})}
-    m |= draw.drawn(m["answer"])
+    m |= draw.drawn(None, m["answer"])
     page = app._templates.get_template(f"modules/{shows}.html").render(m=m, module=m["answer"].module, found=found)
     assert ("50%" if "rate" in row else "3.20" if "mean" in row and shows != "distribution" else "none" if not row["n"] else "") in page
     assert ("up</strong>" in page) == (row.get("change") == "up")
+
+
+def test_a_field_with_all_its_values_is_a_table_by_value_and_a_stance_is_grouped_by_item():
+    def drawn(shows, rows, **given):
+        found = {"us": "us", "rows": modules.findings.rows([{**r, "k": 1, "n": 4, "rate": .25} for r in rows])}
+        return draw.drawn(None, modules.Answer(module(shows, measures=["a.values"], **given), found, asked={"about": "pages", "measures": ["a.values"]}))
+    stances = [{"item": i, "value": v} for i in ("nature", "calm") for v in ("positive", "none")]
+    groups = drawn("distribution", stances)["groups"]
+    assert {g: [b["label"] for b in bars] for g, bars in groups.items()} == {g: ["positive", "none"] for g in ("nature", "calm")}
+    table = drawn("breakdown", [{**r, "engine": "gemini"} for r in stances], by=["engine"])["table"]
+    assert list(table["heads"]) == ["positive", "none"] and list(table["rows"]) == ["nature · Gemini", "calm · Gemini"]
+    assert "bars" in drawn("breakdown", [{"value": "none", "engine": e} for e in ("gemini", "chatgpt")], by=["engine"])
 
 
 def test_the_list_says_which_modules_there_are(con):
@@ -219,7 +234,110 @@ def test_a_figure_links_to_the_answers_it_counts(con):
     """Its dashboard's own window and the engines that the page and the module both keep, in the link as in the figure."""
     shown = module("figure", measures=[f"{FIELD}=good"], engines=["chatgpt", "gemini"])
     [a] = boards.answers(con, {"weeks": 2, "modules": [shown]}, {**END, "engines": ["gemini", "google_ai_mode"]})
-    asked = parse_qs(urlsplit(draw.drawn(a)["link"]).query)
+    asked = parse_qs(urlsplit(draw.drawn(con, a)["link"]).query)
     assert (asked["weeks"], asked["engines"], asked["fields"]) == (["2"], ["gemini"], [f"{FIELD}=good"])
     found = call(con, "find_answers", weeks=2, engines=["gemini"], branded="non-branded", fields=[f"{FIELD}=good"], **END)
     assert found["total"] == a.found["rows"].rows[0]["k"]
+
+
+# ---- Bars, words and what is missing ------------------------------------------------------------------------------------
+
+def links(con, **given):
+    """[(the row of a bar, its link)] of a module on the whole window."""
+    [a] = boards.answers(con, {"weeks": 4, "modules": [module(**given)]}, END)
+    found = draw.drawn(con, a)
+    return [(b["row"], b["link"]) for b in found.get("bars") or [b for bars in found["groups"].values() for b in bars]]
+
+
+@pytest.mark.parametrize("given", [
+    {"shows": "distribution", "measures": [FIELD]}, {"shows": "distribution", "measures": ["visits.flaws"]},
+    {"shows": "distribution", "measures": [FIELD], "by": ["engine"]}, {"shows": "distribution", "measures": [FIELD], "by": ["prompt"]},
+    {"shows": "breakdown", "measures": [f"{FIELD}=good"], "by": ["engine"]},
+    {"shows": "breakdown", "measures": [f"{FIELD}=good"], "by": ["group"]},
+    {"shows": "breakdown", "measures": [f"{FIELD}=good"], "by": ["brand"]},
+    {"shows": "breakdown", "measures": [f"{FIELD}=good"], "by": ["site"]},
+    {"shows": "distribution", "measures": [FIELD], "fields": ["visits.flaws=price"]},
+    {"shows": "distribution", "measures": [FIELD], "by": ["visits.flaws"]},
+    {"shows": "distribution", "measures": [FIELD], "fields": [f"{FIELD}=good"], "engines": ["chatgpt", "gemini"]}])
+def test_a_bar_of_an_analysis_opens_a_list_of_as_many_answers(con, given):
+    bars = links(con, **given)
+    assert any(link for _, link in bars)
+    for row, link in bars:
+        assert bool(link) == bool(row["k"] and "(none)" not in row.values()), row
+        if link:
+            asked = parse_qs(urlsplit(link).query)
+            one = {k: v[0] for k, v in asked.items() if k in ("branded", "end", "provider", "perspective")}
+            many = {k: v for k, v in asked.items() if k in ("engines", "groups", "brand", "site", "fields")}
+            numbers = {k: [int(x) for x in v] for k, v in asked.items() if k in ("prompts", "page")}
+            assert call(con, "find_answers", **one, **many, **numbers)["total"] == row["k"], (row, link)
+
+
+def test_a_bar_about_the_prompts_that_name_us_opens_those(con):
+    con.execute("SAVEPOINT here")
+    try:
+        collection = con.execute("SELECT MIN(id) FROM collections WHERE ended_at IS NOT NULL").fetchone()[0]
+        answer = builders.answer(con, collection, 7, "gemini", "Orchard Hall is lovely.")
+        builders.output(con, "visits", [("", 0, "verdict", 0, "good")], answer_id=answer)
+        [link] = [link for _, link in links(con, shows="distribution", measures=[FIELD], branded="branded") if link]
+        asked = parse_qs(urlsplit(link).query)
+        assert asked["branded"] == ["branded"] and call(con, "find_answers", branded="branded", fields=asked["fields"],
+                                                        **END)["total"] == 1
+    finally:
+        con.execute("ROLLBACK TO here")
+
+
+@pytest.mark.parametrize("given", [
+    {"shows": "breakdown", "measures": ["visibility"], "by": ["brand"]},                          # no analysis
+    {"shows": "distribution", "measures": [FIELD], "about": "pages"}])
+def test_a_bar_that_no_list_stands_for_has_no_link(con, given):
+    assert not [link for _, link in links(con, **given) if link]
+
+
+def test_a_value_beside_a_filter_on_its_own_field_has_no_link(con):
+    """The values of one field are any of them in a filter: a list of the answers with both can't be asked for."""
+    a = boards.answers(con, {"weeks": 4, "modules": [module("distribution", measures=["visits.flaws"], fields=["visits.flaws=price"])]}, END)[0]
+    row = {"value": "queues", "k": 1, "n": 2}
+    assert draw._behind(con, a, row) is None and draw._behind(con, a, {**row, "value": "price"})
+
+
+@pytest.mark.parametrize("stored, shown", [
+    ("crowded_touristy", "crowded touristy"), ("good", "good"), (True, True), (None, None), (["too_dear", "calm"], ["too dear", "calm"]),
+    ('too_dear — "a too_dear place"', 'too dear — "a too_dear place"'), ("google_ai_mode is won", "Google AI Mode is won"),
+    ("See https://guide.example/best_gardens_here", "See https://guide.example/best_gardens_here")])
+def test_a_code_is_shown_as_words(stored, shown):
+    assert in_words(stored) == shown
+
+
+def test_an_action_says_what_would_show_that_it_worked(con):
+    con.execute("SAVEPOINT here")
+    try:
+        con.execute("DELETE FROM settings WHERE key = 'actions'")
+        con.execute("INSERT INTO settings (key, value) VALUES ('actions', '{\"min_answers\": 1}')")
+        [a] = boards.answers(con, {"weeks": 4, "modules": [module("actions")]}, END)
+        told = call(con, "get_actions", **END)["rows"]
+        page = app._templates.get_template("modules/actions.html").render(m={"answer": a, **draw.drawn(con, a)}, module=a.module,
+                                                                          found=a.found)
+    finally:
+        con.execute("ROLLBACK TO here")
+    assert told and all(r["check"] == actions.STEPS[r["rule"]][1] for r in told)
+    assert page.count("What would show that it worked: ") == len(a.found["rows"].rows) > 0
+
+
+def test_a_trend_of_one_line_is_named_after_its_module(con):
+    [a] = boards.answers(con, {"weeks": 4, "modules": [module("trend", measures=[f"{FIELD}=good"])]}, END)
+    assert draw.drawn(con, a)["table"]["head"] == ["A title"]
+
+
+def test_a_module_whose_analysis_read_none_of_the_answers_says_so(con):
+    con.execute("SAVEPOINT here")
+    builders.analysis(con, "unread", {"applies_to": ["answer"]}, {"type": "object", "properties": {
+        "mood": {"type": "string", "enum": ["too_loud", "calm"]}}})
+    try:
+        for shown in (module("figure", measures=["unread.mood=calm"]), module("trend", measures=["unread.mood=calm"]),
+                      module("distribution", measures=["unread.mood"]), module("breakdown", measures=["unread.mood=calm"], by=["engine"])):
+            [a] = boards.answers(con, {"weeks": 4, "modules": [shown]}, END)
+            assert "The analysis unread hasn't read any of the" in (draw.drawn(con, a)["nothing"] or ""), shown["shows"]
+        [a] = boards.answers(con, {"weeks": 4, "modules": [module("figure", measures=[f"{FIELD}=good"], fields=[f"{FIELD}=bad"])]}, END)
+        assert draw.drawn(con, a)["nothing"] is None
+    finally:
+        con.execute("ROLLBACK TO here")

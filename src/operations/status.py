@@ -14,11 +14,11 @@ from llm import definitions
 from storage import alerts, config_tables, db, health, schedule, spend
 
 HEARTBEAT_MAX_AGE = timedelta(hours=2)    # the cron runs every 15 min; a tick can last ~1 h (LLM drain): older means it isn't running
-UNKNOWN = "unknown until the tick service's first heartbeat (its keys are its own variables, not the dashboard's)"
+UNKNOWN = "unknown until the tick service's first heartbeat (its keys are its own variables, not the settings app's)"
 
 
 def database(con):
-    """The database this dashboard reads: backend, location (no password), server version, round-trip time, and the
+    """The database the settings app reads: backend, location (no password), server version, round-trip time, and the
     configuration rows seeded."""
     t = time.perf_counter()
     con.execute("SELECT 1").fetchone()
@@ -52,13 +52,13 @@ def tick_version(beat):
 
 
 def core_versions(beat):
-    """(a line with the dashboard's core version and the tick service's, whether the two are known to differ)."""
+    """(a line with the settings app's core version and the tick service's, whether the two are known to differ)."""
     ours, ticks = config.core_version(), tick_version(beat)
     if ticks is None:
-        return f"Core version: {ours} (the dashboard's; no tick yet)", False
+        return f"Core version: {ours} (the settings app's; no tick yet)", False
     if ticks == ours:
         return f"Core version: {ours}", False
-    line = f"Core version: {ours} on the dashboard, {ticks} on the tick service"
+    line = f"Core version: {ours} on the settings app, {ticks} on the tick service"
     return (line, False) if ticks == "unknown" else (f"{line}: the two services run different versions", True)
 
 
@@ -72,7 +72,7 @@ def checks(con):
     collects = [p for p in config.PROVIDERS if keys.get(p)]
     unpriced = unpriced_models(con)
     out = [
-        {"check": "Dashboard reaches the database", "ok": True, "required": True, "address": True,
+        {"check": "Settings app reaches the database", "ok": True, "required": True, "address": True,
          "detail": f"{d['location']} · {d['version']} · {d['ms']} ms"},
         {"check": "The database is Postgres", "ok": d["postgres"], "required": True,
          "detail": "Postgres" if d["postgres"] else "SQLite: a local database, not the hosted one"},
@@ -305,7 +305,7 @@ def log(con, log_id):
 
 
 def project(con, f=None):
-    """What the landing page says about the setup and the data, as one or, with filters, from their perspective: prompts
+    """What is said about the setup and the data, as one or, with filters, from their perspective: prompts
     (active, non-branded), our brands (ours: us; our_other_brands: the rest, under a brand) and the
     competitors, engines and providers with answers, ended collections and their answers, pages fetched, LLM outputs
     that count."""

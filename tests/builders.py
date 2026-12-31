@@ -218,7 +218,7 @@ def mark(con, analysis, answer_id=None, text_id=None, version=None, **more):
 
 def output(con, analysis, rows=(), answer_id=None, text_id=None, reply=None, version=None, **more):
     """An analysis's output about an answer or a page text, in step with it, with its done job and its mark. rows: what
-    the dashboard reads of it, as (record, position, field, n, value)."""
+    the figures read of it, as (record, position, field, n, value)."""
     item_type, item = ("answer", answer_id) if answer_id else ("page", text_id)
     mark_id = mark(con, analysis, answer_id, text_id, version)
     version = con.execute("SELECT wanted_version FROM marks WHERE id = ?", (mark_id,)).fetchone()[0]

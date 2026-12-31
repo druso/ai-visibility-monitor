@@ -1,6 +1,8 @@
 """The configuration folder's files and the database (storage/config_files.py, storage/config_exchange.py,
 src/configuration.py): what a start reads in, that an export brought in again changes nothing, and what an import adds,
 changes and refuses."""
+import csv
+import io
 import json
 import re
 import shutil
@@ -18,7 +20,7 @@ from conftest import DATABASES, database
 from storage import config_exchange as cx
 from storage import config_files as cf
 from storage import config_tables as ct
-from storage import db
+from storage import dashboards, db
 
 ED = "Tester"
 WORLD = config.CONFIG_DIR
@@ -39,8 +41,7 @@ def test_seed_fills_empty_tables_from_the_files(con):
     assert con.execute("SELECT COUNT(*) FROM prompts").fetchone()[0] == 20
     assert ct.labels(con) == cf.read_labels_file()
     assert ct.setting(con, "actions") is None and ct.actions_settings(con) == ct.ACTION_DEFAULTS
-    assert ct.setting(con, "report.orchard_hall")["headline"] == {"field": "prominence", "value": "key",
-                                                                  "label": "Key rate", "weak": ["passing"]}
+    assert ct.setting(con, "report.orchard_hall")["headline"] == {"field": "prominence", "value": "key", "weak": ["passing"]}
     assert "natural origin" in ct.setting(con, "explain.orchard_hall")["values"]["keys"]["nature"]
 
 
@@ -249,7 +250,7 @@ def spoil_nothing(folder):
     for name, old, new in (("brands.json", "\"rosewood gardens\"", "\"rosewood\""), ("prompts.csv", "1,A,", "1,B,"),
                            ("domain_types.csv", "rosewoodgardens.com,official,Rosewood Gardens,", "rosewoodgardens.com,blog,,"),
                            ("tracking.yaml", "blog: {group: editorial}", "blog: {group: diaries, role: forum}"),
-                           (f"{HALL}/prompt.md", "a", "aa"), (f"{HALL}/report.yaml", "label: ", "label: The "),
+                           (f"{HALL}/prompt.md", "a", "aa"), (f"{HALL}/report.yaml", "weak: [passing]", "weak: []"),
                            (f"{HALL}/eval/cases/p3-crowded-control.md", "---\n", "---\n")):
         text = (folder / name).read_text(encoding="utf-8")
         assert re.search(re.escape(old), text), (name, old)
@@ -311,7 +312,20 @@ def write(con, folder):
 def everything(con):
     return {t: [tuple(r) for r in con.execute(f"SELECT * FROM {t} ORDER BY 1, 2")] for t in (
         "brands", "brand_notes", "prompts", "prompt_analyses", "domain_types", "domain_labels", "settings",
-        "annotations", "analyses", "eval_cases", "config_changes")}
+        "annotations", "analyses", "eval_cases", "dashboards", "config_changes")}
+
+
+SEEN = {"shows": "figure", "title": "Seen: “yes”", "measures": ["visibility"], "engines": ["gemini"]}
+
+
+def changes_dashboards(con):
+    """One of the starters deleted, one changed, one of our own."""
+    mine = {**dashboards.DEFAULTS, "title": "Mine: é", "weeks": 8, "modules": [
+        SEEN, {"shows": "text", "title": "Note", "text": "Two\n\n- lines: *so*\n"}]}
+    for key, board in (("actions", None), ("overview", {**dashboards.starters()["overview"], "pinned": False}), ("mine", mine)):
+        dashboards.put(con, key, board)
+        ct.log(con, ED, "dashboards", key, None, board)
+    con.commit()
 
 
 @pytest.mark.parametrize("world", worlds.WORLDS)
@@ -328,6 +342,7 @@ def test_an_export_brought_in_again_changes_nothing(empty, tmp_path, world):
     builders.setting(empty, "actions", {"min_answers": 3, "gone": 1})   # a rule of an earlier release
     ct.save_perspective(empty, ED, world.us)
     ct.add_annotation(empty, ED, "2026-11-03", "yes: no", "gemini")
+    changes_dashboards(empty)
     folder, before = write(empty, tmp_path / "out"), everything(empty)
     assert not cx.compare(empty, folder).rows
     assert cx.bring_in(empty, ED, folder, changed=True)[1:] == ([], []) and everything(empty) == before
@@ -461,7 +476,7 @@ def test_a_refused_change_undoes_the_whole_import(con, folder):
 def test_a_missing_file_is_not_compared(con, folder):
     (folder / "brands.json").unlink()
     found = cx.compare(con)
-    assert found.missing == ["brands.json"] and "brand" not in {r.what for r in found.rows}
+    assert found.missing == ["brands.json", "dashboards"] and "brand" not in {r.what for r in found.rows}
 
 
 def test_the_log_does_not_hold_a_test_case(con, folder):
@@ -522,9 +537,72 @@ def test_the_command_says_what_is_missing(monkeypatch, args):
     assert e.value.code == 2
 
 
+# ---- Dashboards --------------------------------------------------------------------------------------------------------
+
+def board_file(folder, key="mine", text="title: Mine\nmodules:\n- {shows: figure, title: Seen, measures: [visibility]}\n"):
+    (folder / "dashboards").mkdir(exist_ok=True)
+    (folder / "dashboards" / f"{key}.yaml").write_text(text, encoding="utf-8")
+
+
+def test_a_new_instance_starts_from_its_own_dashboards_and_one_in_use_reads_none(empty, folder):
+    board_file(folder)
+    db.seed(empty)
+    assert list(dashboards.every(empty)) == ["mine"]
+    board_file(folder, "second")
+    db.seed(empty)
+    assert list(dashboards.every(empty)) == ["mine"]            # read once
+    for key, board in {**dashboards.starters(), "mine": None}.items():
+        dashboards.put(empty, key, board)
+    db.seed(empty)
+    assert list(dashboards.every(empty)) == sorted(dashboards.starters())
+
+
+def test_an_instance_still_without_brands_keeps_what_an_editor_did_to_its_dashboards(empty, folder):
+    for name in ("brands.json", "prompts.csv", "domain_types.csv", "tracking.yaml"):
+        (folder / name).unlink()
+    shutil.rmtree(folder / "analyses")
+    dashboards.put(empty, "sources", None)
+    ct.log(empty, ED, "dashboards", "sources", {}, None)
+    board_file(folder)
+    db.seed(empty)
+    assert list(dashboards.every(empty)) == ["actions", "overview"]
+
+
+def test_a_bad_dashboard_stops_a_fresh_start(empty, folder):
+    board_file(folder, text="title: Mine\nmodules: []\n")
+    with pytest.raises(ct.ConfigError, match="dashboards/mine.yaml: modules: List should have at least 1"):
+        db.seed(empty)
+    assert list(dashboards.every(empty)) == sorted(dashboards.starters())
+
+
+def test_the_command_brings_dashboards_in_and_names_the_modules_an_import_would_break(con, folder, run):
+    board_file(folder, text=json.dumps({"title": "Mine", "modules": [{**SEEN, "prompts": [1]}]}))
+    said = run("compare", "dashboards", "--from", folder)
+    assert "new      dashboard mine: Mine, 1 module" in said and "only in the database: dashboard overview" in said
+    assert "Modules of the dashboards" not in said
+    assert "Added 1" in run("import", "dashboards", "--from", folder, "--editor", "Data team")
+    assert dashboards.every(con)["mine"]["modules"] == [{**SEEN, "prompts": [1]}]
+    assert con.execute("SELECT editor FROM config_changes WHERE table_name = 'dashboards' AND key = 'mine'").fetchone()[0] == "Data team"
+    prompts = folder / "prompts.csv"
+    rows_ = list(csv.DictReader(io.StringIO(prompts.read_text(encoding="utf-8"))))
+    out = io.StringIO()
+    w = csv.DictWriter(out, [*rows_[0], "active"])
+    w.writeheader()
+    w.writerows({**r, "active": int(r["number"] != "1")} for r in rows_)
+    prompts.write_text(out.getvalue(), encoding="utf-8")
+    line = "mine, module 1 (Seen: “yes”): prompt 1 is switched off"
+    assert line in run("compare", "prompts", "--from", folder)
+    assert line not in run("import", "prompts", "--from", folder, "--editor", ED)            # not changed: only said to differ
+    assert line in run("import", "prompts", "--from", folder, "--editor", ED, "--changed")
+    assert line not in run("compare", "prompts", "--from", folder)                           # already so: nothing new
+    board_file(folder, text=json.dumps({"title": "Mine", "modules": [{**SEEN, "shows": "pie"}]}))
+    with pytest.raises(SystemExit, match="dashboards/mine.yaml: module 1: shows is one of"):
+        run("import", "dashboards", "--from", folder, "--editor", ED)
+
+
 def test_a_comparison_leaves_a_database_of_the_earlier_schema_as_it_is(con, folder, run):
     older(con)
-    for table in ("brand_notes", "eval_cases"):
+    for table in ("brand_notes", "eval_cases", "dashboards"):
         con.execute(f"DROP TABLE {table}")
     con.execute("UPDATE schema_version SET version = version - 1")
     con.commit()

@@ -11,7 +11,7 @@
 {% endmacro %}
 
 {% macro change_it() %}
-{% if may(permissions.CONFIGURE) %}<p class="hint">These pages only show. Changes are made in {% if is_web(site.dashboard) %}<a href="{{ site.dashboard }}">the dashboard</a>{% else %}the dashboard{% endif %}.</p>{% endif %}
+{% if may(permissions.CONFIGURE) %}<p class="hint">These pages only show. Changes are made in {% if is_web(site.settings) %}<a href="{{ site.settings }}">the settings app</a>{% else %}the settings app{% endif %}.</p>{% endif %}
 {% endmacro %}
 
 {% macro words(key) %}{% set said = (key[2:] if key.startswith("n_") else key) | replace("_", " ") %}{{ (said[:1] | upper ~ said[1:]) | replace("Llm", "LLM") | replace("Url", "Address") }}{% endmacro %}

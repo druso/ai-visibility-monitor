@@ -2,7 +2,7 @@
 
 On Railway it runs as its own cron service, every 15 minutes (`python src/tick.py`); Railway skips a scheduled run while the
 previous one is still going, so a tick must exit. Every tick first records a heartbeat (scheduler_state
-`tick_heartbeat`: time, core version, commit, database, which keys it sees), which the dashboard's Pipeline page shows;
+`tick_heartbeat`: time, core version, commit, database, which keys it sees), which the settings app's Pipeline page shows;
 while the pipeline is paused (setting `scheduler`, started and paused on that page) it does step 1 and
 what steps 6 and 7 do without spending. A running tick:
 1. reads in the configuration that the database lacks (storage/config_files.py), a new analysis for example, so what it
@@ -316,7 +316,7 @@ def main():
             print("Another tick is running; exiting.")
             return
         if paused:
-            print("Paused (start the pipeline on the dashboard's Pipeline page): no collection or queue work.")
+            print("Paused (start the pipeline on the settings app's Pipeline page): no collection or queue work.")
         if paused:
             if reading.remap_due(con) or spend.due(con) or redo_requests.next_one(con, past.FREE):
                 con.commit()

@@ -112,7 +112,7 @@ PROBLEMS = [
     (add("tracking.yaml", "main_analysis: gone"), "tracking.yaml: main_analysis: there is no analysis 'gone'"),
     # an analysis folder
     (put(f"{HALL}/report.yaml", ""), f"{HALL}/report.yaml: "),
-    (swap(f"{HALL}/report.yaml", "field: sentiment", "field: mood"), "'mood'"),
+    (swap(f"{HALL}/report.yaml", "field: prominence", "field: mood"), "'mood'"),
     (swap(f"{HALL}/report.yaml", "value: key", "value: main"), "'main'"),
     (swap(f"{HALL}/report.yaml", "enum: risk", "enum: hazard"), "'hazard'"),
     (swap(f"{HALL}/report.yaml", "value: key\n", "\n"), f"{HALL}/report.yaml: headline needs value"),
@@ -215,6 +215,30 @@ def test_what_depends_on_an_unreadable_file_is_not_checked(folder):
     assert [p.partition(":")[0] for p in problems] == ["brands.json", "tracking.yaml"], problems
 
 
+def board(text, name="mine.yaml"):
+    def change(folder):
+        (folder / "dashboards").mkdir(exist_ok=True)
+        put(f"dashboards/{name}", text)(folder)
+    return change
+
+
+def test_the_dashboards_are_checked_with_their_modules_by_the_command(folder):
+    good = "title: Mine\nmodules:\n- {shows: figure, title: Seen, measures: [visibility]}\n"
+    board(good)(folder)
+    assert instance.check(folder) == ([], [])
+    board(good, "mine.yml")(folder)
+    assert instance.check(folder) == ([], ["dashboards/mine.yml: not a name the core reads, ignored"])
+    board(good.replace("figure", "pie"))(folder)
+    board("title: Mine\nmodules: 3\ncolour: red\n", "Not A Key.yaml")(folder)
+    lines = command(folder).stdout
+    assert "dashboards/mine.yaml: module 1: shows is one of" in lines and lines.count("dashboards/Not A Key.yaml: ") == 3
+
+
+def test_a_folder_with_only_dashboards_is_not_empty(tmp_path):
+    board("title: Mine\nmodules: []\n")(tmp_path)
+    assert not instance.is_empty(tmp_path)
+
+
 def test_the_check_leaves_the_settings_as_they_were(folder):
     add("settings.yaml", "engines: [chatgpt]")(folder)
     before = {name: getattr(config, name) for name in config.OVERRIDABLE}
@@ -264,6 +288,8 @@ def test_no_socket_no_database_nothing_written(folder):
     """An audit hook in the process itself: it sees what any module does."""
     code = ("import sys, runpy\n"
             "def hook(event, args):\n"
+            "    if event == 'socket.bind' and args[1] == ('::1', 0):\n"   # urllib3, imported, asks whether this computer has IPv6
+            "        return\n"
             "    if event in ('socket.connect', 'socket.bind', 'socket.getaddrinfo', 'sqlite3.connect') or (\n"
             "            event == 'open' and args[1] and set(args[1]) & set('wax+') and args[0] != '/dev/null'):\n"
             "        print('FORBIDDEN', event, args, file=sys.stderr)\n"

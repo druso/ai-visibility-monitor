@@ -33,7 +33,7 @@ config.ENV_FILES = []
 from storage import db  # noqa: E402
 
 # Tests run on SQLite. With TEST_DATABASE_URL set, the fixtures parametrised with DATABASES (and tests/test_postgres.py)
-# also run on Postgres: each test run creates its own database <name>_<pid> on that server, wipes it before each test
+# also run on Postgres: each test run creates its own database <name>_<pid> on that server, replaces it before each test
 # and drops it at the end, so parallel runs (several worktrees) don't clash. The URL must be local and its database
 # name must contain "test" (docs/testing.md).
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "").strip() or None
@@ -41,6 +41,27 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "postgres"}   # "postgres": a co
 
 needs_postgres = pytest.mark.skipif(not TEST_DATABASE_URL, reason="TEST_DATABASE_URL not set")
 DATABASES = ["sqlite", pytest.param("postgres", marks=needs_postgres)]
+
+
+# An empty database with its schema is built once per process and copied for each test (docs/testing.md).
+_build_sqlite = db._apply_sqlite
+_ready_sqlite = None
+
+
+def _copy_sqlite(con):
+    """In place of db._apply_sqlite: an empty file gets a copy of the one built once; any other goes through the real
+    thing."""
+    global _ready_sqlite
+    if con.execute("SELECT 1 FROM sqlite_master").fetchone():
+        return _build_sqlite(con)
+    if _ready_sqlite is None:
+        _ready_sqlite = sqlite3.connect(":memory:", check_same_thread=False)
+        _ready_sqlite.row_factory = sqlite3.Row
+        _build_sqlite(_ready_sqlite)
+    _ready_sqlite.backup(con)
+
+
+db._apply_sqlite = _copy_sqlite
 
 
 def _checked_url():
@@ -52,6 +73,7 @@ def _checked_url():
 
 
 _run_url = None   # this run's own database, created on first use
+_ready_postgres = None   # the name of the one its tests get a copy of
 
 
 def _run_database():
@@ -65,7 +87,7 @@ def _run_database():
         name = f"{base}_{os.getpid()}"
         with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as raw:
             for (old,) in raw.execute("SELECT datname FROM pg_database WHERE datname LIKE %s", (base + r"\_%",)):
-                pid = old[len(base) + 1:]
+                pid = old[len(base) + 1:].removesuffix("_ready")
                 if pid.isdigit() and not _alive(int(pid)):
                     raw.execute(f'DROP DATABASE IF EXISTS "{old}" WITH (FORCE)')
             raw.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
@@ -88,18 +110,41 @@ def pytest_sessionfinish(session):
     if _run_url:
         import psycopg
         with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as raw:
-            raw.execute(f'DROP DATABASE IF EXISTS "{urlsplit(_run_url).path.lstrip("/")}" WITH (FORCE)')
+            name = urlsplit(_run_url).path.lstrip("/")
+            raw.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            raw.execute(f'DROP DATABASE IF EXISTS "{name}_ready" WITH (FORCE)')
+
+
+def _copy_postgres():
+    """This run's database replaced by a copy of the one with its schema, which is built the first time."""
+    global _ready_postgres
+    import psycopg
+    name = urlsplit(_run_database()).path.lstrip("/")
+    if _ready_postgres is None:
+        with postgres():
+            db.connect().close()
+        with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as raw:
+            raw.execute(f'DROP DATABASE IF EXISTS "{name}_ready" WITH (FORCE)')
+            raw.execute(f'ALTER DATABASE "{name}" RENAME TO "{name}_ready"')
+        _ready_postgres = f"{name}_ready"
+    with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as raw:
+        raw.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        raw.execute(f'CREATE DATABASE "{name}" TEMPLATE "{_ready_postgres}"')
 
 
 @contextmanager
-def postgres():
-    """This run's test Postgres database, emptied (schema public dropped), with config.DATABASE_URL pointing at it,
-    so db.connect() and db.is_postgres() follow. Yields its URL."""
+def postgres(schema=False):
+    """This run's test Postgres database, with config.DATABASE_URL pointing at it, so db.connect() and db.is_postgres()
+    follow: emptied (schema public dropped), so that the first db.connect() applies the schema, or a copy that has it.
+    Yields its URL."""
     import psycopg
     url = _run_database()
-    with psycopg.connect(url, autocommit=True) as raw:
-        raw.execute("DROP SCHEMA public CASCADE")
-        raw.execute("CREATE SCHEMA public")
+    if schema:
+        _copy_postgres()
+    else:
+        with psycopg.connect(url, autocommit=True) as raw:
+            raw.execute("DROP SCHEMA public CASCADE")
+            raw.execute("CREATE SCHEMA public")
     db._schema_done.discard(url)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(config, "DATABASE_URL", url)
@@ -117,7 +162,7 @@ def database(kind, sqlite_path):
         finally:
             con.close()
         return
-    with postgres():
+    with postgres(schema=True):
         con = db.connect()
         try:
             yield con

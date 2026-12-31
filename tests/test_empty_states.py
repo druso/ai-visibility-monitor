@@ -1,4 +1,4 @@
-"""A new instance's first screens: every dashboard page and every MCP tool on a database with its configuration
+"""A new instance's first screens: every page of the settings app and every MCP tool on a database with its configuration
 (prompts, brands, labels) and a collection run whose jobs are all still queued, but no answers, no pages and no
 analysis. Each must show an empty state, never an exception.
 Run with: .venv/bin/pytest"""
@@ -16,8 +16,7 @@ from operations import sections
 from storage import db
 
 END = "2026-11-08"
-VIEWS = ["home", "overview", "compare", "explorer", "sources", "seo", "perception", "actions", "prompts", "examples",
-         "search", "quality", "pipeline", "configuration", "methodology"]
+VIEWS = ["quality", "pipeline", "configuration"]
 PERSPECTIVES = [None, "Orchard Hall"]
 
 
@@ -40,21 +39,15 @@ def path(tmp_path_factory, request):
     return p
 
 
-@pytest.mark.parametrize("perspective", PERSPECTIVES)
 @pytest.mark.parametrize("view", VIEWS)
-def test_every_page_renders(path, view, perspective, tmp_path, monkeypatch):
+def test_every_page_of_the_settings_app_renders(path, view, tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
 
     import config
     monkeypatch.setattr(config, "DB_PATH", str(path))
     monkeypatch.setattr(config, "DATABASE_URL", None)
     script = tmp_path / "page.py"
-    script.write_text(
-        "from storage import db\nfrom figures import basis, metrics, windows\n"
-        f"from dashboard.views import {view}\n"
-        f"f = basis.Filters('oxylabs', {END!r}, 4)\n"
-        f"con = db.connect_readonly(); f = basis.with_perspective(con, f, {perspective!r}); con.close()\n"
-        f"{view}.render(f)\n")
+    script.write_text(f"from dashboard.views import {view}\n{view}.render()\n")
     st.cache_data.clear()   # the pages' cache is per process: neither read another test's database nor leave this one's
     try:
         at = AppTest.from_file(str(script), default_timeout=60).run()
@@ -72,7 +65,7 @@ def calls():
     for p in PERSPECTIVES:
         extra = {"perspective": p} if p else {}
         out += [("get_figures", {"measures": [k], **extra, **({"by": ["site"]} if m.unit and m.unit[0] == "site" else {})})
-                for k, m in metrics.METRICS.items() if k not in ("headline_rate", "page_citation_rate")]
+                for k, m in metrics.METRICS.items() if k != "page_citation_rate"]
         out += [("get_sources", {"view": v, **extra}) for v in ("sites", "pages", "mix", "gaps")]
         out += [("get_actions", extra), ("find_answers", extra), ("find_pages", {"words": "Orchard Hall", **extra})]
     return out
@@ -105,12 +98,11 @@ def test_every_mcp_tool_answers_or_says_why_not(path, tmp_path, monkeypatch):
         assert all("no collection has ended" in said_why[t] for t in windowed)
 
 
-def test_overview_trend_and_gap_matrix_are_empty_frames(path):
+def test_a_trend_and_the_gaps_are_empty_frames(path):
     from figures import sources
     con = db.connect_readonly(path)
     f = basis.Filters("oxylabs", END, 4)
     t = windows.trend(metrics.visibility, con, f)
     assert t.empty and {"brand", "week", "k", "n", "rate", "lo", "hi"} <= set(t.columns)
-    g = sources.gap_matrix(con, f)
-    assert g.empty and list(g.columns) == ["page_id", "url", "answers", "brand", "kind", "first_pos"]
+    assert sources.gaps(con, f).empty
     con.close()

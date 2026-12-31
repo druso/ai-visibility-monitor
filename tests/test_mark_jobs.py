@@ -17,8 +17,7 @@ import config
 import jobqueue
 from analysis import light
 from connectors import azure_openai
-from dashboard.views import common
-from figures import basis, metrics
+from figures import basis
 from figures import analyses as qa
 from operations import quality
 from storage import alerts, config_tables, false_matches, marks, redo_requests, retries
@@ -483,22 +482,16 @@ def test_the_queue_the_captions_and_the_figures_count_the_same_marks(con, item_t
     con.commit()
     expected = {state: n for n, state in enumerate(STATES, 1)}
     needed = {s: n for s, n in expected.items() if s != "not needed"}
-    f = basis.Filters("oxylabs", "2026-11-12")
 
-    # The captions of the pages, and get_health.
-    cov = metrics.coverage(con, f, "tone") if item_type == "answer" else qa.page_coverage(con, f, "tone")
-    assert cov["states"] == needed and cov["needed"] == sum(needed.values())
+    # get_health.
     progress = call(con, "get_health", view="analyses")["progress"]["rows"]
     assert {r["state"]: r["records"] for r in progress if r["items"] == f"{item_type}s"} == expected
-    text = common._progress(cov, "the answer")
-    said = {"waiting for OK": "2 more wait for an OK on the Pipeline page",
-            "declined": f"3 were not analysed: declined on {redo_requests.day(config_tables.now())}"}
-    assert all(said.get(s, f"{n} {s}") in text for s, n in needed.items())
     # Data quality and the Pipeline page.
     table = quality.llm_marks(con)
     assert dict(table[table["items"] == item_type + "s"][["state", "records"]].values) == expected
     # The figures.
-    assert cov["analysed"] == needed["done"] == qa.analysed(con, f, "tone", item_type)
+    sql, params = qa.items_sql(basis.Filters("oxylabs", "2026-11-12"), "tone", item_type)
+    assert sorted(r["item_id"] for r in con.execute(sql, params).fetchall()) == items["done"]
     assert sorted(r[0] for r in con.execute(f"SELECT {column} FROM current_outputs WHERE {column} IS NOT NULL")) == \
         items["done"]
     # The retries and the queue.
@@ -509,20 +502,8 @@ def test_the_queue_the_captions_and_the_figures_count_the_same_marks(con, item_t
     assert swept(con, marks.TASKS[item_type]) == sorted(items["due"] + items["under way"])
 
 
-def test_the_captions_say_what_is_missing_and_why(con, monkeypatch):
-    monkeypatch.setattr(common, "naming_text", lambda analysis: "")
-    cov = {"answers": 319, "needed": 181, "analysed": 178, "states": {"done": 178, "under way": 2, "failed": 1}, "declined_on": {},
-           "other_version": 12, "out_of_step": 0}
-    assert common.coverage_caption("x", cov) == (
-        "181 answers need this analysis (of 319 answers to non-branded prompts): 178 done, 2 under way, 1 failed. "
-        "12 were made with an earlier version.")
-    cov = {"needed": 1, "analysed": 1, "states": {"done": 1}, "declined_on": {}, "other_version": 0, "out_of_step": 1}
-    assert common.page_coverage_caption("x", cov) == (
-        "1 cited page needs this analysis: all done. 1 was made before the page was read as it is now.")
-
-
 def test_an_analysis_read_in_one_version(con):
-    """The Analysis explorer: that version's outputs, whichever count."""
+    """That version's outputs, whichever count."""
     a = ask(con)[0]
     con.execute("DELETE FROM jobs")
     v1 = analyse.definition(con, "orchard_hall")
@@ -530,8 +511,11 @@ def test_an_analysis_read_in_one_version(con):
     config_tables.save_analysis(con, ED, "orchard_hall", "v2", v1["config"], v1["prompt"] + " ", v1["schema"])
     builders.output(con, "orchard_hall", [("", 0, "prominence", 0, "passing")], answer_id=a, version="v2")
     f = basis.Filters("oxylabs", "2026-11-12")
-    read = lambda version: [r["value"] for _, r in qa.distribution(   # noqa: E731
-        con, f, "orchard_hall", "", "prominence", version=version).iterrows() if r["k"]]
+
+    def read(version):
+        sql, params = qa.items_sql(f, "orchard_hall", "answer", version)
+        return [r[0] for r in con.execute(f"SELECT a.value FROM ({sql}) i JOIN analysis_fields a ON a.output_id = i.output_id "
+                                          "WHERE a.field = 'prominence'", params)]
     assert (read(None), read(v1["version"]), read("v2")) == (["passing"], ["key"], ["passing"])
     marks.pin(con, ED, "orchard_hall", "answer", a, v1["version"])
     assert (read(None), read("v2")) == (["key"], ["passing"])

@@ -27,9 +27,9 @@ the maintainer's tools, which are not in the image: `release_check.py`
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, test case scoring. |
 | `storage/` | Connection and schemas (`db.py`), configuration tables (`config_tables.py`), their files (`config_files.py`: reading them, and a start's; `config_exchange.py`: export, compare, import), when the next collection opens (`schedule.py`), what failed and trying it again (`retries.py`), requests about the past (`redo_requests.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
 | `common/` | URL normalisation (`url_key`), brand matching, the site types and their rules (`site_types.py`), the light analysis's version (`light_rules.py`), helpers several layers share. |
-| `figures/` | Every figure, for the dashboard and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `evidence`, `compare`. |
+| `figures/` | Every figure, for the web app and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), what a saved question names that is gone (`saved.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `compare`. |
 | `operations/` | How the instance runs and is set up, no Streamlit: readiness, collections, costs and queue (`status.py`), what the Configuration page shows (`setup.py`), the sections of the configuration and the views of the pipeline's health as the web app and the MCP tools show them (`sections.py`, `health.py`), what may skew the figures (`quality.py`). |
-| `dashboard/` | The Streamlit pages (`views/`). |
+| `dashboard/` | The pages of the settings app, in Streamlit (`views/`). |
 | `questions/` | What can be asked of the data, for the tools and the dashboards alike: figures, sources and actions (`findings.py`), answers and pages (`content.py`), the inputs they share (`scope.py`), the form of a reply (`reply.py`). |
 | `dashboards/` | The web app's dashboards ([dashboards.md](dashboards.md)), nothing of how they are drawn: the kinds of module (`modules.py`), a whole one (`boards.py`), changing one (`edits.py`), the notes' text (`text.py`), `starters/`. |
 | `changes.py` | The one way to change something from an assistant: prepare, apply, undo ([below](#changes-from-an-assistant)). |
@@ -79,8 +79,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
   `ENGINES` and its price in `config.PROVIDER_PRICES`, its branch in the provider's parser (`parse()`) with an entry in that module's
   `VERSION` and `COVERS`, a reply in `tests/test_contract.py`, which every parser must pass, and fixtures in
   `tests/fixtures/`; its row in [database.md](database.md#where-each-reply-gives-its-sources);
-  its name and colour in the dashboard (`ENGINE_NAMES` in `definitions.py` and `views/actions.py`, `ENGINE_COLORS` in
-  `views/common.py`). **Adding a queue task** = a module in `tasks/`, its import line in `tasks/__init__.py`, its
+  its name on the pages (`ENGINE_NAMES` in `definitions.py`). **Adding a queue task** = a module in `tasks/`, its import line in `tasks/__init__.py`, its
   rules in `config.TASKS`.
 
 ## Conventions
@@ -119,7 +118,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
   it and copies its own into `/app/config`, or mounts one there.
 - **A configuration change** makes a new version of the light analysis (`analysis.light.version()`) when it touches what
   that reads: the brands, the labels, the declared site types or the page words. New records are read with it, past ones
-  stay ([Light analysis](#light-analysis)). The dashboard writes only configuration tables (through `config_tables`,
+  stay ([Light analysis](#light-analysis)). The settings app writes only configuration tables (through `config_tables`,
   after `common.editor_form()`), confirmed false matches (`storage/false_matches.py`, logged), requests about the past
   and the yes or no to them (`storage/redo_requests.py`, logged) and, on the Pipeline page, queues failed work again
   (`storage/retries.py`, logged); the work itself is the tick's.
@@ -220,7 +219,7 @@ whatever fails on the way leaves nothing.
   `db.pipeline(con)` batches many writes into few round trips on Postgres.
 - **No transaction is open while the code waits** on anything outside the database: a provider, a page, an LLM, a pool
   of calls, a pause. On Postgres any `SELECT` opens one, and it keeps its locks until the next commit: a slow provider
-  would then hold up every process that needs one of those tables, the dashboard included. So a function commits what it
+  would then hold up every process that needs one of those tables, the settings app included. So a function commits what it
   has read or written just before it waits. Not autocommit: the rollbacks that undo a failed item or a dry run need the
   transaction. The tests enforce it ([testing.md](testing.md#no-transaction-while-waiting)); no
   `idle_in_transaction_session_timeout` does in production, since it could cut a tick between a submit and storing the
@@ -388,7 +387,7 @@ stores an `Answer` and knows no provider.
 - **The owner rule exists twice:** in `domains.owner()` and in SQL in the `source_details` view. A test checks they
   agree; change both. `basis.page_sites()` reads it for a page's main address, which answers may cite only
   through an alias; a test holds it to the view too. It is the part that doesn't depend on whose figures "us" are
-  (Dashboard, "Perspective").
+  ([Figures](#figures), "Perspective").
 - A record read again with nothing changed gives the same rows (tested).
 - **Brand patterns** are matched on `common.brands.squeeze(text)` (every run of whitespace as one space, offsets
   mapped back), so patterns are written with plain spaces, not `\s+`: Python look-behinds must be fixed-width.
@@ -591,25 +590,29 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 - Request parameters per model family are in `config.LLM_MODELS`: a parameter a model doesn't accept fails every
   request ([providers.md](providers.md#azure-openai)).
 
-## Dashboard
+## The settings app
 
-`src/app.py` (password, sidebar filters, `st.navigation`) and `dashboard/`; its figures are in `figures/`, read by the
-MCP server too.
+`src/app.py` (password, `st.navigation`) and `dashboard/`.
 
-- **Pages** are modules in `dashboard/views/`, each with `render(filters)`; `views/home.py` is the landing page.
+- **Pages** are modules in `dashboard/views/`, each with `render()`; Pipeline is the one it opens on. Data quality has its
+  window and data source on the page.
   Configuration (`views/configuration.py`) reads through `operations/setup.py` and writes only through
   `config_tables` (logged) after `common.editor_form()`.
-- **Reads** are in `figures/` and `operations/` (plain pandas, no Streamlit: a test checks). `basis.py` holds `Filters`
-  (the window and every filter) and what counts; `metrics.py` every metric; `stats.py` the statistics; `definitions.py` the tooltip and Methodology
-  texts (a metric without an entry fails a test); `analyses/<name>/explain.yaml` what an LLM field and its values
-  mean (setting `explain.<name>`).
-- **Views call queries through `views.common.q()` / `q_compare()` / `q_trend()`:** a fresh connection per call (read
+- **Views call queries through `views.common.q()`:** a fresh connection per call (read
   with `frame()`, not `pd.read_sql_query`), results cached 10 minutes. Never cache a connection: Streamlit reruns on
   other threads.
+
+## Figures
+
+`figures/`, read by the web app and the MCP server.
+
+- **Reads** are in `figures/` and `operations/` (plain pandas, no Streamlit: a test checks). `basis.py` holds `Filters`
+  (the window and every filter) and what counts; `metrics.py` every metric; `stats.py` the statistics; `definitions.py` the texts
+  that say what each means (a metric without an entry fails a test); `analyses/<name>/explain.yaml` what an LLM field and its values
+  mean (setting `explain.<name>`).
 - **Perspective:** `Filters.perspective` and `basis.with_perspective()` make "us" one brand of ours with its own
-  branded prompts. `Filters` are built in two places: the sidebar (`views.common.sidebar_filters()`, options from
-  `basis.perspective_options()`) and `figures/inputs.py`, for the MCP server and the web app (`filters()`, and `no_window()`
-  where there is no window); both start from the instance's default, `config_tables.default_perspective()`. Label "us" with `basis.us(f)`, never `basis.US`.
+  branded prompts. `Filters` are built in `figures/inputs.py`, for the MCP server and the web app (`filters()`, and `no_window()`
+  where there is no window), from the instance's default, `config_tables.default_perspective()`. Label "us" with `basis.us(f)`, never `basis.US`.
   LLM figures show only under a perspective the analysis is about (`metrics.analysis_applies()`).
 - **One function per rule**, all in `figures/basis.py`. Every reader asks it, the detail views too (they take `f`):
 
@@ -621,9 +624,9 @@ MCP server too.
   | Did this answer's question name us? | `branded_sql(f)` | Its `question_brands`, as recorded: as one, a brand of kind `own` or `own_property`; under a brand, that brand |
   | Does this prompt name us today? (prompts shown without an answer) | `config_tables.prompts_naming()` | Today's patterns on the prompt's text |
   | Which of these page texts name us? | `versions_naming_us(con, f, text_ids)` | Mentions of a brand that is us |
-  | What was a page's site and type? | `page_sites(con, f, roles)` | As recorded with the latest answer of the window that cites it |
-  | Was the window read with one version of the light analysis? | `light_versions(con, f)` | How many versions its answers, their citations and the texts these were read with have: with more than one, every figure page says so in one line |
-  | What is a share of answers citing something out of? | `answers_citing(con, f, roles)` | The base set's answers with at least one source in these roles |
+  | What was a page's site and type? | `page_sites(con, f)` | As recorded with the latest answer of the window that cites it |
+  | Was the window read with one version of the light analysis? | `light_versions(con, f)` | How many versions its answers, their citations and the texts these were read with have: with more than one, Data quality says so in one line |
+  | What is a share of answers citing something out of? | `answers_citing(con, f)` | The base set's answers that cite at least one source |
 - **Pages and domains:** a page counts once, under its main address (`COALESCE(alias_of, id)`); a domain counts as
   cited, its subdomains apart. An action about a page takes its site from the main address too (`page_sites()`); a
   reseller, and whether answers cite our sites, go by the address cited, as the citation figures do.
@@ -638,16 +641,16 @@ MCP server too.
   splits by anything if it takes its groups from `splits.grouped()`. `unit`: the column it has a row per, and the
   argument naming which (`("site", "sites")`); `every_reply`: it also counts replies without an answer.
 - **Comparisons:** `windows.compare()` lists every brand of either window in both. Share of voice and citation share
-  have no interval or arrow (`metrics.NO_INTERVAL`).
+  have no interval, and no change is tested (`metrics.NO_INTERVAL`).
 - **What we changed between the two windows:** `windows.setup_changes(con, f, key, analysis)` gives the numbers,
-  `definitions.setup_text()` the sentence, for the Overview page and the MCP server alike.
+  `definitions.setup_text()` the sentence, for the dashboards and the MCP server alike.
   - It counts collections, not dates: two on one day are two.
   - A collection counts, from the start of the previous window to the end of the current one, when it has ended and at
     least one answer came back in the metric's base set (for the AI answer rate, also one that says Google showed no AI
     Overview).
   - The base set is the metric's own: the chosen provider, engines and prompt groups; every prompt asked for
-    `ai_answer_rate`, the non-branded ones as seen from the chosen brand for the others, and for `headline_rate` only
-    those the analysis was on for by the collection's date
+    `ai_answer_rate`, the non-branded ones as seen from the chosen brand for the others, and with `analysis` only
+    those that analysis was on for by the collection's date
     (`config_tables.switched_on_since()`, from the change log). Prompts switched off since count:
     their answers are in the figures.
   - In a collection, a prompt was asked whatever came back; an engine was there if at least one of its answers came
@@ -660,14 +663,8 @@ MCP server too.
   comes from the main analysis's report settings and schema, never from a name in the code
   ([llm_analysis.md](llm_analysis.md#what-the-core-reads-in-an-analysis)). `rules_off(con, f)` lists the rules that are
   off and why: nothing declared, a lever of 0, or an analysis that doesn't read pages or isn't about the perspective's
-  brand. The Actions and Methodology pages and the MCP server's `get_actions` say it; a new rule that can be off adds
+  brand. The actions on a dashboard and the MCP server's `get_actions` say it; a new rule that can be off adds
   its reason there.
-- **Examples:** `views/examples.py` and `figures/evidence.py` list the items behind a figure; other pages open it preset
-  with `common.examples_button()`. Its rates (`metrics.brand_rate()`, `field_rate()`, `citation_rate()`) are those the
-  metrics are made of, so a condition that is a metric's gives the same counts.
-- **Display gotchas:** a delta leads with its sign (`views.common.delta_text()`): Streamlit colours only a leading `-`.
-  Brand colours are fixed per brand (ours first, then the most named competitors), never by rank. Altair bars on a
-  categorical axis need `height=alt.Step(n)`: a fixed height is ignored.
 
 ## Logs
 
@@ -720,6 +717,11 @@ MCP server too.
 - **Charts are SVG made on the server** (`web/charts.py`: positions only, in % across and pixels down, so a chart fills its
   place without growing its text; the template writes the SVG), as pages take no script; colours are classes of
   `style.css`, `s1` to `s6`, in a fixed order.
+- **What a change of the configuration breaks** is found by one function, `figures.saved.affected()`, for Configuration, `get_config`
+  and `configuration.py`. It takes the change as rows of a comparison (`config_exchange.Row`), so a preview of any other edit can
+  ask it too. It reads modules by the names of the inputs: a new input that names something of the configuration is added there.
+- **A dashboard's form** is checked in `storage/dashboards.py`, which a start uses; its modules', one layer up, in `dashboards/boards.py`,
+  which `configuration.py` and `check_config.py` pass down.
 - **Starters** (`dashboards/starters/*.yaml`) are written by the start that creates the table, never again. A test answers
   each, on both databases.
 

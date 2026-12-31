@@ -24,7 +24,7 @@ referral data, and engines no scraping service offers ([providers.md](providers.
                          │             │                  │                        │
                          └─────────── Postgres (DATABASE_URL) or SQLite (data/geo.db) ──┘
                                                           │
-                                               6. Streamlit dashboard
+                                               6. Web app, MCP server
 ```
 
 | Step | Code |
@@ -34,7 +34,7 @@ referral data, and engines no scraping service offers ([providers.md](providers.
 | 3. LLM analysis of answers | `tasks/analyse.py` (`analyse_answer`) on the job queue (`src/jobqueue.py`, `tasks/llm.py`, `llm/`), definitions in the configuration folder's `analyses/` |
 | 4. Scrape cited pages | `tasks/fetch_page.py` on the job queue, `scraping/` |
 | 5. LLM analysis of pages | `tasks/analyse.py` (`analyse_page`), the same analyses |
-| 6. Dashboard | `src/app.py`, `dashboard/` (pages), `figures/` (every figure), `operations/` (status, set-up, data quality) |
+| 6. Reading and running it | `web/` and `dashboards/` (the web app), `mcpserver/` (the MCP server), `src/app.py` and `dashboard/` (the settings app), `figures/` (every figure), `operations/` (status, set-up, data quality) |
 
 Paths without `src/` are packages in `src/` ([development.md](development.md#code-layout)).
 
@@ -81,8 +81,8 @@ OpenAI, in a batch or through the sync pool, and stores the checked reply in `ou
 `analysis_fields`. What an analysis
 asks is up to its prompt and schema: typically prominence, sentiment, risks and how the answer presents your brand's
 values, with quotes, plus flags on the text search's false matches. Two analyses can run side by side on the same
-prompts (e.g. a new model next to the current one), and one of them is the **main analysis** the dashboard reads by
-default. Details: [llm_analysis.md](llm_analysis.md).
+prompts (e.g. a new model next to the current one), and one of them is the **main analysis**, which the action rules
+read. Details: [llm_analysis.md](llm_analysis.md).
 
 ### 4. Cited pages
 
@@ -105,64 +105,65 @@ Details: [development.md](development.md#page-scraper).
 The queue task `analyse_page` runs the same analyses on the current text of each page that a switched-on prompt's
 answers cite (analysed again when its text changes). [llm_analysis.md](llm_analysis.md).
 
-### 6. Database and dashboard
+### 6. Reading the results
 
 Postgres when `DATABASE_URL` is set (the deployed setup), otherwise SQLite in `data/geo.db`, created on first use
 (local development). The tables, their columns and example queries are in [database.md](database.md).
 
-The dashboard (`src/app.py`, `dashboard/`) reads every figure over a window of ISO weeks: a week is the Monday–Sunday
-week of the collection's date, the window is 4 weeks by default, and the previous window, the one changes are
-measured against, has the same length just before it. Figures come with 95% intervals and a change arrow only when a
-change is significant (neither on the two share metrics; their caveats on the Methodology page). When a prompt or an
-engine was in only some of the two windows' collections, a line on the Overview page says so, with how many: part of
-a change can come from our own set-up. It hides and corrects nothing. The sidebar picks the
-provider (one at a time: providers are never mixed in a figure), engines, prompt groups and window, and sets the
-**perspective**: your own brands as one, or one of them; it opens on the instance's default perspective
-(our brands as one when unset: [configuration.md](configuration.md#default-perspective)), and
-the MCP server uses the same default. Under one brand's perspective "us" is that brand, in every figure and on every
-page (Sources, SEO, Actions and the details of a page or an answer included): its own visibility and first mention;
+Three ways in, on the same figures (`src/figures/`):
+
+- **The web app** is for reading, with an account ([accounts.md](accounts.md)). **Dashboards**, made of modules and changed
+  from an assistant ([dashboards.md](dashboards.md)): Overview, Sources and Actions to start with. **Prompts**: each prompt on
+  each engine, and from there the answers, with search and filters, one answer and one cited page in full.
+  **Configuration**, **Health** and **History**, to look at. **About**: what the project is for and how far it is.
+- **An assistant**, such as Claude, asks through the MCP server ([mcp.md](mcp.md)): any figure by any field, the answers and
+  pages behind it, two analyses compared, the definitions.
+- **The settings app** (`src/app.py`, `dashboard/`, Streamlit, at an address and with passwords of its own) is for running
+  the instance. **Pipeline**, the page it opens on: the core's version, checks, start or pause, collections, source health per
+  engine, costs, queue, batches, logs. **Data quality**: what may skew the figures of a window, and the false matches to
+  confirm. **Configuration**: brands (new or changed patterns are tested on the latest 500 answers and 500 page texts
+  before saving, showing every text that gains or loses a match), brand candidates (brands the main LLM analysis found
+  that no tracked brand matches, with a button to add one), prompts, analyses (and which one is the main analysis),
+  domain labels, site types and page-type words, action settings, the collection schedule, annotations, the files
+  (downloads, and where they and the database differ) and the change log. Editing needs a name and `admin_password`.
+
+**The window.** Every figure is read over ISO weeks: a week is the Monday–Sunday week of the collection's date, the window is
+4 weeks by default, and the previous window, the one changes are measured against, has the same length just before it.
+Figures come with 95% intervals, and are said to be up or down only when the change is significant (neither on the two share
+metrics). When a prompt or an engine was in only some of the two windows' collections, that is said beside the figures, with
+how many: part of a change can come from our own set-up. It hides and corrects nothing. Providers are never mixed in a
+figure.
+
+**The perspective** is whose figures "us" are: your own brands as one, or one of them. It opens on the instance's default
+([configuration.md](configuration.md#default-perspective)), our brands as one when unset. Under one brand's perspective "us"
+is that brand, in every figure and on every page: its own visibility and first mention;
 share of voice against the competitors only (your other brands get none); its own branded prompts (those naming it, so
 a prompt naming only your main brand is non-branded from a second brand's perspective); our sites are its official
 sites, and those of your other brands are a group of their own, "our other brands", neither ours nor a third party's;
 a page names us when it names that brand. An LLM analysis's figures show only under a perspective the analysis is
 about.
 
-The share of answers citing a site is out of the answers that cite any source. A site is the domain as cited, its
-subdomains apart; a page counts once, under its main address, when several addresses lead to it.
+**Sites and pages.** The share of answers citing a site is out of the answers that cite any source. A site is the domain as
+cited, its subdomains apart; a page counts once, under its main address, when several addresses lead to it.
 
-- **Start here:** a landing page ("About this project": the aim, how it works, live counts, a map of the pages).
-- **Analysis:** **Overview** (KPI strip, what changed in our own set-up, visibility trend with bands, engine × prompt
-  group), **Prompts** (prompt × engine grid and the answer inspector), **Perception** (an LLM analysis's report
-  settings: headline, also per prompt, tone, risks, strengths, stances; answers and, when the analysis reads them, cited
-  pages; the brand description on branded prompts), **Analysis explorer** (any analysis field by field, from its schema,
-  on non-branded or branded prompts), **Sources** (owner and site-type mix, top domains and pages, gap matrix, page
-  detail), **SEO vs AI**, **Examples** (the raw answers, pages and quotes behind a figure, the figure week by week, CSV;
-  the other pages link to it preset) and **Search**. Each LLM field is explained from its analysis's `explain.yaml`.
-- **Act:** **Actions** ranks what to do next by fixed rules (`figures/actions.py`: pages to get onto, risks to
-  counter, your pages to fix or strengthen, prompts where your site should be the source…), each with its evidence, a
-  suggested step and the figure that would show it worked, and the rules that are off with the reason. Actions are
-  deterministic: SQL rules plus a score, no LLM call. They are computed for the selected window each time, no status is
-  stored, and an action's id (a hash of its rule and subject) stays the same across windows.
-- **Operations:** **Pipeline** (the core's version, checks, start or pause, collections, source health per engine,
-  costs, queue, batches, logs, a download of the logs), **Data quality** (what may skew the figures), **Compare
-  analyses** (two LLM analyses of the same items: agreement per field, the disagreements with both quotes, cost per
-  item) and **Configuration**: brands (new or changed patterns are tested on the latest 500 answers and 500 page texts
-  before saving, showing every text that gains or loses a match), brand candidates (brands the main LLM analysis found
-  that no tracked brand matches, with a button to add one), prompts, analyses (and which one is the main analysis),
-  domain labels, site types and page-type words, action settings, the collection schedule, annotations, the files
-  (downloads, and where they and the database differ) and the change log. Editing needs a name and `admin_password`.
-- **About:** **Methodology**, every definition (the same texts as the tooltips). The metric definitions live in one
-  place, `src/figures/definitions.py`, which feeds both: read them on the Methodology page.
+**Actions** rank what to do next by fixed rules (`figures/actions.py`: pages to get onto, risks to
+counter, your pages to fix or strengthen, prompts where your site should be the source…), each with its evidence, a
+suggested step and the figure that would show it worked, and the rules that are off with the reason. They are
+deterministic: SQL rules plus a score, no LLM call. They are computed for the selected window each time, no status is
+stored, and an action's id (a hash of its rule and subject) stays the same across windows.
+
+**Definitions** live in one place, `src/figures/definitions.py`: under each module of a dashboard, and in the MCP server's
+`get_data_model`.
 
 ## Running it
 
 The pipeline runs in **ticks**: `src/tick.py`, started every 15 minutes by a cron service from the same image as the
-dashboard, does one pass and exits, so nothing has to stay on. A tick opens a collection when its slot comes round
+other services, does one pass and exits, so nothing has to stay on. A tick opens a collection when its slot comes round
 (any number of hours or days, set in Configuration › Schedule, weekly by default); sends the questions waiting, for
 the first time or again; stores and reads the replies that are ready; works the **job queue** (`src/jobqueue.py`,
 table `jobs`: page fetches and LLM analyses, with retries; Azure can have a monthly limit); and, while LLM batches are
 out at Azure or sync LLM jobs are queued, stays up to about 50 minutes to collect them and send the next ones. The
-pipeline is started and paused on the dashboard's **Pipeline** page. Details: [deployment.md](deployment.md#the-tick);
+pipeline is started and paused on the settings app's **Pipeline** page. Details: [deployment.md](deployment.md#the-tick);
 costs and the Azure limit: [deployment.md](deployment.md#spending); setup and commands: the [README](../README.md).
 
 **Failures** stay with the item that caused them and are visible on its row (`replies.error`, `jobs.last_error`) and in
@@ -170,7 +171,7 @@ the tick's log. A reply the parser can't read is kept, and read after the fix, n
 that used up its attempts is listed on the Pipeline page and tried again only by hand. An unreachable provider, a
 rejected key or a used-up quota leaves the work for a later tick (the Pipeline page shows the last two as alerts, and
 Azure out of reach). An engine whose answers keep arriving without their sources, or can't be read, is flagged by
-**source health** against its own earlier collections, on the Pipeline, Overview and Sources pages and in the MCP
+**source health** against its own earlier collections, on the Pipeline page, on the web app's Health page and in the MCP
 server's `get_overview` and `get_health` ([deployment.md](deployment.md#the-tick)). The rules:
 [development.md](development.md#collection), [development.md](development.md#job-queue).
 

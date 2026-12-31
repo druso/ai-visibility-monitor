@@ -1,12 +1,12 @@
 # Asking an assistant about the data (MCP server)
 
 `geo` is a read-only MCP server that gives an AI assistant, such as Claude Code or Claude on the web, the tracking data:
-19 tools (`src/mcpserver/`, entry `src/mcp_server.py`) on the dashboard's own figures and definitions. The assistant can
+19 tools (`src/mcpserver/`, entry `src/mcp_server.py`) on the web app's own figures and definitions. The assistant can
 answer "how visible is our brand on Gemini this month, and is that a change?", show the answers and pages behind it, and
 say how the project is set up and whether it runs. It can't change anything: no configuration, no collection, no free
 SQL.
 
-It runs in two ways: **hosted**, as its own service next to the dashboard (`python src/mcp_server.py --http`), reading
+It runs in two ways: **hosted**, as its own service, which also serves the web app (`python src/mcp_server.py --http`), reading
 the production database through a read-only database role, where each person signs in with their own account, so nobody
 gets code or a database password; and **locally**, over stdio from a checkout, for development.
 
@@ -74,7 +74,7 @@ token away.
 | `find_answers`, `get_answer` | answers by words, filters or analysis fields; one in full |
 | `find_pages`, `get_page` | the same for the pages answers cite, those that couldn't be read too |
 | `get_raw` | a provider's reply or a page's HTML, as received |
-| `get_config` | the set-up by section, and what needs attention (`show: "to_review"`) |
+| `get_config` | the set-up by section, and what needs attention (`show: "to_review"`), dashboards that name something gone among it |
 | `get_analysis_setup` | one LLM analysis: prompt, schema, trigger, versions and what changed between two, test cases and scores |
 | `compare_analyses` | two analyses, or two versions of one (`name@version`), on the same items: agreement, differences, cost |
 | `get_health` | whether it runs, how a collection went, failures, progress of the analyses, data quality, costs (`view`) |
@@ -118,7 +118,7 @@ it also needs `editor_database_url` ([The database roles](#the-database-roles));
 - **`notes`** are sentences to say with the figures: few answers, prompts that name us, the prompts that ask to compare us
   with a competitor (no figure of the others has them), a set-up that changed between the two windows (which prompts and
   engines weren't in every collection; not how much of a change comes from it:
-  [development.md](development.md#dashboard)).
+  [development.md](development.md#figures)).
 - **Prompts that name us** and the others are never pooled in a figure: `branded` chooses. The lists of answers and pages
   read both by default, and say which each prompt is.
 - **"Us"** is your brands as one, or the instance's default perspective when it sets one; `perspective` picks another
@@ -227,7 +227,7 @@ Anyone may register an assistant, but the answer goes only to an address of the 
 - It refuses to start without the host, with only one of the two Google settings, with a malformed token, with neither
   tokens nor accounts, on a database role that can write or lacks a grant (it names the tables), or on an accounts' or
   editors' role that can write more than it should or lacks a grant. Start command
-  `python src/mcp_server.py --http` (without it the image starts the dashboard); health check path `/health`. It opens a
+  `python src/mcp_server.py --http` (without it the image starts the settings app); health check path `/health`. It opens a
   fresh connection per call and keeps no pool, so a platform can put it to sleep when idle (Railway: Serverless).
 - At most 3 calls and web pages read at once per process (`storage/readers.py`, local servers too); the others wait their turn,
   and the duration in the log includes the wait.

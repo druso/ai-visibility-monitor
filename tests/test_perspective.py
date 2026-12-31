@@ -1,25 +1,22 @@
 """Whose figures "us" are, reader by reader: our brands as one and under one brand, where answers cite a sister brand's
 site; the base of the citation shares; a page under its main address. The rules: figures/metrics.py. Run with:
 DATABASE_URL= .venv/bin/pytest"""
-import re
 from dataclasses import replace
 
 import builders
 import pandas as pd
 import pytest
 import worlds
-import streamlit as st
 from conftest import DATABASES, database
 from test_mcp import call, error
 
 from figures import basis, metrics, seo
 from figures import actions as qact
 from figures import answers as qans
-from figures import evidence as ev
 from figures import sources as qs
 from operations import quality
 from operations import status as ops
-from storage import config_tables, db, false_matches
+from storage import db, false_matches
 
 HALL, RIVER, GATE = "Orchard Hall", "River Cabins", "The Gatehouse"   # ours; The Gatehouse has no official site
 SISTER = "our_other_brands"
@@ -164,8 +161,6 @@ def test_the_branded_column_is_the_branded_filter(con, brand, named):
 def test_the_base_of_a_citation_share(con):
     citing = {1, 2, 5, 8, 9, 10}
     assert set(basis.answers_citing(con, F)["answer_id"]) == citing
-    assert set(basis.answers_citing(con, F, ("listed",))["answer_id"]) == {4}
-    assert set(basis.answers_citing(con, F, ("cited", "listed"))["answer_id"]) == citing | {4}
     assert set(basis.answers_citing(con, by(con, HALL))["answer_id"]) == citing | {6}
 
 
@@ -186,16 +181,12 @@ def test_the_mix_has_a_group_for_our_other_brands_only_under_one(con):
 
 
 def test_top_domains(con):
-    def rows(brand, **kw):
-        return qs.top_domains(con, by(con, brand), **kw).set_index("domain")
+    def rows(brand):
+        return qs.top_domains(con, by(con, brand)).set_index("domain")
     one, hall = rows(None), rows(HALL)
     assert (one.loc["rivercabins.example", "owner"], one.loc["rivercabins.example", "share"]) == ("ours", 4 / 6)
     assert (hall.loc["rivercabins.example", "owner"], hall.loc["rivercabins.example", "share"]) == (SISTER, 5 / 7)
     assert hall.loc["orchardhall.com", "owner"] == "ours"
-    assert rows(None, roles=("listed",))["share"].to_dict() == {"listed.example": 1}
-    both = rows(None, roles=("cited", "listed"))["share"]
-    assert (both["listed.example"], both["orchardhall.com"]) == (1 / 7, 3 / 7)
-
 
 @pytest.mark.parametrize("brand", [None, HALL, RIVER])
 def test_a_site_has_one_share_wherever_it_is_shown(con, brand):
@@ -203,16 +194,21 @@ def test_a_site_has_one_share_wherever_it_is_shown(con, brand):
     top = qs.top_domains(con, f)
     assert len(top) == 6
     for r in top.itertuples():
-        assert metrics.citation_rate(con, f, "domain", r.domain, by=()).iloc[0]["rate"] == pytest.approx(r.share)
+        assert metrics.site_citation_rate(con, f, sites=(r.domain,)).iloc[0]["rate"] == pytest.approx(r.share)
+
+
+def citing(con, f, **filters):
+    """The answers with these sites or pages among their sources."""
+    return set(qans.listed(con, replace(f, **filters))["answer_id"])
 
 
 def test_a_subdomain_is_a_site_of_its_own(con):
-    assert set(ev.citations(con, F, "domain", "guide.example")["answer_id"]) == {1, 5}   # R2 cites blog.guide.example
-    assert kn(metrics.citation_rate(con, F, "domain", "guide.example", by=())) == (2, 6)
-    assert set(ev.citations(con, F, "domain", "blog.guide.example")["answer_id"]) == {2}
+    assert citing(con, F, sites=("guide.example",)) == {1, 5}   # R2 cites blog.guide.example
+    assert kn(metrics.site_citation_rate(con, F, sites=("guide.example",))) == (2, 6)
+    assert citing(con, F, sites=("blog.guide.example",)) == {2}
 
 
-def test_top_pages_and_the_gap_matrix(con):
+def test_top_pages_and_the_gaps(con):
     def rows(brand):
         return qs.top_pages(con, by(con, brand)).set_index("url")
     stay = "https://rivercabins.example/stay"
@@ -221,38 +217,32 @@ def test_top_pages_and_the_gap_matrix(con):
     assert (hall["owner"], hall["names_us"], hall["us_first"], hall["tracked_brands"]) == (SISTER, False, False, 1)
     assert (river["owner"], river["names_us"]) == ("ours", True)
     third = {"https://guide.example/x", "https://walks.example/new", "https://cabin-resale.example/r"}
-    assert set(qs.gap_matrix(con, by(con, None))["url"]) == set(qs.gap_matrix(con, by(con, HALL))["url"]) == third
+    assert set(qs.gaps(con, by(con, None))["url"]) == set(qs.gaps(con, by(con, HALL))["url"]) == third
 
 
-def test_the_gap_matrix_highlights_the_brand_that_is_us(con):
-    from dashboard.views.sources import gap_table
-
-    def highlighted(brand):
-        f = by(con, brand)
-        table = gap_table(f, qs.gap_matrix(con, f))
-        styles = table._compute().ctx
-        return {table.columns[col] for (_, col), style in styles.items() if style}
-    assert highlighted(None) == highlighted(RIVER) == {RIVER} and highlighted(HALL) == set()
+def test_the_gaps_say_which_pages_name_us(con):
+    def named(brand):
+        gaps = qs.gaps(con, by(con, brand))
+        return set(gaps.loc[gaps["names_us"], "url"])
+    assert named(None) == named(RIVER) == {"https://guide.example/x"} and named(HALL) == set()
 
 
-def test_examples_of_our_sites_and_of_pages_naming_us(con):
+def test_the_answers_citing_our_sites_and_pages_naming_us(con):
     def ids(brand, scope):
-        return sorted(ev.citations(con, by(con, brand), scope)["answer_id"])
-    assert ids(None, "ours") == [1, 1, 1, 2, 5, 8, 9, 10] and ids(HALL, "ours") == [1, 5, 10]
-    assert ids(None, "supporting") == [1, 1, 1, 2, 5, 5, 8, 9, 10] and ids(HALL, "supporting") == [1, 5, 10]
+        return set(basis.cited_in(con, by(con, brand), scope))
+    assert ids(None, "ours") == {1, 2, 5, 8, 9, 10} and ids(HALL, "ours") == {1, 5, 10}
+    assert ids(None, "supporting") == {1, 2, 5, 8, 9, 10} and ids(HALL, "supporting") == {1, 5, 10}
     f = by(con, HALL)
-    assert kn(metrics.citation_rate(con, f, "ours", by=())) == kn(metrics.domain_citation_rate(con, f)) == (3, 7)
-    owners = ev.citations(con, f, "domain", "rivercabins.example")["owner"]
-    assert set(owners) == {SISTER}
+    assert kn(metrics.citation_rate(con, f, "ours")) == kn(metrics.domain_citation_rate(con, f)) == (3, 7)
 
 
 def test_seo_follows_the_brand(con):
     def read(brand):
-        f = by(con, brand)
-        return set(seo.quadrants(con, f)["quadrant"])
-    assert read(None) == {"ranks and cited"}
-    assert read(HALL) == {"cited, not ranking"}
-    assert read(RIVER) == {"ranks, not cited"}
+        s = seo.searches(con, by(con, brand))
+        return {(bool(ranks), bool(cited)) for ranks, cited in zip(s["in_top"], s["cited"])}
+    assert read(None) == {(True, True)}
+    assert read(HALL) == {(False, True)}
+    assert read(RIVER) == {(True, False)}
 
 
 def test_actions_follow_the_brand(con):
@@ -311,7 +301,8 @@ def test_an_answer_and_the_prompts(con):
         f = by(con, brand)
         assert qans.answer(con, f, 6)["answer"]["branded"] == branded
         listed = qans.prompts(con, f).set_index("number")["branded"]
-        assert listed[3] == branded and set(qans.prompt_grid(con, f).query("number == 3")["branded"]) == {branded}
+        every = qans.listed(con, replace(f, branded=None)).set_index("answer_id")["branded"]
+        assert listed[3] == branded == every[6]
         assert ops.project(con, f)["non_branded"] == (listed == 0).sum()
 
 
@@ -335,17 +326,13 @@ def test_a_page_cited_only_through_an_alias(con):
     assert (top.loc[walks, "url"], top.loc[walks, "domain"], top.loc[walks, "answers"]) == \
         ("https://walks.example/new", "walks.example", 2)
     assert top.loc[pid(con, "guide"), "answers"] == 2 and not {pid(con, "guide2"), pid(con, "walks-old")} & set(top.index)
-    assert qs.fetched(con, f) == {"pages": 7, "fetched": 5}
+    assert (len(top), top["text_id"].notna().sum()) == (7, 5)
     df = qact.actions(con, f)
     action = df[df["rule"] == "get_onto_page"].iloc[0]
     assert action["page_id"] == walks
-    shown = ev.citations(con, f, "page", int(action["page_id"]))        # what the action's button opens
-    assert set(shown["answer_id"]) == set(action["answer_ids"]) == {1, 2} and set(shown["page_id"]) == {walks}
-    assert set(shown["url"]) == {"https://walks-old.example/old"}         # the address cited
-    assert kn(metrics.citation_rate(con, f, "page", walks, by=())) == (2, 6)
-    assert set(ev.citations(con, f, "page", pid(con, "walks-old"))["answer_id"]) == {1, 2}
-    behind = qact.evidence(con, action["answer_ids"], action["page_id"])
-    assert set(behind["url"]) == {"https://walks-old.example/old"}
+    assert citing(con, f, pages=(walks,)) == set(action["answer_ids"]) == {1, 2}    # what the action's link opens
+    assert citing(con, f, pages=(pid(con, "walks-old"),)) == {1, 2}
+    assert kn(metrics.page_citation_rate(con, f, pages=(walks,))) == (2, 6)
     assert "walks-old.example" in set(qs.top_domains(con, f)["domain"])   # a domain stays as cited
 
 
@@ -353,8 +340,9 @@ def test_a_brand_without_an_official_site(con):
     f = by(con, GATE)
     owners = set(qs.top_domains(con, f)["owner"])
     assert "ours" not in owners and SISTER in owners and "ours" not in set(qs.mix(con, f)["group"])
-    assert kn(metrics.domain_citation_rate(con, f)) == (0, 7) and ev.citations(con, f, "ours").empty
-    assert set(seo.quadrants(con, f)["quadrant"]) == {"neither"}
+    assert kn(metrics.domain_citation_rate(con, f)) == (0, 7) and basis.cited_in(con, f, "ours").empty
+    s = seo.searches(con, f)
+    assert not s["in_top"].astype(bool).any() and not s["cited"].astype(bool).any()
     assert not {"strengthen_page", "fix_broken_page", "reseller_cited"} & set(qact.actions(con, f)["rule"])
     assert qs.page(con, f, pid(con, "guide"))["context"]["links_to_us"] == []
 
@@ -362,10 +350,10 @@ def test_a_brand_without_an_official_site(con):
 def test_no_answer_cites_anything(con):
     f = basis.Filters("oxylabs", "2026-11-08", 4, groups=("Z",))
     assert metrics.domain_citation_rate(con, f).empty and qs.top_domains(con, f).empty
-    assert metrics.citation_rate(con, f, "ours", by=()).empty and seo.searches(con, f).empty
+    assert metrics.citation_rate(con, f, "ours").empty and seo.searches(con, f).empty
 
 
-# ---- The MCP server and the pages ---------------------------------------------------------------------------------------
+# ---- The MCP server ---------------------------------------------------------------------------------------
 
 def test_the_mcp_details_follow_the_perspective(path, stay, monkeypatch, tmp_path):
     from mcpserver import server
@@ -392,71 +380,3 @@ def test_the_mcp_details_follow_the_perspective(path, stay, monkeypatch, tmp_pat
         worlds.opens_on(monkeypatch, "Nobody")
         assert "default perspective" in error(path, tool, **args)
         worlds.opens_on(monkeypatch, HALL)
-
-
-def render(path, tmp_path, monkeypatch, brand, code):
-    from streamlit.testing.v1 import AppTest
-
-    import config
-    monkeypatch.setattr(config, "DB_PATH", str(path))
-    monkeypatch.setattr(config, "DATABASE_URL", None)
-    script = tmp_path / "page.py"
-    script.write_text("from storage import db\nfrom figures import basis, metrics, windows\n"
-                      "f = basis.Filters('oxylabs', '2026-11-08', 4)\n"
-                      f"con = db.connect_readonly(); f = basis.with_perspective(con, f, {brand!r}); con.close()\n" + code)
-    st.cache_data.clear()   # the pages' cache is per process
-    try:
-        at = AppTest.from_file(str(script), default_timeout=60).run()
-        assert not at.exception, at.exception
-    finally:
-        st.cache_data.clear()
-    return "\n".join(str(x.value) for x in [*at.caption, *at.markdown])
-
-
-@pytest.mark.parametrize("brand", [None, HALL])
-@pytest.mark.parametrize("view", ["home", "overview", "prompts", "sources", "seo", "actions", "examples", "quality"])
-def test_the_pages_render(path, tmp_path, monkeypatch, view, brand):
-    said = render(path, tmp_path, monkeypatch, brand, f"from dashboard.views import {view}\n{view}.render(f)\n")
-    if view == "seo":
-        assert (f"{HALL}'s site" if brand else "one of our sites") in said
-
-
-@pytest.mark.parametrize("brand", [None, HALL])
-def test_the_details_render(path, stay, tmp_path, monkeypatch, brand):
-    said = render(path, tmp_path, monkeypatch, brand, f"""
-from dashboard.views import common, prompts, sources
-from figures import answers
-sources.page_detail(f, {stay})
-prompts.show_answer(f, common.q(answers.answer, f, 1), 'x')
-""")
-    assert "1 tracked brands" in said and (" · names one of our brands" in said) == (brand is None)
-    assert ("**River Cabins**" in said) == (brand is None) and "**Orchard Hall**" in said
-    assert ("our other brands" in said) == (brand is not None)
-
-
-def test_the_group_of_our_other_brands_has_its_own_colour(con, monkeypatch):
-    from dashboard.views import common as c
-    monkeypatch.setattr(c, "q", lambda fn, *a: fn(con, *a))
-    colours = c.group_colors()
-    assert colours[SISTER] not in (*c.PALETTE, c.OTHER) and colours["competitor"] == c.PALETTE[1]
-    assert list(colours)[3:] == [g for g in config_tables.site_types(con).groups() if g != "other"][:len(c.PALETTE) - 2]
-
-
-def test_only_we_take_our_colour(con):
-    from dashboard.views import common as c
-
-    def colours(brand):
-        slots = c._brand_slots(con, by(con, brand))
-        return [slots[b] for b in (HALL, RIVER, "Rosewood Gardens")]
-    ours, sister, first = c.PALETTE[0], c.SISTER, c.PALETTE[1]
-    assert colours(None) == [ours, ours, first]
-    assert colours(HALL) == [ours, sister, first] and colours(RIVER) == [sister, ours, first]
-
-
-@pytest.mark.parametrize("brand, bold", [(None, {HALL, RIVER}), (HALL, {HALL}), (RIVER, {RIVER})])
-def test_an_answer_has_only_us_in_bold(con, monkeypatch, brand, bold):
-    from dashboard.views import prompts
-    monkeypatch.setattr(prompts.c, "q", lambda fn: fn(con))
-    html = prompts.highlight(by(con, brand), "Orchard Hall, River Cabins, Rosewood Gardens.")
-    marks = dict((name, style) for style, name in re.findall(r'<mark style="([^"]*)" title="([^"]*)"', html))
-    assert set(marks) == {HALL, RIVER, "Rosewood Gardens"} and {b for b, s in marks.items() if s} == bold
