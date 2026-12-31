@@ -1,0 +1,14 @@
+{% from "components/value/value.html" import value, owner, web %}
+{% set title = "Value" %}
+{% set group = "Facts and words" %}
+{% set purpose = "Any stored shape in words." %}
+{% set example1 %}
+{{ value({"sentiment": "mixed", "risks": [{"risk": "crowded", "quote": "always busy"}], "seen": true}, {"sentiment": "how the answer is about us"}) }}
+{% endset %}
+{% set example2 %}
+<p>{{ owner("third_party") }}</p>
+{% endset %}
+{% set example3 %}
+{{ web("https://guide.example/best-gardens") }}
+{% endset %}
+{% set examples = [("An analysis's reply", example1), ("Whose a site is", example2), ("An address", example3)] %}

@@ -1,44 +1,42 @@
 {% extends "base.html" %}
-{% import "_filters.html" as filters with context %}
+{% from "components/page_top/page_top.html" import data %}
+{% from "components/scope/scope.html" import scope, view as filters_of, several, more %}
+{% from "components/search/search.html" import search %}
+{% from "components/field/field.html" import choice, check %}
+{% from "components/table/table.html" import table %}
+{% from "components/pager/pager.html" import rows as pager %}
+{% from "components/notice/notice.html" import note %}
+{% from "components/empty/empty.html" import empty, no_collection %}
 {% set here, tab = "prompts", "answers" %}
 {% block title %}Answers{% endblock %}
 {% block width %}broad{% endblock %}
 {% block main %}
-{% include "_tabs.html" %}
+{{ data("answers", asked) }}
 {% if not f %}
-<p>There is nothing to show until the first collection has ended.</p>
+{{ no_collection() }}
 {% else %}
-<p>{{ filters.window(f) }} · seen as {{ us }}
-  {%- if branded != "both" %} · prompts that {{ "name us" if branded == "branded" else "don't name us" }}{% endif %}
-  {{ filters.chosen(asked, ["engines", "groups", "prompts", "brand", "site", "page", "fields"]) }}</p>
 <form method="get" action="/answers">
-  <div class="search">
-    <input type="search" name="words" value="{{ asked.words or '' }}" aria-label="Words in the answers" placeholder="Words in the answers">
-    <button>Search</button>
-  </div>
-  <p class="hint">All of the words. OR, -word and "a phrase" work.</p>
-  <details class="filters">
-    <summary>Change filters</summary>
-    <label>Prompts
-      <select name="branded">
-        {% for kind, label in ((kinds[2], "all"), (kinds[0], "that don't name us"), (kinds[1], "that name us")) %}
-        <option value="{{ '' if kind == kinds[2] else kind }}"{% if branded == kind %} selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>Order
-      <select name="sort">{% for s in sorts %}<option value="{{ '' if loop.first else s }}"{% if asked.sort == s %} selected{% endif %}>{{ s }} first</option>{% endfor %}</select>
-    </label>
-    {{ filters.view(asked, f, choices) }}
+  {{ search("words", asked.words, "Words in the answers") }}
+  {% call scope(f, us, asked, ["engines", "groups", "prompts", "brand", "site", "page", "fields"],
+              " · prompts that " ~ ("name us" if branded == "branded" else "don't name us") if branded != "both" else "") %}
+    {% set kind_options = [] %}
+    {% for kind, label in ((kinds[2], "all"), (kinds[0], "that don't name us"), (kinds[1], "that name us")) %}
+      {% set _ = kind_options.append(("" if kind == kinds[2] else kind, label, branded == kind)) %}
+    {% endfor %}
+    {{ choice("Prompts", "branded", kind_options) }}
+    {% set order_options = [] %}
+    {% for s in sorts %}{% set _ = order_options.append(("" if loop.first else s, s ~ " first", asked.sort == s)) %}{% endfor %}
+    {{ choice("Order", "sort", order_options) }}
+    {{ filters_of(asked, f, us, choices) }}
     {% set brands = [] %}{% for b in choices.brands %}{% set _ = brands.append((b, b)) %}{% endfor %}
-    {{ filters.several("Naming a brand", "brand", brands, asked.brand or []) }}
-    {{ filters.more("Citing a site", "site", asked.site or [], "guide.example") }}
-    {{ filters.more("Citing a page", "page", asked.page or [], "its number", "number") }}
+    {{ several("Naming a brand", "brand", brands, asked.brand or []) }}
+    {{ more("Citing a site", "site", asked.site or [], "guide.example") }}
+    {{ more("Citing a page", "page", asked.page or [], "its number", "number") }}
     {% if values %}
     <fieldset>
       <legend>Where an analysis found</legend>
       {% for value in asked.fields or [] %}
-      <label class="check"><input type="checkbox" name="fields" value="{{ value }}" checked> {{ value }}</label>
+      {{ check(value, "fields", value, True) }}
       {% endfor %}
       <select name="fields" aria-label="Where an analysis found">
         <option value="">anything</option>
@@ -49,30 +47,24 @@
     </fieldset>
     {% endif %}
     <button>Show</button> <a href="/answers">Clear</a>
-  </details>
+  {% endcall %}
 </form>
-{% for note in notes %}<p class="note">{{ note }}</p>{% endfor %}
+{% for said in notes %}{% call note() %}{{ said }}{% endcall %}{% endfor %}
 {% if not rows %}
-<p>No answers with these filters.</p>
+{{ empty("No answers with these filters.") }}
 {% else %}
-<p>{{ total }} answer{{ "" if total == 1 else "s" }}{% if total > rows | length %}, {{ start + 1 }} to {{ start + rows | length }} shown{% endif %}.</p>
-<table class="stack">
-  <thead><tr><th>Date</th><th>Engine</th><th>Prompt</th><th>Names us</th></tr></thead>
-  <tbody>
+<p class="count-line">{{ total }} answer{{ "" if total == 1 else "s" }}{% if total > rows | length %}, {{ start + 1 }} to {{ start + rows | length }} shown{% endif %}.</p>
+{% call table(["Date", "Engine", "Prompt", "Names us"]) %}
   {% for r in rows %}
   <tr>
-    <td data-label="Date"><a href="{{ asked.link('/answers/' ~ r.answer_id, ['perspective']) }}">{{ r.collected_on }}</a></td>
+    <td data-label="Date">{{ r.collected_on }}</td>
     <td data-label="Engine">{{ engine_names.get(r.engine, r.engine) }}</td>
-    <td class="text">{{ r.prompt }}{% if r.snippet is defined %}<br><small>{{ r.snippet | snippet }}</small>{% endif %}</td>
+    <td class="text"><a href="{{ asked.link('/answers/' ~ r.answer_id, ['perspective']) }}">{{ r.prompt }}</a>{% if r.snippet is defined %}<br><small>{{ r.snippet | snippet }}</small>{% endif %}</td>
     <td data-label="Names us">{{ "yes" if r.names_us else "no" }}</td>
   </tr>
   {% endfor %}
-  </tbody>
-</table>
-<p class="pager">
-  {% if start %}<a href="{{ asked.link(from_row=[start - size, 0] | max) }}">Previous</a>{% endif %}
-  {% if start + rows | length < total %}<a href="{{ asked.link(from_row=start + size) }}">Next</a>{% endif %}
-</p>
+  {% endcall %}
+{{ pager(asked, start, size, rows | length, total) }}
 {% endif %}
 {% endif %}
 {% endblock %}

@@ -1,0 +1,11 @@
+/* The design pages' own layout. The app never serves it. */
+.ds { max-width: 90rem; margin: 0 auto; padding: 1.25rem; }
+.ds-bar { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+.ds-bar button { margin: 0; }
+.ds-example { margin: .5rem 0 1.5rem; padding: 1rem; background: var(--bg); border: 1px dashed var(--line-strong); }
+.ds-frames { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-start; }
+.ds-frames figure { margin: 0; }
+.ds-desktop { width: 768px; height: 540px; overflow: hidden; }
+.ds-desktop iframe { width: 1280px; height: 900px; transform: scale(.6); transform-origin: 0 0; }
+.ds-phone iframe { width: 390px; height: 720px; }
+.ds-frames iframe { display: block; border: 1px solid var(--line-strong); background: var(--bg); }

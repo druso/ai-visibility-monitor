@@ -171,13 +171,9 @@ def _distribution(con, answer):
     return {"groups": {g: sorted(bars, key=lambda b: -b["length"]) for g, bars in groups.items()}, "share": True}
 
 
-OWNERS = {"ours": "ours", "competitor": "a competitor's", "our_other_brands": "another brand of ours",
-          "third_party": "others'"}
-
-
 def _sources(con, answer):
     """The rows in words; the mix with a column per engine."""
-    said = {"owner": lambda v: OWNERS.get(v, v), "engines": lambda v: ", ".join(_words("engine", e) for e in v.split(", ")),
+    said = {"owner": lambda v: definitions.OWNERS.get(v, v), "engines": lambda v: ", ".join(_words("engine", e) for e in v.split(", ")),
             "age_days": round}
     rows = [{k: said[k](v) if k in said and v is not None else _words(k, v) for k, v in r.items()} for r in _rows(answer)]
     if answer.module.get("view") != "mix":

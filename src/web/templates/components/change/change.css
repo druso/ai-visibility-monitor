@@ -1,0 +1,3 @@
+.up, .down { display: inline-block; padding: 0 .5rem; border-radius: 1rem; font-size: .8rem; font-weight: 600; }
+.up { color: var(--good); background: var(--good-soft); }
+.down { color: var(--danger); background: var(--danger-soft); }

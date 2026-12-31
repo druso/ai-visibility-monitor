@@ -1,10 +1,43 @@
-"""One cited page: what it says, whom it names, which answers cite it, what the analyses found on it (get_page)."""
-from figures import basis, inputs, sources
+"""The pages the answers cite: the list with its search and filters (find_pages), and one with what it says, whom it
+names, which answers cite it and what the analyses found on it (get_page)."""
+from figures import ask, basis, inputs, jsonify, sources
 from figures.fields import CannotAnswer
+from questions.content import pages_listed
+from questions.reply import Invalid
+from storage import health
 from web import address, reading
 from web.answers import explained
 
 PART = 5_000   # characters of the text shown at once
+ROWS = 50      # a page of the list
+STATUSES = {"read": "that we have the text of", "not_read": "that couldn't be read", "any": "all"}
+SORTS = {"answers": "most cited first", "name": "by address"}
+
+
+async def show(visit):
+    asked = address.read(visit.request, *address.VIEW, *address.SAID, "words", "from_row", "columns", branded=address.KINDS,
+                         status=tuple(STATUSES), sort=tuple(SORTS))
+    return await reading.show(visit, "pages.html", read, asked)
+
+
+def read(con, asked):
+    common = {"asked": asked, "kinds": address.KINDS, "statuses": STATUSES, "sorts": SORTS,
+              "branded": asked.get("branded", "both"), "which": asked.get("status", "read"),
+              "sort": asked.get("sort", "answers")}
+    if not health.any_ended(con):
+        return {**common, "f": None}
+    f, start = reading.filters(con, asked, "both"), asked.get("from_row", 0)
+    try:
+        df, total, notes = pages_listed(con, f, asked.get("words"), common["which"], common["sort"], asked.get("columns"),
+                                        asked.get("fields"), start, ROWS)
+    except Invalid as e:
+        raise CannotAnswer(str(e)) from None
+    model = ask.data_model(con)["analyses"]
+    items = {i for a in model for x in a["fields"] for i in x["items"]}
+    shown = [c for c in df.columns if "." in c]
+    return {**common, "f": f, "us": basis.us(f), "choices": reading.choices(con, f, asked),
+            "fields": [x["name"] for a in model for x in a["fields"] if x["name"] not in items],
+            "columns": shown, "rows": jsonify.records(df)[0], "total": total, "start": start, "size": ROWS, "notes": notes}
 
 
 async def show_one(visit):

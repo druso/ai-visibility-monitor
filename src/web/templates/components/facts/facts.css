@@ -1,0 +1,4 @@
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: .4rem 1.5rem; padding: .9rem 1.1rem; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+.facts dd { margin: 0; }
+.facts ul { margin: 0; padding-left: 1.1rem; }

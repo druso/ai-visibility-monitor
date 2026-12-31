@@ -1,0 +1,16 @@
+{# What the analyses found on an answer or a page, a fold each, the first open. #}
+{% from "components/value/value.html" import value %}
+{% from "components/notice/notice.html" import note %}
+
+{% macro analyses(results) %}
+{% if results %}
+<h2>What the analyses found</h2>
+{% for r in results %}
+<details{% if loop.first %} open{% endif %}>
+  <summary>{{ r.analysis }} <small>version {{ r.version }}, {{ r.model }}</small></summary>
+  {% if not r.needed %}{% call note() %}No longer needed: it is in no figure.{% endcall %}{% elif r.out_of_step %}{% call note() %}Made from what the record no longer says.{% endcall %}{% endif %}
+  {{ value(r.output, r.means) }}
+</details>
+{% endfor %}
+{% endif %}
+{% endmacro %}

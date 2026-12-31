@@ -95,6 +95,39 @@ tables: `tests/test_mcp_coverage.py` lists them with the reasons.
 collection, by default), `engines`, `groups`, `prompts` (by number), `brand` (answers naming it), `site`, `page`,
 `fields` (what an analysis found: `analysis.field=value`), `provider`, `perspective`, and `branded`.
 
+### Pages and tools
+
+The web app and the tools are two ways to the same facts: **every fact about the data or the set-up that a page shows, a
+tool can say, and the other way round.** The form is free; how a page looks is not a fact. What is worked out has one
+source, which both read, and states and filters go by the same words. A new page, a tool that reads, or a new fact comes
+with its counterpart in the same change.
+
+| Page | Tool |
+|---|---|
+| a dashboard | `get_dashboard`, its modules by `get_sources`, `get_actions`, `get_figures` |
+| All dashboards | `get_dashboard` |
+| About this project | `get_overview` |
+| Prompts | `get_figures`, visibility by prompt and engine; who is named first by the metric `first_mention` |
+| Answers, one answer | `find_answers`, `get_answer` |
+| Cited pages, one page | `find_pages`, `get_page` |
+| Configuration and its sections | `get_config` |
+| Health | `get_health` |
+| History, one change | `get_history` |
+| Run logs, People, Your account, signing in | none: they are about the service and who uses it, and no assistant reads them |
+
+| Tool that reads | Page |
+|---|---|
+| `get_overview`, `find_answers`, `get_answer`, `find_pages`, `get_page`, `get_config`, `get_health`, `get_history`, `get_dashboard` | as above |
+| `get_sources`, `get_actions` | the dashboard modules that ask them; their replies have no `link`, since a dashboard can be changed or removed |
+| `get_figures` | Prompts for the questions that match it; any other can be put on a dashboard |
+| `get_analysis_setup` | none yet: a gap, to close with editing analyses |
+| `compare_analyses` | none: it is for checking an analysis |
+| `get_raw` | none: the data as it was received |
+| `get_data_model` | none: it says how to ask |
+| `get_guide` | none: it tells an assistant how to work with the data |
+
+`tests/test_web_reading.py` holds both directions.
+
 ### Changing something
 
 Only dashboards so far ([dashboards.md](dashboards.md#changing-one)). It takes a person with the role editor or admin

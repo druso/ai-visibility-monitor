@@ -1,3 +1,4 @@
-{% import "_configuration.html" as tables with context %}
-{% if m.rows %}{{ tables.table(m.rows, {"page_id": "/pages/"}) }}{% else %}<p>{{ m.nothing or "No answers with these filters cite a source." }}</p>{% endif %}
+{% from "components/table/table.html" import any_rows %}
+{% from "components/empty/empty.html" import empty %}
+{% if m.rows %}{{ any_rows(m.rows, {"page_id": "/pages/"}) }}{% else %}{{ empty(m.nothing or "No answers with these filters cite a source.") }}{% endif %}
 {% if found.rows.total > found.rows.rows | length %}<p class="hint">{{ found.rows.rows | length }} of {{ found.rows.total }}.</p>{% endif %}

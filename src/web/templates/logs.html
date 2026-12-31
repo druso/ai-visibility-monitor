@@ -1,10 +1,29 @@
 {% extends "base.html" %}
-{% import "_configuration.html" as c with context %}
+{% from "components/page_top/page_top.html" import configuration %}
+{% from "components/table/table.html" import table %}
+{% from "components/pager/pager.html" import rows as pager %}
+{% from "components/empty/empty.html" import empty %}
 {% set here = "configuration" %}
 {% block title %}Run logs{% endblock %}
 {% block width %}broad{% endblock %}
 {% block main %}
-{{ c.heading("logs") }}
-<p>What each run of the pipeline printed, latest first. Times are UTC.</p>
-{{ c.listed(asked, list, {"id": "/configuration/logs/"}) }}
+{{ configuration("logs", may(permissions.CONFIGURE)) }}
+<p class="hint intro">What each run of the pipeline printed, latest first. Times are UTC.</p>
+{% if not list.total %}
+{{ empty("None.") }}
+{% else %}
+{% if list.total > list.rows | length %}<p class="count-line">{{ list.start + 1 }} to {{ list.start + list.rows | length }} of {{ list.total }}</p>{% endif %}
+{% call table(["Run", "Started", "Finished", "Status", "Summary"]) %}
+  {% for r in list.rows %}
+  <tr>
+    <td class="text"><a href="/configuration/logs/{{ r.id }}">Run {{ r.id }}: {{ r.source }}</a></td>
+    <td data-label="Started">{{ r.started_at | when }}</td>
+    <td data-label="Finished">{{ r.finished_at | when if r.finished_at else "not yet" }}</td>
+    <td data-label="Status">{{ r.status }}</td>
+    <td data-label="Summary">{{ r.summary or "" }}</td>
+  </tr>
+  {% endfor %}
+{% endcall %}
+{{ pager(asked, list.start, list.size, list.rows | length, list.total) }}
+{% endif %}
 {% endblock %}

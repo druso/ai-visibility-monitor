@@ -1,0 +1,17 @@
+{# What a record is, a line per fact: a dict. #}
+{% from "components/value/value.html" import cell, words %}
+
+{# The list itself, of lines written by hand: dt and dd. #}
+{% macro lines() %}
+<dl class="facts">
+  {{ caller() }}
+</dl>
+{% endmacro %}
+
+{% macro facts(found) %}
+{% call lines() %}
+{% for k, v in found.items() if v is not none and v != [] and v != {} %}
+  <dt>{{ words(k) }}</dt><dd>{{ cell(k, v) }}</dd>
+{% endfor %}
+{% endcall %}
+{% endmacro %}

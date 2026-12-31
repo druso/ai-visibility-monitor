@@ -1,0 +1,2 @@
+.check { display: flex; gap: .5rem; align-items: baseline; }
+.check input { flex: none; margin: 0; }

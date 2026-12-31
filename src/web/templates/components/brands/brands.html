@@ -1,0 +1,6 @@
+{# The brands an answer or a page names, in order. marked: each says whether it is us, or maybe something else. #}
+{% macro brands(found, marked=False) %}
+{% if found %}
+<ol class="inline">{% for b in found %}<li>{% if marked and b.false_match %}<s>{{ b.name }}</s> (maybe something else){% elif marked and b.us %}<strong>{{ b.name }}</strong> (us){% else %}{{ b.name }}{% endif %}</li>{% endfor %}</ol>
+{% else %}<p class="empty">None that is tracked.</p>{% endif %}
+{% endmacro %}

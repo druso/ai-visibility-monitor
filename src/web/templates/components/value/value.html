@@ -1,0 +1,23 @@
+{# Any stored shape in words: what an analysis returned, a card, a row of the set-up. #}
+{% macro web(address, text=None) %}<a href="{{ address }}" rel="noreferrer noopener nofollow">{{ text or address }}</a>{% endmacro %}
+
+{% macro value(v, means={}) %}
+{%- if v is mapping %}
+<dl>{% for k, x in v.items() if x is not none and x != [] %}<dt>{{ k | replace("_", " ") }}</dt><dd>{% if means.get(k) %}<small>{{ means[k] }}</small><br>{% endif %}{{ value(x) }}</dd>{% endfor %}</dl>
+{%- elif v is iterable and v is not string %}
+{% if v %}<ul>{% for x in v %}<li>{{ value(x) }}</li>{% endfor %}</ul>{% else %}none{% endif %}
+{%- elif v is boolean %}{{ "yes" if v else "no" }}
+{%- elif v is none %}not given
+{%- elif is_web(v) %}{{ web(v) }}
+{%- else %}{{ v | when }}
+{%- endif %}
+{% endmacro %}
+
+{# The name of a stored column or setting, as people read it. #}
+{% macro words(key) %}{% set said = (key[2:] if key.startswith("n_") else key) | replace("_", " ") %}{{ (said[:1] | upper ~ said[1:]) | replace("Llm", "LLM") | replace("Url", "Address") }}{% endmacro %}
+
+{# The value of the column `key`: a share as %. #}
+{% macro cell(key, v) %}{% if v is float and (key.startswith("share") or key in ("rate", "citing_a_source")) %}{{ "%.0f%%" | format(v * 100) }}{% else %}{{ value(v) }}{% endif %}{% endmacro %}
+
+{# Whose a site is. #}
+{% macro owner(name) %}{{ owner_words.get(name, name) }}{% endmacro %}

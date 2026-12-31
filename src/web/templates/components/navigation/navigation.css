@@ -1,0 +1,19 @@
+header { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; align-items: center; min-height: 3.5rem; padding: .5rem 1.25rem;
+  background: var(--surface); border-bottom: 1px solid var(--line); }
+header strong { font-weight: 650; }
+header form { margin: 0; }
+header button { margin: 0; padding: .2rem .6rem; color: var(--muted); background: none; border: 1px solid var(--line-strong);
+  font-size: .85rem; }
+.who { margin-left: auto; }
+.side { padding: .5rem .75rem; background: var(--surface-2); border-bottom: 1px solid var(--line); }
+.side a { padding: .45rem .65rem; color: var(--ink-2); border-radius: 7px; }
+.side a:hover { background: var(--sunken); text-decoration: none; }
+.side a[aria-current] { color: var(--ink); background: var(--chosen); box-shadow: var(--shadow); font-weight: 600; }
+.menu { margin: 0; padding: .65rem 1.25rem; background: var(--surface-2); border-width: 0 0 1px; border-radius: 0; }
+.menu .side { flex-direction: column; padding: .5rem 0 0; border: 0; }
+.side.open { display: none; }
+@media (min-width: 60rem) {
+  .menu { display: none; }
+  .side.open { display: flex; flex-flow: column nowrap; gap: 2px; padding: 1.1rem .85rem; border-bottom: 0;
+    border-right: 1px solid var(--line); }
+}

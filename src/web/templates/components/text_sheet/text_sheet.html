@@ -1,0 +1,5 @@
+{# A long text from outside: an answer as formatted (html that web/text.py made), or text as it is. #}
+{% macro sheet(html) %}<article>{{ html }}</article>{% endmacro %}
+
+{# read: a page's text, as we read it. #}
+{% macro as_it_is(text, read=False) %}<pre{% if read %} class="read"{% endif %}>{{ text }}</pre>{% endmacro %}

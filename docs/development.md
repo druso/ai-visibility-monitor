@@ -14,7 +14,8 @@ past](llm_analysis.md#asking-for-the-past-again)), `instance.py` (a configuratio
 [what an instance's own tests may use](testing.md#an-instances-own-tests)) and one package per layer. `scripts/` holds
 the maintainer's tools, which are not in the image: `release_check.py`
 ([testing.md](testing.md#before-and-after-a-release)) and `check_neutral.py`
-([testing.md](testing.md#brand-neutrality)).
+([testing.md](testing.md#brand-neutrality)). `tools/` writes the design pages ([design.md](design.md#seeing-it)); not in
+the image either.
 
 | Package | What it holds |
 |---|---|
@@ -715,11 +716,11 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
   from the question's own signature: a new filter or metric is there for the modules too, with nothing to add.
 - **Adding a kind of module:** a `Kind` in `KINDS` (`dashboards/modules.py`: its question, the inputs it settles or narrows,
   what to do before and after asking), its drawing in `DRAWN` (`web/draw.py`, only when the template needs more than the
-  reply), its template `web/templates/modules/<name>.html`, a line in [dashboards.md](dashboards.md#modules). A test fails
+  reply), its template `web/templates/modules/<name>.html`, built from [components](design.md#components), a line in [dashboards.md](dashboards.md#modules). A test fails
   while one has no template.
 - **Charts are SVG made on the server** (`web/charts.py`: positions only, in % across and pixels down, so a chart fills its
-  place without growing its text; the template writes the SVG), as pages take no script; colours are classes of
-  `style.css`, `s1` to `s6`, in a fixed order.
+  place without growing its text; the template writes the SVG), as pages take no script; colours are classes of the
+  line chart and bars, `s1` to `s6`, in a fixed order.
 - **What a change of the configuration breaks** is found by one function, `figures.saved.affected()`, for Configuration, `get_config`
   and `configuration.py`. It takes the change as rows of a comparison (`config_exchange.Row`), so a preview of any other edit can
   ask it too. It reads modules by the names of the inputs: a new input that names something of the configuration is added there.
@@ -730,27 +731,29 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 
 ## Web pages
 
-The pages of the web app that show the data: `web/dashboards.py`, `about.py`, `prompts.py`, `answers.py`, `pages.py`, `configuration.py`,
-their templates and `static/style.css`.
+The pages of the web app that show the data: `web/dashboards.py`, `about.py`, `prompts.py`, `answers.py`, `pages.py`,
+`configuration.py` and their templates. How they are built, component by component and kind by kind:
+[design.md](design.md).
 
-- **They read what the tools read,** through the same functions of `figures/` and `operations/`, on the same kind of
-  connection and out of the same few places (`web/reading.py`, `storage/readers.py`). A page's function gives its template
-  a dict; `reading.show()` adds the line above every page: the latest collection, one under way, the engines that lost
-  their sources, work that failed for good.
+- **They read what the tools read,** through the same functions of `figures/`, `operations/` and `questions/`, on the same
+  kind of connection and out of the same few places (`web/reading.py`, `storage/readers.py`). A page's function gives its
+  template a dict; `reading.show()` adds the line above every page: the latest collection, one under way, the engines
+  that lost their sources, work that failed for good.
 - **What is asked is in the address,** under the names of the tools' inputs: `/answers?brand=…&engines=…&weeks=8`, a list
   as its name repeated. `web/address.py` reads it, `figures/inputs.py` turns it into `Filters` or says what is wrong with
   it, and `asked.link()` makes the next address. So a filter form is a plain form sent with GET.
-- **Adding a page:** its line in `web.app.ROUTES`, and its line in `SAME` (`tests/test_web_reading.py`), which holds it to
-  the tool that says the same. Without the second a test fails.
+- **Adding a page:** its line in `web.app.ROUTES`, its kind (`tools/page_kinds.py`), its address among the samples
+  (`tools/design_samples.py`), and its line in `SAME` (`tests/test_web_reading.py`), which holds it to the tool that says
+  the same ([mcp.md](mcp.md#pages-and-tools)). Without them tests fail.
 - **Configuration** shows what `operations/sections.py` (a section's values, and what needs attention) and
   `operations/health.py` (the views of Health) return, as `get_config` and `get_health` do: a new value or table there
-  appears in both, in the generic tables of `_configuration.html`. Only the run logs have no tool, on purpose.
+  appears in both, in the generic facts and tables of the components. Only the run logs have no tool, on purpose.
 - **No script.** The content policy forbids scripts, inline style and anything from another site: folding is `<details>`,
   sorting a link.
 - **Words from outside** (answers, pages, titles, what an analysis quotes) are escaped by the templates. Only an answer's
   text is formatted, by `web/text.py`: HTML in it is shown as text, images aren't loaded, only `http` and `https` addresses
   become links.
-- **"Won" and "lost"** on Prompts are `stats.change()`'s verdict and nothing looser: a prompt with fewer than 30 answers in
+- **"Up" and "down"** on Prompts are `stats.change()`'s verdict and nothing looser: a prompt with fewer than 30 answers in
   either window only shows both counts.
 
 ## Documentation

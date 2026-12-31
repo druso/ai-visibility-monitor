@@ -1,0 +1,11 @@
+{% from "components/pager/pager.html" import links %}
+{% set title = "Pager" %}
+{% set group = "Lists" %}
+{% set purpose = "Onward and back in a list or a long text." %}
+{% set example1 %}
+{{ links("#", "#") }}
+{% endset %}
+{% set example2 %}
+{{ links("", "#", ("Previous part", "Next part")) }}
+{% endset %}
+{% set examples = [("Both ways", example1), ("A text in parts", example2)] %}

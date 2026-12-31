@@ -22,3 +22,6 @@ __pycache__/
 CLAUDE.md
 .claude/
 temp/
+
+# The design pages, written by tools/design_system.py
+design/

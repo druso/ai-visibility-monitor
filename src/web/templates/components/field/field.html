@@ -1,0 +1,21 @@
+{# The fields of a form. more: any other attribute of the control (required, maxlength, autocomplete…). #}
+{% macro hidden(name, value) %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endmacro %}
+
+{% macro input(label, name, type="text", value=None) %}
+<label>{{ label }}
+  <input{{ {"type": None if type == "text" else type, "name": name, "value": value} | xmlattr }}{{ kwargs | xmlattr }}>
+</label>
+{% endmacro %}
+
+{# options: [(value, what it says, chosen)]; value none: what it says is the value. #}
+{% macro choice(label, name, options) %}
+<label>{{ label }}
+  <select name="{{ name }}"{{ kwargs | xmlattr }}>
+    {% for value, text, chosen in options %}<option{% if value is not none %} value="{{ value }}"{% endif %}{% if chosen %} selected{% endif %}>{{ text }}</option>{% endfor %}
+  </select>
+</label>
+{% endmacro %}
+
+{% macro check(label, name, value, checked=False) %}
+<label class="check"><input type="checkbox" name="{{ name }}" value="{{ value }}"{% if checked %} checked{% endif %}> {{ label }}</label>
+{% endmacro %}

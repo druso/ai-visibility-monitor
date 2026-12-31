@@ -1,17 +1,20 @@
 {% extends "base.html" %}
+{% from "components/page_top/page_top.html" import top %}
+{% from "components/field/field.html" import hidden %}
+{% from "components/text_sheet/text_sheet.html" import as_it_is %}
 {% block title %}Connect an assistant{% endblock %}
 {% block main %}
-<h1>Connect an assistant?</h1>
+{{ top("Connect an assistant?") }}
 <p>Allow <strong>{{ assistant }}</strong> to use <strong>{{ site.host }}</strong> as
   <strong>{{ session.username }}</strong>?</p>
 <p>It can do what your role allows, now and if your role changes.</p>
 <p>The answer goes to {% if local %}a program on your own computer{% else %}<strong>{{ host }}</strong>{% endif %}:</p>
-<pre>{{ address }}</pre>
+{{ as_it_is(address) }}
 <p class="hint">The name is what the assistant calls itself. Allow it only if you started this yourself, just now{% if local %},
   in a program on this computer that you trust: any of them could use this name{% endif %}.</p>
 <form method="post" action="/connect" class="choice">
-  <input type="hidden" name="csrf" value="{{ session.csrf }}">
-  <input type="hidden" name="request" value="{{ request }}">
+  {{ hidden("csrf", session.csrf) }}
+  {{ hidden("request", request) }}
   <button name="answer" value="allow">Allow</button>
   <button name="answer" value="refuse" class="plain">Refuse</button>
 </form>

@@ -1,0 +1,8 @@
+{% from "components/bars/bars.html" import bars %}
+{% set title = "Bars" %}
+{% set group = "Figures" %}
+{% set purpose = "A bar per row." %}
+{% set example1 %}
+{{ bars([{"label": "Orchard Hall", "us": true, "length": 58, "row": {"rate": 0.58, "k": 186, "n": 320, "change": "up"}, "link": "#"}, {"label": "Rosewood Gardens", "us": false, "length": 41, "row": {"rate": 0.41, "k": 131, "n": 320}, "link": none}], True) }}
+{% endset %}
+{% set examples = [("By brand", example1)] %}

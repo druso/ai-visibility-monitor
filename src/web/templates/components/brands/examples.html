@@ -1,0 +1,11 @@
+{% from "components/brands/brands.html" import brands %}
+{% set title = "Brand list" %}
+{% set group = "Facts and words" %}
+{% set purpose = "The brands an answer or a page names." %}
+{% set example1 %}
+{{ brands([{"name": "Orchard Hall", "us": true, "false_match": false}, {"name": "Rosewood Gardens", "us": false, "false_match": false}, {"name": "Cliffside", "us": false, "false_match": true}], marked=True) }}
+{% endset %}
+{% set example2 %}
+{{ brands([]) }}
+{% endset %}
+{% set examples = [("Marked", example1), ("None", example2)] %}

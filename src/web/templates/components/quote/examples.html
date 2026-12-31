@@ -1,0 +1,11 @@
+{% from "components/quote/quote.html" import quote %}
+{% set title = "Quote" %}
+{% set group = "Facts and words" %}
+{% set purpose = "Words taken from an answer or a page." %}
+{% set example1 %}
+{{ quote("busy from late morning", "Backs") }}
+{% endset %}
+{% set example2 %}
+{{ quote("book a timed ticket") }}
+{% endset %}
+{% set examples = [("A source's", example1), ("A page's", example2)] %}
