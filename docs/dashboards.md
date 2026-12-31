@@ -7,7 +7,8 @@ the Streamlit dashboard is another thing and doesn't show them.
 ## On the web
 
 - **Overview, Sources and Actions** are there from the start. They come from `src/dashboards/starters/`, written once,
-  when the database gets its `dashboards` table: a later release never changes yours.
+  when the database gets its `dashboards` table: a later release never changes yours. A new instance whose configuration folder
+  has a [`dashboards/`](#as-files) starts from that instead.
 - **The menu** lists the pinned ones, in their order; "All dashboards" lists every one. The app opens on the first pinned.
 - **The filters** above a dashboard (window, engines, prompt groups, perspective) hold for the whole page and are in its
   address, so a link shows the same thing to whoever may read. A module with filters of its own keeps them: it shows what
@@ -30,10 +31,27 @@ to its history.
   or drawn, more than 12 modules, a note with HTML, an image or an outside link. Before the first collection has ended only the form
   is checked.
 - **Said, not refused:** a module that shows nothing today, figures on fewer than 30 answers, an analysis that can't be read from
-  another of your brands, another page the app would open on.
+  another of your brands, "our sites" for a brand of yours without one, something the configuration doesn't have any more,
+  another page the app would open on.
 - **A copy** (`copy_from`) takes the title, description, window and modules of another dashboard, or of a starter as this release
   ships it: `starter:overview`. That is how an instance gets a newer starter, or a deleted one back.
 - **Every earlier state can be restored,** a deleted dashboard too, from the change log.
+
+## When the configuration changes
+
+A module can name an analysis's field or value, a brand, a prompt or a prompt group. When one goes (a new version of the analysis
+drops the field, the brand is renamed, the prompt is switched off), nothing is repaired by itself:
+
+- **The module says what is gone,** in its place. It goes on counting the answers from before, where there are any; the other
+  modules aren't touched. It is right again when the thing is back, for example with the earlier version of the analysis.
+- **Configuration › Dashboards** lists every such module, as `get_config` does (section `dashboards`, `to_review`).
+- **Before an import,** `configuration.py compare` names those it would cause ([configuration.md](configuration.md#importing-and-exporting)).
+
+## As files
+
+`python src/configuration.py export dashboards --to <folder>` writes `dashboards/<key>.yaml` each, in the form of the
+[starters](../src/dashboards/starters/overview.yaml); `compare` and `import` take them back, as any other configuration. An import
+adds what is new, changes only with `--changed`, deletes nothing, and is in the change log, so it can be undone from an assistant.
 
 Assistants read them with `get_dashboard` ([mcp.md](mcp.md#the-tools)): the list and the kinds of module, one dashboard
 as it is stored, or what its modules show.

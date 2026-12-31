@@ -5,6 +5,7 @@ from typing import Annotated
 from pydantic import Field
 
 import changes
+import config
 from dashboards import boards, edits, modules as modules_
 from figures import inputs
 from questions import scope
@@ -17,7 +18,7 @@ def get_dashboard(con, dashboard: Annotated[str | None, Field(description="its k
                   module: Annotated[int | None, Field(ge=1, description=(
                       "one module's figures in full, by its place in the dashboard, from 1"))] = None,
                   engines: scope.Engines = None, groups: scope.Groups = None, prompts: scope.Prompts = None,
-                  weeks: Annotated[int | None, Field(ge=1, le=inputs.MAX_WEEKS, description=(
+                  weeks: Annotated[int | None, Field(ge=1, le=config.MAX_WEEKS, description=(
                       "window length in weeks. Default: the dashboard's"))] = None,
                   end: scope.End = None, provider: scope.Provider = None, perspective: scope.Perspective = None):
     if dashboard is None:
@@ -35,7 +36,10 @@ def get_dashboard(con, dashboard: Annotated[str | None, Field(description="its k
     out = {**{("dashboard" if k == "key" else k): v for k, v in board.items()}, "link": link}
     if not figures:
         return {**out, "next": "figures: what its modules show; module: one of them in full"}
-    out |= boards.short(dict(enumerate(boards.answers(con, board, view), 1)))
+    shown = dict(enumerate(boards.answers(con, board, view), 1))
+    if gone := {f"module_{i}": a.gone for i, a in shown.items() if a.gone}:
+        out[modules_.GONE] = gone
+    out |= boards.short(shown)
     out["next"] = "module: one of them in full, with its notes"
     return out
 
@@ -44,7 +48,7 @@ def edit_dashboard(con, who, dashboard: Annotated[str, Field(description=(
                        "its key: one that exists, or a new one in lowercase letters, digits and -"))],
                    title: str | None = None,
                    description: Annotated[str | None, Field(description="empty: none")] = None,
-                   weeks: Annotated[int | None, Field(ge=1, le=inputs.MAX_WEEKS, description="the window it opens on")] = None,
+                   weeks: Annotated[int | None, Field(ge=1, le=config.MAX_WEEKS, description="the window it opens on")] = None,
                    pinned: Annotated[bool | None, Field(description="in the menu; the app opens on the first pinned")] = None,
                    position: Annotated[int | None, Field(ge=0, description="its place in the menu. A new one goes last")] = None,
                    modules: Annotated[list[dict] | None, Field(description=edits.DESCRIBED)] = None,

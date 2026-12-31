@@ -74,7 +74,7 @@ token away.
 | `find_answers`, `get_answer` | answers by words, filters or analysis fields; one in full |
 | `find_pages`, `get_page` | the same for the pages answers cite, those that couldn't be read too |
 | `get_raw` | a provider's reply or a page's HTML, as received |
-| `get_config` | the set-up by section, and what needs attention (`show: "to_review"`) |
+| `get_config` | the set-up by section, and what needs attention (`show: "to_review"`), dashboards that name something gone among it |
 | `get_analysis_setup` | one LLM analysis: prompt, schema, trigger, versions and what changed between two, test cases and scores |
 | `compare_analyses` | two analyses, or two versions of one (`name@version`), on the same items: agreement, differences, cost |
 | `get_health` | whether it runs, how a collection went, failures, progress of the analyses, data quality, costs (`view`) |

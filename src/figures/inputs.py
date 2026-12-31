@@ -13,7 +13,6 @@ from figures.fields import CannotAnswer, conditions
 from storage import config_tables
 
 BRANDED = {"non-branded": 0, "branded": 1, "both": None}
-MAX_WEEKS = 12
 DEFAULTS = {"weeks": 4, "from_row": 0, "from_char": 0}
 
 

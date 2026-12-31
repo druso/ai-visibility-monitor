@@ -49,7 +49,7 @@ WORLDS = [pytest.param(HALL, id="hall"), pytest.param(BICYCLES, id="bicycles")]
 
 def configure(monkeypatch, folder):
     """The configuration folder every reader uses, for as long as the patch."""
-    for name in ("BRANDS_FILE", "PROMPTS_FILE", "DOMAIN_TYPES_FILE", "TRACKING_FILE", "ANALYSES_DIR"):
+    for name in ("BRANDS_FILE", "PROMPTS_FILE", "DOMAIN_TYPES_FILE", "TRACKING_FILE", "ANALYSES_DIR", "DASHBOARDS_DIR"):
         monkeypatch.setattr(config, name, folder / getattr(config, name).name)
 
 

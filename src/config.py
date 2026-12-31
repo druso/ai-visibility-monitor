@@ -48,6 +48,7 @@ DOMAIN_TYPES_FILE = CONFIG_DIR / "domain_types.csv"    # the domain labels: type
 BRANDS_FILE = CONFIG_DIR / "brands.json"
 TRACKING_FILE = CONFIG_DIR / "tracking.yaml"           # schedule, default perspective, site types, page words, …
 ANALYSES_DIR = CONFIG_DIR / "analyses"                 # the LLM analyses, one folder each (docs/llm_analysis.md)
+DASHBOARDS_DIR = CONFIG_DIR / "dashboards"             # the web app's dashboards, one file each (docs/dashboards.md)
 SETTINGS_FILE = CONFIG_DIR / "settings.yaml"           # overrides of the settings in this file
 
 
@@ -370,6 +371,7 @@ class SettingsError(ValueError):
     """settings.yaml names a setting that doesn't exist, or holds a value the setting can't take."""
 
 
+MAX_WEEKS = 12     # of the window of any figure
 NEVER = "never"   # scraper.refetch_days, scraper.refetch_domains: no fetching again
 PROXY = ("never", "fallback", "first")
 ROUTES = ("direct", "oxylabs", "oxylabs_js")   # how a page is fetched (scraping/fetch.py)

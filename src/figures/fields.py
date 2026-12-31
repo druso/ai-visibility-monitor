@@ -143,6 +143,12 @@ class Asked:
         return f"{self.field.full}{self.op or ''}{self.value or ''}"
 
 
+def named(fields, name):
+    """The field of one version that goes by this name, short or in full, or None."""
+    return fields.get(name) or next((x for x in fields.values() if x.kind != "stances"
+                                     and name == ".".join(p for p in (x.record, x.path) if p)), None)
+
+
 def find(con, name):
     """The Field of a name `<analysis>.<field>`, in the current version or, when it has gone since, the latest that has
     it; its values are those of every version. Raises CannotAnswer."""
@@ -153,9 +159,7 @@ def find(con, name):
                            f"are {names}")
     found = None
     for fields in every.values():
-        f = fields.get(rest) or next((x for x in fields.values() if x.kind != "stances"
-                                      and rest == ".".join(p for p in (x.record, x.path) if p)), None)
-        if f is None:
+        if (f := named(fields, rest)) is None:
             continue
         if found is None:
             found = f

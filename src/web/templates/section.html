@@ -18,7 +18,8 @@
 {{ c.listed(asked, found) }}
 {% endfor %}
 {% else %}
-{% if section != "deployment" %}{{ c.change_it() }}{% endif %}
+{% if section == "dashboards" %}{% if may(permissions.CONFIGURE) %}<p class="hint">To change one, ask your assistant. <a href="/dashboards">See them</a></p>{% endif %}
+{% elif section != "deployment" %}{{ c.change_it() }}{% endif %}
 {% if values %}{{ c.facts(values) }}{% endif %}
 {% if list %}
 {% if asked.item %}{% for row in list.rows %}{{ c.facts(row) }}{% endfor %}
