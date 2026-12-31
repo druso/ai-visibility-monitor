@@ -68,7 +68,7 @@ def test_scores_and_details(con, world):
     own = by["own_the_source"]
     assert own["type"] == "refresh" and own["answers"] == 2 and "gemini" in own["detail"]
     strong = by["strengthen_page"]
-    assert strong["gap"] == 0.6 and "question headings" in strong["detail"]
+    assert strong["gap"] == 0.6 and "question headings" not in strong["detail"]
     assert f"values not conveyed: {world.missing};" in strong["detail"]
     assert list(df["score"]) == sorted(df["score"], reverse=True)
 
@@ -199,14 +199,26 @@ def test_lift_us_on_a_page_needs_a_weak_value(con, world, settings, section, key
 
 
 @pytest.mark.parametrize("section, key", [("stances", "weak"), ("stances", None)])
-def test_without_weak_stances_a_page_of_ours_is_still_old_or_without_questions(con, world, settings, section, key):
+def test_without_weak_stances_a_page_of_ours_is_still_old(con, world, settings, section, key):
     settings(f"report.{world.analysis}", report_without(con, world, section, key))
     df, got = fired(con)
     assert {r for r, _ in got} == set(qa.RULES)
     strong = df[df["rule"] == "strengthen_page"].iloc[0]
-    assert strong["gap"] == 0.5 and strong["detail"].endswith("; no question headings.")
+    assert strong["gap"] == 0.5 and strong["detail"].endswith(
+        f"; dated {worlds.ABOUT_DATED}, over {config_tables.actions_settings(con)['stale_months']} months old.")
     assert off(df) == {"strengthen_page": f"off for brand values: the report of `{world.analysis}` names no weak "
                                           "value (`stances.weak`)"}
+
+
+def test_a_page_without_question_headings_is_not_weak_for_that(con, world, settings):
+    settings(f"report.{world.analysis}", report_without(con, world, "stances"))
+    con.commit()
+    con.execute("UPDATE page_texts SET modified = NULL WHERE modified = ?", (worlds.ABOUT_DATED,))
+    try:
+        _, got = fired(con)
+        assert {r for r, _ in got} == set(qa.RULES) - {"strengthen_page"}
+    finally:
+        con.rollback()
 
 
 def test_an_empty_list_is_off_on_purpose(con, world, settings):

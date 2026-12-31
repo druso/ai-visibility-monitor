@@ -47,10 +47,11 @@ STEPS = {
                      "answer it on our own pages too.", "Share of answers that raise the risk"),
     "displace_competitor": ("Publish or improve our page answering the same question as the competitor's page, with "
                             "the facts it gives.", "Visibility on the target prompts"),
-    "own_the_source": ("Make our page the best source for this question: a page answering it directly, in plain "
-                       "facts and question headings, linked from our site.", "Domain citation rate on the prompt"),
-    "strengthen_page": ("Refresh the page: convey the missing brand values, update the date and facts, add question "
-                        "headings with direct answers.", "Share of answers with the analysis's headline value, and its brand values' stances"),
+    "own_the_source": ("Make our page the best source for this question: a page whose title and first paragraphs "
+                       "answer it in plain facts, linked from our site.", "Domain citation rate on the prompt"),
+    "strengthen_page": ("Refresh the page: convey the missing brand values, answer the question plainly near a heading "
+                        "that names it, correct the facts (and the date only when something changed).",
+                        "Share of answers with the analysis's headline value, and its brand values' stances"),
     "fix_broken_page": ("Fix the page or redirect it; check it opens for bots (robots.txt, blocking).",
                         "The page fetched `ok` and still cited"),
     "seo_gap": ("Compare the AI Overview's cited pages with ours for this search: match their structure and facts "
@@ -163,8 +164,8 @@ class Context:
         vids = sorted({int(v) for v in self.pages["text_id"].dropna()})
         self.named = basis.page_mentions(con, vids).sort_values("first_pos", kind="stable")
         types = self.pages[self.pages["text_id"].notna()].drop_duplicates("text_id").set_index("text_id")["page_type"]
-        self.versions = frame(con, "SELECT v.id AS text_id, v.title, v.published, v.modified, l.words, "
-                                   "l.question_headings FROM page_texts v JOIN text_light l ON l.text_id = v.id "
+        self.versions = frame(con, "SELECT v.id AS text_id, v.title, v.published, v.modified, l.words "
+                                   "FROM page_texts v JOIN text_light l ON l.text_id = v.id "
                                    f"WHERE v.id IN ({_in(vids)})", vids).set_index("text_id").join(types)
         self.analysis, self.report, _ = page_analysis(con, f)
         self.declared = _declared(con, self.analysis, self.report)
@@ -411,8 +412,6 @@ def strengthen_page(ctx):
         dated = _dated(v)
         if dated and dated < cutoff:
             reasons.append(f"dated {dated}, over {ctx.s['stale_months']} months old")
-        if v["question_headings"] == 0:
-            reasons.append("no question headings")
         if reasons:
             out.append(ctx.page_action("strengthen_page", p, f"Strengthen {p['url']}", min(1.0, 0.5 + 0.1 * len(missing)),
                                        f"Used by {_answers(p['answers'])}; " + "; ".join(reasons) + ".", "refresh"))
