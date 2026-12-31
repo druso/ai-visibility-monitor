@@ -36,15 +36,16 @@ def add_run(con, date, engines, provider="oxylabs", **more):
     questions after them ("no_answer", or a reply's state), e.g. {"chatgpt": (20, 18, 3, "failed")}. Returns its id."""
     run = builders.collection(con, date, provider=provider, **more)
     numbers = [r[0] for r in con.execute("SELECT number FROM prompts ORDER BY id")]
-    for engine, (answers, cited, each, *others) in engines.items():
-        for i, came in enumerate(["answer"] * answers + list(others)):
-            prompt = numbers[i % len(numbers)]
-            if came not in ("answer", "no_answer"):
-                builders.reply(con, run, prompt, engine, came)
-                continue
-            r = builders.answer(con, run, prompt, engine, has_answer=int(came == "answer"))
-            if i < cited:
-                cite(con, r, each)
+    with builders.light_together(con):
+        for engine, (answers, cited, each, *others) in engines.items():
+            for i, came in enumerate(["answer"] * answers + list(others)):
+                prompt = numbers[i % len(numbers)]
+                if came not in ("answer", "no_answer"):
+                    builders.reply(con, run, prompt, engine, came)
+                    continue
+                r = builders.answer(con, run, prompt, engine, has_answer=int(came == "answer"))
+                if i < cited:
+                    cite(con, r, each)
     con.commit()
     return run
 

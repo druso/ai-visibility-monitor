@@ -65,6 +65,29 @@ def test_an_answers_counts_with_a_text_or_without(con, data):
                                                           "n_cited": 0}   # no AI Overview
 
 
+def test_answers_made_together_get_the_same_analysis(con):
+    def made(date):
+        run = builders.collection(con, date)
+        first, second = (builders.answer(con, run, prompt, text=ANSWER) for prompt in (1, 2))
+        for address in ("orchardhall.com/a", "guide.example/a"):
+            builders.source(con, first, page_for(con, f"https://{address}")["id"])
+        builders.organic(con, second, 1, "guide.example/a")
+        return first, second
+
+    def analysed(ids):
+        columns = {"answer_light": "words, n_cited", "answer_sites": "domain, site_type, site_role, brand_id",
+                   "mentions": "brand_id", "marks": "analysis, needed, wanted_version, waits"}
+        return [[tuple(r) for r in con.execute(f"SELECT {c} FROM {t} WHERE answer_id = ? ORDER BY {c}", (i,))]
+                for i in ids for t, c in columns.items()]
+
+    apart = made("2026-11-11")
+    with builders.light_together(con):
+        together = made("2026-11-12")
+        assert not any(analysed(together))
+    assert analysed(together) == analysed(apart)
+    assert analysed(apart)[0] == [(23, 2)]
+
+
 def test_an_answer_without_sources_cites_none(con):
     add(con, 1)
     assert facts(con, "answer_light", "answer_id", 1)["n_cited"] == 0

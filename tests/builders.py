@@ -9,6 +9,7 @@ collection/reading.py, tasks/fetch_page.py). `FakeAzure` stands for the OpenAI c
 import gzip
 import hashlib
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 from conftest import external
@@ -26,6 +27,31 @@ FETCHED = "2026-11-03"
 def _insert(con, table, row):
     return con.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))}) RETURNING id",
                        list(row.values())).fetchone()[0]
+
+
+_waiting = None   # inside light_together(): {answer id: whether it is its reply's first}
+
+
+def _light(con, answer_id, new=False):
+    """The light analysis of an answer, at once or at the end of light_together()."""
+    if _waiting is None:
+        light.answers(con, [answer_id], light.load(con), new=new)
+    else:
+        _waiting[answer_id] = new or _waiting.get(answer_id, False)
+
+
+@contextmanager
+def light_together(con):
+    """The answers made or added to inside get their light analysis once, together, at the end, instead of again after
+    each source: for a test that makes many. Nothing inside may read it."""
+    global _waiting
+    _waiting = waiting = {}
+    try:
+        yield
+    finally:
+        _waiting = None
+    for new in (True, False):
+        light.answers(con, [i for i, first in waiting.items() if first == new], light.load(con), new=new)
 
 
 def setting(con, key, value):
@@ -81,7 +107,7 @@ def read(con, reply_id, text=None, **more):
                                          "extracted_at": f"{DATE}T00:30:00+00:00", "answer_md": text, **more})
     con.execute("UPDATE replies SET status = 'read', answer_id = ? WHERE id = ?", (answer_id, reply_id))
     first = not con.execute("SELECT 1 FROM answers WHERE reply_id = ? AND id <> ?", (reply_id, answer_id)).fetchone()
-    light.answers(con, [answer_id], light.load(con), new=first)
+    _light(con, answer_id, new=first)
     return answer_id
 
 
@@ -146,7 +172,7 @@ def source(con, answer_id, page_id, role="cited", url=None, **more):
     url = url or con.execute("SELECT url FROM pages WHERE id = ?", (page_id,)).fetchone()[0]
     source_id = _insert(con, "sources", {"answer_id": answer_id, "page_id": page_id, "url": url, "role": role,
                                          "rank": rank, **more})
-    light.answers(con, [answer_id], light.load(con), new=True)
+    _light(con, answer_id, new=True)
     return source_id
 
 
@@ -155,7 +181,7 @@ def organic(con, answer_id, rank, url, **more):
     url = url if "://" in url else f"https://{url}"
     result_id = _insert(con, "organic_results", {"answer_id": answer_id, "rank": rank, "url": url,
                                                  "url_key": urls.url_key(url), "domain": urls.domain(url), **more})
-    light.answers(con, [answer_id], light.load(con))
+    _light(con, answer_id)
     return result_id
 
 
