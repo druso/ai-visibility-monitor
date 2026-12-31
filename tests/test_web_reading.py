@@ -180,6 +180,12 @@ def test_a_cited_pages_uses_are_grouped_by_prompt_none_left_out(get, con, ids):
     assert all(len(re.findall(r'href="/answers/\d+', body)) == int(n) for n, body in folds)
 
 
+def test_health_tables_name_engines_and_whose_a_site_is_in_words(get):
+    for view in configuration.VIEWS:
+        cells = re.findall(r"<td[^>]*>([^<]*)</td>", get(f"/configuration/health?view={view}").text)
+        assert not {"chatgpt", "gemini", "google_ai_mode", "google_ai_overview", "third_party"} & set(cells), view
+
+
 def _same_rows(page, rows):
     """Every value of the tool's rows is in the page, written as text."""
     said = words(page)
@@ -203,6 +209,11 @@ def _section(con, ids, page):
 def _health(con, ids, page):
     out = tool(con, "get_health")
     _same_rows(page, out["rows"])
+    said = words(page)
+    latest = out["latest_collection"]["rows"]
+    assert latest and said.index("Latest collection, of") < said.index("The service")
+    assert all(f"{r['answers']} of {r['asked']} answers received" in said and f"sources {r['sources']}" in said
+               for r in latest)
     assert out["rows"] and all(line in words(page) for line in out["not_ok"]) and db.location() not in page
 
 

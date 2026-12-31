@@ -3,7 +3,7 @@
 {% from "components/tabs/tabs.html" import tabs %}
 {% from "components/scope/scope.html" import scope, line %}
 {% from "components/field/field.html" import input, hidden %}
-{% from "components/facts/facts.html" import facts %}
+{% from "components/facts/facts.html" import facts, lines %}
 {% from "components/table/table.html" import listed %}
 {% from "components/value/value.html" import words %}
 {% from "components/notice/notice.html" import note %}
@@ -31,6 +31,19 @@
 {% if f and not dated %}{{ line(f) }}{% endif %}
 <p class="hint intro">Times are UTC.</p>
 {% for line in notes %}{% call note() %}{{ line }}{% endcall %}{% endfor %}
+{% if latest %}
+{% set one = latest | map(attribute="of") | unique | list | length == 1 %}
+<h2>Latest collection{% if one %}, of {{ latest[0].of }}{% endif %}</h2>
+{% call lines() %}
+  {% for e in latest %}
+  <dt>{{ engine_names.get(e.engine, e.engine) }}{% if latest | map(attribute="provider") | unique | list | length > 1 %} <small>{{ e.provider }}</small>{% endif %}</dt>
+  <dd>{% if not one %}of {{ e.of }}: {% endif %}{{ e.answers }} of {{ e.asked }} answers received
+    {%- if e.no_ai_overview %} · no AI Overview for {{ e.no_ai_overview }}{% endif %} · sources {{ e.sources }}
+    {%- if e.failed %} · {{ e.failed }} failed{% endif %}{% if e.unreadable %} · {{ e.unreadable }} can't be read{% endif %}</dd>
+  {% endfor %}
+{% endcall %}
+{% endif %}
+{% if view == "status" %}<h2>The service</h2>{% endif %}
 {% if found %}{{ facts(found) }}{% endif %}
 {% set links = {"collection": "/configuration/health?view=collection&collection="} if view == "status" else {} %}
 {% if list %}

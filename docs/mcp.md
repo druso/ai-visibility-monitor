@@ -80,7 +80,7 @@ token away.
 | `get_config` | the set-up by section, and what needs attention (`show: "to_review"`), dashboards that name something gone among it |
 | `get_analysis_setup` | one LLM analysis: prompt, schema, trigger, versions and what changed between two, test cases and scores |
 | `compare_analyses` | two analyses, or two versions of one (`name@version`), on the same items: agreement, differences, cost |
-| `get_health` | whether it runs, how a collection went, failures, progress of the analyses, data quality, costs (`view`) |
+| `get_health` | whether it runs and how the latest collection went per engine, how any collection went, failures, progress of the analyses, data quality, costs (`view`) |
 | `get_history` | who changed what in the set-up and the dashboards, and when |
 | `get_dashboard` | the [dashboards](dashboards.md) people see on the web: the list, or one with its modules and what they show |
 | `edit_dashboard` | *editors:* prepares a new dashboard, a change, a copy or a deletion |

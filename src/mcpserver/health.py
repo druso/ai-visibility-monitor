@@ -10,7 +10,7 @@ from questions.reply import Link, carries_web_text, head, rows
 from operations import health
 
 View = Literal["status", "collection", "failures", "analyses", "quality", "costs"]
-WHOLE = ("progress", "engines", "per_month", "quotes_found_on_the_page")   # tables that `limit` doesn't cut
+WHOLE = ("latest_collection", "progress", "engines", "per_month", "quotes_found_on_the_page")   # tables that `limit` doesn't cut
 QUOTING = ("failures", "analyses")   # why a reply of the model was rejected quotes it
 NEXT = {"failures": "An editor has them tried again on the Pipeline page. What still retries by itself is only in "
                     "latest_errors, which also has errors of work done since.",
