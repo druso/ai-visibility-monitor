@@ -3,7 +3,7 @@
 import anyio.to_thread
 
 import config
-from figures import basis, definitions, inputs, jsonify
+from figures import basis, inputs, jsonify
 from figures.fields import CannotAnswer
 from storage import config_tables, dashboards, health, readers, retries, schedule
 from web import address
@@ -34,7 +34,7 @@ def state(con):
     in their latest one, and how much work failed for good."""
     last = con.execute("SELECT MAX(due_at) FROM collections WHERE ended_at IS NOT NULL").fetchone()[0]
     return {"latest": last and schedule.shown(con)(last), "under_way": health.under_way_line(con),
-            "lost": [f"{definitions.ENGINE_NAMES.get(r['engine'], r['engine'])}: {r['state']}" for r in health.alerts(con)],
+            "lost": [f"{basis.ENGINE_NAMES.get(r['engine'], r['engine'])}: {r['state']}" for r in health.alerts(con)],
             "failed": len(retries.failed(con))}
 
 

@@ -67,7 +67,7 @@ def _value(r):
 def _words(column, v):
     """A value of a row as people read it: an engine by its name, what an analysis found without underscores."""
     if column == "engine":
-        return definitions.ENGINE_NAMES.get(v, v)
+        return basis.ENGINE_NAMES.get(v, v)
     return in_words(v) if column in ("value", "item") or "." in column else v
 
 

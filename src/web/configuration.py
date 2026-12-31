@@ -3,7 +3,7 @@ who changed what (get_history), and for those who may configure, the output of t
 changed here: that is done in the settings app."""
 import pandas as pd
 
-from figures import definitions, inputs, jsonify
+from figures import basis, definitions, inputs, jsonify
 from figures.fields import CannotAnswer
 from operations import health, sections, setup, status
 from storage import schedule
@@ -89,7 +89,7 @@ def _readable(key, v):
     if isinstance(v, list):
         return [_readable(key, x) for x in v]
     if key == "engine":
-        return definitions.ENGINE_NAMES.get(v, v)
+        return basis.ENGINE_NAMES.get(v, v)
     if key == "owner":
         return definitions.OWNERS.get(v, v)
     if not isinstance(v, float) or str(key).startswith("share") or key in ("rate", "citing_a_source"):

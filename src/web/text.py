@@ -6,7 +6,7 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from markupsafe import Markup, escape
 
-from figures import answers, basis, definitions
+from figures import answers, basis
 
 TOP = 3   # an answer's first heading level: the page's own come before
 
@@ -76,7 +76,7 @@ def in_words(value):
     if not isinstance(value, str):
         return value
     said, dash, quote = value.partition(' — "')
-    return CODE.sub(lambda m: definitions.ENGINE_NAMES.get(m[0], m[0].replace("_", " ")), said) + dash + quote
+    return CODE.sub(lambda m: basis.ENGINE_NAMES.get(m[0], m[0].replace("_", " ")), said) + dash + quote
 
 
 def in_sentence(us):

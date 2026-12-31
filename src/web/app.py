@@ -20,7 +20,7 @@ from starlette.responses import HTMLResponse, Response
 
 from accounts import database, roles, sessions
 from accounts.google import Client
-from figures import definitions
+from figures import basis, definitions
 from figures.fields import CannotAnswer
 from storage import db
 from web import (about, account, address, answers, browser, configuration, connect, dashboards, pages, people, prompts, reading,
@@ -47,7 +47,7 @@ HTTPS_ONLY = {"strict-transport-security": "max-age=31536000"}
 
 _templates = jinja2.Environment(loader=jinja2.FileSystemLoader(HERE / "templates"), autoescape=True,
                                 undefined=jinja2.StrictUndefined, trim_blocks=True, lstrip_blocks=True)
-_templates.globals |= {"engine_names": definitions.ENGINE_NAMES, "owner_words": definitions.OWNERS, "is_web": text.is_web,
+_templates.globals |= {"engine_names": basis.ENGINE_NAMES, "owner_words": definitions.OWNERS, "is_web": text.is_web,
                        "view": address.VIEW,
                        "in_sentence": text.in_sentence, "field_labels": text.field_labels}
 _templates.filters |= {"snippet": text.snippet, "when": text.when, "timed": text.timed, "in_words": text.in_words}
