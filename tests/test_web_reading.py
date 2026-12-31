@@ -522,6 +522,13 @@ def test_an_ended_collection_without_answers_opens(tmp_path, monkeypatch):
             assert get(path).status_code == 200, path
 
 
+def test_the_way_to_the_content_comes_first_in_the_tab_order(get):
+    for path in ("/", "/answers", f"/dashboards/overview?end={END}"):
+        page = get(path).text
+        first = re.search(r"<(a|button|input|select|textarea|summary)\b[^>]*>", page.split("<body", 1)[1])
+        assert first[0] == '<a class="skip" href="#main">' and '<main id="main"' in page, path
+
+
 def test_ask_your_assistant_leads_to_how_to_connect_one(con, monkeypatch):
     get = pages(con, monkeypatch, roles.EDITOR, "linnet")
     for path in (f"/dashboards/overview?end={END}", "/about", "/configuration/dashboards"):

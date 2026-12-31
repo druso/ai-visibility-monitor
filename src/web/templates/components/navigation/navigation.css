@@ -2,7 +2,7 @@ header { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; align-items: cente
   background: var(--surface); border-bottom: 1px solid var(--line); }
 header strong { font-weight: 650; }
 header form { margin: 0; }
-header button { margin: 0; padding: .2rem .6rem; color: var(--muted); background: none; border: 1px solid var(--line-strong);
+header button { margin: 0; padding: .2rem .6rem; color: var(--muted); background: none; border: 1px solid var(--line-control);
   font-size: .85rem; }
 .who { margin-left: auto; }
 .side { padding: .5rem .75rem; background: var(--surface-2); border-bottom: 1px solid var(--line); }
@@ -12,6 +12,9 @@ header button { margin: 0; padding: .2rem .6rem; color: var(--muted); background
 .menu { margin: 0; padding: .65rem 1.25rem; background: var(--surface-2); border-width: 0 0 1px; border-radius: 0; }
 .menu .side { flex-direction: column; padding: .5rem 0 0; border: 0; }
 .side.open { display: none; }
+@media (max-width: 40rem) {
+  .menu { padding-block: 0; }
+}
 @media (min-width: 60rem) {
   .menu { display: none; }
   .side.open { display: flex; flex-flow: column nowrap; gap: 2px; padding: 1.1rem .85rem; border-bottom: 0;

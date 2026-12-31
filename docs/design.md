@@ -9,6 +9,9 @@ kind of page. The settings app (Streamlit) is not part of this.
 - **A page follows the rules of its kind,** so that whoever knows one page knows the next.
 - **A page says what a tool says.** The rule and its tables: [mcp.md](mcp.md#pages-and-tools).
 - **Phone as much as desktop,** light and dark, after the device.
+- **Within reach:** on a phone what is touched (a fold, a sort link, a tab, the pager) is at least 44px high; the edge of
+  a field or a button reaches 3:1 against what it lies on (`--line-control`); "Skip to content" comes first in the tab
+  order and shows when it has the focus.
 - **No script, no inline style, nothing from another site,** and words from outside are escaped
   ([development.md](development.md#web-pages)).
 

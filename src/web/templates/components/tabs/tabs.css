@@ -6,3 +6,6 @@
   border-radius: 9px; font-size: .9rem; }
 .tabs.small a { margin: 0; padding: .3rem .7rem; border: 0; border-radius: 7px; }
 .tabs.small a[aria-current] { background: var(--chosen); box-shadow: var(--shadow); }
+@media (max-width: 40rem) {
+  .tabs a, .tabs.small a { display: inline-flex; align-items: center; min-height: 44px; }
+}
