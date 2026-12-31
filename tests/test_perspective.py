@@ -57,6 +57,7 @@ def build(path):
     for name, (url, text, status) in PAGES.items():
         links = ("https://www.orchardhall.com/", "https://shop.rivercabins.example/b", "https://rosewoodgardens.com/")
         page[name] = builders.page(c, url, text, links if name == "guide" else (), status=status)
+    c.execute("UPDATE page_texts SET modified = '2020-01-01' WHERE page_id IN (?, ?)", (page["hall"], page["stay"]))   # old
     for name, (url, main) in ALIASES.items():
         page[name] = builders.page(c, url, status="alias", alias_of=page[main])
 

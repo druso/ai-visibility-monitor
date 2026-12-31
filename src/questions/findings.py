@@ -9,7 +9,7 @@ from pydantic import Field
 import config
 from figures import actions as actions_, answers as answers_, ask, basis, columns as columns_, definitions, fields as fields_, metrics
 from figures import inputs, jsonify, sources as sources_, windows
-from questions import scope
+from questions import guide, scope
 from questions.reply import Invalid, Link, carries_web_text, head, rows
 from operations import status as ops
 from storage import config_tables, health
@@ -48,7 +48,8 @@ def get_overview(con):
         careful.append(f"No answer from {', '.join(missing)} yet.")
     careful += _notes(con, f, found, list(MAIN))
     return {**head(f, compared=True), **out, "figures": rows(_shown(con, found["rows"])), "be_careful": careful,
-            "next": "get_data_model lists what can be asked"}
+            "next": "get_data_model lists what can be asked",
+            **guide.point("For a review of this project: get_guide monthly_review.")}
 
 
 # ---- get_data_model --------------------------------------------------------------------------------------------------
@@ -142,6 +143,8 @@ def get_figures(con, measures: Annotated[list[str], Field(min_length=1, descript
         out["significant_changes"] = _changes_in_words(con, found["significant"], len(measures) > 1)
         out["changes_tested"] = found["tests"]
     df = _sorted(_shown(con, found["rows"], len(measures) > 1), sort)
+    out |= guide.point(out.get("significant_changes") and "Before saying why a figure moved: get_guide why_it_moved.",
+                       ("brand" in by or brand) and "For us against competitors: get_guide competitors.")
     out |= {"notes": _notes(con, f, found, measures, by), "rows": rows(df, limit, from_row)}
     return carries_web_text(out) if _reads_text(con, measures) else out
 
@@ -276,6 +279,7 @@ def get_sources(con, view: Annotated[Literal["sites", "pages", "mix", "gaps"], F
         df = with_columns(con, df, columns, "text_id", "page").drop(columns="text_id", errors="ignore")
     out = {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),
            "view": view, "answers_citing_a_source": len(basis.answers_citing(con, f)),
+           **guide.point(view == "gaps" and f"Before advising on these: get_guide {guide.RULE_TOPICS['get_onto_page']}."),
            **notes_of(columns_.unread_notes(con, inputs.field_names(fields), basis.answers(con, replace(f, fields=None))["answer_id"],
                                    "answer")),
            "rows": rows(df, start=from_row, total=total)}
@@ -319,9 +323,11 @@ def get_actions(con, type: Annotated[str | None, Field(description=f"one of {', 
                "step": actions_.STEPS[a["rule"]][0], "check": actions_.STEPS[a["rule"]][1], "score": a["score"], "prompts": a["prompts"], "engines": a["engines"],
                "answers": a["answers"], "answer_ids": list(a["answer_ids"])[:SHOWN_ANSWERS], "page_id": a["page_id"],
                "url": a["url"]} for a in jsonify.records(df)[0]]
+    shown = rows(listed, limit, from_row)
     out = {**head(f, engines=engines, groups=groups, prompts=prompts, brand=brand, site=site, page=page, fields=fields),
+           **guide.before_advice([a["rule"] for a in shown.rows]),
            "not_in_this_list": [f"{x['rule']} ({definitions.RULES[x['rule']].short}): {x['plain']}" for x in off],
-           "actions_per_rule": by_rule, "rows": rows(listed, limit, from_row)}
+           "actions_per_rule": by_rule, "rows": shown}
     return carries_web_text(out) if any(a["rule"] == "counter_risk" for a in out["rows"].rows) else out   # quotes the risk
 
 

@@ -203,6 +203,7 @@ def answer(con, module, view):
         f = inputs.filters(con, **{k: v for k, v in asked.items() if k in (*PAGE, *NARROWED)})
         asked = {**(kind.prepare(con, f, asked) if kind.prepare else asked), **kind.settled}
         found = kind.asks(con, **asked)
+        found.pop("guide", None)   # the line to an assistant about advice: no part of what a module shows
         return Answer(given, kind.after(con, f, asked, found) if kind.after else found,
                       asked=asked, explained=_explained(con, asked.get("measures") or []))
     except (CannotAnswer, Invalid) as e:

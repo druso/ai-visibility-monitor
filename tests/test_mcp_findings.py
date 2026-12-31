@@ -57,6 +57,7 @@ def test_a_significant_change_is_named_whatever_the_rows_asked_for(con, monkeypa
     out = figures(con, "visibility", by=["brand"], limit=1)
     assert out["given"] == 1 < out["total"] == out["changes_tested"] == len(out["significant_changes"])
     assert "Rosewood Gardens: down, 80.0% to 50.0%" in out["significant_changes"]
+    assert "get_guide why_it_moved" in out["guide"] and "get_guide competitors" in out["guide"]
 
 
 def test_a_prompt_and_a_page_are_named(con):

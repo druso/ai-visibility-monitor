@@ -75,10 +75,13 @@ def living_in(world):
 #   blog.example/key        names us, analysis: the headline value, no risk           -> neither
 #   <rival site>/visit      cited by 2 answers naming the rival first, not us         -> displace_competitor
 #   <our site>/gone         fetch status gone                                         -> fix_broken_page
-#   <our site>/about        fetched, no question headings, one weak stance            -> strengthen_page
+#   <our site>/about        fetched, dated long ago, one weak stance                  -> strengthen_page
 #   <reseller>/x            resells us                                                -> reseller_cited
 # Prompt 2 on chatgpt: 2 answers naming us, citing none of our sites -> own_the_source; on gemini: 1 -> near miss.
 # Prompt 3 on AI Overview: 2 searches with our site ranked 3rd, not cited -> seo_gap.
+
+ABOUT_DATED = "2020-01-01"
+
 
 def build(c, w):
     """The database above in the empty, connected `c`, of a world living_in() is on."""
@@ -96,6 +99,7 @@ def build(c, w):
         (gone, None, "gone"),
         (about, f"# About\n\nAbout {w.us}.", "ok"),
         (f"{w.reseller}/x", f"# Sale\n\n{w.us} for less.", "ok"))}
+    c.execute("UPDATE page_texts SET modified = ? WHERE id = ?", (ABOUT_DATED, builders.current(c, pages[about])))
     a = {
         "1c": builders.answer(c, run, 1, "chatgpt", f"{w.rival} first, then {w.us}."),
         "1g": builders.answer(c, run, 1, "gemini", f"{w.rival} is calm."),

@@ -30,7 +30,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
 | `figures/` | Every figure, for the web app and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), what a saved question names that is gone (`saved.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `compare`. |
 | `operations/` | How the instance runs and is set up, no Streamlit: readiness, collections, costs and queue (`status.py`), what the Configuration page shows (`setup.py`), the sections of the configuration and the views of the pipeline's health as the web app and the MCP tools show them (`sections.py`, `health.py`), what may skew the figures (`quality.py`). |
 | `dashboard/` | The pages of the settings app, in Streamlit (`views/`). |
-| `questions/` | What can be asked of the data, for the tools and the dashboards alike: figures, sources and actions (`findings.py`), answers and pages (`content.py`), the inputs they share (`scope.py`), the form of a reply (`reply.py`). |
+| `questions/` | What can be asked of the data, for the tools and the dashboards alike: figures, sources and actions (`findings.py`), answers and pages (`content.py`), the guide (`guide.py`), the inputs they share (`scope.py`), the form of a reply (`reply.py`). |
 | `dashboards/` | The web app's dashboards ([dashboards.md](dashboards.md)), nothing of how they are drawn: the kinds of module (`modules.py`), a whole one (`boards.py`), changing one (`edits.py`), the notes' text (`text.py`), `starters/`. |
 | `changes.py` | The one way to change something from an assistant: prepare, apply, undo ([below](#changes-from-an-assistant)). |
 | `mcpserver/` | The MCP server ([mcp.md](mcp.md)): the tools by group (those of `questions/`, `setup.py`, `health.py`, `boards.py`, `changing.py`; listed in `tools.py`), their descriptions and permissions (`descriptions.py`), the roles' tables (`editor.py`: of those that change something), who calls and how an assistant signs a person in (`oauth.py`). |
@@ -702,6 +702,9 @@ How analyses are defined and behave is in [llm_analysis.md](llm_analysis.md). Th
 - `mcp_server.py` never runs in `logs.capture()`: its tools' connection can't write.
 - Hosted, it also serves the web app ([Access](#access)): `mcp_server.http_app()` puts the two together, with the
   signing in of assistants. Without accounts, `server.http_app()` serves `/mcp` alone, for the named tokens.
+- **The guide** (`get_guide`) is the files of `src/guide/`, read by `questions/guide.py`, which also has the lines that
+  replies carry to point to a topic. How a topic is written, its evidence and the quarterly review:
+  [guide_sources.md](guide_sources.md).
 - `mcp` is pinned exactly (v2 API, `MCPServer`, not FastMCP).
 
 ## Dashboards on the web
