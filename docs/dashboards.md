@@ -9,8 +9,8 @@ way to draw its answer. A dashboard is a row of the database, not code, so each 
   when the database gets its `dashboards` table: a later release never changes yours. A new instance whose configuration folder
   has a [`dashboards/`](#as-files) starts from that instead.
 - **The menu** lists the pinned ones, in their order; "All dashboards" lists every one. The app opens on the first pinned.
-- **The filters** above a dashboard (window, engines, prompt groups, perspective) hold for the whole page and are in its
-  address, so a link shows the same thing to whoever may read. A module with filters of its own keeps them: it shows what
+- **The filters** (window, engines, prompt groups, prompts, perspective) fold out of the line above a dashboard that says
+  what is shown. They hold for the whole page and are in its address, so a link shows the same thing to whoever may read. A module with filters of its own keeps them: it shows what
   both let through, and says so when that is nothing.
 - **A module that can't be answered** says why in its place; the others still show.
 - **Figures, bars, lists of answers and actions link** to the answers and pages behind them: the count beside a bar about what
