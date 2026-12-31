@@ -151,6 +151,7 @@ EVERY_CALL = [
     ("get_figures", {"measures": ["visits.flaws.quote"], **END}),
     *[("get_sources", {"view": v, **END}) for v in ("sites", "pages", "mix", "gaps")],
     ("get_sources", {"view": "pages", "columns": ["visits.flaws"], **END}), ("get_actions", END),
+    ("get_guide", {}), ("get_guide", {"topic": "own_pages"}),
     ("find_answers", {"words": "Rosewood Gardens", "columns": ["visits.verdict"], **END}),
     ("find_answers", {"fields": ["visits.verdict=good"], "brand": ["Orchard Hall"], "site": ["guide.example"], **END}),
     ("get_answer", {"answer": 1, **ALL_OF}), ("find_pages", {"words": "gardens", "columns": ["visits.flaws"], **END}),
@@ -343,7 +344,7 @@ def test_the_texts_name_only_tools_that_exist():
     """In the instructions, the descriptions, the inputs' descriptions and the refusals."""
     source = "".join(p.read_text() for p in (ROOT / "src").rglob("*.py") if p.parent.name in ("mcpserver", "figures", "operations"))
     named = set(re.findall(r"\b(?:get|find|list|search|compare)_(?:overview|data_model|figures|sources|actions|answers?|pages?|raw|config|"
-                           r"analysis\w*|analyses|health|history|metric|examples|definitions|brands|prompts)\b", source))
+                           r"analysis\w*|analyses|health|history|guide|metric|examples|definitions|brands|prompts)\b", source))
     assert named - set(descriptions.TOOLS) <= {"find_answers", "list_values"}, named - set(descriptions.TOOLS)
 
 
