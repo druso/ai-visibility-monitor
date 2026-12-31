@@ -264,8 +264,10 @@ RULES = {
         "Counter a risk",
         "A third-party page the answers use that raises a soft risk about us (price, quality, delays…): answer it.",
         "As *Get onto a page*, but the page's LLM analysis lists at least one risk, in the list its report settings "
-        "name (`risks`; none: the rule is off). One action per page, with every risk and, where the analysis has one, "
-        "its quote. Brand gap 1. Type: earned. Verify with the risk's occurrence in answers."),
+        "name (`risks`; none: the rule is off). Values listed in `risks.ignore` make no action: they are left out, and "
+        "a page with no other risk gives none; figures still count them. One action per page, with every other risk "
+        "and, where the analysis has one, its quote. Brand gap 1. Type: earned. Verify with the risk's occurrence in "
+        "answers."),
     "displace_competitor": Definition(
         "Displace a competitor page",
         "A competitor's own page cited in answers that name that competitor first and don't name us.",

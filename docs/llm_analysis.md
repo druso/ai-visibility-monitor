@@ -301,6 +301,7 @@ the actions and the brand candidates say so:
 | `headline` (`field`, `value`) | the value that says what you want to be; `weak` is told apart from it | no `weak` either |
 | `headline.weak`, a list of values | Actions, *Lift us on a page*: a third-party page with one of these is worth lifting | the rule is off |
 | `risks` (`field`, `enum`, `quote`) | Actions, *Counter a risk* | the rule is off |
+| `risks.ignore`, a list of values | risks that are not worth an action: *Counter a risk* leaves them out, and a page with no other gives none. Figures, dashboards, filters and answers still count them | every risk makes an action |
 | `stances` (`field`, `weak`: a list of values) | Actions, *Strengthen our page*: a value of ours that a page of ours doesn't convey | the rule goes by the page's date only |
 | `missed_brands_field` | the Brand candidates | no candidates |
 

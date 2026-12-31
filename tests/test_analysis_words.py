@@ -167,6 +167,8 @@ SCHEMA = {"type": "object", "properties": {
     "scores": {"type": "array", "items": {"type": "integer"}},
     "gaps": {"type": "array", "items": {"type": ["string", "null"]}},
     "remark": {"type": "string"},
+    "faults": {"type": "array", "items": {"type": "object", "properties": {
+        "fault": {"type": "string", "enum": ["late", "far"]}}}},
     "sides": {"type": "object", "properties": {
         "left": {"type": "object", "properties": {"view": {"type": "string", "enum": ["good", "bad"]}}}}}}}
 
@@ -185,6 +187,10 @@ SCHEMA = {"type": "object", "properties": {
      "headline.weak: 'yes' is the headline value, not a weak one"),
     ({"stances": {"field": "sides", "weak": ["none"]}}, "stances.weak: 'none' is no value of sides (good, bad)"),
     ({"stances": {"field": "names", "weak": []}}, "stances.field: the schema has no object 'names' of objects"),
+    ({"risks": {"field": "faults", "enum": "fault", "ignore": ["late"]}}, None),
+    ({"risks": {"field": "faults", "enum": "fault", "ignore": []}}, None),
+    ({"risks": {"field": "faults", "enum": "fault", "ignore": ["late", "dear"]}},
+     "risks.ignore: 'dear' is no value of faults (late, far)"),
     ({"missed_brands_field": "nowhere"}, "missed_brands_field: the schema has no top-level list of texts 'nowhere'"),
     ({"missed_brands_field": "remark"}, "missed_brands_field: the schema has no top-level list of texts 'remark'"),
     ({"missed_brands_field": "scores"}, "missed_brands_field: the schema has no top-level list of texts 'scores'"),
@@ -201,6 +207,8 @@ def test_what_a_report_names_is_in_the_schema(report, problem):
     ({"headline": {"field": "a", "value": "b", "weak": None}}, "headline.weak must be a list of values"),
     ({"stances": {"field": "a", "weak": [["c"]]}}, "stances.weak must be a list of values"),
     ({"stances": {"field": "a", "weak": [None]}}, "stances.weak must be a list of values"),
+    ({"risks": {"field": "a", "enum": "b", "ignore": "c"}}, "risks.ignore must be a list of values"),
+    ({"risks": {"field": "a", "enum": "b", "ignore": None}}, "risks.ignore must be a list of values"),
     ({"missed_brands_field": None}, "missed_brands_field must be a text"),
     ({"missed_brands_field": ["names"]}, "missed_brands_field must be a text"),
     ({"missed_brands_field": 3}, "missed_brands_field must be a text")])
