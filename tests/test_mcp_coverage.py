@@ -36,6 +36,7 @@ PAGE_FUNCTIONS_LEFT_OUT = {
     "figures.analyses.page_coverage": "get_health: analyses", "figures.metrics.coverage": "get_health: analyses",
     "figures.answers.prompt_answers": "find_answers: prompts", "figures.answers.prompt_grid": FIGURES + ": by prompt and engine",
     "figures.answers.first_named": FIGURES + ": first_mention by prompt and brand",
+    "figures.basis.without_a_site": "said by the preview of edit_dashboard",
     "figures.answers.prompts": "get_config: prompts", "figures.evidence.brand_answers": "find_answers: brand",
     "figures.evidence.citations": "find_answers: site, page", "figures.evidence.field_items": "find_answers: fields",
     "figures.metrics.brand_rate": FIGURES, "figures.metrics.field_rate": FIGURES,

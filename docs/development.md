@@ -27,7 +27,7 @@ the maintainer's tools, which are not in the image: `release_check.py`
 | `llm/` | LLM analyses, pure: definitions and their validation, templates, reply checks, flattening, trigger conditions as SQL, test case scoring. |
 | `storage/` | Connection and schemas (`db.py`), configuration tables (`config_tables.py`), their files (`config_files.py`: reading them, and a start's; `config_exchange.py`: export, compare, import), when the next collection opens (`schedule.py`), what failed and trying it again (`retries.py`), requests about the past (`redo_requests.py`), recorded costs (`spend.py`), the tick lock, logs, rejected-key alerts, source health per engine (`health.py`), false matches confirmed by hand (`false_matches.py`), which record needs which LLM analysis (`marks.py`), export / restore. |
 | `common/` | URL normalisation (`url_key`), brand matching, the site types and their rules (`site_types.py`), the light analysis's version (`light_rules.py`), helpers several layers share. |
-| `figures/` | Every figure, for the dashboard and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `evidence`, `compare`. |
+| `figures/` | Every figure, for the dashboard and the MCP server alike, no Streamlit: what counts (`basis.py`), the metrics (`metrics.py`), a metric over time (`windows.py`), the statistics (`stats.py`), any figure by any field of an analysis (`ask.py`, with `fields.py` and `splits.py`), what each figure means (`definitions.py`), what a saved question names that is gone (`saved.py`), the action rules (`actions.py`), and the reads behind a page: `analyses`, `answers`, `sources`, `seo`, `evidence`, `compare`. |
 | `operations/` | How the instance runs and is set up, no Streamlit: readiness, collections, costs and queue (`status.py`), what the Configuration page shows (`setup.py`), the sections of the configuration and the views of the pipeline's health as the web app and the MCP tools show them (`sections.py`, `health.py`), what may skew the figures (`quality.py`). |
 | `dashboard/` | The Streamlit pages (`views/`). |
 | `questions/` | What can be asked of the data, for the tools and the dashboards alike: figures, sources and actions (`findings.py`), answers and pages (`content.py`), the inputs they share (`scope.py`), the form of a reply (`reply.py`). |
@@ -720,6 +720,11 @@ MCP server too.
 - **Charts are SVG made on the server** (`web/charts.py`: positions only, in % across and pixels down, so a chart fills its
   place without growing its text; the template writes the SVG), as pages take no script; colours are classes of
   `style.css`, `s1` to `s6`, in a fixed order.
+- **What a change of the configuration breaks** is found by one function, `figures.saved.affected()`, for Configuration, `get_config`
+  and `configuration.py`. It takes the change as rows of a comparison (`config_exchange.Row`), so a preview of any other edit can
+  ask it too. It reads modules by the names of the inputs: a new input that names something of the configuration is added there.
+- **A dashboard's form** is checked in `storage/dashboards.py`, which a start uses; its modules', one layer up, in `dashboards/boards.py`,
+  which `configuration.py` and `check_config.py` pass down.
 - **Starters** (`dashboards/starters/*.yaml`) are written by the start that creates the table, never again. A test answers
   each, on both databases.
 

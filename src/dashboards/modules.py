@@ -23,6 +23,7 @@ from storage import config_tables
 PAGE = ("weeks", "end", "provider", "perspective")
 NARROWED = ("engines", "groups", "prompts")   # a module's own and the page's hold together
 MAX_LINES = 6
+GONE = "no_longer_there"   # in a reply: what a module names that the configuration doesn't have any more
 EVERY_ROW = 500       # of a chart: it is drawn whole or refused
 
 COMMON = {
@@ -63,10 +64,12 @@ class Answer:
     problem: str | None = None
     asked: dict = field(default_factory=dict)       # the inputs its question was given, the page's among them
     explained: list = field(default_factory=list)   # [(name, text)]: what its measures mean
+    gone: list = field(default_factory=list)        # what it names that isn't in the configuration any more (figures/saved.py)
 
     def said(self):
         """As a reply gives it."""
-        return {"problem": self.problem} if self.problem else dict(self.found or {})
+        return {"problem": self.problem} if self.problem else {**({GONE: self.gone} if self.gone else {}),
+                                                                         **(self.found or {})}
 
 
 # ---- What the kinds add to their question ------------------------------------------------------------------------------

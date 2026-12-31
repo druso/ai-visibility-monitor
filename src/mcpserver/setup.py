@@ -13,10 +13,11 @@ from storage import config_tables
 
 QUOTING = ("jobs",)  # tables whose changes can quote an answer or a page: why a reply of the model was refused
 NOTHING = "Nothing needs attention here."
-NEXT = {"analyses": "get_analysis_setup: one in full; get_data_model: what its fields mean"}
+NEXT = {"analyses": "get_analysis_setup: one in full; get_data_model: what its fields mean",
+        "dashboards": "get_dashboard: one with its modules"}
 KINDS = {"enum": "one of a list", "occurrence": "several from a list", "stances": "a stance per item",
          "strings": "names"}   # of the fields that compare.py compares
-Section = Literal["brands", "prompts", "sites", "analyses", "actions", "schedule", "notes", "deployment"]
+Section = Literal["brands", "prompts", "sites", "analyses", "actions", "schedule", "notes", "dashboards", "deployment"]
 WebItem = Literal["answers", "pages"]
 
 
@@ -24,10 +25,10 @@ WebItem = Literal["answers", "pages"]
 
 def get_config(con, section: Annotated[Section | None, Field(
                    description="none: the sections, with what needs attention in each")] = None,
-               item: Annotated[str | None, Field(description="one brand, prompt (its number), site, analysis or setting")] = None,
+               item: Annotated[str | None, Field(description="one brand, prompt (its number), site, analysis or dashboard")] = None,
                show: Annotated[Literal["values", "to_review"], Field(description=(
                    "values in use, or what needs attention: sites without a label, brands we may be missing, false matches "
-                   "to confirm, test scores out of date"))] = "values",
+                   "to confirm, test scores out of date, dashboards that name something gone"))] = "values",
                limit: scope.Limit = 30, from_row: scope.FromRow = 0):
     link = {"link": Link(inputs.address("/configuration" + (f"/{section}" if section else ""), item=item,
                                         show=None if show == "values" else show, from_row=from_row))}

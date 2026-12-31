@@ -18,6 +18,7 @@ default = os.environ.get("GEO_CONFIG_DIR") or Path(__file__).resolve().parent.pa
 os.environ["GEO_CONFIG_DIR"] = os.devnull
 
 import instance  # noqa: E402
+from dashboards import boards  # noqa: E402
 
 
 def count(lines, word):
@@ -28,7 +29,7 @@ def main():
     folder = ap.parse_args().folder or Path(default)
     if not folder.is_dir():
         ap.error(f"no folder {folder}")
-    problems, warnings = instance.check(folder)
+    problems, warnings = instance.check(folder, boards.problems)
     for line in problems:
         print(line)
     for line in warnings:

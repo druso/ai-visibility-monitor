@@ -27,6 +27,7 @@
   <p class="note">{{ m.answer.problem }}</p>
   {% else %}
   {% if found and found.get("prompts") == "branded" %}<p class="hint">Prompts that name us.</p>{% elif found and found.get("prompts") == "both" %}<p class="hint">Prompts that name us and those that don't.</p>{% endif %}
+  {% if m.answer.gone %}<p class="note">Out of date: {{ m.answer.gone | join("; ") }}. What it shows is from before.</p>{% endif %}
   {% include "modules/" ~ m.is ~ ".html" %}
   {% if m.answer.explained or (found and found.get("notes")) %}
   <details class="about">

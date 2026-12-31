@@ -5,9 +5,8 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 import config
-from figures.inputs import MAX_WEEKS
 
-Weeks = Annotated[int, Field(ge=1, le=MAX_WEEKS, description="window length in weeks")]
+Weeks = Annotated[int, Field(ge=1, le=config.MAX_WEEKS, description="window length in weeks")]
 End = Annotated[str | None, Field(description="ISO date: the window ends with its week. Default: the latest collection")]
 Provider = Annotated[str | None, Field(description="data source; default: the main one")]
 Perspective = Annotated[str | None, Field(description="one of our brands, read as 'us'; or 'Our brands' for all as one. "

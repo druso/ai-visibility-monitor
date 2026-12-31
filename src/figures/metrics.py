@@ -32,6 +32,8 @@ def metric(key, unit=None, every_reply=False):
 # its cited sites): a binomial interval and the change test would treat them as independent, so these get neither
 # (lo, hi None; no change arrow). Methodology: definitions.TERMS["wilson"].
 NO_INTERVAL = {"share_of_voice", "citation_share"}
+# Those that count our own sites: 0% for a brand of ours without one (basis.without_a_site()).
+OF_OUR_SITES = {"domain_citation_rate", "citation_share", "organic_top_rate", "cited_when_ranking", "cited_when_not_ranking"}
 
 
 def no_interval(df):

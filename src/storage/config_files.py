@@ -21,7 +21,7 @@ import config
 from common import site_types
 from llm import definitions, evaluate, flatten
 from storage import config_tables as ct
-from storage import db, schedule
+from storage import dashboards, db, schedule
 from storage.config_tables import ConfigError
 
 
@@ -30,7 +30,8 @@ from storage.config_tables import ConfigError
 def paths(folder=None):
     """Where the files of a folder are; of the instance's own without one."""
     own = {"brands": config.BRANDS_FILE, "prompts": config.PROMPTS_FILE, "labels": config.DOMAIN_TYPES_FILE,
-           "tracking": config.TRACKING_FILE, "analyses": config.ANALYSES_DIR}
+           "tracking": config.TRACKING_FILE, "analyses": config.ANALYSES_DIR,
+           "dashboards": config.DASHBOARDS_DIR}
     return SimpleNamespace(**{k: p if folder is None else folder / p.name for k, p in own.items()})
 
 
@@ -366,6 +367,33 @@ def declared_in(values, found):
     return None if found.keys() & {"", "domain_types"} else site_types.Types(values.get("domain_types", {}))
 
 
+def read_dashboards(folder=None, problems=None, check=dashboards.problems):
+    """{key: dashboard} from the files of the folder: <key>.yaml each, the form of the core's starters. check: (key,
+    dashboard) -> what is wrong with one; dashboards.boards.problems() reads its modules too, a layer above."""
+    folder, out, found = folder or config.DASHBOARDS_DIR, {}, []
+    try:
+        files = sorted(folder.glob("*.yaml")) if folder.is_dir() else []
+    except OSError as e:
+        files, found = [], [f"{folder.name}: can't be read: {e}"]
+    for path in files:
+        name = f"{folder.name}/{path.name}"
+        try:
+            board = yaml.safe_load(_text(path))
+        except (ValueError, yaml.YAMLError) as e:   # ValueError: ConfigError, or an impossible date
+            found.append(f"{name}: can't be read: {' '.join(str(e).split())}")
+            continue
+        if not isinstance(board, dict):
+            found.append(f"{name}: expected a mapping of settings")
+            continue
+        board = dashboards.DEFAULTS | board
+        if wrong := check(path.stem, board):
+            found += [f"{name}: {p}" for p in wrong]
+        else:
+            out[path.stem] = board
+    _give(found, problems)
+    return out
+
+
 # ---- At the start -----------------------------------------------------------------------------------------------------
 
 def _empty(con, table):
@@ -425,6 +453,8 @@ def fill(con):
     labels = usable(read_label_rows, at.labels, brand_names=None if nameless else kinds, types=types) \
         if "domain_labels" in empty else {}
 
+    boards = usable(read_dashboards, at.dashboards) if fresh and _only_starters(con) else {}
+
     if bad and fresh:
         con.rollback()
         raise ConfigError("\n".join(p for found in bad for p in found))
@@ -432,6 +462,7 @@ def fill(con):
         print(f"Not loaded: {found[0]}" + (f" (and {len(found) - 1} more: src/check_config.py lists them)"
                                            if len(found) > 1 else ""))
     n_new = _store(con, brands or {}, prompts, labels, analyses)
+    _store_dashboards(con, boards)
     # The main analysis: the first folder with a report; not while one is left out, since it stays once stored.
     reports = [n for n in folders if f"report.{n}" in stored or "report" in analyses.get(n, {})]
     if "main_analysis" not in tracking and reports and not bad:
@@ -443,6 +474,23 @@ def fill(con):
     if note := ct.undeclared_note(con):
         print(note)
     return n_new
+
+
+def _only_starters(con):
+    """Whether the dashboards are those the core brought, which nobody has touched."""
+    return dashboards.every(con) == dashboards.starters() and not con.execute(
+        "SELECT 1 FROM config_changes WHERE table_name = 'dashboards' LIMIT 1").fetchone()
+
+
+def _store_dashboards(con, boards):
+    """A new instance's own in place of the core's starters (one in use imports them), unless another process did
+    it at the same moment."""
+    if not boards:
+        return
+    db.lock_table(con, "dashboards")
+    if _only_starters(con):
+        for key in {**dashboards.starters(), **boards}:
+            dashboards.put(con, key, boards.get(key))
 
 
 def _missing_analyses(con, at, folders, stored, known, brand_names, bad):

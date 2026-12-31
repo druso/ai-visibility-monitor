@@ -1,10 +1,10 @@
 """The sections of the configuration, as the web app's Configuration pages and the MCP tool get_config show them: what each
 holds (VALUES) and what needs attention in it (REVIEW). What only a deploy changes is shown, never a key. No Streamlit."""
 import config
-from figures import actions as actions_, basis, inputs, metrics
+from figures import actions as actions_, basis, inputs, metrics, saved
 from figures.fields import CannotAnswer
 from operations import quality, setup, status as ops
-from storage import config_tables, redo_requests
+from storage import config_tables, dashboards, redo_requests
 
 
 # ---- What a section holds: a dict, its items under "rows" ------------------------------------------------------------
@@ -63,6 +63,12 @@ def _notes(con):
     return {"rows": [{**r, "last_changed": changed.get(str(r["id"]))} for r in setup.annotations(con).to_dict("records")]}
 
 
+def _dashboards(con):
+    changed = setup.last_changes(con, "dashboards")
+    return {"rows": [{"dashboard": d["key"], **{k: v for k, v in d.items() if k != "key"}, "last_changed": changed.get(d["key"])}
+                     for d in dashboards.listed(con)]}
+
+
 def _deployment(con):
     return {"core_version": config.core_version(),
             "only_a_deploy_changes": "all of these; keys too, which are never shown",
@@ -71,7 +77,7 @@ def _deployment(con):
 
 
 VALUES = {"brands": _brands, "prompts": _prompts, "sites": _sites, "analyses": _analyses, "actions": _actions,
-          "schedule": _schedule, "notes": _notes, "deployment": _deployment}
+          "schedule": _schedule, "notes": _notes, "dashboards": _dashboards, "deployment": _deployment}
 
 
 def values(con, section, item=None):
@@ -150,6 +156,12 @@ def _review_schedule(con):
     return [] if config_tables.scheduler_enabled(con) else ["The pipeline is paused: nothing is collected."], {}
 
 
+def _review_dashboards(con):
+    found = saved.affected(con)
+    return ([f"{len(found)} {'module names' if len(found) == 1 else 'modules name'} what the configuration doesn't have any more."]
+            if found else []), {"rows": found} if found else {}
+
+
 def _review_deployment(con):
     said = []
     if unpriced := ops.unpriced_models(con):
@@ -162,4 +174,4 @@ def _review_deployment(con):
 
 REVIEW = {"brands": _review_brands, "prompts": lambda con: ([], {}), "sites": _review_sites, "analyses": _review_analyses,
           "actions": _review_actions, "schedule": _review_schedule, "notes": lambda con: ([], {}),
-          "deployment": _review_deployment}
+          "dashboards": _review_dashboards, "deployment": _review_deployment}

@@ -11,19 +11,20 @@ import config
 from analysis import domains, pages
 from common import site_types, urls
 from common.brands import brand_mentions
-from storage import config_files, config_tables
+from storage import config_files, config_tables, dashboards
 
 FILES = [f.name for f in (config.BRANDS_FILE, config.PROMPTS_FILE, config.DOMAIN_TYPES_FILE, config.SETTINGS_FILE,
                           config.TRACKING_FILE)]
+DASHBOARDS = config.DASHBOARDS_DIR.name
 ANALYSIS_FILES = ["analysis.yaml", "prompt.md", "schema.json", "eval",
                   *config_tables.FOLDER_SETTINGS.values()]
 
 
 # ---- Is this folder a valid instance? ------------------------------------------------------------------------------
 
-def check(folder):
+def check(folder, of_a_dashboard=dashboards.problems):
     """(problems, warnings) of a configuration folder, one line each. What depends on something that can't be read
-    isn't checked, so one fault doesn't show as others."""
+    isn't checked, so one fault doesn't show as others. of_a_dashboard: as config_files.read_dashboards() takes its check."""
     problems, warnings = [], _unread_files(folder)
     brands_file, prompts_file, labels_file, settings_file, tracking_file = (folder / f for f in FILES)
     settings = dict(config.CORE_SETTINGS)
@@ -43,6 +44,7 @@ def check(folder):
         problems += config_files.tracking_lines(found, tracking_file)
         config_files.read_prompts_file(prompts_file, None if unread else names, problems)
         config_files.read_labels_file(labels_file, brands, problems, config_files.declared_in(tracking, found))
+        config_files.read_dashboards(folder / DASHBOARDS, problems, of_a_dashboard)
         for name in names:
             _, found, unsure = config_files.read_analysis(folder / "analyses" / name, brands)
             problems += [p for wrong in found.values() for p in wrong]
@@ -52,12 +54,18 @@ def check(folder):
 
 def is_empty(folder):
     """Whether the folder holds nothing the core reads."""
-    return not any(config.present(folder / f) for f in FILES) and not _analyses(folder)
+    return not any(config.present(folder / f) for f in FILES) and not _analyses(folder) and not _dashboards(folder)
 
 
 def _analyses(folder):
     """The analysis folders' names; none when they can't be listed, which check() says."""
     return config_files.analysis_folders(folder / "analyses", [])
+
+
+def _dashboards(folder):
+    """The names of the dashboards' files."""
+    root = folder / DASHBOARDS
+    return [p.name for p in root.glob("*.yaml")] if root.is_dir() and os.access(root, os.R_OK) else []
 
 
 @contextmanager
@@ -74,7 +82,8 @@ def _applied(settings):
 def _unread_files(folder):
     """A warning per file with a name the core doesn't read: maybe a misspelt one."""
     root, names = folder / "analyses", _analyses(folder)
-    known = [(folder, [*FILES, "analyses"]), (root, names), *((root / name, ANALYSIS_FILES) for name in names)]
+    known = [(folder, [*FILES, "analyses", DASHBOARDS]), (root, names), (folder / DASHBOARDS, _dashboards(folder)),
+             *((root / name, ANALYSIS_FILES) for name in names)]
     return [f"{path.relative_to(folder)}: not a name the core reads, ignored"
             for where, names in known if os.access(where, os.R_OK) for path in sorted(where.iterdir())
             if path.name not in names and path.name != "README.md" and not path.name.startswith((".", "_"))]

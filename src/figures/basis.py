@@ -279,6 +279,15 @@ def our_sites(con, f, domains):
     return out
 
 
+def without_a_site(con):
+    """The perspectives from which no site is ours by today's labels: our brands without one, and US when none has."""
+    types = config_tables.site_types(con)
+    having = {brand for type_, brand in config_tables.labels(con).values() if types.role(type_) == "official"}
+    ours = [p for p in perspective_options(con)[0] if p]
+    none = [b for b in ours if b not in having]
+    return none if set(ours) & having else [US, *none]
+
+
 # What an answer says of a site (alias w, of answer_sites), in source_details' words but for the owner.
 SITE = "w.site_role AS domain_role, b.name AS domain_brand, w.brand_kind, COALESCE(g.type_group, 'other') AS type_group"
 SITE_NAMES = "LEFT JOIN brands b ON b.id = w.brand_id LEFT JOIN domain_types g ON g.type = w.site_type"
