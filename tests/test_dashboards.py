@@ -267,6 +267,12 @@ def listed(con, link):
     return call(con, "find_answers", **{"branded": "both", **one}, **many, **numbers)["total"]
 
 
+def test_a_measure_of_no_answer_says_so_where_there_are_answers(con):
+    [a] = boards.answers(con, {"weeks": 4, "modules": [module("figure", measures=["cited_when_ranking"])]}, END)
+    assert not any(r["n"] for r in a.found["rows"].rows)
+    assert draw.drawn(con, a)["nothing"] == "No answer with these filters meets this measure's condition."
+
+
 def source_rows(con, view, **given):
     [a] = boards.answers(con, {"weeks": 4, "modules": [module("sources", view=view, **given)]}, END)
     return draw.drawn(con, a)["rows"]

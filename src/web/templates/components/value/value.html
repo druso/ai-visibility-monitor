@@ -9,7 +9,7 @@
 {%- elif v is boolean %}{{ "yes" if v else "no" }}
 {%- elif v is none %}not given
 {%- elif is_web(v) %}{{ web(v) }}
-{%- else %}{{ v | when }}
+{%- else %}{{ v | timed }}
 {%- endif %}
 {% endmacro %}
 

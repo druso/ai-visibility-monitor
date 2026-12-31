@@ -4,7 +4,7 @@
 {% from "components/facts/facts.html" import facts %}
 {% from "components/table/table.html" import listed %}
 {% from "components/value/value.html" import words %}
-{% from "components/notice/notice.html" import note, change_it %}
+{% from "components/notice/notice.html" import note, listed_note, change_it %}
 {% from "components/empty/empty.html" import empty %}
 {% set here = "configuration" %}
 {% block title %}{{ section | capitalize }}{% endblock %}
@@ -14,7 +14,7 @@
 {{ back([("All sections", "/configuration")] + ([(section | capitalize, "/configuration/" ~ section)] if asked.item or asked.show == "to_review" else [])) }}
 <h2 class="section-title">{{ section | capitalize }}{% if asked.item %}: {{ asked.item }}{% endif %}</h2>
 {% if not asked.item %}
-{% for line in said %}{% call note() %}{{ line }}{% endcall %}{% endfor %}
+{% for line in said %}{% if line.names is defined and line.names %}{{ listed_note(line, line.names) }}{% else %}{% call note() %}{{ line }}{% endcall %}{% endif %}{% endfor %}
 {% if has_list and asked.show != "to_review" %}<p class="hint"><a href="{{ asked.link(show='to_review', from_row=None) }}">The list behind this</a></p>{% endif %}
 {% endif %}
 {% if asked.show == "to_review" %}

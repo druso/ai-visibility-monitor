@@ -58,7 +58,8 @@
 {% else %}
 <p class="count-line">{{ total }} page{{ "" if total == 1 else "s" }}, {{ sorts[sort] }}{% if total > rows | length %}, {{ start + 1 }} to {{ start + rows | length }} shown{% endif %}.</p>
 {% set heads = ["Page", "Whose", "Site type", "Cited by"] + (["State"] if which != "read" else []) %}
-{% for name in columns %}{% set _ = heads.append(name) %}{% endfor %}
+{% set labels = field_labels(columns) %}
+{% for name in columns %}{% set _ = heads.append(labels[name]) %}{% endfor %}
 {% call table(heads) %}
   {% for r in rows %}
   <tr>
@@ -67,7 +68,7 @@
     <td data-label="Site type">{{ r.site_type or "" }}</td>
     <td data-label="Cited by">{{ r.cited_by }}</td>
     {% if which != "read" %}<td data-label="State">{% if r.state %}{{ r.state }}{% if r.error %}, {{ r.error }}{% endif %}{% else %}read{% endif %}</td>{% endif %}
-    {% for name in columns %}<td data-label="{{ name }}">{% if r.get(name) is not none %}{{ value(r[name]) }}{% else %}nothing{% endif %}</td>{% endfor %}
+    {% for name in columns %}<td data-label="{{ labels[name] }}">{% if r.get(name) is not none %}{{ value(r[name]) }}{% else %}nothing{% endif %}</td>{% endfor %}
   </tr>
   {% endfor %}
 {% endcall %}

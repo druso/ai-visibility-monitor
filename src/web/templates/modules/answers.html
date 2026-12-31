@@ -1,10 +1,10 @@
 {% from "components/value/value.html" import value %}
-{% from "components/quote/quote.html" import quote %}
 {% from "components/empty/empty.html" import empty %}
 {% for r in found.rows.rows %}
 <div class="item">
   <p><a href="/answers/{{ r.answer }}">{{ r.prompt }}</a> <small>{{ engine_names.get(r.engine, r.engine) }}, {{ r.date }}</small></p>
-  {% for name in module.get("columns") or [] if r.get(name) %}{{ quote(value(r[name] | in_words), marks=False) }}{% endfor %}
+  {% set labels = field_labels(module.get("columns") or []) %}
+  {% for name, label in labels.items() if r.get(name) %}<div><small>{{ label }}:</small> {% set found = r[name] | in_words %}{{ value(found[0] if found is iterable and found is not string and found | length == 1 else found) }}</div>{% endfor %}
 </div>
 {% else %}
 {{ empty(m.nothing or "No answers with these filters.") }}

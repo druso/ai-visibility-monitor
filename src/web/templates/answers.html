@@ -3,7 +3,7 @@
 {% from "components/scope/scope.html" import scope, view as filters_of, several, more %}
 {% from "components/search/search.html" import search %}
 {% from "components/field/field.html" import choice, check %}
-{% from "components/table/table.html" import table %}
+{% from "components/table/table.html" import table, row, bare, flag %}
 {% from "components/pager/pager.html" import rows as pager %}
 {% from "components/notice/notice.html" import note %}
 {% from "components/empty/empty.html" import empty, no_collection %}
@@ -56,12 +56,12 @@
 <p class="count-line">{{ total }} answer{{ "" if total == 1 else "s" }}{% if total > rows | length %}, {{ start + 1 }} to {{ start + rows | length }} shown{% endif %}.</p>
 {% call table(["Date", "Engine", "Prompt", "Names us"]) %}
   {% for r in rows %}
-  <tr>
-    <td data-label="Date">{{ r.collected_on }}</td>
-    <td data-label="Engine">{{ engine_names.get(r.engine, r.engine) }}</td>
+  {% call row(lined=True) %}
+    {{ bare(r.collected_on | timed) }}
+    {{ bare(engine_names.get(r.engine, r.engine)) }}
     <td class="text"><a href="{{ asked.link('/answers/' ~ r.answer_id, ['perspective']) }}">{{ r.prompt }}</a>{% if r.snippet is defined %}<br><small>{{ r.snippet | snippet }}</small>{% endif %}</td>
-    <td data-label="Names us">{{ "yes" if r.names_us else "no" }}</td>
-  </tr>
+    {{ flag(r.names_us, "names us", "not named") }}
+  {% endcall %}
   {% endfor %}
   {% endcall %}
 {{ pager(asked, start, size, rows | length, total) }}

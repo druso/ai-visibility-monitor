@@ -5,7 +5,7 @@ from contextlib import suppress
 from dataclasses import replace
 
 
-from common.words import BadSearch, parse   # noqa: F401: BadSearch, for the callers of search()
+from common.words import FOUND, BadSearch, excerpt, parse   # noqa: F401: BadSearch, for the callers of search()
 from figures import basis, frame
 from storage import config_tables, db, marks, schedule
 
@@ -120,7 +120,7 @@ def search(con, f, words):
         query = " && ".join(("!!" if t.without else "") + "(" + " || ".join(["phraseto_tsquery('english', ?)"] * len(t.any))
                             + ")" for t in terms)
         sql = (f"SELECT id AS answer_id, ts_headline('english', answer_md, tsq, "
-               f"'StartSel=**, StopSel=**, MaxWords=24, MinWords=12') AS snippet "
+               f"'StartSel={FOUND[0]}, StopSel={FOUND[1]}, MaxWords=24, MinWords=12') AS snippet "
                f"FROM answers, (SELECT {query} AS tsq) q WHERE answer_tsv @@ tsq ")
         order, match = "ORDER BY ts_rank(answer_tsv, tsq) DESC, id", [w for t in terms for w in t.any]
         column = "id"
@@ -128,11 +128,12 @@ def search(con, f, words):
         def said(without):
             return ["(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in t.any) + ")" for t in terms
                     if t.without == without]
-        sql = ("SELECT answer_id, snippet(answers_fts, 0, '**', '**', '…', 24) AS snippet "
+        sql = (f"SELECT answer_id, snippet(answers_fts, 0, '{FOUND[0]}', '{FOUND[1]}', '…', 24) AS snippet "
                "FROM answers_fts WHERE answers_fts MATCH ? ")
         order, match, column = "ORDER BY rank, answer_id", [" NOT ".join([" AND ".join(said(False)), *said(True)])], "answer_id"
     base, params = basis.base_sql(f)
-    return frame(con, f"{sql} AND {column} IN (SELECT answer_id FROM ({base}) b) {order}", [*match, *params])
+    found = frame(con, f"{sql} AND {column} IN (SELECT answer_id FROM ({base}) b) {order}", [*match, *params])
+    return found.assign(snippet=found["snippet"].map(excerpt, na_action="ignore"))
 
 
 def listed(con, f, words=None, oldest=False):

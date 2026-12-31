@@ -9,7 +9,7 @@ from figures import answers as listed, basis, definitions, fields, inputs, metri
 from questions.findings import named
 from storage import config_tables
 from web import charts
-from web.text import in_words
+from web.text import field_labels, in_words
 
 SAME_FILTERS = ("weeks", "end", "provider", "perspective", "engines", "groups", "prompts", "site", "page", "brand", "fields")
 # A split -> the filter of the list of answers that keeps one of its groups.
@@ -41,7 +41,19 @@ def _nothing(con, answer):
     said = [f"The analysis {name} hasn't read the only {what} there is with these filters." if n == 1 else
             f"The analysis {name} hasn't read any of the {n} {what}s there are with these filters."
             for name, n in modules.unread(con, answer).items()]
-    return " ".join(said) or None
+    return " ".join(said) or _unmet(con, answer, what)
+
+
+def _unmet(con, answer, what):
+    """That a measure is of none although there is something with these filters; None when there is nothing."""
+    m = answer.asked
+    if not m.get("measures"):
+        return None
+    if not _rows(answer):   # no row at all: are there answers to ask it of?
+        given = {k: m.get(k) for k in SAME_FILTERS}
+        if what != "answer" or not listed.ids(con, inputs.filters(con, branded=m.get("branded", "non-branded"), **given)):
+            return None
+    return f"No {what} with these filters meets this measure's condition."
 
 
 def _rows(answer):
@@ -63,11 +75,11 @@ def _name(r, but=()):
     return named({k: _words(k, v) for k, v in r.items()}, but=but)
 
 
-def _measure(name):
+def _measure(name, among=()):
     """A measure as the head of a column."""
     if name in metrics.METRICS:
         return definitions.METRICS[name].name
-    return in_words(name.partition(".")[2]).replace("=", ": ", 1)
+    return field_labels([name, *(x for x in among if "." in x and x != name)])[name]
 
 
 def _split(r, by):
@@ -240,7 +252,7 @@ def _breakdown(con, answer):
     heads, lines, marked, ours, counted = {}, {}, {}, _ours(con, answer, rows), {}
     for r in rows:
         head = r.get(across, "")
-        heads[head] = _measure(head) if several else _words(across, head)
+        heads[head] = _measure(head, answer.module["measures"]) if several else _words(across, head)
         us = ("brand",) if "brand" not in by and _is_us(answer, r) else ()
         name = _name(r, but=(across, *us))
         lines.setdefault(name, {})[head] = {"row": r, "links": _behind(con, answer, r, counted)}
@@ -319,8 +331,9 @@ def _source_rows(con, answer, view):
             said["address"] = To(r.get("url", "").removeprefix("https://"), f"/pages/{r['page_id']}")
             if r.get("brands_named") is not None:
                 said["brands_named"] = int(r["brands_named"])
-        columns = (*SOURCE_COLUMNS[view], *(k for k in r if "." in k))
-        out.append({k: _words(k, said.get(k)) for k in columns})
+        fields_ = field_labels([k for k in r if "." in k])
+        out.append({fields_.get(k, k): _words("value" if k in fields_ else k, said.get(k))
+                    for k in (*SOURCE_COLUMNS[view], *fields_)})
     return out
 
 

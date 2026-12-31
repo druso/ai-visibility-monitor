@@ -11,8 +11,15 @@
 {# For the cell of a column that is of a brand of ours: its label is marked where the cells are stacked. #}
 {% macro mine(ours) %}{% if ours %} class="own-column"{% endif %}{% endmacro %}
 
-{# A row the caller writes; total: our brands as one, set apart from those under it. #}
-{% macro row(total=False) %}<tr{% if total %} class="total"{% endif %}>{{ caller() }}</tr>{% endmacro %}
+{# A row the caller writes; total: our brands as one, set apart from those under it; lined: on a phone its short cells
+   stand on one line above its title. #}
+{% macro row(total=False, lined=False) %}<tr{% if total %} class="total"{% elif lined %} class="lined"{% endif %}>{{ caller() }}</tr>{% endmacro %}
+
+{# A cell of such a line: no label, so its words say what it is. #}
+{% macro bare(text) %}<td>{{ text }}</td>{% endmacro %}
+
+{# A yes or no under its head; on a phone the words that say which. #}
+{% macro flag(yes, so, not_so) %}<td><span class="flag-word">{{ "yes" if yes else "no" }}</span><span class="flag-said">{{ so if yes else not_so }}</span></td>{% endmacro %}
 
 {# ours: the heads that are brands of ours, marked. #}
 {% macro table(heads, stack=True, wide=False, ours=()) %}

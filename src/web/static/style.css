@@ -78,7 +78,8 @@ td { overflow-wrap: break-word; }
 td a[href^=http], td li, td.long { overflow-wrap: anywhere; }
 td.long { min-width: 16rem; }
 td ul, .facts ul { margin: 0; padding-left: 1.1rem; }
-.count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.count, time { white-space: nowrap; }
+.count { font-variant-numeric: tabular-nums; }
 /* ---- Forms ---- */
 label { display: block; margin: .9rem 0 .25rem; color: var(--ink-2); font-size: .93rem; }
 input:not([type=checkbox], [type=hidden]), select { display: block; width: 100%; max-width: 24rem; min-height: 2.4rem;

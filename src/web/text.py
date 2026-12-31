@@ -6,7 +6,7 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from markupsafe import Markup, escape
 
-from figures import answers, definitions
+from figures import answers, basis, definitions
 
 TOP = 3   # an answer's first heading level: the page's own come before
 
@@ -77,6 +77,26 @@ def in_words(value):
         return value
     said, dash, quote = value.partition(' — "')
     return CODE.sub(lambda m: definitions.ENGINE_NAMES.get(m[0], m[0].replace("_", " ")), said) + dash + quote
+
+
+def in_sentence(us):
+    """Whose view it is, as written inside a sentence."""
+    return "our brands" if us == basis.US else us
+
+
+def field_labels(names):
+    """{an analysis field: its name in words}, with the analysis where two of these would read the same."""
+    short = {n: in_words(n.partition(".")[2] or n).replace(".", " ").replace("_", " ").replace("=", ": ") for n in names}
+    said = list(short.values())
+    return {n: f"{n.partition('.')[0].replace('_', ' ')}: {s}" if said.count(s) > 1 else s for n, s in short.items()}
+
+
+def timed(value):
+    """when(), a date or time kept on one line."""
+    said = when(value)
+    if isinstance(said, str) and re.fullmatch(r"\d{4}-\d\d-\d\d( \d\d:\d\d)?", said):
+        return Markup("<time>{}</time>").format(said)
+    return said
 
 
 def when(value):

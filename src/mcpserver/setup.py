@@ -44,7 +44,8 @@ def get_config(con, section: Annotated[Section | None, Field(
     if item:
         raise Invalid("to_review is about a whole section: leave item out")
     said, found = sections.REVIEW[section](con)
-    out = {"section": section, **link, "to_review": said or [NOTHING],
+    names = [name for line in said for name in getattr(line, "names", [])]
+    out = {"section": section, **link, "to_review": said or [NOTHING], **({"changed_since": names} if names else {}),
            **{k: rows(v, limit, from_row if k == "rows" else 0) for k, v in found.items() if len(v)}}
     return carries_web_text(out) if found else out
 

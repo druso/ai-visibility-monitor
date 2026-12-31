@@ -9,7 +9,7 @@ from dataclasses import replace
 import pandas as pd
 
 from common import urls
-from common.words import parse
+from common.words import FOUND, excerpt, parse
 from figures import basis, frame
 from figures.answers import outputs
 from storage import schedule
@@ -181,8 +181,8 @@ def snippets(con, text_ids, words, around=120):
     for i, text in con.execute(f"SELECT id, text_md FROM page_texts WHERE id IN ({','.join('?' * len(ids)) or 'NULL'})", ids):
         if m := re.search(wanted, text or "", re.I):
             start, end = max(0, m.start() - around), m.end() + around
-            out[i] = ("…" if start else "") + " ".join(
-                f"{text[start:m.start()]}**{m[0]}**{text[m.end():end]}".split()) + ("…" if end < len(text) else "")
+            out[i] = ("…" if start else "") + excerpt(
+                f"{text[start:m.start()]}{FOUND[0]}{m[0]}{FOUND[1]}{text[m.end():end]}") + ("…" if end < len(text) else "")
     return out
 
 

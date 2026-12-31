@@ -20,7 +20,8 @@ way to draw its answer. A dashboard is a row of the database, not code, so each 
 - **A list of sources** shows a few columns of each: a page by its address, which links to the page as we read it; a site
   linking to the answers that cite it; the engines only where not all of them cite. The rest is on the page's record and in
   the tool.
-- **A module that can't be answered** says why in its place; the others still show.
+- **A module that can't be answered** says so in its place, with the reason folded for those who may configure; the others
+  still show. A figure of no answer says that none meets its measure's condition.
 - **Figures, bars, cells of tables, lists of answers and actions link** to the answers and pages behind them. Each of the two
   counts of a figure is a link of its own, to exactly the answers it counts: those that count (`k`) and all that were asked
   (`n`), with the same filters. Where no filter of the list of answers says that (a figure about cited pages or by week, a

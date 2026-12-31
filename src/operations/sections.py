@@ -12,9 +12,10 @@ from storage import config_tables, dashboards, redo_requests
 def _brands(con):
     changed, notes = setup.last_changes(con, "brands"), config_tables.brand_notes(con)
     return {"default_perspective": config_tables.default_perspective(con) or f"{basis.US}, all as one",
-            "rows": [{"brand": r["name"], "kind": r["kind"], "patterns": r["patterns"].split("\n"), "note": notes.get(r["name"]),
+            "rows": [{"brand": r["name"], "kind": r["kind"], "note": notes.get(r["name"]),
                       "answers_naming_it": r["answers"], "pages_naming_it": r["pages"],
-                      "named_in_analyses": r["analyses"] or None, "last_changed": changed.get(r["name"])}
+                      "named_in_analyses": r["analyses"] or None, "last_changed": changed.get(r["name"]),
+                      "patterns": r["patterns"].split("\n")}
                      for r in setup.brands(con).to_dict("records")]}
 
 
@@ -98,6 +99,13 @@ def values(con, section, item=None):
 # What needs attention in a section: (lines, {name: the list behind them}). A list holds names and addresses that come from
 # answers and pages.
 
+class Said(str):
+    """A line about a section, with the names it is about, which a page folds under it and get_config lists beside it."""
+    def __new__(cls, line, names=()):
+        out = super().__new__(cls, line)
+        out.names = list(names)
+        return out
+
 def _review_brands(con):
     said, found = [], {}
     if why := setup.candidates_off(con):
@@ -127,9 +135,8 @@ def _past(con):
     due = setup.earlier_settings(con)
     if not due["answers"]:
         return []
-    names = due["settings"]
-    changed = f" ({', '.join(names[:10])}{f' and {len(names) - 10} more' if len(names) > 10 else ''})" if names else ""
-    return [f"{due['answers']} past answers are still read with earlier brands, labels or rules{changed}."]
+    return [Said(f"{due['answers']} past answers are still read with earlier brands, labels or rules: “Apply to the past” "
+                 "in the settings app reads them again, and spends nothing.", due["settings"])]
 
 
 def _review_analyses(con):

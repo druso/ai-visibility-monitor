@@ -23,7 +23,7 @@
 {% else %}
 <h2>Brands named</h2>
 {{ named(context.brands) }}
-{% if facts %}<p>It {{ "names" if facts.names_us else "doesn't name" }} {{ us }}
+{% if facts %}<p>It {{ "names" if facts.names_us else "doesn't name" }} {{ in_sentence(us) }}
   {%- if context.links_to_us %}, and links to our sites {{ context.links_to_us | length }} time{{ "" if context.links_to_us | length == 1 else "s" }}{% endif %}.</p>{% endif %}
 
 <h2>Cited or listed by</h2>

@@ -39,7 +39,8 @@ def get_overview(con):
            "analyses": project["analyses"], "main_analysis": config_tables.main_analysis(con),
            "core_version": config.core_version(), "link": Link("/about")}
     if not project["collections"]:
-        return {**out, "us": basis.us(own), "be_careful": ["No collection has ended yet, so there are no figures."]}
+        return {**out, "us": basis.us(own), "be_careful": ["No collection has ended yet, so there are no figures. Collections start once the pipeline is "
+                                        "started in the settings app; get_health says whether it runs and how far it is."]}
     f = inputs.filters(con)
     found = ask.figures(con, f, list(MAIN))
     careful = [health.describe(r) for r in health.flagged(con, f.provider, f.window.start, f.window.end)]

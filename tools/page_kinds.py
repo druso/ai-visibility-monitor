@@ -43,7 +43,7 @@ ROUTES = {   # every address that shows a page: the templates it can answer with
 }
 # Which part a child of <main> is, by its tag and a class of its: the first that fits. A form that filters (GET) is
 # looked into.
-_NOTICES = [("p", c, "notices") for c in ("note", "refused", "done", "intro", "hint")]
+_NOTICES = [*(("p", c, "notices") for c in ("note", "refused", "done", "intro", "hint")), ("details", "note", "notices")]
 _PARTS = {
     "dashboard": [("p", "state", "state"), ("h1", None, "title"), ("p", "description", "title"),
                   ("details", "filters", "scope"), ("p", "scope", "scope"), ("div", "board", "modules"),

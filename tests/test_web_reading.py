@@ -15,11 +15,12 @@ from tool_calls import TOOLS
 import config
 import mcp_server
 from accounts import passwords, roles
-from figures import inputs
+from common import words as words_
+from figures import basis, inputs
 from mcpserver import descriptions
 from questions import reply
 from operations import sections
-from storage import config_tables as ct, db, readers
+from storage import config_tables as ct, dashboards, db, readers
 from web import address, answers, browser, configuration, reading, text
 
 HOST = "geo.orchardhall.example"
@@ -527,6 +528,35 @@ def test_the_way_to_the_content_comes_first_in_the_tab_order(get):
         page = get(path).text
         first = re.search(r"<(a|button|input|select|textarea|summary)\b[^>]*>", page.split("<body", 1)[1])
         assert first[0] == '<a class="skip" href="#main">' and '<main id="main"' in page, path
+
+
+def test_why_a_module_cant_be_shown_is_for_those_who_configure(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_URL", None)   # the shared Postgres fixture may be open
+    with accounts_database("sqlite", tmp_path) as c:
+        db.seed(c)
+        builders.answer(c, builders.collection(c, "2026-11-05"), 1, "gemini", "Orchard Hall is open.")
+        module = {"shows": "figure", "title": "Broken", "measures": ["nope.x"]}
+        dashboards.put(c, "broken", {"title": "Broken", "description": "", "weeks": 4, "pinned": False, "position": 9,
+                                     "modules": [module]})
+        c.commit()
+        reader, editor = pages(c, monkeypatch), pages(c, monkeypatch, roles.EDITOR, "linnet")
+        c.commit()
+        for get, told in ((reader, False), (editor, True)):
+            said = words(get("/dashboards/broken").text)
+            assert "This module can't be shown." in said and ("unknown analysis" in said) == told
+
+
+def test_names_stand_in_words_in_sentences_and_headings():
+    assert text.in_sentence(basis.US) == "our brands" and text.in_sentence("Orchard Hall") == "Orchard Hall"
+    assert text.field_labels(["visits.verdict", "visits.risks.quote"]) == {"visits.verdict": "verdict",
+                                                                         "visits.risks.quote": "risks quote"}
+    assert text.field_labels(["visits.verdict", "other.verdict"]) == {"visits.verdict": "visits: verdict",
+                                                                     "other.verdict": "other: verdict"}
+
+
+def test_an_excerpt_is_plain_text_with_the_found_words_marked():
+    found = "## " + words_.FOUND[0] + "Roses" + words_.FOUND[1] + "\n\n- **open** [all year](https://a.example/b_c)"
+    assert words_.excerpt(found) == "**Roses** open all year"
 
 
 def test_ask_your_assistant_leads_to_how_to_connect_one(con, monkeypatch):
