@@ -4,7 +4,7 @@ reviewed: 2026-12-31
 
 # What moves AI visibility
 
-Start from `get_actions()`, this project's data. No call here shows that a change caused anything: to judge one of ours, `get_guide(topic="check_an_action")`.
+Start from `get_actions()`, this project's data. No call here shows that a change caused anything: to judge one of ours, `get_guide(topic="check_an_action")`. Unproven is not the same as useless: few techniques have been tested properly, so try, and measure here.
 
 - [observed] No technique has yet shown a lasting effect across engines on being found; matching the question and being early among what the engine reads are the most repeatable. (Martinez, review of 45 studies, Jul 2026, preprint)
   Here: `get_figures(measures=["visibility"], by=["engine"])`: a change on one engine only speaks against generalising. A lasting cause across engines can't be read.
