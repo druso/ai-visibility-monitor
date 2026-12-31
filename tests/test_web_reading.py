@@ -210,7 +210,8 @@ SAME = {"/": (f"/?end={END}", _dashboard), "/dashboards": ("/dashboards", _dashb
         "/dashboards/{dashboard}": (f"/dashboards/overview?end={END}", _dashboard), "/about": ("/about", _about),
         "/prompts": (f"/prompts?end={END}", _prompts),
         "/answers": (f"/answers?end={END}&words=Orchard+Hall", _answers), "/answers/{answer}": ("/answers/{a1}", _answer),
-        "/pages": (f"/pages?end={END}", _pages), "/pages/{page}": ("/pages/{wall}", _page), "/configuration": ("/configuration", _configuration),
+        "/pages": (f"/pages?end={END}", _pages), "/pages/{page}": ("/pages/{wall}", _page),
+        "/configuration": ("/configuration", _configuration),
         "/configuration/{section}": ("/configuration/sites", _section),
         "/configuration/health": ("/configuration/health", _health),
         "/configuration/history": ("/configuration/history", _history)}
@@ -229,6 +230,7 @@ def test_every_page_of_the_data_is_held_to_its_tool():
     others = {"/connect"}
     assert {p.path for p in app.ROUTES if p.needs == roles.READ} - others == set(SAME)
 
+
 # Every tool that reads, and the page of the web app that says the same; None: none does (docs/mcp.md says why).
 TOOL_PAGES = {
     "get_overview": "/about", "get_figures": "/prompts", "find_answers": "/answers", "get_answer": "/answers/{answer}",
@@ -239,6 +241,7 @@ TOOL_PAGES = {
     "compare_analyses": None,     # checking an analysis
     "get_raw": None,              # the data as it was received
     "get_data_model": None,       # how to ask
+    "get_guide": None,            # how an assistant works with the data
 }
 
 

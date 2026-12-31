@@ -1,9 +1,10 @@
 # Asking an assistant about the data (MCP server)
 
 `geo` is a read-only MCP server that gives an AI assistant, such as Claude Code or Claude on the web, the tracking data:
-19 tools (`src/mcpserver/`, entry `src/mcp_server.py`) on the web app's own figures and definitions. The assistant can
+20 tools (`src/mcpserver/`, entry `src/mcp_server.py`) on the web app's own figures and definitions. The assistant can
 answer "how visible is our brand on Gemini this month, and is that a change?", show the answers and pages behind it, and
-say how the project is set up and whether it runs. It can't change anything: no configuration, no collection, no free
+say how the project is set up and whether it runs. It also holds a short guide: how to do a job with the data, and
+what is known about improving AI visibility, with how sure that is ([guide_sources.md](guide_sources.md)). It can't change anything: no configuration, no collection, no free
 SQL.
 
 It runs in two ways: **hosted**, as its own service, which also serves the web app (`python src/mcp_server.py --http`), reading
@@ -22,7 +23,7 @@ claude mcp add --transport http --scope user geo https://<server>/mcp
 ```
 
 Then `claude mcp login geo`, or in Claude Code `/mcp` › `geo` › **Authenticate**. The browser opens: sign in, then
-**Allow**. `/mcp` then shows `geo` connected with 19 tools.
+**Allow**. `/mcp` then shows `geo` connected with 20 tools.
 
 **Claude on the web, desktop and phone.** On claude.ai, in the settings, add a custom connector with the address
 `https://<server>/mcp`, then **Connect**: sign in, then **Allow**. On a plan for a team, an owner may have to add the
@@ -59,6 +60,7 @@ token away.
 - "Which pages say we are too expensive? Quote them."
 - "Show me the answers that don't name us" / "Show me answer 1234 in full."
 - "What should we do first?"
+- "Do the monthly review" / "Why did our visibility change?" / "Did last month's change to that page work?"
 - "Is everything running? How did the last collection go?"
 - "Which sites have no label yet?" / "Who changed the prompts this month?"
 
@@ -71,6 +73,7 @@ token away.
 | `get_figures` | any figure, for a metric or an analysis field, split by up to two things, against the window before; by week, a trend |
 | `get_sources` | the sites and pages cited, the mix by owner and type, the pages naming competitors but not us (`view`) |
 | `get_actions` | recommended actions with their evidence, and the rules that are off |
+| `get_guide` | the [guide](guide_sources.md): how to do a job with this data, and what is known about improving AI visibility; without `topic`, the list |
 | `find_answers`, `get_answer` | answers by words, filters or analysis fields; one in full |
 | `find_pages`, `get_page` | the same for the pages answers cite, those that couldn't be read too |
 | `get_raw` | a provider's reply or a page's HTML, as received |
@@ -121,6 +124,7 @@ with its counterpart in the same change.
 | `compare_analyses` | none: it is for checking an analysis |
 | `get_raw` | none: the data as it was received |
 | `get_data_model` | none: it says how to ask |
+| `get_guide` | none: it tells an assistant how to work with the data |
 
 `tests/test_web_reading.py` holds both directions.
 

@@ -47,7 +47,8 @@ HTTPS_ONLY = {"strict-transport-security": "max-age=31536000"}
 
 _templates = jinja2.Environment(loader=jinja2.FileSystemLoader(HERE / "templates"), autoescape=True,
                                 undefined=jinja2.StrictUndefined, trim_blocks=True, lstrip_blocks=True)
-_templates.globals |= {"engine_names": definitions.ENGINE_NAMES, "owner_words": definitions.OWNERS, "is_web": text.is_web, "view": address.VIEW}
+_templates.globals |= {"engine_names": definitions.ENGINE_NAMES, "owner_words": definitions.OWNERS, "is_web": text.is_web,
+                       "view": address.VIEW}
 _templates.filters |= {"snippet": text.snippet, "when": text.when, "in_words": text.in_words}
 
 

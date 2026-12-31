@@ -118,6 +118,7 @@ def test_a_page_action_goes_by_the_main_address(fresh):
     for r in (3, 4, 7):
         builders.source(con, r, short)
         builders.source(con, r, moved)
+    con.execute("UPDATE page_texts SET modified = '2020-01-01' WHERE page_id = ?", (main,))   # old: to strengthen
     builders.light_again(con)
 
     def fired(brand, page):

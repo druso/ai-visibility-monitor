@@ -301,7 +301,7 @@ the actions and the brand candidates say so:
 | `headline` (`field`, `value`) | the value that says what you want to be; `weak` is told apart from it | no `weak` either |
 | `headline.weak`, a list of values | Actions, *Lift us on a page*: a third-party page with one of these is worth lifting | the rule is off |
 | `risks` (`field`, `enum`, `quote`) | Actions, *Counter a risk* | the rule is off |
-| `stances` (`field`, `weak`: a list of values) | Actions, *Strengthen our page*: a value of ours that a page of ours doesn't convey | the rule goes by the page's date and question headings only |
+| `stances` (`field`, `weak`: a list of values) | Actions, *Strengthen our page*: a value of ours that a page of ours doesn't convey | the rule goes by the page's date only |
 | `missed_brands_field` | the Brand candidates | no candidates |
 
 - `weak: []` says that no value is weak: the rule is off on purpose, and that is said instead.
