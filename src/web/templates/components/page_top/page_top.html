@@ -3,7 +3,7 @@
 
 {% macro top(title, description=None) %}
 <h1>{{ title }}</h1>
-{% if description %}<p>{{ description }}</p>{% endif %}
+{% if description %}<p class="description">{{ description }}</p>{% endif %}
 {% endmacro %}
 
 {# The pages of the data by prompt. asked: the page's inputs, of which `view`, the window and filters, go along. #}

@@ -1,5 +1,5 @@
 """Prompts: each question and engine, how many answers name us now and in the window before (get_figures, visibility by
-prompt and engine). A prompt is "won" or "lost" only when the figures' own test finds a change."""
+prompt and engine). A prompt is "up" or "down" only when the figures' own test finds a change."""
 import config
 from figures import answers, ask, basis, definitions, stats, windows
 from storage import health
@@ -7,7 +7,6 @@ from web import address, reading
 
 NON_BRANDED, BRANDED, _ = address.KINDS
 SORTS = {"number": "number", "share": "share naming us", "difference": "difference, falls first"}
-WORDS = {ask.UP: "won", ask.DOWN: "lost"}
 
 
 async def show(visit):
@@ -38,11 +37,9 @@ def read(con, asked):
 
 
 def _rows(found):
-    """The rows of a figure as dicts, each with the difference from the window before (None: nothing before) and its
-    word."""
+    """The rows of a figure as dicts, each with the difference from the window before (None: nothing before)."""
     rows = found["rows"].to_dict("records")
-    return [{**r, "difference": r["rate"] - r["prev_k"] / r["prev_n"] if r["prev_n"] else None, "word": WORDS.get(r["change"])}
-            for r in rows]
+    return [{**r, "difference": r["rate"] - r["prev_k"] / r["prev_n"] if r["prev_n"] else None} for r in rows]
 
 
 def _order(sort):

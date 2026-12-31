@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "components/page_top/page_top.html" import data %}
-{% from "components/scope/scope.html" import fold, line, view as filters_of, several, more %}
+{% from "components/scope/scope.html" import scope, view as filters_of, several, more %}
 {% from "components/search/search.html" import search %}
 {% from "components/field/field.html" import choice, check %}
 {% from "components/table/table.html" import table %}
@@ -15,11 +15,10 @@
 {% if not f %}
 {{ no_collection() }}
 {% else %}
-{{ line(f, us, asked, ["engines", "groups", "prompts", "brand", "site", "page", "fields"],
-        " · prompts that " ~ ("name us" if branded == "branded" else "don't name us") if branded != "both" else "") }}
 <form method="get" action="/answers">
   {{ search("words", asked.words, "Words in the answers") }}
-  {% call fold() %}
+  {% call scope(f, us, asked, ["engines", "groups", "prompts", "brand", "site", "page", "fields"],
+              " · prompts that " ~ ("name us" if branded == "branded" else "don't name us") if branded != "both" else "") %}
     {% set kind_options = [] %}
     {% for kind, label in ((kinds[2], "all"), (kinds[0], "that don't name us"), (kinds[1], "that name us")) %}
       {% set _ = kind_options.append(("" if kind == kinds[2] else kind, label, branded == kind)) %}
@@ -54,13 +53,13 @@
 {% if not rows %}
 {{ empty("No answers with these filters.") }}
 {% else %}
-<p>{{ total }} answer{{ "" if total == 1 else "s" }}{% if total > rows | length %}, {{ start + 1 }} to {{ start + rows | length }} shown{% endif %}.</p>
+<p class="count-line">{{ total }} answer{{ "" if total == 1 else "s" }}{% if total > rows | length %}, {{ start + 1 }} to {{ start + rows | length }} shown{% endif %}.</p>
 {% call table(["Date", "Engine", "Prompt", "Names us"]) %}
   {% for r in rows %}
   <tr>
-    <td data-label="Date"><a href="{{ asked.link('/answers/' ~ r.answer_id, ['perspective']) }}">{{ r.collected_on }}</a></td>
+    <td data-label="Date">{{ r.collected_on }}</td>
     <td data-label="Engine">{{ engine_names.get(r.engine, r.engine) }}</td>
-    <td class="text">{{ r.prompt }}{% if r.snippet is defined %}<br><small>{{ r.snippet | snippet }}</small>{% endif %}</td>
+    <td class="text"><a href="{{ asked.link('/answers/' ~ r.answer_id, ['perspective']) }}">{{ r.prompt }}</a>{% if r.snippet is defined %}<br><small>{{ r.snippet | snippet }}</small>{% endif %}</td>
     <td data-label="Names us">{{ "yes" if r.names_us else "no" }}</td>
   </tr>
   {% endfor %}

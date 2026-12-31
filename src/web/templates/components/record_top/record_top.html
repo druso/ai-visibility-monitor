@@ -1,5 +1,12 @@
-{# The top of one record's page. #}
-{# links: [(label, address)], back to where this is listed. #}
+{# The top of one record's page: back to where it is listed, its title, a line of facts. Its notices follow. #}
+{# links: [(label, address)]. #}
 {% macro back(links) %}
-<p>{% for label, href in links %}<a href="{{ href }}">{{ label }}</a>{{ "" if loop.last else " · " }}{% endfor %}</p>
+{% if links %}<p class="back">{% for label, href in links %}<a href="{{ href }}">{{ label }}</a>{{ "" if loop.last else " · " }}{% endfor %}</p>{% endif %}
+{% endmacro %}
+
+{# The caller writes the facts. #}
+{% macro record(links, title) %}
+{{ back(links) }}
+<h1>{{ title }}</h1>
+<p class="record-line">{{ caller() }}</p>
 {% endmacro %}

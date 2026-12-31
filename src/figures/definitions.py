@@ -25,6 +25,9 @@ class Definition:
 NON_BRANDED = "non-branded"
 ENGINE_NAMES = {"chatgpt": "ChatGPT", "gemini": "Gemini", "google_ai_overview": "Google AI Overview",
                 "google_ai_mode": "Google AI Mode"}
+# Whose a site is (figures/sources.py), in words.
+OWNERS = {"ours": "ours", "competitor": "a competitor's", "our_other_brands": "another brand of ours",
+          "third_party": "a third party's"}
 # What the settings say of the collection, for the texts below and the MCP server's (mcpserver/descriptions.py).
 ENGINES = ", ".join(ENGINE_NAMES.get(e, e) for e in config.ENGINES)
 SAMPLES = "one sample" if config.SAMPLES_PER_PROMPT == 1 else f"{config.SAMPLES_PER_PROMPT} samples"

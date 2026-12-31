@@ -350,9 +350,9 @@ def test_prompts_are_sorted_as_asked(con, get):
     assert order("number") == sorted(order("number"), key=int) and sorted(order("share")) == sorted(order("difference"))
 
 
-# ---- Won and lost ------------------------------------------------------------------------------------------------------
+# ---- Up and down -------------------------------------------------------------------------------------------------------
 
-def test_won_and_lost_only_where_the_test_finds_a_change(tmp_path, monkeypatch):
+def test_up_and_down_only_where_the_test_finds_a_change(tmp_path, monkeypatch):
     """Prompt 1 falls from 32 of 32 to 0 of 32, prompt 2 from 8 of 8 to 0 of 8, which the test can't tell."""
     monkeypatch.setattr(config, "DATABASE_URL", None)   # the shared Postgres fixture may be open
     with accounts_database("sqlite", tmp_path) as c:
@@ -365,7 +365,7 @@ def test_won_and_lost_only_where_the_test_finds_a_change(tmp_path, monkeypatch):
         c.commit()
         page = pages(c, monkeypatch)("/prompts?end=2026-11-05").text
     first, second = (words("<main" + row) for row in page.split("<tbody>")[1].split("</tr>")[:2])
-    assert "0/32 (32/32) lost" in first and "0/8 (8/8)" in second and "lost" not in second
+    assert "0/32 (32/32) down" in first and "0/8 (8/8)" in second and "down" not in second
     assert "1 of the 2 prompts could be tested here" in words(page)
 
 

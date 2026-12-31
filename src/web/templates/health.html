@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "components/page_top/page_top.html" import configuration %}
 {% from "components/tabs/tabs.html" import tabs %}
-{% from "components/scope/scope.html" import fold, window %}
+{% from "components/scope/scope.html" import scope, line %}
 {% from "components/field/field.html" import input, hidden %}
 {% from "components/facts/facts.html" import facts %}
 {% from "components/table/table.html" import listed %}
@@ -20,7 +20,7 @@
 {{ empty("There is nothing to show until the first collection.") }}
 {% else %}
 {% if dated %}
-{% call fold("From a day on", open=asked.since) %}
+{% call scope(f, label="From a day on", open=asked.since) %}
   <form method="get" action="/configuration/health">
     {{ hidden("view", view) }}
     {{ input("From", "since", "date", asked.since or "") }}
@@ -28,8 +28,8 @@
   </form>
 {% endcall %}
 {% endif %}
-<p class="hint">Times are UTC.</p>
-{% if f %}<p>{{ window(f) }}</p>{% endif %}
+{% if f and not dated %}{{ line(f) }}{% endif %}
+<p class="hint intro">Times are UTC.</p>
 {% for line in notes %}{% call note() %}{{ line }}{% endcall %}{% endfor %}
 {% if found %}{{ facts(found) }}{% endif %}
 {% set links = {"collection": "/configuration/health?view=collection&collection="} if view == "status" else {} %}

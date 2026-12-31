@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
+import design_samples  # noqa: E402
 import design_system  # noqa: E402
+import page_kinds  # noqa: E402
 
 from web import app  # noqa: E402
 
@@ -45,6 +47,7 @@ def test_a_component_says_what_it_is_and_shows_it(components, name):
 def test_a_components_markup_is_typed_only_in_its_component():
     """A component's classes: those it writes and its own stylesheet styles, but those of the base stylesheet."""
     base = set(re.findall(r"\.([a-zA-Z][\w-]*)", (design_system.COMPONENTS.parent.parent / "static" / "style.css").read_text()))
+    base.add("text")  # the title cell, which a page writes in its own rows of a table
     own = {name: typed(design_system.COMPONENTS / name / f"{name}.html")
            & set(re.findall(r"\.([a-zA-Z][\w-]*)", stylesheet(name))) - base for name in NAMES}
     found = [(str(path.relative_to(TEMPLATES)), cls) for path in TEMPLATES.rglob("*.html") if path.name != "examples.html"
@@ -66,7 +69,7 @@ def test_the_design_pages_are_written(tmp_path):
     """Both samples, the full one and the empty instance: every page opens, and nothing in them is left to the app."""
     out = tmp_path / "design"
     design_system.generate(out)
-    assert {"index.html", "pages.html", "style.css", "design.css", "design.js"} <= {p.name for p in out.iterdir()}
+    assert {"index.html", "page-rules.html", "pages.html", "style.css", "design.css", "design.js"} <= {p.name for p in out.iterdir()}
     for folder in ("pages", "empty"):
         written = list((out / folder).glob("*.html"))
         assert written
@@ -74,3 +77,32 @@ def test_the_design_pages_are_written(tmp_path):
             page = path.read_text()
             assert '<link rel="stylesheet" href="../style.css">' in page and "Something went wrong" not in page, path.name
             assert "/static/" not in page and ("Not possible" in page) == (path.stem == "wrong-filter"), path.name
+
+
+def test_every_address_that_shows_a_page_has_a_kind():
+    assert set(page_kinds.ROUTES) == {p.path for p in app.ROUTES if p.path != "/static/style.css"}
+    shown = {name for names in page_kinds.ROUTES.values() for name in names} | {"message.html"}
+    assert set(page_kinds.TEMPLATES) == shown == {p.name for p in TEMPLATES.glob("*.html")} - {"base.html"}
+    assert set(page_kinds.TEMPLATES.values()) == set(page_kinds.KINDS)
+    assert set(page_kinds.SAID) == {part for _, _, _, parts in page_kinds.KINDS.values() for part in parts}
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["sample", "empty"])
+def test_each_pages_parts_stand_in_the_order_of_its_kind(tmp_path, monkeypatch, empty):
+    used = []
+    render = app.Visit.render
+    monkeypatch.setattr(app.Visit, "render", lambda visit, template, *a, **k: used.append(template) or
+                        render(visit, template, *a, **k))
+    with design_samples.instance(tmp_path, empty) as (get, paths):
+        for name, path in paths.items():
+            used.clear()
+            page = get(path, signed=name != "login").text
+            template, = used
+            kind = page_kinds.TEMPLATES[template]
+            _, _, width, order = page_kinds.KINDS[kind]
+            assert ("broad" in page_kinds.read(page)[0]) == (width == "full width"), name
+            if kind == "custom":
+                continue
+            found = page_kinds.parts(page, kind)
+            assert None not in found, (name, list(zip(found, page_kinds.read(page)[1])))
+            assert sorted(found, key=order.index) == found, (name, found)

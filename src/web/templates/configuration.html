@@ -4,15 +4,16 @@
 {% from "components/table/table.html" import table %}
 {% set here = "configuration" %}
 {% block title %}Configuration{% endblock %}
+{% block width %}broad{% endblock %}
 {% block main %}
 {{ configuration("sections", may(permissions.CONFIGURE)) }}
-<p>{% if running %}The pipeline is running: it collects {{ every }}. Next: {{ next or "not planned" }}{{ " UTC" if next and next != "at once" }}.{% else %}The pipeline is paused: nothing is collected.{% endif %}</p>
+<p class="intro">{% if running %}The pipeline is running: it collects {{ every }}. Next: {{ next or "not planned" }}{{ " UTC" if next and next != "at once" }}.{% else %}The pipeline is paused: nothing is collected.{% endif %}</p>
 {% if may(permissions.CONFIGURE) %}{{ change_it(site.settings) }}{% endif %}
 {% call table(["Section", "Needs attention"]) %}
   {% for name, said in sections.items() %}
   <tr>
     <td class="text"><a href="/configuration/{{ name }}">{{ name | capitalize }}</a></td>
-    <td>{% if said %}<ul>{% for line in said %}<li>{{ line }}</li>{% endfor %}</ul>{% else %}<small>nothing</small>{% endif %}</td>
+    <td data-label="Needs attention">{% if said %}<ul>{% for line in said %}<li>{{ line }}</li>{% endfor %}</ul>{% else %}<small>nothing</small>{% endif %}</td>
   </tr>
   {% endfor %}
   {% endcall %}

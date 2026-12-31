@@ -1,8 +1,6 @@
 """Configuration, to read: its sections with what needs attention in each (get_config), how the pipeline does (get_health),
 who changed what (get_history), and for those who may configure, the output of the runs, which no tool gives. Nothing is
 changed here: that is done in the settings app."""
-import json
-
 import pandas as pd
 
 from figures import inputs, jsonify
@@ -82,7 +80,8 @@ def read_health(con, asked):
 async def show_history(visit):
     asked = address.read(visit.request, "item", "editor", "since", "change", "from_row",
                          section=(*setup.SECTIONS, setup.WORK))
-    return await reading.show(visit, "history.html", read_history, asked)
+    template = "history.html" if asked.get("change") is None else "change.html"
+    return await reading.show(visit, template, read_history, asked)
 
 
 def read_history(con, asked):
@@ -91,16 +90,23 @@ def read_history(con, asked):
         row = next((r for r in setup.history(con) if r["id"] == number), None)
         if row is None:
             return None
-        before, after = (v if v is None or isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)
-                         for v in setup.before_and_after(con, [number])[number])
-        return {"asked": asked, "one": row, "before": before, "after": after}
+        before, after = setup.before_and_after(con, [number])[number]
+        return {"asked": asked, "one": row, "before": before, "after": after, "fields": _side_by_side(before, after)}
     inputs.is_since(asked.get("since"))
     found = reading.part(setup.history(con, asked.get("section"), asked.get("item"), asked.get("editor"), asked.get("since")),
                          asked.get("from_row", 0), ROWS)
     values = setup.before_and_after(con, [r["id"] for r in found["rows"]])
-    return {"asked": asked, "one": None, "sections": (*setup.SECTIONS, setup.WORK),
+    return {"asked": asked, "sections": (*setup.SECTIONS, setup.WORK),
             "editors": sorted({r["editor"] for r in setup.history(con)}),
             "list": {**found, "rows": [{**r, "changed": setup.what_changed(*values[r["id"]])} for r in found["rows"]]}}
+
+
+def _side_by_side(before, after):
+    """[(field or None, before, after)] of a change: a line per field of what is stored as a dict, else one line."""
+    sides = [v for v in (before, after) if v is not None]
+    if not all(isinstance(v, dict) for v in sides):
+        return [(None, before, after)]
+    return [(k, (before or {}).get(k), (after or {}).get(k)) for k in dict.fromkeys(k for v in sides for k in v)]
 
 
 # ---- Run logs --------------------------------------------------------------------------------------------------------

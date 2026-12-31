@@ -12,18 +12,27 @@
 </header>
 {% endmacro %}
 
-{# reads, people: whether this person may read the data, and see the people. #}
+{# The menu: folded on a phone, saying where you are; open at the side on a wide screen. reads, people: whether this
+   person may read the data, and see the people. #}
 {% macro menu(here, pinned, reads, people) %}
-<nav class="side">
-  {% if reads %}
-  {% for d in pinned %}
-  <a href="/dashboards/{{ d.key }}"{% if here == "dashboard:" ~ d.key %} aria-current="page"{% endif %}>{{ d.title }}</a>
+{% set entries = [] %}
+{% if reads %}
+{% for d in pinned %}{% set _ = entries.append(("dashboard:" ~ d.key, "/dashboards/" ~ d.key, d.title)) %}{% endfor %}
+{% set _ = entries.extend([("dashboards", "/dashboards", "All dashboards"), ("prompts", "/prompts", "Prompts and answers"),
+                           ("configuration", "/configuration", "Configuration"), ("about", "/about", "About this project")]) %}
+{% endif %}
+{% if people %}{% set _ = entries.append(("people", "/people", "People")) %}{% endif %}
+<details class="menu">
+  <summary>Menu{% for key, href, said in entries if key == here %}: {{ said }}{% endfor %}</summary>
+  {{ links(entries, here) }}
+</details>
+{{ links(entries, here, "open") }}
+{% endmacro %}
+
+{% macro links(entries, here, kind="") %}
+<nav class="side{{ " " ~ kind if kind }}">
+  {% for key, href, said in entries %}
+  <a href="{{ href }}"{% if here == key %} aria-current="page"{% endif %}>{{ said }}</a>
   {% endfor %}
-  <a href="/dashboards"{% if here == "dashboards" %} aria-current="page"{% endif %}>All dashboards</a>
-  <a href="/prompts"{% if here == "prompts" %} aria-current="page"{% endif %}>Prompts and answers</a>
-  <a href="/configuration"{% if here == "configuration" %} aria-current="page"{% endif %}>Configuration</a>
-  <a href="/about"{% if here == "about" %} aria-current="page"{% endif %}>About this project</a>
-  {% endif %}
-  {% if people %}<a href="/people">People</a>{% endif %}
 </nav>
 {% endmacro %}

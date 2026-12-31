@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "components/record_top/record_top.html" import back %}
+{% from "components/record_top/record_top.html" import record %}
 {% from "components/value/value.html" import web, owner, value %}
 {% from "components/analyses/analyses.html" import analyses %}
 {% from "components/brands/brands.html" import brands as named %}
@@ -10,10 +10,8 @@
 {% set here = "prompts" %}
 {% block title %}Answer {{ a.id }}{% endblock %}
 {% block main %}
-{{ back([("Answers", "/answers")]) }}
-<h1>{{ a.prompt }}</h1>
-<p>Prompt {{ a.number }}{% if a.branded %}, which names us{% endif %} · {{ engine_names.get(a.engine, a.engine) }} · {{ a.collected_on }}
-  {%- if a.model %} · {{ a.model }}{% endif %} · answer {{ a.id }} · seen as {{ us }}</p>
+{% call record([("Answers", "/answers")], a.prompt) %}Prompt {{ a.number }}{% if a.branded %}, which names us{% endif %} · {{ engine_names.get(a.engine, a.engine) }} · {{ a.collected_on }}
+  {%- if a.model %} · {{ a.model }}{% endif %} · answer {{ a.id }} · seen as {{ us }}{% endcall %}
 {% if a.replaced_by %}{% call note() %}This reply was read again: <a href="{{ asked.link('/answers/' ~ a.replaced_by) }}">answer {{ a.replaced_by }}</a>
   counts in the figures instead.{% endcall %}{% endif %}
 {% if previous %}<p><a href="{{ asked.link('/answers/' ~ previous) }}">The answer before it</a>, to the same prompt on the same engine</p>{% endif %}

@@ -13,17 +13,17 @@
 {% endfor %}
 {% endmacro %}
 
-{# The line of what is shown. also: what else to say of it. #}
-{% macro line(f, us, asked, names, also="") %}
-<p>{{ window(f) }} · seen as {{ us }}{{ also }} {{ chosen(asked, names) }}</p>
-{% endmacro %}
-
-{% macro fold(label="Change filters", open=False) %}
+{# What is shown in one line, the summary of the filters' fold: the caller writes their form. f: the window, or None
+   where there is none; also: what else to say of it; names: the inputs whose chosen values are chips. #}
+{% macro scope(f=None, us=None, asked=None, names=[], also="", label="Change filters", open=False) %}
 <details class="filters"{% if open %} open{% endif %}>
-  <summary>{{ label }}</summary>
+  <summary>{% if f %}{{ window(f) }}{% if us %} · seen as {{ us }}{% endif %}{{ also }} {% endif %}{% if names %}{{ chosen(asked, names) }} {% endif %}<span class="change-filters">{{ label }}</span></summary>
   {{ caller() }}
 </details>
 {% endmacro %}
+
+{# The same where nothing can be chosen. #}
+{% macro line(f) %}<p class="scope">{{ window(f) }}</p>{% endmacro %}
 
 {% macro several(label, name, options, chosen) %}
 <fieldset>

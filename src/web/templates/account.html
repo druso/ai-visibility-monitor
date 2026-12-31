@@ -21,12 +21,12 @@
 {% if not session.must_choose %}
 <h2>Connected assistants</h2>
 {% if assistants %}
-{% call table(["Assistant", "Since", "Last used", ""], stack=False, wide=True) %}
+{% call table(["Assistant", "Since", "Last used", ""], wide=True) %}
   {% for a in assistants %}
   <tr>
-    <td>{{ a.assistant }}</td>
-    <td>{{ a.since }}</td>
-    <td>{{ a.last_used }}</td>
+    <td class="text">{{ a.assistant }}</td>
+    <td data-label="Since">{{ a.since }}</td>
+    <td data-label="Last used">{{ a.last_used }}</td>
     <td><form method="post" action="/account/disconnect">
       {{ hidden("csrf", session.csrf) }}
       {{ hidden("connection", a.id) }}

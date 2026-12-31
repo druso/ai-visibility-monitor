@@ -1,6 +1,6 @@
-{# What explains what is above it, folded away. quiet: in small grey. #}
-{% macro fold(summary="How to read this", quiet=True) %}
-<details{% if quiet %} class="about"{% endif %}>
+{# What explains what is above it, folded away, in small grey. #}
+{% macro fold(summary="How to read this") %}
+<details class="about">
   <summary>{{ summary }}</summary>
   {{ caller() }}
 </details>

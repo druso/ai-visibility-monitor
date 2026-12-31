@@ -1,5 +1,5 @@
-{# The mark of a significant change. word: "won" or "lost", "up" or "down". #}
-{% macro mark(word) %}<strong class="{{ "won" if word in ("won", "up") else "lost" }}">{{ word }}</strong>{% endmacro %}
+{# The mark of a significant change: "up" or "down", as the tools say it. #}
+{% macro mark(word) %}<strong class="{{ word }}">{{ word }}</strong>{% endmacro %}
 
 {# Of a row of figures: nothing unless the test found a change. #}
 {% macro change(r) %}{% if r.get("change") in ("up", "down") %} {{ mark(r.change) }}{% endif %}{% endmacro %}

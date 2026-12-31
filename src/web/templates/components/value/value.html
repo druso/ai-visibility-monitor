@@ -20,4 +20,4 @@
 {% macro cell(key, v) %}{% if v is float and (key.startswith("share") or key in ("rate", "citing_a_source")) %}{{ "%.0f%%" | format(v * 100) }}{% else %}{{ value(v) }}{% endif %}{% endmacro %}
 
 {# Whose a site is. #}
-{% macro owner(name) %}{{ {"ours": "ours", "competitor": "a competitor's", "our_other_brands": "another brand of ours", "third_party": "a third party's"}.get(name, name) }}{% endmacro %}
+{% macro owner(name) %}{{ owner_words.get(name, name) }}{% endmacro %}

@@ -1,24 +1,27 @@
 {% extends "base.html" %}
+{% set here = "people" %}
 {% from "components/page_top/page_top.html" import top %}
 {% from "components/notice/notice.html" import refused as refusal %}
 {% from "components/table/table.html" import table %}
 {% from "components/field/field.html" import hidden, input, choice, check %}
 {% block title %}People{% endblock %}
+{% block width %}broad{% endblock %}
 {% block main %}
 {{ top("People") }}
 {% if refused %}{{ refusal(refused) }}{% endif %}
-{% call table(["Username", "Role", "Signs in with", "Last sign-in", "Assistants"], stack=False, wide=True) %}
+{% call table(["Username", "Role", "Signs in with", "Last sign-in", "Assistants"], wide=True) %}
   {% for p in people %}
   <tr>
-    <td><a href="/people/{{ p.username }}">{{ p.username }}</a></td>
-    <td>{{ p.role }}{% if not p.known_role %} <em>(unknown role: may do nothing)</em>{% endif %}</td>
-    <td>{{ p.ways | join(" · ") }}</td>
-    <td>{{ p.last_signin }}</td>
-    <td>{{ assistants.get(p.id, 0) }}</td>
+    <td class="text"><a href="/people/{{ p.username }}">{{ p.username }}</a></td>
+    <td data-label="Role">{{ p.role }}{% if not p.known_role %} <em>(unknown role: may do nothing)</em>{% endif %}</td>
+    <td data-label="Signs in with">{{ p.ways | join(" · ") }}</td>
+    <td data-label="Last sign-in">{{ p.last_signin }}</td>
+    <td data-label="Assistants">{{ assistants.get(p.id, 0) }}</td>
   </tr>
   {% endfor %}
   {% endcall %}
 
+<section class="add">
 <h2>Add a person</h2>
 <form method="post" action="/people">
   {{ hidden("csrf", session.csrf) }}
@@ -32,4 +35,5 @@
     email alone they can't sign in until whoever runs the service turns it on.{% endif %}</p>
   <button>Add</button>
 </form>
+</section>
 {% endblock %}

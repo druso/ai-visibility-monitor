@@ -23,7 +23,7 @@
 {% set heads = [] %}{% for k in columns %}{% set _ = heads.append(words(k)) %}{% endfor %}
 {% call table(heads, wide=True) %}
   {% for r in rows %}
-  <tr>{% for k in columns %}<td data-label="{{ words(k) }}"{% if r.get(k) is string and r[k] | length > 60 %} class="long"{% endif %}>{% if r.get(k) is none or r.get(k) == "" or r.get(k) == [] %}{% elif k in links %}<a href="{{ links[k] ~ (r[k] | string | urlencode) }}">{{ r[k] }}</a>{% else %}{{ cell(k, r[k]) }}{% endif %}</td>{% endfor %}</tr>
+  <tr>{% for k in columns %}<td data-label="{{ words(k) }}"{% if k in links and r.get(k) is string %} class="text"{% elif r.get(k) is string and r[k] | length > 60 %} class="long"{% endif %}>{% if r.get(k) is none or r.get(k) == "" or r.get(k) == [] %}{% elif k in links %}<a href="{{ links[k] ~ (r[k] | string | urlencode) }}">{{ r[k] }}</a>{% else %}{{ cell(k, r[k]) }}{% endif %}</td>{% endfor %}</tr>
   {% endfor %}
 {% endcall %}
 {% endmacro %}
@@ -33,8 +33,10 @@
 {% if not list.total %}
 <p class="empty">None.</p>
 {% else %}
-{% if list.total > list.rows | length %}<p>{{ list.start + 1 }} to {{ list.start + list.rows | length }} of {{ list.total }}</p>{% endif %}
+<div class="rows">
+{% if list.total > list.rows | length %}<p class="count-line">{{ list.start + 1 }} to {{ list.start + list.rows | length }} of {{ list.total }}</p>{% endif %}
 {{ any_rows(list.rows, links) }}
 {{ pager(asked, list.start, list.size, list.rows | length, list.total) }}
+</div>
 {% endif %}
 {% endmacro %}

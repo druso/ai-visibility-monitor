@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "components/record_top/record_top.html" import record %}
 {% from "components/value/value.html" import web, owner %}
 {% from "components/analyses/analyses.html" import analyses %}
 {% from "components/brands/brands.html" import brands as named %}
@@ -10,11 +11,10 @@
 {% set here = "prompts" %}
 {% block title %}Page {{ page.id }}{% endblock %}
 {% block main %}
-<h1>{{ version.title if context and version.title else page.domain }}</h1>
-<p>{% if is_web(page.url) %}{{ web(page.url) }}{% else %}{{ page.url }}{% endif %}</p>
-<p>Page {{ page.id }}{% if whose %} · {{ owner(whose.owner) }} · {{ whose.site_type }}{% endif %}
+{% call record([], version.title if context and version.title else page.domain) %}
+{%- if is_web(page.url) %}{{ web(page.url) }}{% else %}{{ page.url }}{% endif %} · page {{ page.id }}{% if whose %} · {{ owner(whose.owner) }} · {{ whose.site_type }}{% endif %}
   {%- if context %} · read on {{ version.fetched_at[:10] }} · {{ version.word_count }} words
-  {%- if facts and facts.page_type %} · {{ facts.page_type }}{% endif %}{% endif %} · seen as {{ us }}</p>
+  {%- if facts and facts.page_type %} · {{ facts.page_type }}{% endif %}{% endif %} · seen as {{ us }}{% endcall %}
 {% if page.alias_of %}{% call note() %}The same page as <a href="{{ asked.link('/pages/' ~ page.alias_of, ['perspective']) }}">page {{ page.alias_of }}</a>.{% endcall %}{% endif %}
 {% if not context %}
 {% call note() %}We have no text of this page: {{ page.status or "not fetched yet" }}

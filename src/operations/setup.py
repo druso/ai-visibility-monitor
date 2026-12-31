@@ -350,8 +350,22 @@ def _longest_rising(numbers):
 
 
 def _short(value):
-    text = "none" if value is None else value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    text = _in_words(value)
     return text if len(text) <= SHORT else text[:SHORT] + " […]"
+
+
+def _in_words(value):
+    """A stored value in words, a dict's empty fields left out."""
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, dict):
+        return "; ".join(f"{k}: {_in_words(v)}" for k, v in value.items() if v not in (None, "", [], {})) or "none"
+    if isinstance(value, list):
+        nested = any(isinstance(v, (dict, list)) for v in value)
+        return " | ".join(map(_in_words, value)) if nested else ", ".join(map(_in_words, value)) or "none"
+    return str(value)
 
 
 def last_changes(con, table):

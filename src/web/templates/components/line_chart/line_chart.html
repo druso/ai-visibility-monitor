@@ -29,8 +29,8 @@
 </div>{% endcall %}
 {% for n in c.marks %}<p class="hint">{{ n.date }}: {{ n.text }}</p>{% endfor %}
 {% call fold("The figures") %}
-  {% call figures(["Week"] + table.head, stack=False, wide=True) %}
-    {% for week, values in table.rows %}<tr><td class="count">{{ week }}</td>{% for v in values %}<td class="count">{{ number(v, share) }}</td>{% endfor %}</tr>{% endfor %}
+  {% call figures(["Week"] + table.head, wide=True) %}
+    {% for week, values in table.rows %}<tr><td class="count text">{{ week }}</td>{% for v in values %}<td class="count" data-label="{{ table.head[loop.index0] }}">{{ number(v, share) }}</td>{% endfor %}</tr>{% endfor %}
   {% endcall %}
 {% endcall %}
 {% endmacro %}

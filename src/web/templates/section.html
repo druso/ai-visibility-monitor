@@ -12,10 +12,10 @@
 {% block main %}
 {{ configuration("sections", may(permissions.CONFIGURE)) }}
 {{ back([("All sections", "/configuration")] + ([(section | capitalize, "/configuration/" ~ section)] if asked.item or asked.show == "to_review" else [])) }}
-<h2>{{ section | capitalize }}{% if asked.item %}: {{ asked.item }}{% endif %}</h2>
+<h2 class="section-title">{{ section | capitalize }}{% if asked.item %}: {{ asked.item }}{% endif %}</h2>
 {% if not asked.item %}
 {% for line in said %}{% call note() %}{{ line }}{% endcall %}{% endfor %}
-{% if has_list and asked.show != "to_review" %}<p><a href="{{ asked.link(show='to_review', from_row=None) }}">The list behind this</a></p>{% endif %}
+{% if has_list and asked.show != "to_review" %}<p class="hint"><a href="{{ asked.link(show='to_review', from_row=None) }}">The list behind this</a></p>{% endif %}
 {% endif %}
 {% if asked.show == "to_review" %}
 {% if not said %}{{ empty("Nothing needs attention here.") }}{% endif %}
@@ -24,6 +24,7 @@
 {{ listed(asked, found) }}
 {% endfor %}
 {% else %}
+{% if section != "deployment" %}<p class="hint how-to-change"><a href="{{ asked.link('/configuration/history', ['item'], section=section) }}">Who changed {{ "it" if asked.item else "this section" }}, and when</a></p>{% endif %}
 {% if section == "dashboards" %}{% if may(permissions.CONFIGURE) %}<p class="hint">To change one, ask your assistant. <a href="/dashboards">See them</a></p>{% endif %}
 {% elif section != "deployment" %}{% if may(permissions.CONFIGURE) %}{{ change_it(site.settings) }}{% endif %}{% endif %}
 {% if values %}{{ facts(values) }}{% endif %}
@@ -31,6 +32,5 @@
 {% if asked.item %}{% for row in list.rows %}{{ facts(row) }}{% endfor %}
 {% else %}{{ listed(asked, list, {(list.rows[0] | first): "/configuration/" ~ section ~ "?item="} if list.rows else {}) }}{% endif %}
 {% endif %}
-{% if section != "deployment" %}<p><a href="{{ asked.link('/configuration/history', ['item'], section=section) }}">Who changed {{ "it" if asked.item else "this section" }}, and when</a></p>{% endif %}
 {% endif %}
 {% endblock %}

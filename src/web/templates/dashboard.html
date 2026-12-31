@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "components/page_top/page_top.html" import top %}
-{% from "components/scope/scope.html" import fold, line, view as filters_of %}
+{% from "components/scope/scope.html" import scope, view as filters_of %}
 {% from "components/notice/notice.html" import note %}
 {% from "components/how_to_read/how_to_read.html" import fold as how_to_read %}
 {% from "components/empty/empty.html" import no_collection %}
@@ -12,8 +12,7 @@
 {% if not f %}
 {{ no_collection() }}
 {% else %}
-{{ line(f, us, asked, ["engines", "groups", "prompts"]) }}
-{% call fold() %}
+{% call scope(f, us, asked, ["engines", "groups", "prompts"]) %}
   <form method="get" action="{{ asked.path }}">
     {{ filters_of(asked, f, us, choices) }}
     <button>Show</button> <a href="{{ asked.path }}">Clear</a>
@@ -42,5 +41,5 @@
 {% endfor %}
 </div>
 {% endif %}
-{% if may(permissions.CONFIGURE) %}<p class="hint">To change it, ask your assistant: this dashboard is called <code>{{ board.key }}</code>. <a href="/configuration/history?section=dashboards&amp;item={{ board.key }}">Its history</a></p>{% endif %}
+{% if may(permissions.CONFIGURE) %}<p class="hint how-to-change">To change it, ask your assistant: this dashboard is called <code>{{ board.key }}</code>. <a href="/configuration/history?section=dashboards&amp;item={{ board.key }}">Its history</a></p>{% endif %}
 {% endblock %}

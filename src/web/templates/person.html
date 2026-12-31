@@ -1,14 +1,12 @@
 {% extends "base.html" %}
-{% from "components/record_top/record_top.html" import back %}
-{% from "components/page_top/page_top.html" import top %}
+{% set here = "people" %}
+{% from "components/record_top/record_top.html" import record %}
 {% from "components/notice/notice.html" import refused as refusal %}
 {% from "components/field/field.html" import hidden, input, choice %}
 {% block title %}{{ person.username }}{% endblock %}
 {% block main %}
-{{ back([("All people", "/people")]) }}
-{{ top(person.username) }}
+{% call record([("People", "/people")], person.username) %}Signs in with: {{ person.ways | join(" · ") }}. Last sign-in: {{ person.last_signin }}.{% endcall %}
 {% if refused %}{{ refusal(refused) }}{% endif %}
-<p>Signs in with: {{ person.ways | join(" · ") }}. Last sign-in: {{ person.last_signin }}.</p>
 
 <h2>Change</h2>
 <form method="post" action="/people/{{ person.username }}/change">

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "components/record_top/record_top.html" import record %}
+{% from "components/table/table.html" import table %}
+{% from "components/value/value.html" import value, words %}
+{% from "components/text_sheet/text_sheet.html" import as_it_is %}
+{% from "components/empty/empty.html" import empty %}
+{% set here = "configuration" %}
+{% block title %}Change {{ one.id }}{% endblock %}
+{% macro stored(v) %}{% if v is none %}not given{% elif v is string and (v | length > 200 or "\n" in v) %}{{ as_it_is(v) }}{% else %}{{ value(v) }}{% endif %}{% endmacro %}
+{% block main %}
+{% call record([("Configuration › History", asked.link(change=None))], one.item) %}Change {{ one.id }} · Section: {{ "work asked to run again" if one.section == "work" else one.section }} · When: {{ one.at | when }} · By: {{ one.editor }}{% endcall %}
+{% set said %}{% if before is none %}It wasn't there.{% elif after is none %}It was deleted.{% endif %}{% endset %}
+{% if said %}{{ empty(said) }}{% endif %}
+{% set heads = (["Before"] if before is not none else []) + (["After"] if after is not none else []) %}
+{% call table(["Field"] + heads) %}
+  {% for field, was, now in fields %}
+  <tr><td class="text">{{ words(field) if field else "Value" }}</td>
+    {% if before is not none %}<td data-label="Before">{{ stored(was) }}</td>{% endif %}
+    {% if after is not none %}<td data-label="After">{{ stored(now) }}</td>{% endif %}</tr>
+  {% endfor %}
+{% endcall %}
+{% endblock %}

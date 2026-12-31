@@ -4,12 +4,13 @@
 {% from "components/empty/empty.html" import empty %}
 {% set here = "dashboards" %}
 {% block title %}Dashboards{% endblock %}
+{% block width %}broad{% endblock %}
 {% block main %}
 {{ top("Dashboards") }}
 {% if boards %}
 {% call table(["Dashboard", "About", "In the menu"]) %}
   {% for d in boards %}
-  <tr><td><a href="/dashboards/{{ d.key }}">{{ d.title }}</a></td><td>{{ d.description or "" }}</td><td data-label="In the menu">{{ "yes" if d.pinned else "no" }}</td></tr>
+  <tr><td class="text"><a href="/dashboards/{{ d.key }}">{{ d.title }}</a></td><td data-label="About">{{ d.description or "" }}</td><td data-label="In the menu">{{ "yes" if d.pinned else "no" }}</td></tr>
   {% endfor %}
   {% endcall %}
 {% else %}
