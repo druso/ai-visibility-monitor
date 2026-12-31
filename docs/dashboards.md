@@ -12,6 +12,8 @@ way to draw its answer. A dashboard is a row of the database, not code, so each 
 - **The filters** (window, engines, prompt groups, prompts, perspective) fold out of the line above a dashboard that says
   what is shown. They hold for the whole page and are in its address, so a link shows the same thing to whoever may read. A module with filters of its own keeps them: it shows what
   both let through, and says so when that is nothing.
+- **A chart** names its lines at their ends where its box is wide, and under itself where it is narrow (a phone, a half-width
+  module), where the plot takes the whole width. A single line has no legend.
 - **A module that can't be answered** says why in its place; the others still show.
 - **Figures, bars, lists of answers and actions link** to the answers and pages behind them: the count beside a bar about what
   an analysis found opens exactly the answers it counts, with the same filters. A bar about cited pages, an average, or one that

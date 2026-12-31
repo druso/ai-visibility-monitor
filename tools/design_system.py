@@ -47,7 +47,9 @@ def samples():
             "formatted": text.markdown("## Gardens\n\n**Orchard Hall** is the largest, [open daily](https://orchardhall.com).",
                                        [{"name": "Orchard Hall", "patterns": ["orchard hall"], "is": "us"}]),
             "six_lines": charts.lines(lines, [{"date": "2026-09-21", "text": "The gate was repainted."}]),
-            "six_table": {"head": names, "rows": [(w, [dict(line["points"])[w] for line in lines]) for w in weeks]}}
+            "six_table": {"head": names, "rows": [(w, [dict(line["points"])[w] for line in lines]) for w in weeks]},
+            "one_line": charts.lines(lines[:1]),
+            "one_table": {"head": names[:1], "rows": [(w, [dict(lines[0]["points"])[w]]) for w in weeks]}}
 
 
 def components():

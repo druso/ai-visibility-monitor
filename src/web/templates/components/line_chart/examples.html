@@ -5,4 +5,7 @@
 {% set example1 %}
 {{ chart(six_lines, "Visibility over time", True, six_table) }}
 {% endset %}
-{% set examples = [("Six lines", example1)] %}
+{% set example2 %}
+{{ chart(one_line, "Visibility over time", True, one_table) }}
+{% endset %}
+{% set examples = [("Six lines", example1), ("One line", example2)] %}
