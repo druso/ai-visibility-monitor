@@ -71,6 +71,7 @@ def test_the_list_and_every_topic():
         assert t["kind"] in ("data", "practice") and t["about"]
         found = guide.reply(t["topic"], date.fromisoformat(t["reviewed"]))
         assert found["text"].startswith("# ") and "old" not in found
+        assert ("next" in found) == (t["kind"] == "practice")   # sends to the project's data before any advice
 
 
 def test_an_unknown_topic_names_the_known_ones():

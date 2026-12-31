@@ -45,7 +45,8 @@ reviewed: YYYY-MM-DD
 `tests/test_guide.py` checks the form, the length and that every call runs as written.
 
 A reply points to a topic where it applies (`questions/guide.py`), since a hint in the reply is followed more often than
-one said at the start. A new action rule needs a topic there.
+one said at the start. A new action rule needs a topic there. The reply of a practice topic ends by sending the assistant to the
+`Here` calls: without that line, assistants gave general advice and read nothing of the project.
 
 ## Strength of a claim
 

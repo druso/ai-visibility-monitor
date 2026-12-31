@@ -21,6 +21,10 @@ RULE_TOPICS = {
 }
 JUDGE = "check_an_action"
 
+# Ends the reply of a practice topic: without it, assistants answered from the text alone, reading nothing of the project.
+GROUND = ("This is general knowledge, not yet an answer. First run the Here calls of the claims you will use, and say what "
+          "this project's own data shows for each, or that it can't show it.")
+
 
 @cache
 def topics():
@@ -43,7 +47,8 @@ def reply(topic, today):
     t = known[topic]
     old = today - date.fromisoformat(t["reviewed"]) > OLD_AFTER
     return {"topic": topic, "kind": t["kind"], "reviewed": t["reviewed"],
-            **({"old": f"not reviewed since {t['reviewed']}: say so"} if old else {}), "text": t["text"]}
+            **({"old": f"not reviewed since {t['reviewed']}: say so"} if old else {}), "text": t["text"],
+            **({"next": GROUND} if t["kind"] == "practice" else {})}
 
 
 def get_guide(con, topic: Annotated[str | None, Field(description="one topic, in full; without it, the list")] = None):
