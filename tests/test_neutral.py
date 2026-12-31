@@ -286,6 +286,14 @@ def test_print_words_gives_the_same_list_back(core, capsys, monkeypatch, tmp_pat
     assert run(capsys, "--require") == (0, ["clean: 3 words"])
 
 
+def test_a_linked_worktree_reads_the_list_of_the_main_checkout(core, capsys, monkeypatch):
+    git(core, "worktree", "add", "-b", "task", ".worktrees/task")
+    monkeypatch.setattr(check_neutral, "ROOT", core / ".worktrees" / "task")
+    assert run(capsys, "--require") == (0, ["clean: 2 words"])
+    commit(core / ".worktrees" / "task", readme="for Orchard Hall")
+    assert run(capsys, "--require")[0] == 1
+
+
 def test_a_failed_print_words_prints_no_words(core, capsys, monkeypatch):
     """What reads its output never takes part of a list for the whole."""
     for fail in without_a_file, with_a_bad_entry:

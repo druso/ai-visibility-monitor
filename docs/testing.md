@@ -197,8 +197,9 @@ python3 scripts/check_neutral.py --text message.txt        # one text, before it
 python3 scripts/check_neutral.py --print-words              # the whole list
 ```
 
-- **Where the words come from:** `neutral-words.txt` in the folder above the checkout, and the brand names in the
-  `config/brands.json` of every instance next to the checkout (linked worktrees are skipped) or given as an argument.
+- **Where the words come from:** `neutral-words.txt` in the folder above the repository, and the brand names in the
+  `config/brands.json` of every instance next to it (linked worktrees are skipped) or given as an argument. From a
+  linked worktree of this repository, wherever it is, these are the ones around the main checkout.
   A brand's `patterns` are not read: add the spellings worth guarding to the file. If the environment has
   `NEUTRAL_WORDS`, only that: separated by commas, as `--print-words` prints it. `--require` fails when there is no
   word, or when the file or the instances' brands are missing.
