@@ -599,8 +599,8 @@ def actions(editor):
             if lv := {k: v for k, v in levers.items() if v != d["levers"][k]}:
                 value["levers"] = lv
             _write(config_tables.set_setting, "actions", value)
-    st.caption("What a rule looks for in the main LLM analysis (weak values, risks) is in the analysis's report "
-               "settings: Analyses › Report settings and explanations.")
+    st.caption("What a rule looks for in the main LLM analysis (weak values, risks and those to ignore) is in the "
+               "analysis's report settings: Analyses › Report settings and explanations.")
     if not editor:
         st.caption("Unlock editing above to change them.")
 
