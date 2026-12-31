@@ -12,6 +12,9 @@ way to draw its answer. A dashboard is a row of the database, not code, so each 
 - **The filters** (window, engines, prompt groups, prompts, perspective) fold out of the line above a dashboard that says
   what is shown. They hold for the whole page and are in its address, so a link shows the same thing to whoever may read. A module with filters of its own keeps them: it shows what
   both let through, and says so when that is nothing.
+- **Our brands** and their total are marked in our colour and bold, in bars and tables; the total comes first, set apart.
+  Unless a module says `sort`, brands, sites, pages and what an analysis found go by their value, highest first, and
+  prompts, groups, engines and weeks keep their order. `get_figures` gives its rows in the same order, before any limit.
 - **A chart** names its lines at their ends where its box is wide, and under itself where it is narrow (a phone, a half-width
   module), where the plot takes the whole width. A single line has no legend.
 - **A module that can't be answered** says why in its place; the others still show.

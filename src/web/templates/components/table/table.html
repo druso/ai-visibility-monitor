@@ -5,10 +5,20 @@
 
 {% macro scroll() %}<div class="wide">{{ caller() }}</div>{% endmacro %}
 
-{% macro table(heads, stack=True, wide=False) %}
+{# A name that is a brand of ours, marked. #}
+{% macro own(name) %}<strong class="own">{{ name }}</strong>{% endmacro %}
+
+{# For the cell of a column that is of a brand of ours: its label is marked where the cells are stacked. #}
+{% macro mine(ours) %}{% if ours %} class="own-column"{% endif %}{% endmacro %}
+
+{# A row the caller writes; total: our brands as one, set apart from those under it. #}
+{% macro row(total=False) %}<tr{% if total %} class="total"{% endif %}>{{ caller() }}</tr>{% endmacro %}
+
+{# ours: the heads that are brands of ours, marked. #}
+{% macro table(heads, stack=True, wide=False, ours=()) %}
 {% if wide %}<div class="wide">{% endif %}
 <table{% if stack %} class="stack"{% endif %}>
-  <thead><tr>{% for head in heads %}<th>{{ head }}</th>{% endfor %}</tr></thead>
+  <thead><tr>{% for head in heads %}<th>{% if head in ours %}{{ own(head) }}{% else %}{{ head }}{% endif %}</th>{% endfor %}</tr></thead>
   <tbody>
   {{ caller() }}
   </tbody>

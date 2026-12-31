@@ -4,3 +4,5 @@
 .bars .count { width: 1%; }
 rect.s1, rect.plain { fill: var(--mark); }
 .track { fill: var(--sunken); }
+.bars .sum > * { border-bottom: 2px solid var(--line-strong); }
+.bars .sum + tr > * { padding-top: .7rem; }

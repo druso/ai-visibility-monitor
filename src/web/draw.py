@@ -3,8 +3,9 @@ writes. A kind without a function here gives its template the reply as it is. Va
 templates; the tools and the filters keep them as they are stored."""
 import config
 from dashboards import modules
-from figures import definitions, fields, inputs, metrics
+from figures import basis, definitions, fields, inputs, metrics
 from questions.findings import named
+from storage import config_tables
 from web import charts
 from web.text import in_words
 
@@ -68,6 +69,21 @@ def _is_share(rows):
 
 def _is_us(answer, r):
     return r.get("brand") == answer.found["us"]
+
+
+def _ours(con, answer, rows):
+    """The names that are ours among these rows' brands, when they differ: those to set apart from the competitors."""
+    named = {r["brand"] for r in rows if "brand" in r}
+    if len(named) < 2:
+        return set()
+    own = [b["name"] for b in config_tables.brands(con) if b["kind"] in config_tables.OWN_KINDS]
+    return named & {basis.US, answer.found["us"], *own}
+
+
+def _pooled(rows):
+    """The share of several figures taken together, for the order of the columns of a table."""
+    n = sum(r["n"] for r in rows)
+    return sum(r["k"] if "k" in r else r.get("mean", 0) * r["n"] for r in rows) / n if n else 0
 
 
 def _figure(con, answer):
@@ -149,23 +165,33 @@ def _breakdown(con, answer):
     across = "measure" if several else by[1] if len(by) > 1 else "value" if len({r.get("value") for r in rows}) > 1 else None
     if across is None:
         return {"bars": _bars(con, rows, answer), "share": _is_share(rows), "form": answer.module.get("draw", "bars")}
-    heads, lines = {}, {}
+    heads, lines, marked, ours = {}, {}, {}, _ours(con, answer, rows)
     for r in rows:
         head = r.get(across, "")
         heads[head] = _measure(head) if several else _words(across, head)
         us = ("brand",) if "brand" not in by and _is_us(answer, r) else ()
-        lines.setdefault(_name(r, but=(across, *us)), {})[head] = r
-    return {"table": {"by": by[0].rpartition(".")[2].replace("_", " "), "heads": heads, "rows": lines}, "share": _is_share(rows)}
+        name = _name(r, but=(across, *us))
+        lines.setdefault(name, {})[head] = r
+        if across != "brand" and r.get("brand") in ours:
+            marked[name] = r["brand"]
+    if not (several or across in ("engine", "group", "prompt", "week")):   # by their value, our brands as one first
+        of = {head: [r for r in rows if r.get(across, "") == head] for head in heads}
+        heads = {head: heads[head] for head in sorted(heads, key=lambda h: (h != basis.US, -_pooled(of[h])))}
+    return {"table": {"by": by[0].rpartition(".")[2].replace("_", " "), "heads": heads, "rows": lines,
+                      "ours": set(marked) | (ours if across == "brand" else set()),
+                      "total": {name for name, brand in marked.items() if brand == basis.US}}, "share": _is_share(rows)}
 
 
 def _bars(con, rows, answer):
     """The rows with the length of their bar: a share as it is, an average against the largest."""
     top = 1 if _is_share(rows) else max((_value(r) or 0 for r in rows), default=1) or 1
-    out = []
+    out, ours = [], _ours(con, answer, rows)
     for r in rows:
         us = _is_us(answer, r)
         label = _name(r, but=("brand",) if us and "brand" not in answer.module.get("by", ()) else ()) or answer.module["title"]
-        out.append({"label": label, "us": us, "row": r, "link": _behind(con, answer, r), "length": round(100 * (_value(r) or 0) / top, 2)})
+        out.append({"label": label, "us": us or r.get("brand") in ours, "marked": r.get("brand") in ours,
+                    "total": r.get("brand") in ours and r["brand"] == basis.US, "row": r, "link": _behind(con, answer, r),
+                    "length": round(100 * (_value(r) or 0) / top, 2)})
     return out
 
 
@@ -173,12 +199,12 @@ def _distribution(con, answer):
     """A bar per value; with a split, a group of them for each of its values, and of a stance per item, for each item. Not
     stacked: the shares of a field with several values pass 100% together."""
     by = (answer.module.get("by") or ["item" if any("item" in r for r in _rows(answer)) else None])[0]
-    groups = {}
+    groups, ours = {}, _ours(con, answer, _rows(answer)) if by == "brand" else set()
     for r in _rows(answer):
         groups.setdefault(_words(by, r.get(by)) if by else None, []).append(
-            {"label": _name(r, but=(by,)), "us": False, "row": r, "link": _behind(con, answer, r),
+            {"label": _name(r, but=(by,)), "us": r.get("brand") in ours, "row": r, "link": _behind(con, answer, r),
              "length": round(100 * (_value(r) or 0), 2)})
-    return {"groups": {g: sorted(bars, key=lambda b: -b["length"]) for g, bars in groups.items()}, "share": True}
+    return {"groups": groups, "share": True}
 
 
 def _sources(con, answer):

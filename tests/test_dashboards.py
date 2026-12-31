@@ -339,6 +339,35 @@ def test_a_trend_split_by_engine_tells_its_lines_apart(con):
     assert len({s["css"] for s in by_brand}) == len(by_brand) == 3
 
 
+def test_splits_by_brand_go_by_value_our_total_first_and_before_rows_are_cut(con):
+    """The order is the question's, so the tool's rows and the page's bars are the same, also when a limit cuts them."""
+    rows = call(con, "get_figures", measures=["visibility"], by=["brand"], **END)["rows"]
+    rest = [r["rate"] for r in rows[1:]]
+    assert rows[0]["brand"] == "Our brands" and rest == sorted(rest, reverse=True) and len(rest) > 1
+    cut = call(con, "get_figures", measures=["visibility"], by=["brand"], limit=2, **END)["rows"]
+    assert [r["brand"] for r in cut] == [r["brand"] for r in rows[:2]]
+    a = modules.answer(con, module("breakdown", measures=["visibility"], by=["brand"]), END)
+    bars = draw.drawn(con, a)["bars"]
+    assert [b["row"]["brand"] for b in bars] == [r["brand"] for r in rows]
+    assert bars[0]["total"] and {b["row"]["brand"] for b in bars if b["marked"]} == {"Our brands", "Orchard Hall"}
+    each = call(con, "get_figures", measures=["visibility"], by=["engine", "brand"], **END)["rows"]
+    assert [r["engine"] for r in each] == sorted(r["engine"] for r in each)   # engines keep their order
+    for engine in {r["engine"] for r in each}:
+        within = [r for r in each if r["engine"] == engine]
+        assert within[0]["brand"] == "Our brands" and [r["rate"] for r in within[1:]] == sorted(
+            (r["rate"] for r in within[1:]), reverse=True)
+
+
+def test_a_table_marks_the_brands_of_ours(con):
+    a = modules.answer(con, module("breakdown", measures=["visibility"], by=["brand", "engine"]), END)
+    table = draw.drawn(con, a)["table"]
+    assert list(table["rows"])[0] == "Our brands" and table["ours"] == {"Our brands", "Orchard Hall"}
+    assert table["total"] == {"Our brands"}
+    a = modules.answer(con, module("breakdown", measures=["visibility"], by=["engine", "brand"]), END)
+    table = draw.drawn(con, a)["table"]
+    assert list(table["heads"])[0] == "Our brands" and "Orchard Hall" in table["ours"] and not table["total"]
+
+
 def test_a_module_whose_analysis_read_none_of_the_answers_says_so(con):
     con.execute("SAVEPOINT here")
     builders.analysis(con, "unread", {"applies_to": ["answer"]}, {"type": "object", "properties": {
