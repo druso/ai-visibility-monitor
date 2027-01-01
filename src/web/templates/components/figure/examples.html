@@ -1,0 +1,11 @@
+{% from "components/figure/figure.html" import big %}
+{% set title = "Figure" %}
+{% set group = "Figures" %}
+{% set purpose = "One figure with its counts, range and change." %}
+{% set example1 %}
+{{ big({"rate": 0.42, "k": 134, "n": 320, "lo": 0.37, "hi": 0.47, "prev_n": 320, "prev_rate": 0.3, "change": "up"}, True, {"k": "#", "n": "#"}) }}
+{% endset %}
+{% set example2 %}
+{{ big({"rate": 0.5, "k": 6, "n": 12, "small": true}, True) }}
+{% endset %}
+{% set examples = [("A share", example1), ("Few answers", example2)] %}

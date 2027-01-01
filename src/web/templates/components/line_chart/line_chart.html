@@ -1,0 +1,47 @@
+{# Lines by week, from web/charts.lines(), with their figures under them. table: {head: [the lines' names], rows:
+   [(week, [values])]}. The names stand at the lines' ends, or under the chart where its box is narrow; a single line has
+   none. #}
+{% from "components/figure/figure.html" import number %}
+{% from "components/how_to_read/how_to_read.html" import fold %}
+{% from "components/table/table.html" import table as figures %}
+
+{% macro chart(c, title, share, table) %}
+{% set one = c.series | length == 1 %}
+<div class="chart-box">
+<div class="chart{{ " one" if one }}" role="img" aria-label="{{ title }}, by week">
+  <svg height="{{ c.height }}">
+    {% for t in c.ticks %}<text class="tick" text-anchor="end" x="100%" y="{{ t.y + 4 }}">{{ number(t.value, share) }}</text>{% endfor %}
+  </svg>
+  <svg height="{{ c.height }}">
+    {% for t in c.ticks %}<line class="grid" x1="0" x2="100%" y1="{{ t.y }}" y2="{{ t.y }}"/>{% endfor %}
+    {% for w in c.weeks %}<text class="tick" text-anchor="middle" x="{{ w.x }}%" y="{{ c.height - 6 }}">{{ w.week[5:] }}</text>{% endfor %}
+    {% for n in c.marks %}<line class="mark" x1="{{ n.x }}%" x2="{{ n.x }}%" y1="{{ c.top }}" y2="{{ c.bottom }}"><title>{{ n.date }}: {{ n.text }}</title></line>{% endfor %}
+    {% for s in c.series %}
+    <g class="{{ s.css }}">
+      {% for l in s.segments %}<line class="line" x1="{{ l.x1 }}%" y1="{{ l.y1 }}" x2="{{ l.x2 }}%" y2="{{ l.y2 }}"/>{% endfor %}
+      {% for d in s.dots %}<circle class="dot" cx="{{ d.x }}%" cy="{{ d.y }}" r="5"><title>{{ s.name }}, week of {{ d.week }}: {{ number(d.value, share) }}</title></circle>{% endfor %}
+    </g>
+    {% endfor %}
+  </svg>
+  {% if not one %}
+  <svg class="names" height="{{ c.height }}">
+    {% for s in c.series %}
+    <g class="{{ s.css }}"><rect class="key" x="0" y="{{ s.label_y - 6 }}" width="12" height="12" rx="2"/></g>
+    <text class="name" x="19" y="{{ s.label_y + 5 }}">{{ s.name | truncate(22, True, "…", 0) }}<title>{{ s.name }}</title></text>
+    {% endfor %}
+  </svg>
+  {% endif %}
+</div>
+{% if not one %}
+<ul class="keys">
+  {% for s in c.series %}<li class="{{ s.css }}"><span class="swatch"></span>{{ s.name }}</li>{% endfor %}
+</ul>
+{% endif %}
+</div>
+{% for n in c.marks %}<p class="hint">{{ n.date }}: {{ n.text }}</p>{% endfor %}
+{% call fold("The figures") %}
+  {% call figures(["Week"] + table.head, wide=True) %}
+    {% for week, values in table.rows %}<tr><td class="count text">{{ week }}</td>{% for v in values %}<td class="count" data-label="{{ table.head[loop.index0] }}">{{ number(v, share) }}</td>{% endfor %}</tr>{% endfor %}
+  {% endcall %}
+{% endcall %}
+{% endmacro %}

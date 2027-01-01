@@ -1,6 +1,7 @@
-{% import "_figures.html" as figures %}
-{% if not m.groups %}<p>{{ m.nothing or "No answers with these filters." }}</p>{% endif %}
-{% for name, bars in m.groups.items() %}
+{% from "components/bars/bars.html" import bars %}
+{% from "components/empty/empty.html" import empty %}
+{% if not m.groups %}{{ empty(m.nothing or "No answers with these filters.") }}{% endif %}
+{% for name, group in m.groups.items() %}
 {% if name is not none %}<h3>{{ name }}</h3>{% endif %}
-{{ figures.bars(bars, True) }}
+{{ bars(group, True) }}
 {% endfor %}

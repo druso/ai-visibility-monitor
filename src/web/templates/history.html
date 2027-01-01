@@ -1,55 +1,47 @@
 {% extends "base.html" %}
-{% import "_configuration.html" as c with context %}
+{% from "components/page_top/page_top.html" import configuration %}
+{% from "components/scope/scope.html" import scope %}
+{% from "components/field/field.html" import choice, input %}
+{% from "components/chip/chip.html" import chip %}
+{% from "components/table/table.html" import table %}
+{% from "components/pager/pager.html" import rows as pager %}
+{% from "components/empty/empty.html" import empty %}
 {% set here = "configuration" %}
-{% block title %}{{ "Change " ~ one.id if one else "History" }}{% endblock %}
+{% block title %}History{% endblock %}
 {% block width %}broad{% endblock %}
 {% block main %}
-{{ c.heading("history") }}
-{% if one %}
-<p><a href="{{ asked.link(change=None) }}">All changes</a></p>
-<h2>Change {{ one.id }}</h2>
-{{ c.facts({"item": one.item, "section": one.section, "when": one.at, "by": one.editor, "table": one.table}) }}
-<h3>Before</h3>
-{% if before is none %}<p>It wasn't there.</p>{% else %}<pre>{{ before }}</pre>{% endif %}
-<h3>After</h3>
-{% if after is none %}<p>It was deleted.</p>{% else %}<pre>{{ after }}</pre>{% endif %}
-{% else %}
-<p>Who changed what in the configuration and the dashboards, latest first. Times are UTC.
-  {%- for name in ("section", "item", "editor", "since") if asked[name] %} <span class="chip">{{ name }}: {{ asked[name] }}</span>{% endfor %}</p>
-<details class="filters">
-  <summary>Change filters</summary>
+{{ configuration("history", may(permissions.CONFIGURE)) }}
+{% set chips %}{% for name in ("section", "item", "editor", "since") if asked[name] %}{{ chip(name ~ ": " ~ asked[name]) }} {% endfor %}{% endset %}
+{% call scope(also=chips) %}
   <form method="get" action="/configuration/history">
-    <label>Section
-      <select name="section"><option value="">all</option>{% for s in sections %}<option value="{{ s }}"{% if s == asked.section %} selected{% endif %}>{{ "work asked to run again" if s == "work" else s }}</option>{% endfor %}</select>
-    </label>
-    <label>Item <input name="item" value="{{ asked.item or '' }}"></label>
+    {% set options = [("", "all", False)] %}
+    {% for s in sections %}{% set _ = options.append((s, "work asked to run again" if s == "work" else s, s == asked.section)) %}{% endfor %}
+    {{ choice("Section", "section", options) }}
+    {{ input("Item", "item", value=asked.item or "") }}
     <p class="hint">One brand, prompt (its number), site, analysis, setting or dashboard.</p>
-    <label>By
-      <select name="editor"><option value="">anyone</option>{% for e in editors %}<option{% if asked.editor and e | lower == asked.editor | lower %} selected{% endif %}>{{ e }}</option>{% endfor %}</select>
-    </label>
-    <label>From <input type="date" name="since" value="{{ asked.since or '' }}"></label>
+    {% set by = [("", "anyone", False)] %}
+    {% for e in editors %}{% set _ = by.append((none, e, asked.editor and e | lower == asked.editor | lower)) %}{% endfor %}
+    {{ choice("By", "editor", by) }}
+    {{ input("From", "since", "date", asked.since or "") }}
     <button>Show</button> <a href="/configuration/history">Clear</a>
   </form>
-</details>
+{% endcall %}
+<p class="hint intro">Who changed what in the configuration and the dashboards, latest first. Times are UTC.</p>
 {% if not list.total %}
-<p>No change like this.</p>
+{{ empty("No change like this.") }}
 {% else %}
-<p>{{ list.total }} change{{ "" if list.total == 1 else "s" }}{% if list.total > list.rows | length %}, {{ list.start + 1 }} to {{ list.start + list.rows | length }} shown{% endif %}.</p>
-<table class="stack">
-  <thead><tr><th>When</th><th>By</th><th>Section</th><th>Item</th><th>What changed</th></tr></thead>
-  <tbody>
+<p class="count-line">{{ list.total }} change{{ "" if list.total == 1 else "s" }}{% if list.total > list.rows | length %}, {{ list.start + 1 }} to {{ list.start + list.rows | length }} shown{% endif %}.</p>
+{% call table(["When", "By", "Section", "Item", "What changed"]) %}
   {% for r in list.rows %}
   <tr>
-    <td data-label="When"><a href="{{ asked.link(change=r.id) }}">{{ r.at | when }}</a></td>
+    <td data-label="When">{{ r.at | timed }}</td>
     <td data-label="By">{{ r.editor }}</td>
     <td data-label="Section">{{ r.section }}</td>
-    <td class="text">{{ r.item }}</td>
-    <td><ul>{% for line in r.changed %}<li>{{ line }}</li>{% endfor %}</ul></td>
+    <td class="text"><a href="{{ asked.link(change=r.id) }}">{{ r.item }}</a></td>
+    <td data-label="What changed"><ul>{% for line in r.changed %}<li>{{ line }}</li>{% endfor %}</ul></td>
   </tr>
   {% endfor %}
-  </tbody>
-</table>
-{{ c.pager(asked, list) }}
-{% endif %}
+  {% endcall %}
+{{ pager(asked, list.start, list.size, list.rows | length, list.total) }}
 {% endif %}
 {% endblock %}

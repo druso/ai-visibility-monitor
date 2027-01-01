@@ -301,6 +301,7 @@ the actions and the brand candidates say so:
 | `headline` (`field`, `value`) | the value that says what you want to be; `weak` is told apart from it | no `weak` either |
 | `headline.weak`, a list of values | Actions, *Lift us on a page*: a third-party page with one of these is worth lifting | the rule is off |
 | `risks` (`field`, `enum`, `quote`) | Actions, *Counter a risk* | the rule is off |
+| `risks.ignore`, a list of values | risks that are not worth an action: *Counter a risk* leaves them out, and a page with no other gives none. Figures, dashboards, filters and answers still count them | every risk makes an action |
 | `stances` (`field`, `weak`: a list of values) | Actions, *Strengthen our page*: a value of ours that a page of ours doesn't convey | the rule goes by the page's date only |
 | `missed_brands_field` | the Brand candidates | no candidates |
 
@@ -355,8 +356,8 @@ week, a field starts in the first week with an answer whose version has it.
   about the page, the others about the answers citing it. No change is tested: the same page is often cited in both windows.
 
 **What comes with the figures.** Each says its change from the window before in words: `up`, `down`, `not significant`,
-`not tested` (too few answers, a figure without an interval, or one that can only be what it is: `by_construction`, such
-as our visibility among answers read because they name us) or `no earlier figure`. The significant ones are also listed
+`no test of change for this measure` (a figure without an interval, or one that can only be what it is: `by_construction`,
+such as our visibility among answers read because they name us), `too few answers to test a change` or `no earlier figure`. The significant ones are also listed
 apart, with how many were tested. The notes say how many figures rest on 30 answers or more, how many answers no
 analysis has read, and which splits put an answer in several groups. Two averages are compared with Welch's test.
 

@@ -195,7 +195,7 @@ def test_nothing_inline_and_nothing_from_elsewhere(client, con):
     ada = Browser(client, con)
     for path in ("/", "/people", "/people/bea"):
         page = ada.get(path).text
-        assert not re.search(r"<script|<style|\sstyle=|\son\w+=|(?:src|href|action)=\"(?!/)", page), path
+        assert not re.search(r"<script|<style|\sstyle=|\son\w+=|(?:src|href|action)=\"(?!/|#main\")", page), path
 
 
 @pytest.mark.parametrize("host, origin", [

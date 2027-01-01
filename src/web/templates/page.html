@@ -1,35 +1,45 @@
 {% extends "base.html" %}
-{% import "_values.html" as values with context %}
+{% from "components/record_top/record_top.html" import record %}
+{% from "components/value/value.html" import web, owner %}
+{% from "components/analyses/analyses.html" import analyses %}
+{% from "components/brands/brands.html" import brands as named %}
+{% from "components/quote/quote.html" import quote %}
+{% from "components/text_sheet/text_sheet.html" import as_it_is %}
+{% from "components/pager/pager.html" import text as pager %}
+{% from "components/notice/notice.html" import note %}
+{% from "components/empty/empty.html" import empty %}
 {% set here = "prompts" %}
 {% block title %}Page {{ page.id }}{% endblock %}
 {% block main %}
-<h1>{{ version.title if context and version.title else page.domain }}</h1>
-<p>{% if is_web(page.url) %}{{ values.web(page.url) }}{% else %}{{ page.url }}{% endif %}</p>
-<p>Page {{ page.id }}{% if whose %} · {{ values.owner(whose.owner) }} · {{ whose.site_type }}{% endif %}
+{% call record([("Cited pages", "/pages")], version.title if context and version.title else page.domain) %}
+{%- if is_web(page.url) %}{{ web(page.url) }}{% else %}{{ page.url }}{% endif %} · page {{ page.id }}{% if whose %} · {{ owner(whose.owner) }} · {{ whose.site_type }}{% endif %}
   {%- if context %} · read on {{ version.fetched_at[:10] }} · {{ version.word_count }} words
-  {%- if facts and facts.page_type %} · {{ facts.page_type }}{% endif %}{% endif %} · seen as {{ us }}</p>
-{% if page.alias_of %}<p class="note">The same page as <a href="{{ asked.link('/pages/' ~ page.alias_of, ['perspective']) }}">page {{ page.alias_of }}</a>.</p>{% endif %}
+  {%- if facts and facts.page_type %} · {{ facts.page_type }}{% endif %}{% endif %} · seen as {{ us }}{% endcall %}
+{% if page.alias_of %}{% call note() %}The same page as <a href="{{ asked.link('/pages/' ~ page.alias_of, ['perspective']) }}">page {{ page.alias_of }}</a>.{% endcall %}{% endif %}
 {% if not context %}
-<p class="note">We have no text of this page: {{ page.status or "not fetched yet" }}
-  {%- if page.last_error %}, {{ page.last_error }}{% elif page.http_status %}, HTTP {{ page.http_status }}{% endif %}.</p>
+{% call note() %}We have no text of this page: {{ page.status or "not fetched yet" }}
+  {%- if page.last_error %}, {{ page.last_error }}{% elif page.http_status %}, HTTP {{ page.http_status }}{% endif %}.{% endcall %}
 <p><a href="/answers?page={{ page.id }}">The answers that cite it</a></p>
 {% else %}
 <h2>Brands named</h2>
-{% if context.brands %}<ol class="inline">{% for b in context.brands %}<li>{{ b.name }}</li>{% endfor %}</ol>{% else %}<p>None that is tracked.</p>{% endif %}
-{% if facts %}<p>It {{ "names" if facts.names_us else "doesn't name" }} {{ us }}
+{{ named(context.brands) }}
+{% if facts %}<p>It {{ "names" if facts.names_us else "doesn't name" }} {{ in_sentence(us) }}
   {%- if context.links_to_us %}, and links to our sites {{ context.links_to_us | length }} time{{ "" if context.links_to_us | length == 1 else "s" }}{% endif %}.</p>{% endif %}
 
 <h2>Cited or listed by</h2>
-{% if context.sources %}
-<ul>
-{% for s in context.sources | reverse %}
-  <li><a href="{{ asked.link('/answers/' ~ s.answer_id, ['perspective']) }}">{{ s.collected_on }}, {{ engine_names.get(s.engine, s.engine) }}</a>: {{ s.prompt_number }}: {{ s.prompt }}
-    {%- if s.role != "cited" %} <small>({{ s.role or "the reply doesn't tell whether cited" }})</small>{% endif %}
-    {% for q in s.page_quotes %}<blockquote>“{{ q.quote }}”</blockquote>{% endfor %}</li>
-{% endfor %}
-</ul>
-{% else %}<p>No answer that counts.</p>{% endif %}
-{{ values.analyses(results) }}
+{% for number, prompt, uses in by_prompt %}
+<details>
+  <summary>{{ number }}: {{ prompt }} <small>{{ uses | length }}</small></summary>
+  <ul>
+  {% for s in uses %}
+    <li><a href="{{ asked.link('/answers/' ~ s.answer_id, ['perspective']) }}">{{ s.collected_on }}, {{ engine_names.get(s.engine, s.engine) }}</a>
+      {%- if s.role != "cited" %} <small>({{ s.role or "the reply doesn't tell whether cited" }})</small>{% endif %}
+      {% for q in s.page_quotes %}{{ quote(q.quote) }}{% endfor %}</li>
+  {% endfor %}
+  </ul>
+</details>
+{% else %}{{ empty("No answer that counts.") }}{% endfor %}
+{{ analyses(results) }}
 
 <h2>Its text</h2>
 {% if context.versions | length > 1 %}
@@ -38,11 +48,8 @@
 {% endif %}
 {% if length %}
 <p class="hint">Characters {{ start + 1 }} to {{ start + text | length }} of {{ length }}</p>
-<pre class="read">{{ text }}</pre>
-<p class="pager">
-  {% if start %}<a href="{{ asked.link(from_char=[start - part, 0] | max) }}">Previous part</a>{% endif %}
-  {% if start + text | length < length %}<a href="{{ asked.link(from_char=start + part) }}">Next part</a>{% endif %}
-</p>
-{% else %}<p>Empty.</p>{% endif %}
+{{ as_it_is(text, read=True) }}
+{{ pager(asked, start, part, text | length, length) }}
+{% else %}{{ empty("Empty.") }}{% endif %}
 {% endif %}
 {% endblock %}

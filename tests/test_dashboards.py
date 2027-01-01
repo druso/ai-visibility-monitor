@@ -6,6 +6,7 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 import builders
+import config
 import metrics_db
 import pytest
 import test_mcp_content
@@ -201,7 +202,7 @@ FULL = {"k": 40, "n": 80, "rate": .5, "lo": .39, "hi": .61, "prev_n": 80, "prev_
 
 
 @pytest.mark.parametrize("row", [FULL, {"k": 40, "n": 80, "rate": .5}, {"n": 80, "mean": 3.2}, {"k": 0, "n": 0},
-                                 {**{k: v for k, v in FULL.items() if k not in ("small", "lo", "hi")}, "change": "not tested"}])
+                                 {**{k: v for k, v in FULL.items() if k not in ("small", "lo", "hi")}, "change": "too few answers to test a change"}])
 @pytest.mark.parametrize("shows, given", [("figure", {}), ("breakdown", {"by": ["engine"]}), ("breakdown", {"by": ["engine", "group"]}),
                                           ("distribution", {})])
 def test_a_figure_is_drawn_whatever_a_reply_leaves_out(row, shows, given):
@@ -234,7 +235,7 @@ def test_a_figure_links_to_the_answers_it_counts(con):
     """Its dashboard's own window and the engines that the page and the module both keep, in the link as in the figure."""
     shown = module("figure", measures=[f"{FIELD}=good"], engines=["chatgpt", "gemini"])
     [a] = boards.answers(con, {"weeks": 2, "modules": [shown]}, {**END, "engines": ["gemini", "google_ai_mode"]})
-    asked = parse_qs(urlsplit(draw.drawn(con, a)["link"]).query)
+    asked = parse_qs(urlsplit(draw.drawn(con, a)["links"]["k"]).query)
     assert (asked["weeks"], asked["engines"], asked["fields"]) == (["2"], ["gemini"], [f"{FIELD}=good"])
     found = call(con, "find_answers", weeks=2, engines=["gemini"], branded="non-branded", fields=[f"{FIELD}=good"], **END)
     assert found["total"] == a.found["rows"].rows[0]["k"]
@@ -242,11 +243,112 @@ def test_a_figure_links_to_the_answers_it_counts(con):
 
 # ---- Bars, words and what is missing ------------------------------------------------------------------------------------
 
-def links(con, **given):
-    """[(the row of a bar, its link)] of a module on the whole window."""
+def drawn_rows(con, **given):
+    """[(a row of a module on the whole window, its links)], of its figure, its bars or its cells."""
     [a] = boards.answers(con, {"weeks": 4, "modules": [module(**given)]}, END)
     found = draw.drawn(con, a)
-    return [(b["row"], b["link"]) for b in found.get("bars") or [b for bars in found["groups"].values() for b in bars]]
+    if "row" in found:
+        return [(found["row"], found["links"])]
+    if "table" in found:
+        return [(c["row"], c["links"]) for cells in found["table"]["rows"].values() for c in cells.values()]
+    return [(b["row"], b["links"]) for b in found.get("bars") or [b for bars in found["groups"].values() for b in bars]]
+
+
+def links(con, **given):
+    """[(a row, the link of what it counts)]."""
+    return [(row, found.get("k")) for row, found in drawn_rows(con, **given)]
+
+
+def listed(con, link):
+    """How many answers the list at this address holds, as find_answers reads it."""
+    asked = parse_qs(urlsplit(link).query)
+    one = {k: v[0] for k, v in asked.items() if k in ("branded", "end", "provider", "perspective")}
+    many = {k: v for k, v in asked.items() if k in ("engines", "groups", "brand", "site", "fields")}
+    numbers = {k: [int(x) for x in v] for k, v in asked.items() if k in ("prompts", "page")}
+    return call(con, "find_answers", **{"branded": "both", **one}, **many, **numbers)["total"]
+
+
+def test_a_measure_of_no_answer_says_so_where_there_are_answers(con):
+    [a] = boards.answers(con, {"weeks": 4, "modules": [module("figure", measures=["cited_when_ranking"])]}, END)
+    assert not any(r["n"] for r in a.found["rows"].rows)
+    assert draw.drawn(con, a)["nothing"] == "No answer with these filters meets this measure's condition."
+
+
+def source_rows(con, view, **given):
+    [a] = boards.answers(con, {"weeks": 4, "modules": [module("sources", view=view, **given)]}, END)
+    return draw.drawn(con, a)["rows"]
+
+
+@pytest.mark.parametrize("view", ["sites", "pages", "gaps"])
+def test_a_list_of_sources_shows_the_columns_of_its_view(con, view):
+    rows = source_rows(con, view)
+    assert rows and all(tuple(r) == draw.SOURCE_COLUMNS[view] for r in rows)
+    assert all(type(r[k]) is int for r in rows for k in ("answers", "brands_named") if r.get(k) is not None)
+
+
+def test_a_cited_page_is_named_by_its_address_and_links_to_what_we_read(con):
+    for row in source_rows(con, "pages"):
+        assert not row["address"].text.startswith("https://") and row["address"].href.startswith("/pages/")
+
+
+def test_a_cited_site_links_to_exactly_the_answers_that_cite_it(con):
+    rows = source_rows(con, "sites")
+    assert rows and all(listed(con, r["site"].href) == r["answers"] for r in rows)
+
+
+def test_engines_are_said_only_where_a_site_has_not_all(con):
+    stored = [set(r["engines"].split(", ")) for r in call(con, "get_sources", view="sites", limit=100, **END)["rows"]]
+    every = set().union(*stored)
+    for row, engines in zip(source_rows(con, "sites"), stored):
+        if all(x == every for x in stored):
+            assert row["engines"] is None
+        else:
+            assert (row["engines"] == "all") == (engines == every)
+            assert engines == every or len(row["engines"].split(", ")) == len(engines)
+
+
+# Each kind of link: what a module may show, and whether what it counts and what was asked have a list.
+LINKED = [
+    ({"shows": "figure", "measures": ["visibility"]}, "kn"),
+    ({"shows": "figure", "measures": [f"{FIELD}=good"]}, "k"),
+    ({"shows": "figure", "measures": ["domain_citation_rate"]}, "k"),
+    ({"shows": "figure", "measures": ["ai_answer_rate"]}, "k"),
+    ({"shows": "figure", "measures": ["share_of_voice"]}, ""),
+    ({"shows": "breakdown", "measures": ["visibility"], "by": ["brand"]}, "kn"),
+    ({"shows": "breakdown", "measures": ["visibility"], "by": ["brand"], "brand": ["Orchard Hall"]}, "kn"),
+    ({"shows": "breakdown", "measures": ["visibility"], "by": ["engine", "group"]}, "kn"),
+    ({"shows": "breakdown", "measures": ["visibility"], "by": ["prompt"], "engines": ["chatgpt"]}, "kn"),
+    ({"shows": "breakdown", "measures": ["visibility"], "by": ["site"]}, "kn"),
+    ({"shows": "breakdown", "measures": ["visibility"], "by": [FIELD]}, "kn"),
+    ({"shows": "breakdown", "measures": ["domain_citation_rate"], "by": ["engine"]}, "k"),
+    ({"shows": "breakdown", "measures": ["site_citation_rate"], "by": ["site"]}, "k"),
+    ({"shows": "breakdown", "measures": ["first_mention"], "by": ["brand"]}, ""),
+    ({"shows": "distribution", "measures": [FIELD]}, "k"),
+    ({"shows": "distribution", "measures": ["visits.flaws"], "by": ["engine"]}, "k"),
+    ({"shows": "breakdown", "measures": [f"{FIELD}=good"], "by": ["group"]}, "k")]
+
+
+@pytest.mark.parametrize("given, has", LINKED, ids=[f"{g['shows']}-{g['measures'][0]}-{g.get('by')}" for g, _ in LINKED])
+def test_each_link_of_a_figure_opens_a_list_of_as_many_answers(con, given, has):
+    """A link of what a row counts (k) and of all that were asked (n), where the list's filters say exactly that."""
+    found = drawn_rows(con, **given)
+    for row, behind in found:
+        for name, link in behind.items():
+            assert listed(con, link) == row[name], (row, name, link)
+    assert {name for _, behind in found for name in behind} >= set(has)
+    assert has or not any(behind for _, behind in found)
+
+
+def test_all_that_were_asked_have_no_list_where_the_analysis_read_only_some(con):
+    """The list would hold the answers it never read too."""
+    con.execute("SAVEPOINT here")
+    try:
+        collection = con.execute("SELECT MIN(id) FROM collections WHERE ended_at IS NOT NULL").fetchone()[0]
+        builders.answer(con, collection, 1, "gemini", "Orchard Hall is lovely.")
+        [(row, behind)] = drawn_rows(con, shows="figure", measures=[f"{FIELD}=good"])
+        assert "n" not in behind and listed(con, behind["k"]) == row["k"]
+    finally:
+        con.execute("ROLLBACK TO here")
 
 
 @pytest.mark.parametrize("given", [
@@ -260,16 +362,12 @@ def links(con, **given):
     {"shows": "distribution", "measures": [FIELD], "by": ["visits.flaws"]},
     {"shows": "distribution", "measures": [FIELD], "fields": [f"{FIELD}=good"], "engines": ["chatgpt", "gemini"]}])
 def test_a_bar_of_an_analysis_opens_a_list_of_as_many_answers(con, given):
-    bars = links(con, **given)
-    assert any(link for _, link in bars)
-    for row, link in bars:
-        assert bool(link) == bool(row["k"] and "(none)" not in row.values()), row
-        if link:
-            asked = parse_qs(urlsplit(link).query)
-            one = {k: v[0] for k, v in asked.items() if k in ("branded", "end", "provider", "perspective")}
-            many = {k: v for k, v in asked.items() if k in ("engines", "groups", "brand", "site", "fields")}
-            numbers = {k: [int(x) for x in v] for k, v in asked.items() if k in ("prompts", "page")}
-            assert call(con, "find_answers", **one, **many, **numbers)["total"] == row["k"], (row, link)
+    bars = drawn_rows(con, **given)
+    assert any(behind.get("k") for _, behind in bars)
+    for row, behind in bars:
+        assert ("k" in behind) == bool(row["k"] and "(none)" not in row.values()), row
+        for name, link in behind.items():
+            assert listed(con, link) == row[name], (row, name, link)
 
 
 def test_a_bar_about_the_prompts_that_name_us_opens_those(con):
@@ -287,17 +385,17 @@ def test_a_bar_about_the_prompts_that_name_us_opens_those(con):
 
 
 @pytest.mark.parametrize("given", [
-    {"shows": "breakdown", "measures": ["visibility"], "by": ["brand"]},                          # no analysis
+    {"shows": "breakdown", "measures": ["share_of_voice"], "by": ["brand"]},                      # no answers are counted
     {"shows": "distribution", "measures": [FIELD], "about": "pages"}])
 def test_a_bar_that_no_list_stands_for_has_no_link(con, given):
-    assert not [link for _, link in links(con, **given) if link]
+    assert not [behind for _, behind in drawn_rows(con, **given) if behind]
 
 
 def test_a_value_beside_a_filter_on_its_own_field_has_no_link(con):
     """The values of one field are any of them in a filter: a list of the answers with both can't be asked for."""
     a = boards.answers(con, {"weeks": 4, "modules": [module("distribution", measures=["visits.flaws"], fields=["visits.flaws=price"])]}, END)[0]
     row = {"value": "queues", "k": 1, "n": 2}
-    assert draw._behind(con, a, row) is None and draw._behind(con, a, {**row, "value": "price"})
+    assert "k" not in draw._behind(con, a, row, {}) and "k" in draw._behind(con, a, {**row, "value": "price"}, {})
 
 
 @pytest.mark.parametrize("stored, shown", [
@@ -326,6 +424,64 @@ def test_an_action_says_what_would_show_that_it_worked(con):
 def test_a_trend_of_one_line_is_named_after_its_module(con):
     [a] = boards.answers(con, {"weeks": 4, "modules": [module("trend", measures=[f"{FIELD}=good"])]}, END)
     assert draw.drawn(con, a)["table"]["head"] == ["A title"]
+
+
+def test_a_trend_split_by_engine_tells_its_lines_apart(con):
+    """All lines are ours: each has its own colour, in the engines' order, and the brand they share isn't in its name."""
+    a = modules.answer(con, module("trend", measures=["visibility"], by=["engine"]), END)
+    series = draw.drawn(con, a)["chart"]["series"]
+    assert sorted((s["css"], s["name"]) for s in series) == [("s1", "ChatGPT"), ("s2", "Gemini")]
+    a = modules.answer(con, module("trend", measures=["visibility"], top=2), END)
+    by_brand = draw.drawn(con, a)["chart"]["series"]
+    assert next(s["css"] for s in by_brand if s["name"] == "Our brands") == "s1"
+    assert len({s["css"] for s in by_brand}) == len(by_brand) == 3
+
+
+def test_an_engine_no_longer_collected_is_drawn_last_and_has_no_link(con, monkeypatch):
+    monkeypatch.setattr(config, "ENGINES", [e for e in config.ENGINES if e != "chatgpt"])
+    a = modules.answer(con, module("trend", measures=["visibility"], by=["engine"]), END)
+    assert sorted((s["css"], s["name"]) for s in draw.drawn(con, a)["chart"]["series"]) == [("s1", "Gemini"), ("s2", "ChatGPT")]
+    found = {row["engine"]: at for row, at in drawn_rows(con, shows="breakdown", measures=["visibility"], by=["engine"])}
+    assert not found["chatgpt"] and found["gemini"]
+
+
+def test_our_total_comes_before_a_brand_of_ours_with_the_same_value(con):
+    """Sorted by value too; the line that sets it apart is drawn only where it stands first."""
+    rows = call(con, "get_figures", measures=["visibility"], by=["brand"], sort="rate", **END)["rows"]
+    names, rates = [r["brand"] for r in rows], [r["rate"] for r in rows]
+    assert rates == sorted(rates, reverse=True) and names.index("Our brands") < names.index("Orchard Hall")
+    assert rates[names.index("Our brands")] == rates[names.index("Orchard Hall")]
+    a = modules.answer(con, module("breakdown", measures=["visibility"], by=["brand"], sort="rate"), END)
+    assert [b["row"]["brand"] for b in draw.drawn(con, a)["bars"] if b["total"]] == names[:1] * (names[0] == "Our brands")
+
+
+def test_splits_by_brand_go_by_value_our_total_first_and_before_rows_are_cut(con):
+    """The order is the question's, so the tool's rows and the page's bars are the same, also when a limit cuts them."""
+    rows = call(con, "get_figures", measures=["visibility"], by=["brand"], **END)["rows"]
+    rest = [r["rate"] for r in rows[1:]]
+    assert rows[0]["brand"] == "Our brands" and rest == sorted(rest, reverse=True) and len(rest) > 1
+    cut = call(con, "get_figures", measures=["visibility"], by=["brand"], limit=2, **END)["rows"]
+    assert [r["brand"] for r in cut] == [r["brand"] for r in rows[:2]]
+    a = modules.answer(con, module("breakdown", measures=["visibility"], by=["brand"]), END)
+    bars = draw.drawn(con, a)["bars"]
+    assert [b["row"]["brand"] for b in bars] == [r["brand"] for r in rows]
+    assert bars[0]["total"] and {b["row"]["brand"] for b in bars if b["marked"]} == {"Our brands", "Orchard Hall"}
+    each = call(con, "get_figures", measures=["visibility"], by=["engine", "brand"], **END)["rows"]
+    assert [r["engine"] for r in each] == sorted(r["engine"] for r in each)   # engines keep their order
+    for engine in {r["engine"] for r in each}:
+        within = [r for r in each if r["engine"] == engine]
+        assert within[0]["brand"] == "Our brands" and [r["rate"] for r in within[1:]] == sorted(
+            (r["rate"] for r in within[1:]), reverse=True)
+
+
+def test_a_table_marks_the_brands_of_ours(con):
+    a = modules.answer(con, module("breakdown", measures=["visibility"], by=["brand", "engine"]), END)
+    table = draw.drawn(con, a)["table"]
+    assert list(table["rows"])[0] == "Our brands" and table["ours"] == {"Our brands", "Orchard Hall"}
+    assert table["total"] == {"Our brands"}
+    a = modules.answer(con, module("breakdown", measures=["visibility"], by=["engine", "brand"]), END)
+    table = draw.drawn(con, a)["table"]
+    assert list(table["heads"])[0] == "Our brands" and "Orchard Hall" in table["ours"] and not table["total"]
 
 
 def test_a_module_whose_analysis_read_none_of_the_answers_says_so(con):

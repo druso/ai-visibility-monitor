@@ -25,6 +25,7 @@ runs the pipeline. How it works: [overview.md](docs/overview.md).
 ```
 src/               the code: entry scripts at the top, one package per layer (development.md, "Code layout")
 tests/             pytest, on SQLite and Postgres (testing.md)
+tools/             writes the design pages of the web app (design.md)
 scripts/           the maintainer's checks: releases, brand neutrality (testing.md)
 templates/         the starting point of a new LLM analysis (templates/analysis/README.md)
 config/            not shipped: the default place of your configuration folder (GEO_CONFIG_DIR; configuration.md)
@@ -122,6 +123,7 @@ tick, spending, deploy checks, logs and backups, with Railway as a worked exampl
 | [testing.md](docs/testing.md) | Tests on SQLite and Postgres, release checks, brand neutrality, CI, pinned dependencies |
 | [mcp.md](docs/mcp.md) | The read-only MCP server: using it, running it, its database roles |
 | [dashboards.md](docs/dashboards.md) | The dashboards of the web app and the modules they are made of |
+| [design.md](docs/design.md) | How the web app's pages are built: components, kinds of page, the design pages |
 | [accounts.md](docs/accounts.md) | People and their roles, signing in, connected assistants, the Google client, the first admin, what is stored |
 | [templates/analysis/README.md](templates/analysis/README.md) | How to write an LLM analysis |
 

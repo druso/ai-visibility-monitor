@@ -1,18 +1,20 @@
-{% import "_values.html" as values with context %}
+{% from "components/value/value.html" import value %}
+{% from "components/how_to_read/how_to_read.html" import fold %}
+{% from "components/empty/empty.html" import empty %}
 {% for r in found.rows.rows %}
 <details class="action">
-  <summary>{{ r.title | in_words }} <small>{{ r.type }}</small></summary>
+  <summary>{{ r.title | in_words }} <small>{{ r.type }}</small><span class="why">{{ r.why | in_words }}</span></summary>
   {% if r.get("step") %}<p><strong>{{ r.step }}</strong></p>{% endif %}
-  <p>{{ r.why | in_words }}</p>
   {% if r.get("check") %}<p>What would show that it worked: {{ r.check[:1] | lower }}{{ r.check[1:] }}.</p>{% endif %}
   {% if r.get("page_id") %}<p><a href="/pages/{{ r.page_id }}">{{ r.get("url") or "The page" }}</a></p>{% endif %}
-  {% if r.get("answer_ids") %}<p>Seen in {{ r.answers }} answers, such as {% for a in r.answer_ids %}<a href="/answers/{{ a }}">{{ a }}</a>{{ "" if loop.last else ", " }}{% endfor %}.</p>{% endif %}
-  {% if r.get("facts") %}{{ values.value(r.facts) }}{% endif %}
+  {% if r.get("answer_ids") %}<p>{% if r.get("link") %}<a href="{{ r.link.path }}">Read the {{ r.answers ~ " answers" if r.answers != 1 else "answer" }}</a>, for example {% else %}Seen in {{ r.answers }} answer{{ "" if r.answers == 1 else "s" }}, such as {% endif %}
+    {% for a in r.answer_ids[:3] %}<a href="/answers/{{ a }}">{{ a }}</a>{{ "" if loop.last else ", " }}{% endfor %}.</p>{% endif %}
+  {% if r.get("facts") and r.facts not in r.title %}{{ value(r.facts) }}{% endif %}
 </details>
 {% else %}
-<p>{{ m.nothing or "Nothing to do with these filters." }}</p>
+{{ empty(m.nothing or "Nothing to do with these filters.") }}
 {% endfor %}
 {% if found.rows.total > found.rows.rows | length %}<p class="hint">{{ found.rows.rows | length }} of {{ found.rows.total }}, the highest first.</p>{% endif %}
 {% if found.get("not_in_this_list") %}
-<details class="about"><summary>What is not in this list</summary><ul>{% for x in found.not_in_this_list %}<li>{{ x }}</li>{% endfor %}</ul></details>
+{% call fold("What is not in this list") %}<ul>{% for x in found.not_in_this_list %}<li>{{ x }}</li>{% endfor %}</ul>{% endcall %}
 {% endif %}

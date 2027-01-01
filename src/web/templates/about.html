@@ -1,9 +1,11 @@
 {% extends "base.html" %}
+{% from "components/page_top/page_top.html" import top %}
+{% from "components/facts/facts.html" import lines %}
 {% set here = "about" %}
 {% block title %}About this project{% endblock %}
 {% block main %}
 {% set ours = project.ours + project.our_other_brands %}
-<h1>About this project</h1>
+{{ top("About this project") }}
 <p>How AI assistants present <strong>{{ ours[0] if ours else "our brands" }}</strong>
   {%- if ours | length > 1 %} and its sister brands ({{ ours[1:] | join(", ") }}){% endif %} when people ask them for advice.
   We can't see those answers in our own analytics, so the same questions are asked {{ every }} and what comes back is kept,
@@ -28,14 +30,17 @@
   <li><strong>Figures.</strong> Fixed rules over several weeks, with the range the true rate is likely in.</li>
 </ol>
 
+{% if may(permissions.READ) %}<p><a href="/account#assistant">Ask your assistant</a> about what the answers say: connect it to this
+  site.</p>{% endif %}
+
 <h2>Where it stands</h2>
-<dl class="facts">
+{% call lines() %}
   <dt>Collections</dt><dd>{{ project.collections }}
     {%- if project.collections %}, from {{ project.first_collected }} to {{ project.last_collected }}{% endif %}</dd>
   <dt>Answers</dt><dd>{{ project.answers }}</dd>
   <dt>Cited pages</dt><dd>{{ project.pages }}, of which {{ project.fetched }} read</dd>
   <dt>Next collection</dt><dd>{% if running %}{{ next or "not planned" }}{{ " UTC" if next and next != "at once" }}{% else %}paused{% endif %}</dd>
-</dl>
+{% endcall %}
 
 <h2>Read with care</h2>
 <ul>

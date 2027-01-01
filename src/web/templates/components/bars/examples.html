@@ -1,0 +1,13 @@
+{% from "components/bars/bars.html" import bars %}
+{% set title = "Bars" %}
+{% set group = "Figures" %}
+{% set purpose = "A bar per row." %}
+{% set example1 %}
+{{ bars([{"label": "Orchard Hall", "us": true, "length": 58, "row": {"rate": 0.58, "k": 186, "n": 320, "change": "up"}, "links": {"k": "#", "n": "#"}}, {"label": "Rosewood Gardens", "us": false, "length": 41, "row": {"rate": 0.41, "k": 131, "n": 320}, "links": {}}], True) }}
+{% endset %}
+{% set example2 %}
+{{ bars([{"label": "Our brands", "us": true, "marked": true, "total": true, "length": 60, "row": {"rate": 0.6, "k": 192, "n": 320}, "links": {}},
+         {"label": "Rosewood Gardens", "us": false, "length": 52, "row": {"rate": 0.52, "k": 166, "n": 320}, "links": {}},
+         {"label": "Orchard Hall", "us": true, "marked": true, "length": 41, "row": {"rate": 0.41, "k": 131, "n": 320}, "links": {}}], True) }}
+{% endset %}
+{% set examples = [("By brand", example1), ("Our brands among others", example2)] %}

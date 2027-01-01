@@ -1,0 +1,14 @@
+{% from "components/page_top/page_top.html" import top, data, configuration %}
+{% set title = "Page top" %}
+{% set group = "Page" %}
+{% set purpose = "A page's title, what it is, and the tabs of the pages that share it." %}
+{% set example1 %}
+{{ top("Overview", "How present we are in the answers, and against whom.") }}
+{% endset %}
+{% set example2 %}
+{{ data("answers", asked) }}
+{% endset %}
+{% set example3 %}
+{{ configuration("health", True) }}
+{% endset %}
+{% set examples = [("A title", example1), ("Prompts and answers", example2), ("Configuration", example3)] %}

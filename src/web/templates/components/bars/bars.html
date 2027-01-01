@@ -1,0 +1,19 @@
+{# A bar per row. bars: [{label, us, length in %, row: its figure, links: of its counts}]; marked: the label is of a brand of ours;
+   total: it is our brands as one, set apart from those under it. #}
+{% from "components/change/change.html" import change %}
+{% from "components/figure/figure.html" import counts, number %}
+
+{% macro bars(bars, share) %}
+<table class="bars">
+  <tbody>
+  {% for b in bars %}
+  {% set v = b.row.get("rate", b.row.get("mean")) %}
+  <tr{% if b.get("total") %} class="sum"{% endif %}>
+    <th scope="row">{% if b.get("marked") %}<strong>{{ b.label }}</strong>{% else %}{{ b.label }}{% endif %}</th>
+    <td class="bar"><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="10"/><rect class="{{ "s1" if b.us else "plain" }}" width="{{ b.length }}" height="10"/></svg></td>
+    <td class="count">{{ number(v, share) }} <small>{{ counts(b.row, links=b.get("links", {})) }}</small>{{ change(b.row) }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endmacro %}

@@ -1,0 +1,11 @@
+{% from "components/navigation/navigation.html" import bar, menu %}
+{% set title = "Navigation" %}
+{% set group = "Page" %}
+{% set purpose = "The bar on top and the menu of every page." %}
+{% set example1 %}
+{{ bar({"username": "ada", "csrf": "x"}) }}
+{% endset %}
+{% set example2 %}
+{{ menu("prompts", [{"key": "overview", "title": "Overview"}], True, True) }}
+{% endset %}
+{% set examples = [("Signed in", example1), ("The menu", example2)] %}

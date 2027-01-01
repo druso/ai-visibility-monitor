@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
-WORDS_FILE = "neutral-words.txt"      # the maintainer's own list, in the folder above the checkout
+WORDS_FILE = "neutral-words.txt"      # the maintainer's own list, in the folder above the repository
 ANYWHERE = 8                          # a name with this many letters is found inside other words too
 LETTER = r"[^\W\d_]"
 ESCAPE = r"\\[bnrt]"                  # \n or \b as typed in code: not the first letter of the word after it
@@ -94,13 +94,15 @@ def parse(text):
 
 def word_list(instances, require):
     """The resolved entries, sorted: those in NEUTRAL_WORDS if it is set, else the maintainer's file and the brands of
-    the instances next to this checkout and of those given. Empty when `require` misses one of the two."""
+    the instances next to the repository and of those given. Empty when `require` misses one of the two."""
     if "NEUTRAL_WORDS" in os.environ:
         return sorted(parse(os.environ["NEUTRAL_WORDS"].replace(",", "\n"))[0])
-    file = ROOT.parent / WORDS_FILE
+    # A linked worktree can be anywhere: the main checkout, which holds the shared .git, says where the list is
+    around = Path(os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-common-dir")).strip()).parent.parent
+    file = around / WORDS_FILE
     words, dropped = parse(file.read_text(encoding="utf-8")) if file.exists() else (set(), set())
     # In a linked worktree .git is a file: its main checkout has the list
-    lists = [path for path in ROOT.parent.glob("*/config/brands.json") if not (path.parents[1] / ".git").is_file()]
+    lists = [path for path in around.glob("*/config/brands.json") if not (path.parents[1] / ".git").is_file()]
     lists += [folder / "config" / "brands.json" for folder in instances]
     if require and not (words and lists):
         return []
@@ -199,7 +201,7 @@ def check(args):
             print("SKIPPED: no word list")
             return 0
         print("FAILED: no word list" if "NEUTRAL_WORDS" in os.environ else
-              f"FAILED: no word list: it needs {WORDS_FILE} above the checkout and an instance's config/brands.json",
+              f"FAILED: no word list: it needs {WORDS_FILE} above the repository and an instance's config/brands.json",
               file=sys.stderr)
         return 2
     if args.print_words:
@@ -222,7 +224,7 @@ def check(args):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("instances", nargs="*", type=Path, metavar="instance folder",
-                    help="add its brands (those next to this checkout are always read)")
+                    help="add its brands (those next to the repository are always read)")
     ap.add_argument("--require", action="store_true", help="fail when there is no word list")
     ap.add_argument("--since", metavar="REF", help="check the commits after REF, or all with 'root'")
     ap.add_argument("--text", type=Path, metavar="FILE", help="check only this text")

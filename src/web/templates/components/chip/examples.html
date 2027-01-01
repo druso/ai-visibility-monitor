@@ -1,0 +1,8 @@
+{% from "components/chip/chip.html" import chip %}
+{% set title = "Chip" %}
+{% set group = "Facts and words" %}
+{% set purpose = "A filter that is chosen." %}
+{% set example1 %}
+{{ chip("engine: ChatGPT") }}
+{% endset %}
+{% set examples = [("A chip", example1)] %}

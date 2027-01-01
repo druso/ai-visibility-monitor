@@ -103,9 +103,9 @@ def _declared(con, analysis, report):
             for section, kind in KINDS.items() if section in report}
 
 
-def _weak(report, section):
-    """The values a section of the report calls weak, as the results store them."""
-    return {flatten.text(v) for v in report.get(section, {}).get("weak", [])}
+def _values(report, section, key):
+    """The values a list of a section of the report names (config_tables.LIST_KEYS), as the results store them."""
+    return {flatten.text(v) for v in report.get(section, {}).get(key, [])}
 
 
 def rules_off(con, f):
@@ -315,7 +315,7 @@ def get_onto_page(ctx):
 
 @rule("lift_on_page")
 def lift_on_page(ctx):
-    head, weak = ctx.declared.get("headline"), _weak(ctx.report, "headline")
+    head, weak = ctx.declared.get("headline"), _values(ctx.report, "headline", "weak")
     if not head or not weak:
         return []
     out = []
@@ -333,14 +333,15 @@ def counter_risk(ctx):
     if not (r := ctx.declared.get("risks")):
         return []
     enum, quote = r["enum"], ctx.report["risks"].get("quote")
+    ignored = _values(ctx.report, "risks", "ignore")
     out = []
     for _, p in ctx.third_party_pages().iterrows():
         items = {}
         for x in ctx.found(p["text_id"], r["record"]).sort_values("position").itertuples():
             if isinstance(x.value, str):
                 items.setdefault(x.position, {}).setdefault(x.field, x.value)
-        items = [x for x in items.values() if enum in x]
-        if not items:   # none listed, or read by a version with another schema
+        items = [x for x in items.values() if enum in x and x[enum] not in ignored]
+        if not items:   # none listed, all ignored, or read by a version with another schema
             continue
         named = sorted({x[enum] for x in items})
         risks = [f"{x[enum]}: “{x.get(quote, '')}”" for x in items] if quote else named
@@ -381,10 +382,11 @@ def own_the_source(ctx):
         elsewhere = ours[(ours["prompt_id"] == pid) & (ours["engine"] != engine)]
         number = int(g["number"].iloc[0])
         out.append(ctx.action(
-            "own_the_source", "prompt", f"{pid}|{engine}", f"#{number} on {engine}: make our site the source",
+            "own_the_source", "prompt", f"{pid}|{engine}",
+            f"Make our site the source on {basis.ENGINE_NAMES.get(engine, engine)}: “{ctx.texts.get(pid, '')}”",
             g["answer_id"].tolist(), 1.0,
             f"Names {_us_label(ctx)} in {int(g['named'].sum())} of {len(g)} answers, cites none of our sites"
-            + (f"; cited for this prompt on {', '.join(sorted(set(elsewhere['engine'])))}: "
+            + (f"; cited for this prompt on {', '.join(basis.ENGINE_NAMES.get(e, e) for e in sorted(set(elsewhere['engine'])))}: "
                + ", ".join(sorted(set(elsewhere["url"]))[:3]) if len(elsewhere) else "") + ".",
             "refresh" if len(elsewhere) else "publish", prompt_id=int(pid), number=number,
             engine=engine, facts=ctx.texts.get(pid, "")))
@@ -393,7 +395,7 @@ def own_the_source(ctx):
 
 @rule("strengthen_page")
 def strengthen_page(ctx):
-    st, weak = ctx.declared.get("stances"), _weak(ctx.report, "stances")
+    st, weak = ctx.declared.get("stances"), _values(ctx.report, "stances", "weak")
     cutoff = (date.fromisoformat(ctx.f.window.end) - timedelta(days=round(ctx.s["stale_months"] * 30.44))).isoformat()
     out = []
     for _, p in ctx.by_page(ctx.pages[ctx.pages["owner"] == "ours"]).iterrows():
@@ -440,9 +442,10 @@ def seo_gap(ctx):
         if ranks + cited < ctx.s["min_answers"] or 2 * (ranks + cited) < len(g):
             continue
         number = int(g["number"].iloc[0])
-        what = "ranks on Google, not cited in the AI Overview" if ranks >= cited else "cited, not ranking on Google"
+        engine = basis.ENGINE_NAMES[seo.ENGINE]
+        what = f"Ranks on Google, not cited by {engine}" if ranks >= cited else f"Cited by {engine}, not ranking on Google"
         out.append(ctx.action(
-            "seo_gap", "prompt", f"{pid}|{seo.ENGINE}", f"#{number}: {what}", g["answer_id"].tolist(), 1.0,
+            "seo_gap", "prompt", f"{pid}|{seo.ENGINE}", f"{what}: “{ctx.texts.get(pid, '')}”", g["answer_id"].tolist(), 1.0,
             f"Of {len(g)} AI Overviews: {ranks} with our site in the organic top {ctx.s['organic_top']} but not "
             f"cited, {cited} citing us while we don't rank.", "refresh", prompt_id=int(pid),
             number=number, engine=seo.ENGINE, facts=ctx.texts.get(pid, "")))

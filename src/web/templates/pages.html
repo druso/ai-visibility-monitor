@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% from "components/page_top/page_top.html" import data %}
+{% from "components/scope/scope.html" import scope, view as filters_of, several, more %}
+{% from "components/search/search.html" import search %}
+{% from "components/field/field.html" import choice, check %}
+{% from "components/table/table.html" import table %}
+{% from "components/value/value.html" import value, owner, words as said_as %}
+{% from "components/pager/pager.html" import rows as pager %}
+{% from "components/notice/notice.html" import note %}
+{% from "components/empty/empty.html" import empty, no_collection %}
+{% set here, tab = "prompts", "pages" %}
+{% block title %}Cited pages{% endblock %}
+{% block width %}broad{% endblock %}
+{% block main %}
+{{ data("pages", asked) }}
+{% if not f %}
+{{ no_collection() }}
+{% else %}
+<form method="get" action="/pages">
+  {{ search("words", asked.words, "Words in the pages") }}
+  {% set also = [] %}
+  {% if branded != "both" %}{% set _ = also.append("prompts that " ~ ("name us" if branded == "branded" else "don't name us")) %}{% endif %}
+  {% if which != "read" %}{% set _ = also.append("pages " ~ (statuses[which] if which != "any" else "read or not")) %}{% endif %}
+  {% call scope(f, us, asked, ["engines", "groups", "prompts", "brand", "site", "page", "fields"],
+                " · " ~ (also | join(" · ")) if also else "") %}
+    {% set kind_options = [] %}
+    {% for kind, label in ((kinds[2], "all"), (kinds[0], "that don't name us"), (kinds[1], "that name us")) %}
+      {% set _ = kind_options.append(("" if kind == kinds[2] else kind, label, branded == kind)) %}
+    {% endfor %}
+    {{ choice("Prompts", "branded", kind_options) }}
+    {% set status_options = [] %}
+    {% for name, label in statuses.items() %}{% set _ = status_options.append(("" if loop.first else name, label, which == name)) %}{% endfor %}
+    {{ choice("Pages", "status", status_options) }}
+    {% set order_options = [] %}
+    {% for name, label in sorts.items() %}{% set _ = order_options.append(("" if loop.first else name, label, sort == name)) %}{% endfor %}
+    {{ choice("Order", "sort", order_options) }}
+    {{ filters_of(asked, f, us, choices) }}
+    {% set brands = [] %}{% for b in choices.brands %}{% set _ = brands.append((b, b)) %}{% endfor %}
+    {{ several("Naming a brand in the answer", "brand", brands, asked.brand or []) }}
+    {{ more("On a site", "site", asked.site or [], "guide.example") }}
+    {{ more("These pages", "page", asked.page or [], "its number", "number") }}
+    {% if fields %}
+    {% set options = [] %}{% for name in fields %}{% set _ = options.append((name, name)) %}{% endfor %}
+    {{ several("Show what an analysis found on the page", "columns", options, asked.columns or []) }}
+    {% endif %}
+    {% if asked.fields %}
+    <fieldset>
+      <legend>Where an analysis found on the page</legend>
+      {% for value in asked.fields %}{{ check(value, "fields", value, True) }}{% endfor %}
+    </fieldset>
+    {% endif %}
+    <button>Show</button> <a href="/pages">Clear</a>
+  {% endcall %}
+</form>
+{% for said in notes %}{% call note() %}{{ said }}{% endcall %}{% endfor %}
+{% if not rows %}
+{{ empty("No pages with these filters.") }}
+{% else %}
+<p class="count-line">{{ total }} page{{ "" if total == 1 else "s" }}, {{ sorts[sort] }}{% if total > rows | length %}, {{ start + 1 }} to {{ start + rows | length }} shown{% endif %}.</p>
+{% set heads = ["Page", "Whose", "Site type", "Cited by"] + (["State"] if which != "read" else []) %}
+{% set labels = field_labels(columns) %}
+{% for name in columns %}{% set _ = heads.append(labels[name]) %}{% endfor %}
+{% call table(heads) %}
+  {% for r in rows %}
+  <tr>
+    <td class="text"><a href="{{ asked.link('/pages/' ~ r.page_id, ['perspective']) }}">{{ r.url }}</a>{% if r.get("snippet") %}<br><small>{{ r.snippet | snippet }}</small>{% endif %}</td>
+    <td data-label="Whose">{{ owner(r.owner) }}</td>
+    <td data-label="Site type">{{ r.site_type or "" }}</td>
+    <td data-label="Cited by">{{ r.cited_by }}</td>
+    {% if which != "read" %}<td data-label="State">{% if r.state %}{{ r.state }}{% if r.error %}, {{ r.error }}{% endif %}{% else %}read{% endif %}</td>{% endif %}
+    {% for name in columns %}<td data-label="{{ labels[name] }}">{% if r.get(name) is not none %}{{ value(r[name]) }}{% else %}nothing{% endif %}</td>{% endfor %}
+  </tr>
+  {% endfor %}
+{% endcall %}
+{{ pager(asked, start, size, rows | length, total) }}
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -80,7 +80,7 @@ token away.
 | `get_config` | the set-up by section, and what needs attention (`show: "to_review"`), dashboards that name something gone among it |
 | `get_analysis_setup` | one LLM analysis: prompt, schema, trigger, versions and what changed between two, test cases and scores |
 | `compare_analyses` | two analyses, or two versions of one (`name@version`), on the same items: agreement, differences, cost |
-| `get_health` | whether it runs, how a collection went, failures, progress of the analyses, data quality, costs (`view`) |
+| `get_health` | whether it runs and how the latest collection went per engine, how any collection went, failures, progress of the analyses, data quality, costs (`view`) |
 | `get_history` | who changed what in the set-up and the dashboards, and when |
 | `get_dashboard` | the [dashboards](dashboards.md) people see on the web: the list, or one with its modules and what they show |
 | `edit_dashboard` | *editors:* prepares a new dashboard, a change, a copy or a deletion |
@@ -94,6 +94,39 @@ tables: `tests/test_mcp_coverage.py` lists them with the reasons.
 **The filters** are the same in every tool with a window: `weeks` and `end` (4 ISO weeks ending with the latest
 collection, by default), `engines`, `groups`, `prompts` (by number), `brand` (answers naming it), `site`, `page`,
 `fields` (what an analysis found: `analysis.field=value`), `provider`, `perspective`, and `branded`.
+
+### Pages and tools
+
+The web app and the tools are two ways to the same facts: **every fact about the data or the set-up that a page shows, a
+tool can say, and the other way round.** The form is free; how a page looks is not a fact. What is worked out has one
+source, which both read, and states and filters go by the same words. A new page, a tool that reads, or a new fact comes
+with its counterpart in the same change.
+
+| Page | Tool |
+|---|---|
+| a dashboard | `get_dashboard`, its modules by `get_sources`, `get_actions`, `get_figures` |
+| All dashboards | `get_dashboard` |
+| About this project | `get_overview` |
+| Prompts | `get_figures`, visibility by prompt and engine; who is named first by the metric `first_mention` |
+| Answers, one answer | `find_answers`, `get_answer` |
+| Cited pages, one page | `find_pages`, `get_page` |
+| Configuration and its sections | `get_config` |
+| Health | `get_health` |
+| History, one change | `get_history` |
+| Run logs, People, Your account, signing in | none: they are about the service and who uses it, and no assistant reads them |
+
+| Tool that reads | Page |
+|---|---|
+| `get_overview`, `find_answers`, `get_answer`, `find_pages`, `get_page`, `get_config`, `get_health`, `get_history`, `get_dashboard` | as above |
+| `get_sources`, `get_actions` | the dashboard modules that ask them; their replies have no `link` of their own, since a dashboard can be changed or removed. A row of `get_actions` links to its answers, where the list of answers can say which |
+| `get_figures` | Prompts for the questions that match it; any other can be put on a dashboard |
+| `get_analysis_setup` | none yet: a gap, to close with editing analyses |
+| `compare_analyses` | none: it is for checking an analysis |
+| `get_raw` | none: the data as it was received |
+| `get_data_model` | none: it says how to ask |
+| `get_guide` | none: it tells an assistant how to work with the data |
+
+`tests/test_web_reading.py` holds both directions.
 
 ### Changing something
 

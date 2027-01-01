@@ -1,0 +1,11 @@
+.tabs { gap: 1.25rem; margin: .5rem 0 1rem; border-bottom: 1px solid var(--line-strong); }
+.tabs a { margin-bottom: -1px; padding: .4rem 0; color: var(--muted); border-bottom: 3px solid transparent; }
+.tabs a:hover { color: var(--ink); text-decoration: none; }
+.tabs a[aria-current] { color: var(--ink); border-color: var(--accent); font-weight: 600; }
+.tabs.small { display: inline-flex; gap: 2px; padding: 2px; background: var(--sunken); border: 1px solid var(--line);
+  border-radius: 9px; font-size: .9rem; }
+.tabs.small a { margin: 0; padding: .3rem .7rem; border: 0; border-radius: 7px; }
+.tabs.small a[aria-current] { background: var(--chosen); box-shadow: var(--shadow); }
+@media (max-width: 40rem) {
+  .tabs a, .tabs.small a { display: inline-flex; align-items: center; min-height: 44px; }
+}

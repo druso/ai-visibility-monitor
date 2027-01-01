@@ -1,0 +1,8 @@
+{% from "components/change/change.html" import mark %}
+{% set title = "Change mark" %}
+{% set group = "Figures" %}
+{% set purpose = "A change that a test finds larger than chance." %}
+{% set example1 %}
+<p>{{ mark("up") }} {{ mark("down") }}</p>
+{% endset %}
+{% set examples = [("Both ways", example1)] %}

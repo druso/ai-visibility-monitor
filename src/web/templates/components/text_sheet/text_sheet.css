@@ -1,0 +1,11 @@
+article { margin: 1.25rem 0; padding: 1rem 1.75rem 1.25rem; background: var(--surface); border: 1px solid var(--line-strong);
+  border-top: 3px solid var(--accent); border-radius: 14px; box-shadow: var(--shadow-large); font-size: 1.05rem; line-height: 1.6;
+  overflow-x: auto; }
+article li { margin-bottom: .35rem; }
+article table { box-shadow: none; font-size: .93rem; overflow-wrap: break-word; }
+mark { padding: 0 .2rem; color: inherit; background: var(--sunken); border-radius: 3px; }
+mark.us { background: var(--us-mark); font-weight: 600; }
+mark.false { text-decoration: line-through; }
+@media (max-width: 40rem) {
+  article { padding: .5rem 1rem 1rem; }
+}

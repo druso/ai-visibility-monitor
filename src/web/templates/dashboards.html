@@ -1,18 +1,19 @@
 {% extends "base.html" %}
+{% from "components/page_top/page_top.html" import top %}
+{% from "components/table/table.html" import table %}
+{% from "components/empty/empty.html" import empty %}
 {% set here = "dashboards" %}
 {% block title %}Dashboards{% endblock %}
+{% block width %}broad{% endblock %}
 {% block main %}
-<h1>Dashboards</h1>
+{{ top("Dashboards") }}
 {% if boards %}
-<table class="stack">
-  <thead><tr><th>Dashboard</th><th>About</th><th>In the menu</th></tr></thead>
-  <tbody>
+{% call table(["Dashboard", "About", "In the menu"]) %}
   {% for d in boards %}
-  <tr><td><a href="/dashboards/{{ d.key }}">{{ d.title }}</a></td><td>{{ d.description or "" }}</td><td data-label="In the menu">{{ "yes" if d.pinned else "no" }}</td></tr>
+  <tr><td class="text"><a href="/dashboards/{{ d.key }}">{{ d.title }}</a></td><td data-label="About">{{ d.description or "" }}</td><td data-label="In the menu">{{ "yes" if d.pinned else "no" }}</td></tr>
   {% endfor %}
-  </tbody>
-</table>
+  {% endcall %}
 {% else %}
-<p>There is none.</p>
+{{ empty("There is none.") }}
 {% endif %}
 {% endblock %}

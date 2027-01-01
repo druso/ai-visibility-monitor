@@ -1,0 +1,14 @@
+{% from "components/field/field.html" import input, choice, check %}
+{% set title = "Form field" %}
+{% set group = "Forms" %}
+{% set purpose = "The fields of a form." %}
+{% set example1 %}
+{{ input("Username", "username", value="bea", required=True) }}
+{% endset %}
+{% set example2 %}
+{{ choice("Role", "role", [("reader", "reader", True), ("editor", "editor", False)]) }}
+{% endset %}
+{% set example3 %}
+{{ check("Give a temporary password", "password", "yes", True) }}
+{% endset %}
+{% set examples = [("A text", example1), ("A choice", example2), ("A tick", example3)] %}

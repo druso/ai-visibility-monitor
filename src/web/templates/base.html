@@ -1,3 +1,4 @@
+{% import "components/navigation/navigation.html" as navigation %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -9,31 +10,12 @@
 </head>
 <body{% if session and not session.must_choose %} class="with-nav"{% endif %}>
 {% set here = here | default("") %}
-<header>
-  <strong>AI Visibility Monitor</strong>
-  {% if session %}
-  <a class="who" href="/account">{{ session.username }}</a>
-  <form method="post" action="/logout">
-    <input type="hidden" name="csrf" value="{{ session.csrf }}">
-    <button>Sign out</button>
-  </form>
-  {% endif %}
-</header>
+<a class="skip" href="#main">Skip to content</a>
+{{ navigation.bar(session) }}
 {% if session and not session.must_choose %}
-<nav class="side">
-  {% if may(permissions.READ) %}
-  {% for d in pinned %}
-  <a href="/dashboards/{{ d.key }}"{% if here == "dashboard:" ~ d.key %} aria-current="page"{% endif %}>{{ d.title }}</a>
-  {% endfor %}
-  <a href="/dashboards"{% if here == "dashboards" %} aria-current="page"{% endif %}>All dashboards</a>
-  <a href="/prompts"{% if here == "prompts" %} aria-current="page"{% endif %}>Prompts and answers</a>
-  <a href="/configuration"{% if here == "configuration" %} aria-current="page"{% endif %}>Configuration</a>
-  <a href="/about"{% if here == "about" %} aria-current="page"{% endif %}>About this project</a>
-  {% endif %}
-  {% if may(permissions.PEOPLE) %}<a href="/people">People</a>{% endif %}
-</nav>
+{{ navigation.menu(here, pinned, may(permissions.READ), may(permissions.PEOPLE)) }}
 {% endif %}
-<main class="{% block width %}{% endblock %}">
+<main id="main" class="{% block width %}{% endblock %}">
 {% if state is defined %}
 <p class="state">
   {%- if state.latest %}Latest collection: {{ state.latest }}.{% else %}No collection has ended yet.{% endif %}

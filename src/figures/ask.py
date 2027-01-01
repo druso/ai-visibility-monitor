@@ -18,7 +18,8 @@ BY = {"engine": "engine", "group": "group_code", "prompt": "prompt_id", "week": 
       "site_type": "site_type"}
 WHOLE = ("engine", "group", "prompt", "week")          # splits that say nothing about what an answer holds
 UP, DOWN, SAME = "up", "down", "not significant"
-UNTESTED, NOTHING_EARLIER = "not tested", "no earlier figure"
+NO_TEST, TOO_FEW = "no test of change for this measure", "too few answers to test a change"
+NOTHING_EARLIER = "no earlier figure"
 TESTED = (UP, DOWN, SAME)
 CANNOT_SPLIT = {"stances": "name one of its items", "number": "ask for a share past a threshold, or filter on it",
                 "text": "its values are not fixed"}
@@ -33,7 +34,7 @@ def figures(con, f, measures, by=(), about="answers", compare=True):
     items, analysed}], versions: [{analysis, now, before, differ}], starts: {measure: first week}, overlapping: [splits],
     notes: [texts]}. rows, one figure each: measure, value and item (of a field), the brand, site or page, the splits, k,
     n, rate or mean, lo, hi, small, by_construction and, when compared, prev_n, prev_rate or prev_mean and change (UP, DOWN,
-    SAME, UNTESTED, NOTHING_EARLIER)."""
+    SAME, NO_TEST, TOO_FEW, NOTHING_EARLIER)."""
     asked = _asked(con, measures)
     by = _splits(con, by, asked)
     used = _analyses(asked, by, f)
@@ -208,10 +209,11 @@ def _by_construction(con, f, asked, by, rows):
 
 def _changes(rows):
     """What each row's change says, in words."""
-    key = rows["measure"].isin(metrics.NO_INTERVAL)
-    untested = key | rows["by_construction"] | rows["small"] | (rows["prev_n"] < stats.MIN_N)
-    return [NOTHING_EARLIER if not prev else UNTESTED if off else change if change in (UP, DOWN) else SAME
-            for prev, off, change in zip(rows["prev_n"], untested, rows["change"])]
+    none = rows["measure"].isin(metrics.NO_INTERVAL) | rows["by_construction"]
+    few = rows["small"] | (rows["prev_n"] < stats.MIN_N)
+    return [NOTHING_EARLIER if not prev else NO_TEST if never else TOO_FEW if short else
+            change if change in (UP, DOWN) else SAME
+            for prev, never, short, change in zip(rows["prev_n"], none, few, rows["change"])]
 
 
 def _read(con, f, analysis, item_type="answer"):

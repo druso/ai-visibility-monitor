@@ -1,30 +1,36 @@
 {% extends "base.html" %}
-{% import "_configuration.html" as c with context %}
+{% from "components/page_top/page_top.html" import configuration %}
+{% from "components/record_top/record_top.html" import back %}
+{% from "components/facts/facts.html" import facts %}
+{% from "components/table/table.html" import listed %}
+{% from "components/value/value.html" import words %}
+{% from "components/notice/notice.html" import note, listed_note, change_it %}
+{% from "components/empty/empty.html" import empty %}
 {% set here = "configuration" %}
 {% block title %}{{ section | capitalize }}{% endblock %}
 {% block width %}broad{% endblock %}
 {% block main %}
-{{ c.heading("sections") }}
-<p><a href="/configuration">All sections</a>{% if asked.item or asked.show == "to_review" %} · <a href="/configuration/{{ section }}">{{ section | capitalize }}</a>{% endif %}</p>
-<h2>{{ section | capitalize }}{% if asked.item %}: {{ asked.item }}{% endif %}</h2>
+{{ configuration("sections", may(permissions.CONFIGURE)) }}
+{{ back([("All sections", "/configuration")] + ([(section | capitalize, "/configuration/" ~ section)] if asked.item or asked.show == "to_review" else [])) }}
+<h2 class="section-title">{{ section | capitalize }}{% if asked.item %}: {{ asked.item }}{% endif %}</h2>
 {% if not asked.item %}
-{% for line in said %}<p class="note">{{ line }}</p>{% endfor %}
-{% if has_list and asked.show != "to_review" %}<p><a href="{{ asked.link(show='to_review', from_row=None) }}">The list behind this</a></p>{% endif %}
+{% for line in said %}{% if line.names is defined and line.names %}{{ listed_note(line, line.names) }}{% else %}{% call note() %}{{ line }}{% endcall %}{% endif %}{% endfor %}
+{% if has_list and asked.show != "to_review" %}<p class="hint"><a href="{{ asked.link(show='to_review', from_row=None) }}">The list behind this</a></p>{% endif %}
 {% endif %}
 {% if asked.show == "to_review" %}
-{% if not said %}<p>Nothing needs attention here.</p>{% endif %}
+{% if not said %}{{ empty("Nothing needs attention here.") }}{% endif %}
 {% for name, found in tables.items() %}
-{% if name != "rows" %}<h3>{{ c.words(name) }}</h3>{% endif %}
-{{ c.listed(asked, found) }}
+{% if name != "rows" %}<h3>{{ words(name) }}</h3>{% endif %}
+{{ listed(asked, found) }}
 {% endfor %}
 {% else %}
-{% if section == "dashboards" %}{% if may(permissions.CONFIGURE) %}<p class="hint">To change one, ask your assistant. <a href="/dashboards">See them</a></p>{% endif %}
-{% elif section != "deployment" %}{{ c.change_it() }}{% endif %}
-{% if values %}{{ c.facts(values) }}{% endif %}
+{% if section != "deployment" %}<p class="hint how-to-change"><a href="{{ asked.link('/configuration/history', ['item'], section=section) }}">Who changed {{ "it" if asked.item else "this section" }}, and when</a></p>{% endif %}
+{% if section == "dashboards" %}{% if may(permissions.CONFIGURE) %}<p class="hint">To change one, <a href="/account#assistant">ask your assistant</a>. <a href="/dashboards">See them</a></p>{% endif %}
+{% elif section != "deployment" %}{% if may(permissions.CONFIGURE) %}{{ change_it(site.settings) }}{% endif %}{% endif %}
+{% if values %}{{ facts(values) }}{% endif %}
 {% if list %}
-{% if asked.item %}{% for row in list.rows %}{{ c.facts(row) }}{% endfor %}
-{% else %}{{ c.listed(asked, list, {(list.rows[0] | first): "/configuration/" ~ section ~ "?item="} if list.rows else {}) }}{% endif %}
+{% if asked.item %}{% for row in list.rows %}{{ facts(row) }}{% endfor %}
+{% else %}{{ listed(asked, list, {(list.rows[0] | first): "/configuration/" ~ section ~ "?item="} if list.rows else {}) }}{% endif %}
 {% endif %}
-{% if section != "deployment" %}<p><a href="{{ asked.link('/configuration/history', ['item'], section=section) }}">Who changed {{ "it" if asked.item else "this section" }}, and when</a></p>{% endif %}
 {% endif %}
 {% endblock %}

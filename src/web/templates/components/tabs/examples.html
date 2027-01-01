@@ -1,0 +1,11 @@
+{% from "components/tabs/tabs.html" import tabs %}
+{% set title = "Tabs" %}
+{% set group = "Page" %}
+{% set purpose = "The pages that share a title, and a small choice within one." %}
+{% set example1 %}
+{{ tabs([("Sections", "#", True), ("Health", "#", False), ("History", "#", False)]) }}
+{% endset %}
+{% set example2 %}
+{{ tabs([("Prompts that don't name us", "#", True), ("Prompts that name us", "#", False)], small=True) }}
+{% endset %}
+{% set examples = [("A page's tabs", example1), ("A small choice", example2)] %}

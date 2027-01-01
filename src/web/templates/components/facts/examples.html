@@ -1,0 +1,8 @@
+{% from "components/facts/facts.html" import facts %}
+{% set title = "Facts" %}
+{% set group = "Facts and words" %}
+{% set purpose = "What a record is, a line per fact." %}
+{% set example1 %}
+{{ facts({"status": "ok", "started": "2026-11-02T08:00:00+00:00", "n_pages": 3, "engines": ["ChatGPT", "Gemini"]}) }}
+{% endset %}
+{% set examples = [("A run", example1)] %}

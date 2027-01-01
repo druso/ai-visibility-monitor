@@ -1,0 +1,68 @@
+{# What the figures of a page are about, and the filters, folded away. Every field has the name of its tool's input. #}
+{% from "components/chip/chip.html" import chip %}
+{% from "components/field/field.html" import check, choice, input %}
+
+{% macro window(f) %}{{ f.weeks }} week{{ "" if f.weeks == 1 else "s" }}, {{ f.window.start }} to {{ f.window.end }}{% endmacro %}
+
+{# The inputs of `names` that are chosen, a chip each. #}
+{% macro chosen(asked, names) %}
+{% for name in names if asked[name] %}
+{% for value in (asked[name] if asked[name] is iterable and asked[name] is not string else [asked[name]]) %}
+{{ chip({"engines": "engine", "groups": "group", "prompts": "prompt", "brand": "names", "site": "cites", "page": "cites page", "fields": "analysis"}.get(name, name) ~ ": " ~ engine_names.get(value, value)) }}
+{% endfor %}
+{% endfor %}
+{% endmacro %}
+
+{# What is shown in one line, the summary of the filters' fold: the caller writes their form. f: the window, or None
+   where there is none; also: what else to say of it; names: the inputs whose chosen values are chips. #}
+{% macro scope(f=None, us=None, asked=None, names=[], also="", label="Change filters", open=False) %}
+<details class="filters"{% if open %} open{% endif %}>
+  <summary>{% if f %}{{ window(f) }}{% if us %} · seen as {{ us }}{% endif %}{{ also }} {% endif %}{% if names %}{{ chosen(asked, names) }} {% endif %}<span class="change-filters">{{ label }}</span></summary>
+  {{ caller() }}
+</details>
+{% endmacro %}
+
+{# The same where nothing can be chosen. #}
+{% macro line(f) %}<p class="scope">{{ window(f) }}</p>{% endmacro %}
+
+{% macro several(label, name, options, chosen) %}
+<fieldset>
+  <legend>{{ label }}</legend>
+  <div class="options">
+  {% for value, text in options %}
+    {{ check(text, name, value, value in chosen) }}
+  {% endfor %}
+  </div>
+</fieldset>
+{% endmacro %}
+
+{% macro more(label, name, chosen, hint, type="text") %}
+<fieldset>
+  <legend>{{ label }}</legend>
+  {% for value in chosen %}
+  {{ check(value, name, value, True) }}
+  {% endfor %}
+  <input name="{{ name }}" aria-label="{{ label }}" placeholder="{{ hint }}"{% if type == "number" %} inputmode="numeric"{% endif %}>
+</fieldset>
+{% endmacro %}
+
+{# The filters that every page of figures has: the window, the perspective, the engines and the prompts. #}
+{% macro view(asked, f, us, choices) %}
+{% set weeks = [] %}{% for w in choices.weeks %}{% set _ = weeks.append((w, w ~ " week" ~ ("" if w == 1 else "s"), w == f.weeks)) %}{% endfor %}
+{{ choice("Window", "weeks", weeks) }}
+{{ input("Ending with the week of", "end", "date", asked.end or "") }}
+<p class="hint">Empty: the latest collection.</p>
+{% if choices.perspectives | length > 1 %}
+{% set seen = [] %}{% for p in choices.perspectives %}{% set _ = seen.append(("" if p == choices.default_perspective else p, p, p == us)) %}{% endfor %}
+{{ choice("Seen as", "perspective", seen) }}
+{% endif %}
+{% if choices.providers | length > 1 %}
+{% set sources = [] %}{% for p in choices.providers %}{% set _ = sources.append((none, p, p == f.provider)) %}{% endfor %}
+{{ choice("Data source", "provider", sources) }}
+{% endif %}
+{% set names = [] %}{% for e in choices.engines %}{% set _ = names.append((e, engine_names.get(e, e))) %}{% endfor %}
+{{ several("Engines", "engines", names, asked.engines or []) }}
+{{ several("Prompt groups", "groups", choices.groups, asked.groups or []) }}
+{% set prompts = [] %}{% for n, text in choices.prompts %}{% set _ = prompts.append((n, n ~ ": " ~ text)) %}{% endfor %}
+{{ several("Prompts", "prompts", prompts, asked.prompts or []) }}
+{% endmacro %}

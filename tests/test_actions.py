@@ -3,15 +3,17 @@ rule fires on its case and not on its near miss; the score's inputs; stable ids;
 defined. Run with: .venv/bin/pytest"""
 import json
 import re
+from urllib.parse import parse_qs, urlsplit
 
 import builders
 import pytest
 
 import worlds
 from conftest import DATABASES, database
-from figures import basis, definitions
+from figures import ask, basis, definitions
 from figures import actions as qa
 from llm import flatten
+from questions import content, findings
 from storage import config_tables
 
 
@@ -66,11 +68,36 @@ def test_scores_and_details(con, world):
     assert f"names us only weakly ({field} = {weak})." in by["lift_on_page"]["detail"]
     assert by["counter_risk"]["detail"].endswith(f"raises {world.risks_said}")
     own = by["own_the_source"]
-    assert own["type"] == "refresh" and own["answers"] == 2 and "gemini" in own["detail"]
+    assert own["type"] == "refresh" and own["answers"] == 2 and "Gemini" in own["detail"]
     strong = by["strengthen_page"]
     assert strong["gap"] == 0.6 and "question headings" not in strong["detail"]
     assert f"values not conveyed: {world.missing};" in strong["detail"]
     assert list(df["score"]) == sorted(df["score"], reverse=True)
+
+
+def test_an_action_about_a_question_says_it_in_words_and_the_engine_by_its_name(con):
+    df, _ = fired(con)
+    for rule, engine in (("own_the_source", "ChatGPT"), ("seo_gap", "Google AI Overview")):
+        [a] = df[df["rule"] == rule].to_dict("records")
+        assert engine in a["title"] and f"“{a['facts']}”" in a["title"] and "#" not in a["title"]
+
+
+def test_an_actions_link_lists_exactly_its_answers(con):
+    """Where the list's filters can say which: otherwise the action has none."""
+    df, _ = fired(con)
+    listed = findings.get_actions(con, limit=50, end="2026-11-08")["rows"].rows
+    by_title = {r["title"]: r for r in df.to_dict("records")}
+    for row in listed:
+        action = by_title[row["title"]]
+        if "link" not in row:
+            assert row["rule"] == "displace_competitor", row
+            continue
+        asked = parse_qs(urlsplit(row["link"].path).query)
+        numbers = {k: [int(x) for x in v] for k, v in asked.items() if k in ("prompts", "page")}
+        found = content.find_answers(con, branded=asked["branded"][0], end=asked["end"][0], limit=50,
+                                     engines=asked.get("engines"), site=asked.get("site"), **numbers)
+        assert {r["answer"] for r in found["rows"].rows} == set(action["answer_ids"]), row
+    assert sum("link" in r for r in listed) >= 6
 
 
 def test_ids_are_stable_across_windows(con):
@@ -165,6 +192,52 @@ def test_a_risk_without_its_value_is_left_out(con, world, found):
     (risk,) = df[df["rule"] == "counter_risk"].to_dict("records")
     assert risk["title"] == f"Counter {value} on blog.example" and "nan" not in risk["detail"]
     assert risk["detail"].endswith(f"raises {value}: “a”" if world is worlds.HALL else f"raises {value}")
+
+
+def second_risk(world):
+    """A risk of the world's analysis beside `price`."""
+    return "crowded" if world is worlds.HALL else "weight"
+
+
+def countered(con, world, settings, found, ignore):
+    """The actions against the risks of a page raising two, with `risks.ignore` as given (None: no key)."""
+    report = config_tables.setting(con, f"report.{world.analysis}")
+    if ignore is not None:
+        report["risks"]["ignore"] = ignore
+        settings(f"report.{world.analysis}", report)
+    record, _, enum, _ = world.risks[0]
+    found(flatten.flatten({record: [{enum: "price", "quote": "dear"}, {enum: second_risk(world), "quote": "so"}]}))
+    df, _ = fired(con)
+    assert "counter_risk" not in off(df)
+    return df[df["rule"] == "counter_risk"].to_dict("records")
+
+
+def test_an_ignored_risk_is_left_out_of_the_action(con, world, settings, found):
+    (risk,) = countered(con, world, settings, found, [second_risk(world)])
+    assert risk["title"] == "Counter price on blog.example"
+    assert risk["detail"].endswith("raises price: “dear”" if world is worlds.HALL else "raises price")
+
+
+def test_a_page_with_only_ignored_risks_gives_no_action(con, world, settings, found):
+    assert countered(con, world, settings, found, ["price", second_risk(world)]) == []
+
+
+@pytest.mark.parametrize("ignore", [None, []])
+def test_no_ignored_risk_leaves_every_one(con, world, settings, found, ignore):
+    (risk,) = countered(con, world, settings, found, ignore)
+    assert risk["title"] == f"Counter {', '.join(sorted(['price', second_risk(world)]))} on blog.example"
+
+
+def test_ignoring_a_risk_changes_no_figure(con, world, settings):
+    record, _, _, value = world.risks[0]
+
+    def counted():
+        return ask.figures(con, F, [f"{world.analysis}.{record}"])["rows"]
+    before = counted()
+    report = config_tables.setting(con, f"report.{world.analysis}")
+    report["risks"]["ignore"] = [value]
+    settings(f"report.{world.analysis}", report)
+    assert counted().equals(before) and before.loc[before["value"] == value, "k"].sum() > 0
 
 
 # ---- What turns a rule off -------------------------------------------------------------------------------------------

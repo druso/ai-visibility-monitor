@@ -16,17 +16,20 @@ from urllib.parse import urlsplit
 import jinja2
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse
+from starlette.responses import HTMLResponse, Response
 
 from accounts import database, roles, sessions
 from accounts.google import Client
-from figures import definitions
+from figures import basis, definitions
 from figures.fields import CannotAnswer
 from storage import db
 from web import (about, account, address, answers, browser, configuration, connect, dashboards, pages, people, prompts, reading,
                  signin, text)
 
 HERE = Path(__file__).parent
+# The stylesheet: the tokens, base elements and layout, then each component's own (templates/components/), by name.
+STYLESHEET = "\n".join(p.read_text(encoding="utf-8") for p in
+                       (HERE / "static" / "style.css", *sorted(HERE.glob("templates/components/*/*.css"))))
 PUBLIC = "public"         # what a route declares that anyone may open
 SIGNED_IN = "signed in"   # ... and one for everyone with an account, whatever their role
 MAX_FORM, MAX_FIELDS = 16 * 1024, 30
@@ -44,8 +47,10 @@ HTTPS_ONLY = {"strict-transport-security": "max-age=31536000"}
 
 _templates = jinja2.Environment(loader=jinja2.FileSystemLoader(HERE / "templates"), autoescape=True,
                                 undefined=jinja2.StrictUndefined, trim_blocks=True, lstrip_blocks=True)
-_templates.globals |= {"engine_names": definitions.ENGINE_NAMES, "is_web": text.is_web, "view": address.VIEW}
-_templates.filters |= {"snippet": text.snippet, "when": text.when, "in_words": text.in_words}
+_templates.globals |= {"engine_names": basis.ENGINE_NAMES, "owner_words": definitions.OWNERS, "is_web": text.is_web,
+                       "view": address.VIEW,
+                       "in_sentence": text.in_sentence, "field_labels": text.field_labels}
+_templates.filters |= {"snippet": text.snippet, "when": text.when, "timed": text.timed, "in_words": text.in_words}
 
 
 @dataclass(frozen=True)
@@ -129,7 +134,7 @@ async def nothing_there(visit):
 
 
 async def stylesheet(visit):
-    return FileResponse(HERE / "static" / "style.css", media_type="text/css")
+    return Response(STYLESHEET, media_type="text/css")
 
 
 GOOGLE_CALLBACK = "/login/google/callback"
@@ -152,6 +157,7 @@ ROUTES = (
     Page("/prompts", prompts.show, roles.READ),
     Page("/answers", answers.show, roles.READ),
     Page("/answers/{answer}", answers.show_one, roles.READ),
+    Page("/pages", pages.show, roles.READ),
     Page("/pages/{page}", pages.show_one, roles.READ),
     Page("/configuration", configuration.show, roles.READ),
     Page("/configuration/health", configuration.show_health, roles.READ),

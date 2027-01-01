@@ -1,0 +1,11 @@
+{% from "components/record_top/record_top.html" import back, record %}
+{% set title = "Record top" %}
+{% set group = "Page" %}
+{% set purpose = "The top of one record's page: the way back, the title, one line of facts." %}
+{% set example1 %}
+{% call record([("Answers", "#")], "What are the best gardens in Valdoria?") %}Prompt 1 · ChatGPT · 2026-11-02 · answer 12{% endcall %}
+{% endset %}
+{% set example2 %}
+{{ back([("All sections", "#"), ("Brands", "#")]) }}
+{% endset %}
+{% set examples = [("A record", example1), ("The way back within a section", example2)] %}

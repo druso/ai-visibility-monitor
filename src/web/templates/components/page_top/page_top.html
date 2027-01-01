@@ -1,0 +1,22 @@
+{# The top of a page: its title and what it is, and the tabs of the pages that share one. #}
+{% from "components/tabs/tabs.html" import tabs %}
+
+{% macro top(title, description=None) %}
+<h1>{{ title }}</h1>
+{% if description %}<p class="description">{{ description }}</p>{% endif %}
+{% endmacro %}
+
+{# The pages of the data by prompt. asked: the page's inputs, of which `view`, the window and filters, go along. #}
+{% macro data(tab, asked) %}
+{{ top("Prompts and answers") }}
+{{ tabs([("Prompts", asked.link("/prompts", view), tab == "prompts"), ("Answers", asked.link("/answers", view), tab == "answers"),
+         ("Cited pages", asked.link("/pages", view), tab == "pages")]) }}
+{% endmacro %}
+
+{# The Configuration pages. logs: whether this person may read the run logs. #}
+{% macro configuration(tab, logs) %}
+{{ top("Configuration") }}
+{% set items = [("Sections", "/configuration", tab == "sections"), ("Health", "/configuration/health", tab == "health"),
+                ("History", "/configuration/history", tab == "history")] %}
+{{ tabs(items + ([("Run logs", "/configuration/logs", tab == "logs")] if logs else [])) }}
+{% endmacro %}

@@ -1,0 +1,8 @@
+{# A page's tabs, underlined; `small`: a choice within the page, as one control. items: [(label, address, chosen)]. #}
+{% macro tabs(items, small=False) %}
+<nav class="tabs{{ " small" if small }}">
+  {% for label, href, chosen in items %}
+  <a href="{{ href }}"{% if chosen %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% endmacro %}

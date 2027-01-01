@@ -402,6 +402,19 @@ def test_an_import_adds_what_is_new_and_changes_only_when_asked(con, folder):
     assert "orchard_hall: version" in said and "0 " in said
 
 
+def test_ignored_risks_travel_with_the_report(con, tmp_path):
+    report = ct.setting(con, "report.orchard_hall")
+    with_them = {**report, "risks": {**report["risks"], "ignore": ["price", "other"]}}
+    ct.set_setting(con, ED, "report.orchard_hall", with_them)
+    out = write(con, tmp_path / "out")
+    assert not cx.compare(con, out).rows
+    ct.set_setting(con, ED, "report.orchard_hall", report)
+    (row,) = cx.compare(con, out).rows
+    assert cx.describe(row) == "report orchard_hall: risks.ignore: none → price, other"
+    cx.bring_in(con, ED, out, changed=True)
+    assert ct.setting(con, "report.orchard_hall") == with_them
+
+
 def test_a_reworded_prompt_is_a_new_one_and_a_taken_number_gives_way(con, folder):
     path = folder / "prompts.csv"
     old = "What are the best gardens in Valdoria right now?"

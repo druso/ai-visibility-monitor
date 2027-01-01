@@ -703,7 +703,7 @@ def test_disconnect_on_the_account_page(client, con):
     assert "None yet" in ada.get("/account").text
     kept, ended = (Assistant(client, n).connect(ada) for n in ("Kept", "Ended <b>"))
     page = ada.get("/account").text
-    assert page.index("Ended &lt;b&gt;") < page.index("<td>Kept</td>") and "Ended <b>" not in page
+    assert page.index("Ended &lt;b&gt;") < page.index(">Kept</td>") and "Ended <b>" not in page
     ids = re.findall(r'name="connection" value="(\d+)"', page)
     assert bea.post("/account/disconnect", connection=ids[0]).status_code == 303   # it isn't hers
     for value in ("", "x", "0", "9" * 30, "é"):
@@ -712,7 +712,7 @@ def test_disconnect_on_the_account_page(client, con):
     assert ada.post("/account/disconnect", connection=ids[0]).headers["location"] == "/account"
     assert not works(client, ended["access_token"]) and works(client, kept["access_token"])
     assert "Ended" not in ada.get("/account").text
-    assert re.findall(r"<td>(\d)</td>", ada.get("/people").text) == ["1", "0"]
+    assert re.findall(r"<td[^>]*>(\d)</td>", ada.get("/people").text) == ["1", "0"]
 
 
 def test_a_removal_a_reset_and_a_password_of_ones_own(client, con):

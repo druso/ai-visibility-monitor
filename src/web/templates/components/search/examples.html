@@ -1,0 +1,8 @@
+{% from "components/search/search.html" import search %}
+{% set title = "Search" %}
+{% set group = "Forms" %}
+{% set purpose = "A search by words." %}
+{% set example1 %}
+{{ search("words", "glasshouse", "Words in the answers") }}
+{% endset %}
+{% set examples = [("With words", example1)] %}

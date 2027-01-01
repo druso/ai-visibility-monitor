@@ -168,6 +168,11 @@ Some tests read files rather than run code, or hold every module of a kind to on
 - `tests/test_mcp_coverage.py`: every table, setting and function that a page reads with is within reach of an MCP tool, or
   listed there with the reason why not. Tests call a tool through `tests/tool_calls.py`, which also checks each reply's
   length and what it declares about web text.
+- `tests/test_design.py`: every component says what it is and shows it, stands on components and tokens only, and its
+  markup is typed nowhere else; every address has a kind, every page's parts stand in the order of its kind, and the
+  design pages are written from the full and the empty sample ([design.md](design.md)).
+- `tests/test_web_reading.py`: every page of the data says what its tool says, every tool that reads has its page or
+  none on purpose, and a tool's `link` opens the same ([mcp.md](mcp.md#pages-and-tools)).
 - `tests/test_web.py`: every route of the MCP service declares the permission it needs, and each page is tried as
   nobody, as every role and as an unknown one. `conftest.signed_in(con, username, role)` makes a person and a session,
   and gives the cookie's value; `conftest.accounts_database()` a database whose accounts are reached through their own
@@ -197,8 +202,9 @@ python3 scripts/check_neutral.py --text message.txt        # one text, before it
 python3 scripts/check_neutral.py --print-words              # the whole list
 ```
 
-- **Where the words come from:** `neutral-words.txt` in the folder above the checkout, and the brand names in the
-  `config/brands.json` of every instance next to the checkout (linked worktrees are skipped) or given as an argument.
+- **Where the words come from:** `neutral-words.txt` in the folder above the repository, and the brand names in the
+  `config/brands.json` of every instance next to it (linked worktrees are skipped) or given as an argument. From a
+  linked worktree of this repository, wherever it is, these are the ones around the main checkout.
   A brand's `patterns` are not read: add the spellings worth guarding to the file. If the environment has
   `NEUTRAL_WORDS`, only that: separated by commas, as `--print-words` prints it. `--require` fails when there is no
   word, or when the file or the instances' brands are missing.

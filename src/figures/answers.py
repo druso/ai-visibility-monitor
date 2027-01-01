@@ -4,9 +4,7 @@ import re
 from contextlib import suppress
 from dataclasses import replace
 
-import pandas as pd
-
-from common.words import BadSearch, parse   # noqa: F401: BadSearch, for the callers of search()
+from common.words import FOUND, BadSearch, excerpt, parse   # noqa: F401: BadSearch, for the callers of search()
 from figures import basis, frame
 from storage import config_tables, db, marks, schedule
 
@@ -107,6 +105,12 @@ def answer(con, f, answer_id):
             "organic": organic, "results": results, "previous_id": prev[0] if prev else None}
 
 
+def ids(con, f):
+    """The ids of the answers a list with these filters holds."""
+    sql, params = basis.base_sql(f)
+    return {r[0] for r in con.execute(f"SELECT answer_id FROM ({sql}) b", params)}
+
+
 def search(con, f, words):
     """The base set's answers with these words (common/words.py) in their text: answer_id, snippet (the words in **bold**),
     the best match first. Postgres also finds a word's other forms (English); SQLite, as written."""
@@ -115,7 +119,7 @@ def search(con, f, words):
         query = " && ".join(("!!" if t.without else "") + "(" + " || ".join(["phraseto_tsquery('english', ?)"] * len(t.any))
                             + ")" for t in terms)
         sql = (f"SELECT id AS answer_id, ts_headline('english', answer_md, tsq, "
-               f"'StartSel=**, StopSel=**, MaxWords=24, MinWords=12') AS snippet "
+               f"'StartSel={FOUND[0]}, StopSel={FOUND[1]}, MaxWords=24, MinWords=12') AS snippet "
                f"FROM answers, (SELECT {query} AS tsq) q WHERE answer_tsv @@ tsq ")
         order, match = "ORDER BY ts_rank(answer_tsv, tsq) DESC, id", [w for t in terms for w in t.any]
         column = "id"
@@ -123,11 +127,12 @@ def search(con, f, words):
         def said(without):
             return ["(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in t.any) + ")" for t in terms
                     if t.without == without]
-        sql = ("SELECT answer_id, snippet(answers_fts, 0, '**', '**', '…', 24) AS snippet "
+        sql = (f"SELECT answer_id, snippet(answers_fts, 0, '{FOUND[0]}', '{FOUND[1]}', '…', 24) AS snippet "
                "FROM answers_fts WHERE answers_fts MATCH ? ")
         order, match, column = "ORDER BY rank, answer_id", [" NOT ".join([" AND ".join(said(False)), *said(True)])], "answer_id"
     base, params = basis.base_sql(f)
-    return frame(con, f"{sql} AND {column} IN (SELECT answer_id FROM ({base}) b) {order}", [*match, *params])
+    found = frame(con, f"{sql} AND {column} IN (SELECT answer_id FROM ({base}) b) {order}", [*match, *params])
+    return found.assign(snippet=found["snippet"].map(excerpt, na_action="ignore"))
 
 
 def listed(con, f, words=None, oldest=False):
@@ -160,7 +165,8 @@ def cards(con, answer_id):
     """What an answer shows beside its text: {ads, products (each with its offers), places, searches}, each a list of dicts
     in its order, with the tracked brands in them."""
     def rows(sql):
-        return frame(con, sql, (answer_id,)).to_dict("records")
+        df = frame(con, sql, (answer_id,)).astype(object)
+        return df.where(df.notna(), None).to_dict("records")
     out = {}
     for table in CARDS:
         one = table[:-1]
@@ -174,7 +180,7 @@ def cards(con, answer_id):
     for o in rows("SELECT o.* FROM offers o JOIN products p ON p.id = o.product_id WHERE p.answer_id = ? "
                   "ORDER BY o.product_id, o.position"):
         offers.setdefault(o.pop("product_id"), []).append(
-            {k: o[k] for k in ("merchant", "price", "price_before", "currency", "url") if pd.notna(o[k])})
+            {k: o[k] for k in ("merchant", "price", "price_before", "currency", "url") if o[k] is not None})
     for p in out["products"]:
         p["offers"] = offers.get(p["id"])
     inner = {"id", "answer_id", "position", "url_key", "domain"}

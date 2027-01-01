@@ -1,0 +1,20 @@
+{% from "components/table/table.html" import table, any_rows, listed, own, row, mine %}
+{% set title = "Table" %}
+{% set group = "Lists" %}
+{% set purpose = "Rows under their heads; on a phone each row is a block, its title first." %}
+{% set example1 %}
+{% call table(["Dashboard", "About"]) %}<tr><td class="text"><a href="#">Overview</a></td><td data-label="About">How present we are.</td></tr>{% endcall %}
+{% endset %}
+{% set example2 %}
+{{ any_rows([{"domain": "guide.example", "type": "editorial", "share": 0.25, "note": none}, {"domain": "orchardhall.com", "type": "official", "share": 0.5, "note": "ours"}]) }}
+{% endset %}
+{% set example3 %}
+{{ listed(asked, {"rows": [{"domain": "guide.example"}], "start": 1, "size": 1, "total": 3}) }}
+{% endset %}
+{% set example4 %}
+{{ listed(asked, {"rows": [], "start": 0, "size": 50, "total": 0}) }}
+{% endset %}
+{% set example5 %}
+{% call table(["Brand", "Orchard Hall"], ours=["Orchard Hall"]) %}{% call row(True) %}<td class="text">{{ own("Our brands") }}</td><td data-label="Orchard Hall"{{ mine(True) }}>60%</td>{% endcall %}{% call row() %}<td class="text">Rosewood Gardens</td><td data-label="Orchard Hall"{{ mine(True) }}>52%</td>{% endcall %}{% endcall %}
+{% endset %}
+{% set examples = [("Our brands marked, their total set apart", example5), ("Rows of its own", example1), ("Rows of any shape", example2), ("A part of a list", example3), ("None", example4)] %}

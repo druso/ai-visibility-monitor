@@ -1,0 +1,20 @@
+{% from "components/notice/notice.html" import note, listed_note, refused, done, change_it %}
+{% set title = "Notice" %}
+{% set group = "Facts and words" %}
+{% set purpose = "Something to read before the rest, and what a form says back." %}
+{% set example1 %}
+{% call note() %}No longer needed: it is in no figure.{% endcall %}
+{% endset %}
+{% set example2 %}
+{{ refused("The two new passwords are not the same.") }}
+{% endset %}
+{% set example3 %}
+{{ done("Your password is changed.") }}
+{% endset %}
+{% set example4 %}
+{{ change_it(none) }}
+{% endset %}
+{% set example5 %}
+{{ listed_note("3 past answers are still read with earlier rules.", ["label guide.example"]) }}
+{% endset %}
+{% set examples = [("A note", example1), ("With names folded", example5), ("Refused", example2), ("Done", example3), ("Where to change it", example4)] %}

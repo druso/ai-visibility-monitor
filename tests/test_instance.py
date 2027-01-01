@@ -115,6 +115,8 @@ PROBLEMS = [
     (swap(f"{HALL}/report.yaml", "field: prominence", "field: mood"), "'mood'"),
     (swap(f"{HALL}/report.yaml", "value: key", "value: main"), "'main'"),
     (swap(f"{HALL}/report.yaml", "enum: risk", "enum: hazard"), "'hazard'"),
+    (swap(f"{HALL}/report.yaml", "quote: quote", "ignore: [rain]"), "risks.ignore: 'rain' is no value of risks"),
+    (swap(f"{HALL}/report.yaml", "quote: quote", "ignore: price"), "risks.ignore must be a list of values"),
     (swap(f"{HALL}/report.yaml", "value: key\n", "\n"), f"{HALL}/report.yaml: headline needs value"),
     (swap(f"{HALL}/report.yaml", "weak: [passing]", "weak: [faint]"), "headline.weak: 'faint' is no value of "),
     (swap(f"{HALL}/report.yaml", "weak: [passing]", "weak: [no]"), "headline.weak: False is no value of prominence"),
